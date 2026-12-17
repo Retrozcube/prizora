@@ -1301,5 +1301,386 @@ console.log("assistant provider kept");
      "explicit assistant model wins over a stale server list");
 }
 
+
+/* ---------- plugins & MCP tools (0.4.0) ---------- */
+console.log("plugins: catalog honesty + pure MCP helpers");
+{
+  const cat=id=>P.PLUGIN_CATALOG.find(e=>e.id===id);
+  eq(cat("context7").url,"https://mcp.context7.com/mcp","Context7 address as verified");
+  eq(cat("deepwiki").url,"https://mcp.deepwiki.com/mcp","DeepWiki address as verified");
+  eq(cat("cloudflare-docs").url,"https://docs.mcp.cloudflare.com/mcp","Cloudflare Docs address");
+  eq(cat("huggingface").url,"https://huggingface.co/mcp","Hugging Face address");
+  eq(cat("github").url,"https://api.githubcopilot.com/mcp/","GitHub address, trailing slash kept");
+  ok(cat("supabase").url.includes("read_only=true"),"Supabase starts read-only, on purpose");
+  ok(!P.PLUGIN_CATALOG.some(e=>/exa/i.test(e.name)),
+     "no Exa: its no-auth story was not solid enough to ship");
+  eq(P.PLUGIN_CATALOG.filter(e=>e.auth==="oauth").map(e=>e.id),
+     ["vercel","notion","sentry"],"OAuth services listed as OAuth, nothing faked");
+  ok(/fine-grained/.test(cat("github").notes) && /real boundary/.test(cat("github").notes),
+     "GitHub notes say the token is the boundary");
+  ok(/project_ref/.test(cat("supabase").notes) && /production/.test(cat("supabase").notes),
+     "Supabase notes: scope it, beware production");
+  ok(/stdio/.test(cat("desktop").notes) && /Tailscale/.test(cat("desktop").notes),
+     "desktop guidance is honest about stdio");
+  eq(P.normalizePluginUrl(" https://mcp.supabase.com/mcp?read_only=true "),
+     "https://mcp.supabase.com/mcp?read_only=true","query survives URL tidying");
+  eq(P.normalizePluginUrl("192.168.1.20:8080/mcp"),"http://192.168.1.20:8080/mcp",
+     "a bare home-network address gets http");
+
+  eq(P.parseMcpResponse(JSON.stringify({jsonrpc:"2.0",id:3,result:{ok:1}}),3).result.ok,1,
+     "plain JSON MCP answer");
+  const sseBody="event: message\ndata: "+JSON.stringify({jsonrpc:"2.0",method:"notifications/progress",params:{}})+
+    "\n\nevent: message\ndata: "+JSON.stringify({jsonrpc:"2.0",id:7,result:{tools:[]}})+"\n\n";
+  eq(P.parseMcpResponse(sseBody,7).id,7,"SSE answer found past a notification");
+  eq(P.parseMcpResponse(sseBody,8),null,"someone else's id is not our answer");
+  eq(P.parseMcpResponse("<html>hello</html>",1),null,"a web page is not an MCP server");
+  ok(/wants a token or a sign-in/.test(P.mcpHttpError(401,"",{name:"GitHub",token:""})),
+     "401 without a token, in plain words");
+  ok(/did not accept that token/.test(P.mcpHttpError(401,"",{name:"GitHub",token:"x"})),
+     "401 with a token says so");
+  ok(/older HTTP\+SSE/.test(P.mcpHttpError(405,"",{name:"Old"})),"405 names the old transport");
+
+  const hdrs=P.parseExtraHeaders("X-Api-Key: abc\nAuthorization: Bearer evil\nnot a header\nMcp-Session-Id: x");
+  eq(hdrs.headers,{"X-Api-Key":"abc"},"extra headers parsed");
+  eq(hdrs.bad.length,3,"owned and broken headers refused by name");
+  const rh=P.mcpRequestHeaders({token:"tok-1",headersText:"X-Api-Key: abc"},"sess-9","2025-03-26");
+  eq([rh.Authorization,rh["Mcp-Session-Id"],rh["MCP-Protocol-Version"],rh.Accept],
+     ["Bearer tok-1","sess-9","2025-03-26","application/json, text/event-stream"],
+     "MCP headers: token, session, negotiated version, both answer kinds");
+
+  const toolset=P.buildToolset([
+    {id:"p1",name:"Context7",enabled:true,tools:[
+      {name:"get library/docs!",description:"Docs",enabled:true,
+       inputSchema:{type:"object",properties:{q:{type:"string",description:"x".repeat(900)}},
+                    required:["q","ghost"],$schema:"http://x"}},
+      {name:"off_tool",description:"",enabled:false,inputSchema:{type:"object",properties:{}}}]},
+    {id:"p2",name:"Context7",enabled:true,tools:[
+      {name:"get library/docs!",description:"Again",enabled:true,inputSchema:{type:"object",properties:{}}}]},
+    {id:"p3",name:"Off",enabled:false,tools:[
+      {name:"never",description:"",enabled:true,inputSchema:{type:"object",properties:{}}}]}]);
+  eq(toolset.tools.length,2,"disabled tools and plugins are never offered");
+  const wire=toolset.tools.map(t=>t.function.name);
+  ok(wire.every(n=>/^[A-Za-z0-9_-]+$/.test(n) && n.length<=64),"wire names sanitised and bounded: "+wire);
+  ok(wire[0]!==wire[1],"same name on two servers stays unique");
+  eq(toolset.map[wire[1]],{pluginId:"p2",pluginName:"Context7",toolName:"get library/docs!"},
+     "the way back is exact, punctuation and all");
+  const schema=toolset.tools[0].function.parameters;
+  ok(!schema.$schema && schema.required.join()==="q" && schema.properties.q.description.length<=400,
+     "schema cleaned: no $schema, no ghost required, descriptions trimmed");
+  eq(P.buildToolset([{id:"x",name:"Big",enabled:true,
+      tools:Array.from({length:140},(_,i)=>({name:"t"+i,enabled:true,inputSchema:{type:"object",properties:{}}}))}]).dropped,
+     12,"past 128 tools is counted, not silently sent");
+  eq(P.buildToolset([]),null,"no plugins, no tools field at all");
+
+  let st={};
+  P.accumulateToolCalls(st,[{index:0,id:"c1",function:{name:"context7__get-",arguments:""}}]);
+  P.accumulateToolCalls(st,[{index:0,function:{name:"library-docs",arguments:'{"lib'}}]);
+  P.accumulateToolCalls(st,[{index:0,function:{arguments:'rary":"react"}'}},
+                            {index:1,id:"c2",function:{name:"other",arguments:"{}"}}]);
+  eq(P.finalizedToolCalls(st),
+     [{id:"c1",name:"context7__get-library-docs",arguments:'{"library":"react"}'},
+      {id:"c2",name:"other",arguments:"{}"}],
+     "streaming fragments reassemble by index");
+  let st2={};
+  P.accumulateToolCalls(st2,[{function:{name:"whole",arguments:{a:1}}}]);
+  eq(P.finalizedToolCalls(st2)[0].arguments,'{"a":1}',"a local server sending object arguments survives");
+  eq(P.parseToolArguments("").args,{},"no arguments is an empty object");
+  ok(!P.parseToolArguments("{nope").ok,"broken JSON arguments are caught before the sheet");
+
+  eq(P.mcpResultText({content:[{type:"text",text:"hi"},{type:"image",data:"AAAA"}]}).text.includes("AAAA"),false,
+     "image base64 never dumped into the context");
+  ok(P.mcpResultText({structuredContent:{a:1}}).text.includes('"a": 1'),"structured content read");
+  eq(P.mcpResultText({content:[{type:"text",text:"boom"}],isError:true}).isError,true,"tool errors stay errors");
+  const cut=P.truncateToolText("x".repeat(30000),16000);
+  ok(cut.length<16500 && /truncated by Prizora/.test(cut) && /30000/.test(cut),
+     "a huge result is capped, and says so");
+  ok(P.flattenToolActivity([{plugin:"Context7",tool:"docs",state:"done",argsSummary:"library: react",resultText:"THE DOCS"}])
+      .includes("[Plugin Context7 · docs"),"past tool turns flatten to labelled text");
+  ok(P.toolsRejected(400,'{"error":{"message":"tools are not supported"}}') &&
+     !P.toolsRejected(400,'{"error":{"message":"bad image"}}') && !P.toolsRejected(500,"tools"),
+     "tools-rejected only when the provider says so");
+
+  const old=P.migrateDB(JSON.parse(JSON.stringify(V1)));
+  eq([old.plugins,old.chats[0].plugins,old.chats[0].pluginGrants,old.settings.pluginPermissions],
+     [[],null,[],"ask"],"old data: no plugins, ask every time, nothing else touched");
+  eq(old.connections[0].apiKey,"secret-key-keep-me","key untouched by the plugin migration");
+  const hurt=P.migrateDB({connections:V1.connections,chats:V1.chats,plugins:"broken",settings:{}});
+  eq([hurt.plugins,hurt.connections[0].apiKey],[[],"secret-key-keep-me"],
+     "a malformed plugin list costs no chats or keys");
+  const chatA={connId:null,model:null,messages:[]};
+  P.applyAssistantToChat(chatA,{id:"a",name:"No tools",plugins:false},[]);
+  eq(chatA.plugins,false,"an assistant can keep plugins out of its chats");
+  ok(html.includes('opts.voice ? null : buildToolset'),"live talk never gets tools");
+  const mainJava2=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  ok(mainJava2.includes('"Mcp-Session-Id"') && mainJava2.includes("whitelist"),
+     "the bridge returns a header whitelist, not everything");
+}
+
+console.log("plugins through the UI: catalog, permission, loop");
+{
+  const store5=new Map([["prizora.v1",JSON.stringify({
+    connections:[{id:"c1",provider:"unsloth",name:"Remote Unsloth",
+      baseUrl:"https://example.ts.net/v1",apiKey:"provider-key-keep",
+      knownModels:["unsloth/qwen-example"]}],
+    chats:[{id:"chat1",title:"Chat",connId:"c1",model:"unsloth/qwen-example",
+      messages:[],thinking:null,fast:false,search:false,created:1,updated:2}],
+    assistants:[{id:"a1",name:"Coder",color:"blue",icon:"code",instructions:"Code.",
+      connId:"c1",model:"unsloth/qwen-example",thinking:"high",fast:false,search:false}],
+    memories:[],activeChatId:"chat1",skippedSetup:true,
+    settings:{thinking:"medium",defaultConnId:"c1",defaultModel:"unsloth/qwen-example",
+              updates:{autoCheck:false}}})]]);
+  ["app","overlay","toast","updatebar"].forEach(id=>{
+    const e=new El("div"); e.id=id; registry.set(id,e); });
+  const reqs5=[]; let ctx5=null, modelScript=null, expireNextCall=false;
+  const mcpCalls={context7:0,github:0}, inits={context7:0};
+  const rpc=(id,result)=>JSON.stringify({jsonrpc:"2.0",id,result});
+  function responder5(req){
+    if(req.url.includes("mcp.context7.com")){
+      const m=req.body.method;
+      if(m==="initialize"){ inits.context7++;
+        return {status:200,headers:{"content-type":"text/event-stream","mcp-session-id":"sess-ctx7"},
+          chunks:["event: message\ndata: "+JSON.stringify({jsonrpc:"2.0",method:"notifications/message",params:{}})+"\n\n",
+                  "event: message\ndata: "+rpc(req.body.id,{protocolVersion:"2025-03-26",capabilities:{},
+                    serverInfo:{name:"Context7",version:"1.0"}})+"\n\n"]}; }
+      if(m==="notifications/initialized") return {status:202,chunks:[]};
+      if(m==="tools/list") return {status:200,headers:{"content-type":"application/json"},
+        chunks:[rpc(req.body.id,{tools:[
+          {name:"resolve-library-id",description:"Find a library id",
+           inputSchema:{type:"object",properties:{libraryName:{type:"string"}},required:["libraryName"]}},
+          {name:"get-library-docs",description:"Fetch current docs",
+           inputSchema:{type:"object",properties:{library:{type:"string"}},required:["library"]}}]})]};
+      if(m==="tools/call"){
+        if(expireNextCall){ expireNextCall=false; return {status:404,chunks:["session gone"]}; }
+        mcpCalls.context7++;
+        return {status:200,chunks:[rpc(req.body.id,{content:[{type:"text",
+          text:"REACT DOCS, CURRENT. "+"x".repeat(20000)}]})]};
+      }
+    }
+    if(req.url.includes("api.githubcopilot.com")){
+      if(req.headers.Authorization!=="Bearer gh-secret-token")
+        return {status:401,chunks:[JSON.stringify({message:"Bad credentials"})]};
+      const m=req.body.method;
+      if(m==="initialize") return {status:200,chunks:[rpc(req.body.id,
+        {protocolVersion:"2025-06-18",serverInfo:{name:"github-mcp"}})]};
+      if(m==="notifications/initialized") return {status:202,chunks:[]};
+      if(m==="tools/list") return {status:200,chunks:[rpc(req.body.id,{tools:[
+        {name:"list_issues",description:"List issues",inputSchema:{type:"object",properties:{}}}]})]};
+      if(m==="tools/call"){ mcpCalls.github++;
+        return {status:200,chunks:[rpc(req.body.id,{content:[{type:"text",text:"3 issues"}]})]}; }
+    }
+    return modelScript ? modelScript(req)
+      : {status:200,chunks:[sse("Plain answer."),"data: [DONE]\n"]};
+  }
+  const native5={
+    request(id,method,url,headersJson,body,stream){
+      const req={id,method,url,headers:JSON.parse(headersJson),body:body?JSON.parse(body):null,stream};
+      reqs5.push(req);
+      const r=responder5(req);
+      setTimeout(()=>{ ctx5.window.__prizoraEvent(id,"status",
+          b64(JSON.stringify({status:r.status,headers:r.headers||{}})));
+        (r.chunks||[]).forEach(c=>ctx5.window.__prizoraEvent(id,"data",b64(c)));
+        ctx5.window.__prizoraEvent(id,"end",b64("")); },5);
+    },
+    cancel(){}, appVersion:()=>"0.4.0", copyText:()=>true, previewHtml:()=>true
+  };
+  ctx5=vm.createContext({
+    console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,URL,
+    atob:s=>Buffer.from(s,"base64").toString("binary"),
+    module:{exports:{}},document:documentStub,
+    localStorage:{getItem:k=>store5.has(k)?store5.get(k):null,
+                  setItem:(k,v)=>store5.set(k,String(v))},
+    navigator:{},Image:class{},Blob:class{},
+    fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+  });
+  ctx5.window=ctx5; ctx5.window.PrizoraNative=native5;
+  ctx5.window.matchMedia=()=>({matches:false});
+  vm.runInContext(script,ctx5,{filename:"index.html"});
+  const db5=()=>JSON.parse(store5.get("prizora.v1"));
+  const app5=()=>registry.get("app").innerHTML;
+  const ov5=()=>registry.get("overlay").innerHTML;
+  const waitFor=async(fn,what)=>{ for(let i=0;i<200;i++){ if(fn()) return; await sleep(10); }
+    throw new Error("timed out waiting for "+what); };
+  const lastMsg=()=>{ const c=db5().chats.find(x=>x.id==="chat1"); return c.messages[c.messages.length-1]; };
+  const send5=async text=>{ registry.get("composer").value=text; fire("composer","input");
+    click({"data-act":"send"}); };
+  /* The model, asking for Context7 in streaming fragments, then
+     answering once a tool message comes back. */
+  const wantsDocs=req=>{
+    const last=req.body.messages[req.body.messages.length-1];
+    if(last.role==="tool" || /last plugin step/.test(last.content||""))
+      return {status:200,chunks:[sse(last.role==="tool" && /declined/.test(last.content||"")
+        ? "No problem — from memory, then." : "According to the current docs, yes."),"data: [DONE]\n"]};
+    if(!req.body.tools) return {status:200,chunks:[sse("No tools offered."),"data: [DONE]\n"]};
+    return {status:200,chunks:[
+      sse("Let me check the docs."),
+      "data: "+JSON.stringify({choices:[{delta:{tool_calls:[
+        {index:0,id:"call_1",type:"function",function:{name:"context7__get-",arguments:""}}]}}]})+"\n",
+      "data: "+JSON.stringify({choices:[{delta:{tool_calls:[
+        {index:0,function:{name:"library-docs",arguments:'{"lib'}}]}}]})+"\n",
+      "data: "+JSON.stringify({choices:[{delta:{tool_calls:[
+        {index:0,function:{arguments:'rary":"react"}'}}]}}]})+"\n",
+      "data: [DONE]\n"]};
+  };
+
+  click({"data-act":"open-settings","data-id":"plugins"});
+  ok(app5().includes("Context7") && app5().includes("Your computer") &&
+     app5().includes("Coming later") && app5().includes("Search plugins"),
+     "categories and a search bar, like a plugins screen");
+  ok(app5().includes("MCP, the open") && app5().includes("Nothing runs without your permission"),
+     "explained once, in plain language");
+  ok(app5().includes("typed chat only") && app5().includes("no silent always-allow"),
+     "live-talk and permission limits said out loud");
+  registry.get("plugin-search").value="github"; fire("plugin-search","input");
+  ok(app5().includes("GitHub") && !app5().includes("Astro Docs"),"search filters the catalog");
+  registry.get("plugin-search").value=""; fire("plugin-search","input");
+  click({"data-act":"plugin-oauth","data-id":"notion"});
+  ok(ov5().includes("browser sign-in (OAuth)") && ov5().includes("no add button pretending"),
+     "OAuth tap explains instead of a dead +");
+  click({"data-act":"close-overlay"});
+  click({"data-act":"plugin-info","data-id":"desktop"});
+  ok(app5().includes("stdio") && app5().includes("Tailscale"),"your-computer guidance, no invented commands");
+  click({"data-act":"plugin-back"});
+
+  click({"data-act":"plugin-add","data-id":"context7"});
+  await waitFor(()=>(db5().plugins||[]).length===1,"Context7 one-tap add");
+  eq(db5().plugins[0].tools.map(t=>t.name),["resolve-library-id","get-library-docs"],
+     "one tap: initialize over SSE, tools discovered");
+  const listReq=reqs5.find(r=>r.body && r.body.method==="tools/list");
+  eq([listReq.headers["Mcp-Session-Id"],listReq.headers["MCP-Protocol-Version"]],
+     ["sess-ctx7","2025-03-26"],"session id resent, the server's protocol version accepted");
+  ok(app5().includes("get-library-docs") && app5().includes("2 of 2 on"),
+     "manage screen shows the tools");
+  click({"data-act":"plugin-tool","data-tool":"resolve-library-id"});
+  eq(db5().plugins[0].tools[0].enabled,false,"a tool switch saves at once");
+  click({"data-act":"plugin-tool","data-tool":"resolve-library-id"});
+  click({"data-act":"back-chat"});
+  ok(app5().includes("Plugins: Context7"),"the chat pill shows plugins are on");
+
+  /* Allow once */
+  modelScript=wantsDocs;
+  await send5("What do the current React docs say?");
+  await waitFor(()=>ov5().includes("Allow this plugin call?"),"permission sheet");
+  ok(ov5().includes("get-library-docs") && ov5().includes("react") &&
+     ov5().includes("mcp.context7.com") && ov5().includes("Allow for this chat"),
+     "the sheet names the plugin, tool, arguments and where they go");
+  eq(mcpCalls.context7,0,"nothing ran before the yes");
+  click({"data-act":"tool-perm","data-v":"once"});
+  await waitFor(()=>/current docs, yes/.test(lastMsg().content||""),"final answer");
+  eq(mcpCalls.context7,1,"the approved call ran, once");
+  const modelReqs=reqs5.filter(r=>r.url.includes("/chat/completions"));
+  const second=modelReqs[modelReqs.length-1];
+  eq(second.body.enable_tools,false,"Unsloth server tools off, Prizora's tools on");
+  ok(second.body.tools.some(t=>t.function.name==="context7__get-library-docs"),
+     "tools offered in OpenAI shape");
+  const toolMsg=second.body.messages.find(m=>m.role==="tool");
+  ok(toolMsg && toolMsg.tool_call_id==="call_1" && /REACT DOCS/.test(toolMsg.content) &&
+     /truncated by Prizora/.test(toolMsg.content) && toolMsg.content.length<17000,
+     "result returned to the model, capped, labelled as data");
+  ok(second.body.messages.some(m=>m.role==="assistant" && m.tool_calls &&
+     m.tool_calls[0].function.arguments==='{"library":"react"}'),
+     "the assistant tool_call is echoed exactly");
+  eq([lastMsg().toolActivity[0].state,lastMsg().toolActivity[0].tool],
+     ["done","get-library-docs"],"activity card saved with the chat");
+  ok(lastMsg().toolActivity[0].resultText.length<8500,"stored result bounded for phone storage");
+  ok(lastMsg().content.startsWith("Let me check the docs."),"text before the call kept");
+
+  /* Deny: asked again (ask every time), model told, nothing runs */
+  await send5("Check again?");
+  await waitFor(()=>ov5().includes("Allow this plugin call?"),"second sheet");
+  ok(true,"ask every time really asks every time");
+  click({"data-act":"tool-perm","data-v":"deny"});
+  await waitFor(()=>/from memory/.test(lastMsg().content||""),"denied answer");
+  eq(mcpCalls.context7,1,"a denied call never reaches the server");
+  eq(lastMsg().toolActivity[0].state,"denied","the card says you said no");
+  const deniedReq=reqs5.filter(r=>r.url.includes("/chat/completions")).pop();
+  ok(/declined this/.test(JSON.stringify(deniedReq.body.messages)) &&
+     /Do not retry/.test(JSON.stringify(deniedReq.body.messages)),
+     "the model is told plainly, with no retry loop");
+  ok(JSON.stringify(deniedReq.body.messages).includes("[Plugin Context7"),
+     "earlier tool turns replay as flattened text, valid on any provider");
+
+  /* Allow for this chat, then no sheet for that tool */
+  await send5("And again?");
+  await waitFor(()=>ov5().includes("Allow this plugin call?"),"third sheet");
+  click({"data-act":"tool-perm","data-v":"chat"});
+  await waitFor(()=>/current docs, yes/.test(lastMsg().content||""),"granted answer");
+  eq(db5().chats[0].pluginGrants.length,1,"the grant is this chat, this tool");
+  await send5("Once more, no sheet please");
+  await waitFor(()=>/current docs, yes/.test(lastMsg().content||"") &&
+    !ov5().includes("Allow this plugin call?"),"unasked granted call");
+  eq(mcpCalls.context7,3,"a granted tool runs without a sheet");
+
+  /* Session expiry: 404, one re-initialize, reply still lands */
+  expireNextCall=true; const initsBefore=inits.context7;
+  await send5("After the session dies?");
+  await waitFor(()=>/current docs, yes/.test(lastMsg().content||""),"recovered answer");
+  eq(inits.context7,initsBefore+1,"expired session re-initialized exactly once");
+
+  /* Max steps: a model that never stops asking */
+  const callsBefore=mcpCalls.context7;
+  modelScript=req=>{
+    if(!req.body.tools) return {status:200,chunks:[sse("Answering with what I have."),"data: [DONE]\n"]};
+    return {status:200,chunks:[
+      "data: "+JSON.stringify({choices:[{delta:{tool_calls:[
+        {index:0,id:"call_loop",type:"function",
+         function:{name:"context7__get-library-docs",arguments:'{"library":"react"}'}}]}}]})+"\n",
+      "data: [DONE]\n"]};
+  };
+  await send5("Loop forever?");
+  await waitFor(()=>/what I have/.test(lastMsg().content||""),"bounded answer");
+  eq(mcpCalls.context7-callsBefore,6,"six plugin steps, then Prizora stops it");
+  ok(/stopped the plugins after 6 steps/.test(lastMsg().note||""),"and says so under the reply");
+
+  /* A provider that refuses tools */
+  modelScript=req=> req.body.tools
+    ? {status:400,chunks:[JSON.stringify({error:{message:"tools are not supported by this model"}})]}
+    : {status:200,chunks:[sse("Answered without plugins."),"data: [DONE]\n"]};
+  await send5("Old model check");
+  await waitFor(()=>/without plugins/.test(lastMsg().content||""),"tools fallback");
+  ok(/didn't accept plugin tools/.test(lastMsg().note||""),
+     "a tools refusal is a plain note, one retry, no loop");
+
+  /* Unsloth's own search yields to plugins */
+  modelScript=req=>({status:200,chunks:[sse("Just an answer."),"data: [DONE]\n"]});
+  click({"data-act":"options"});
+  click({"data-act":"toggle-search"});
+  click({"data-act":"close-overlay"});
+  await send5("Search and plugins together?");
+  await waitFor(()=>/Just an answer/.test(lastMsg().content||""),"search yield");
+  const yieldReq=reqs5.filter(r=>r.url.includes("/chat/completions")).pop();
+  eq([yieldReq.body.enable_tools,yieldReq.headers["X-Unsloth-Events"]],[false,undefined],
+     "no Unsloth server tools in a plugin request");
+  ok(/sat this reply out/.test(lastMsg().note||""),"and the reply says why");
+  click({"data-act":"options"});
+  ok(ov5().includes("Forget allowed tools"),"grants can be forgotten from the + menu");
+  click({"data-act":"toggle-search"});
+  click({"data-act":"close-overlay"});
+
+  /* GitHub: 401 in plain words, then a token that goes nowhere else */
+  click({"data-act":"open-settings","data-id":"plugins"});
+  click({"data-act":"plugin-add","data-id":"github"});
+  ok(app5().includes("fine-grained"),"a token plugin opens its setup, not a fake one-tap");
+  click({"data-act":"plugin-test"});
+  await waitFor(()=>/wants a token or a sign-in/.test(app5()),"401 in plain words");
+  registry.get("pl-token").value="gh-secret-token";
+  click({"data-act":"plugin-test"});
+  await waitFor(()=>app5().includes("list_issues"),"GitHub tools");
+  click({"data-act":"plugin-save"});
+  eq(db5().plugins.length,2,"GitHub added with the user's own token");
+  const leaked=reqs5.filter(r=>!r.url.includes("api.githubcopilot.com") &&
+    JSON.stringify([r.headers,r.body]).includes("gh-secret-token"));
+  eq(leaked.length,0,"the GitHub token went to GitHub and nowhere else — not the model, not Context7");
+  eq(db5().connections[0].apiKey,"provider-key-keep","provider key still exactly there");
+  eq(db5().assistants[0].name,"Coder","assistants survive plugins");
+
+  /* Per-chat off */
+  click({"data-act":"back-chat"});
+  modelScript=req=>({status:200,chunks:[sse(req.body.tools?"TOOLS":"NO TOOLS"),"data: [DONE]\n"]});
+  click({"data-act":"pill-plugins"});
+  await send5("Plugins off here");
+  await waitFor(()=>/NO TOOLS/.test(lastMsg().content||""),"per-chat off");
+  ok(true,"the pill turns plugins off for this chat only");
+}
+
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

@@ -70,6 +70,12 @@ chats and keys never leave your phone.
   preview is sealed (no bridge, no keys, no local network), shows
   console errors, and can drop an error back into the chat for the
   model to fix — for you to review and send, never auto-sent.
+- **Plugins & MCP tools, with your permission.** Give the AI live
+  documentation (Context7, Cloudflare, Astro), any public GitHub repo
+  (DeepWiki), Hugging Face, your own GitHub or Supabase with your own
+  token, or an MCP server on your own computer over Tailscale. Prizora
+  shows you every single tool call before it runs — Allow once, Allow
+  for this chat, or Deny — and there is no silent always-allow.
 - **The everyday stuff, done right.** Streaming replies, thinking
   effort, Fast answer, edit and regenerate, photo attachments,
   dictation, tokens/sec, chat search, pinning, export, and in-app
@@ -84,6 +90,46 @@ for any OpenAI-compatible API (vLLM, SGLang, Z.ai, and friends).
 Connections are detected sensibly, too: add your Unsloth server as a
 custom provider and Prizora still recognizes it and uses its built-in
 web search.
+
+## Plugins & MCP tools
+
+Plugins connect through **MCP**, the open standard for giving AI models
+tools, over Streamable HTTP — directly from your phone, with no Prizora
+server in the middle. **Settings → Plugins & MCP tools** has a searchable
+catalog in categories, a + to add, and a manage screen for every plugin
+with a switch for the server and one for each tool it offers.
+
+- **One tap, no account:** Context7 (current library docs), DeepWiki
+  (ask about any public GitHub repo), Hugging Face, Cloudflare Docs,
+  Astro Docs. An optional key can raise rate limits where offered.
+- **Your stuff, your token:** GitHub (a fine-grained personal access
+  token — give it only what you want the AI to reach, because that token
+  is the real boundary) and Supabase (a scoped token; Prizora starts it
+  read-only and suggests limiting it to one project).
+- **Your computer:** run an MCP server with its HTTP transport and reach
+  it over Tailscale or your home network, or add any custom Streamable
+  HTTP address, with an optional bearer token and extra headers.
+
+**Permission comes first, every time.** By default Prizora asks before
+every tool call, harmless-looking ones included, showing the plugin, the
+tool and exactly what would be sent. You can allow once, allow that one
+tool for that one chat, or deny — the model is told plainly and answers
+without it. A setting can soften this to once per tool per chat. There
+is no silent always-allow, plugin results are treated as untrusted data
+rather than instructions, and one reply gets at most six plugin steps.
+Tokens stay on the phone and go only to their own server — never to the
+model, never to another plugin.
+
+Honest limits: plugins work in **typed chat only** (a permission sheet
+mid-sentence would wreck live talk); services that need a browser
+sign-in (**OAuth** — Vercel, Notion, Sentry) are listed as coming later,
+not faked; **stdio** servers and the older HTTP+SSE transport cannot run
+on the phone (stdio needs an HTTP bridge on your computer); and the
+**model has to be able to call tools** — coding models like Qwen usually
+do it best, small chat models may ignore plugins, and if a provider
+refuses tools Prizora says so and answers without them. With Unsloth,
+plugins and its own built-in web search cannot run in one request, so
+plugins win the reply and the note under it says so.
 
 ## Install
 
@@ -119,6 +165,9 @@ Your data stays on your phone.
 - Chats, connections, memories, and API keys are stored only on the
   device. There is no Prizora server and no Prizora account.
 - API keys are sent only to the provider they belong to.
+- A plugin sees only the tool calls you approved, with its own token and
+  no other. What it returns goes to the model you are chatting with, so
+  a plugin reading private things is only as private as that model.
 - No analytics, no telemetry, no tracking of any kind.
 - The update check asks GitHub one question — "what is the latest
   release?" — and sends nothing about you or your chats.
@@ -151,6 +200,13 @@ own search — nobody gets a server bill.
 **Can the camera really see?**
 With a vision model, yes: each time you speak in live talk, a fresh
 snapshot goes with your words. A text-only model will say so plainly.
+
+**Can the AI do things behind my back with plugins?**
+No. Every tool call stops at a permission sheet showing what would be
+sent and where, unless you already allowed that exact tool in that exact
+chat. Denying is always an option, results from a plugin are treated as
+data rather than instructions, and there is no always-allow setting to
+forget you switched on.
 
 **Is it on the Play Store?**
 Not yet. Sideload the APK above; in-app updates keep you current.

@@ -160,3 +160,43 @@ through every tap, and keep the form's scroll position. An explicitly
 chosen model is always applied when a chat starts, even if a local
 server's last list only showed the model it had loaded. 409 checks.
 Same storage and signing key.
+
+## 0.4.0 (versionCode 13)
+Plugins & MCP tools. A real MCP client over Streamable HTTP in the app:
+initialize with protocol negotiation, notifications/initialized,
+tools/list with cursors, tools/call, JSON and SSE answers (an SSE stream
+is closed once our response arrives, so a server holding it open cannot
+hold the chat), Mcp-Session-Id kept and resent with one re-initialize on
+expiry, same-origin-only redirects so a token is never carried elsewhere,
+timeouts and plain errors. The native bridge now returns a whitelist of
+response headers (content type, MCP session, location) — chat streaming
+and the sealed preview are untouched. Settings gets a searchable plugins
+catalog in categories: one-tap Context7, DeepWiki, Hugging Face,
+Cloudflare Docs and Astro Docs (all five verified live against the real
+servers during development, including a real Context7 tool call); GitHub
+and Supabase with the user's own token (Supabase read-only by default);
+a guided your-own-computer entry and any custom Streamable HTTP server,
+with optional bearer token, extra headers, test/refresh and per-tool
+switches; Vercel, Notion and Sentry listed plainly as needing OAuth sign-in,
+with no dead button. No invented integrations.
+
+Permissions are the heart of it: by default a sheet before every tool
+call (plugin, tool, arguments, destination) with Allow once / Allow for
+this chat / Deny / Stop, an optional once-per-tool-per-chat mode, and no
+silent always-allow anywhere. Denials tell the model plainly with no
+retry loop; results are labelled untrusted data, capped for the model
+and for phone storage; six plugin steps per reply, then one tool-free
+round so the reply still ends in an answer. Tool calling in typed chat:
+streaming tool_call fragments reassembled by index and non-streaming
+answers too, sanitised unique wire names mapped back exactly, activity
+cards in the chat, Stop cancels the loop, a provider refusing tools gets
+one plain fallback, and past tool turns replay as flattened text so
+chats stay valid across providers and model swaps. Plugins are per-chat
+(on by default once added, with a pill), per-assistant, and off in live
+talk on purpose; with Unsloth they take precedence over its server-side
+web search for that reply (enable_tools:false), said under the reply.
+Additive schema only (plugins, chat plugins/grants, permission mode,
+assistant plugins, message tool activity); same prizora.v1 storage and
+signing key. 496 checks, including a simulated MCP server (SSE and JSON,
+sessions, expiry, 401), permission allow/deny/grant, the loop, limits,
+fallbacks and token isolation.

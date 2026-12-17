@@ -89,7 +89,10 @@ import javax.net.ssl.SSLException;
  *   window.__prizoraEvent(id, type, payloadBase64)
  * where payloadBase64 is Base64 (NO_WRAP) of the UTF-8 payload bytes and
  * type is one of:
- *   "status"  payload JSON, e.g. {"status":200}
+ *   "status"  payload JSON, e.g. {"status":200,"headers":{...}} -- a
+ *            whitelist of response headers, lowercased (content-type,
+ *            mcp-session-id, mcp-protocol-version, www-authenticate,
+ *            location, retry-after), added in 0.4.0 for MCP plugins
  *   "data"    raw text chunk (streaming: as it arrives, newlines included)
  *   "end"     payload ""
  *   "error"   payload is a human-readable message
@@ -2181,7 +2184,27 @@ public class MainActivity extends Activity {
                 }
 
                 int status = conn.getResponseCode();
-                send(id, "status", "{\"status\":" + status + "}");
+                // 0.4.0: a few response headers ride along, lowercased.
+                // MCP needs Mcp-Session-Id (and content type, to tell a
+                // JSON answer from an SSE stream); location lets JS
+                // follow a POST redirect on the same origin only, so a
+                // token is never carried to a different server. A
+                // whitelist, not everything: cookies and the rest of a
+                // server's headers are none of the page's business.
+                JSONObject statusJson = new JSONObject();
+                statusJson.put("status", status);
+                JSONObject responseHeaders = new JSONObject();
+                String[] wanted = {"Content-Type", "Mcp-Session-Id",
+                        "MCP-Protocol-Version", "WWW-Authenticate",
+                        "Location", "Retry-After"};
+                for (String name : wanted) {
+                    String value = conn.getHeaderField(name);
+                    if (value != null && value.length() > 0) {
+                        responseHeaders.put(name.toLowerCase(), value);
+                    }
+                }
+                statusJson.put("headers", responseHeaders);
+                send(id, "status", statusJson.toString());
 
                 InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
                 if (in != null) {
