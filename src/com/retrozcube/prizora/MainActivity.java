@@ -1,0 +1,2244 @@
+package com.retrozcube.prizora;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
+import android.os.SystemClock;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
+import android.util.Base64;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.Reader;
+import java.net.ConnectException;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.net.ssl.SSLException;
+
+/**
+ * Prizora native shell: one full-screen WebView plus a native HTTP bridge.
+ *
+ * The bundled web app (assets/index.html) does all UI and provider logic.
+ * HTTP goes through window.PrizoraNative so there is no CORS at all, which
+ * is what lets it talk to local llama.cpp / Ollama / Unsloth servers and to
+ * cloud providers alike.
+ *
+ * Bridge contract:
+ *   PrizoraNative.request(id, method, url, headersJson, body, stream)
+ *   PrizoraNative.cancel(id)
+ * Events are delivered on the UI thread as:
+ *   window.__prizoraEvent(id, type, payloadBase64)
+ * where payloadBase64 is Base64 (NO_WRAP) of the UTF-8 payload bytes and
+ * type is one of:
+ *   "status"  payload JSON, e.g. {"status":200}
+ *   "data"    raw text chunk (streaming: as it arrives, newlines included)
+ *   "end"     payload ""
+ *   "error"   payload is a human-readable message
+ * HTTP error statuses still send status + body data + end; JS decides.
+ *
+ * Native device contract (0.2.0), same window.PrizoraNative object:
+ *   hasPermission(name) -> boolean        name: "audio"|"camera"|"notifications"
+ *   requestPermission(name)
+ *   speechStart(sessionId) / speechStop() / speechCancel()
+ *   ttsInit() / ttsSpeak(id, text, rate, voiceName) / ttsStop()
+ *   keepAwake(boolean) / shareText(title, text)
+ *   saveTextFile(filename, mime, text) / copyText(text) -> boolean
+ *   notify(title, body) / appVersion() -> String
+ *   previewHtml(html) -> boolean  model-generated HTML in PreviewActivity,
+ *            a separate WebView with no bridge attached (a bridge on this
+ *            WebView would also be visible to an iframe inside it, so
+ *            preview code must never be iframed into the app page)
+ * Device events are delivered on the UI thread as:
+ *   window.__prizoraNativeEvent(channel, type, payloadBase64)
+ * where the payload is Base64 (NO_WRAP) UTF-8 JSON, exactly like HTTP events:
+ *   "permission" "result"  {"name":...,"granted":bool}
+ *   "speech" "ready" {} | "partial"/"final" {"session":id,"text":...}
+ *            "level" {"session":id,"rms":float} | "end" {"session":id}
+ *            "error" {"session":id,"code":int,"message":...,"restartable":bool}
+ *            Terminal per session is "final" then "end", or one "error";
+ *            speechCancel() is silent.
+ *   "tts" "voices" {"ready":bool,"voices":[{"name","label","locale","network"}]}
+ *         "start"/"done" {"id":...} | "error" {"id":...,"message":...}
+ *         ttsStop() flushes silently (no done for flushed utterances).
+ *   "file" "saved" {"name":...} | "cancelled" {} | "error" {"message":...}
+ * In-app updates (0.2.7), same window.PrizoraNative object:
+ *   appVersion() -> String   the installed versionName, from the package
+ *   canInstallUpdates() -> boolean   "install unknown apps" allowed?
+ *   openInstallSettings() -> boolean that system setting, for this app
+ *   downloadUpdate(url, expectedSize) / cancelUpdateDownload()
+ *   installUpdate() -> "ok" | "permission" | "missing" | "error"
+ *   "update" "progress" {"percent":int (-1 unknown),"downloaded":n,"total":n}
+ *            "done" {"size":n} | "error" {"message":...,"cancelled":bool}
+ * The check itself is one ordinary bridge GET from JS (GitHub's latest
+ * release, nothing about the user in it); the DOWNLOAD is native and does
+ * not trust JS: only an https APK under this project's own GitHub release
+ * downloads, redirects only within GitHub's asset hosts, size verified,
+ * and the file must really be a newer build of this package before the
+ * installer ever sees it. Android then has the last word: an update not
+ * signed with this app's key is rejected by the system, whatever we do.
+ * Camera/microphone for WebView getUserMedia are granted in
+ * WebChromeClient.onPermissionRequest only when the matching Android runtime
+ * permission is already granted, so JS asks via requestPermission first.
+ */
+public class MainActivity extends Activity {
+
+    private static final String ASSET_URL = "file:///android_asset/index.html";
+    private static final int BACKGROUND = Color.rgb(0x0B, 0x0B, 0x12);
+    private static final int REQUEST_FILE_CHOOSER = 1001;
+    private static final int REQUEST_SAVE_FILE = 1002;
+    private static final int REQUEST_PERMISSION_AUDIO = 2001;
+    private static final int REQUEST_PERMISSION_CAMERA = 2002;
+    private static final int REQUEST_PERMISSION_NOTIFICATIONS = 2003;
+    private static final String NOTIFICATION_CHANNEL_ID = "prizora_replies";
+
+    private WebView webView;
+    private ValueCallback<Uri[]> fileChooserCallback;
+    private final HttpBridge bridge = new HttpBridge();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    // Speech recognition state. Confined to the UI thread (SpeechRecognizer
+    // requires it); speechGeneration makes callbacks from a destroyed
+    // recognizer recognisably stale.
+    private SpeechRecognizer speechRecognizer;
+    private String speechSession;
+    private int speechGeneration;
+    private boolean speechFinished = true;
+    private long speechDestroyedAt;
+    private long speechLastLevelAt;
+    private String speechLastPartial;
+
+    // Text-to-speech state. Setup and queueing happen on the UI thread;
+    // UtteranceProgressListener callbacks arrive on other threads, hence the
+    // concurrent utterance map.
+    private TextToSpeech tts;
+    private int ttsGeneration;
+    private boolean ttsReady;
+    private boolean ttsInitializing;
+    private Voice ttsDefaultVoice;
+    private final Map<String, Voice> ttsVoicesByName = new HashMap<String, Voice>();
+    private final List<PendingSpeech> ttsPending = new ArrayList<PendingSpeech>();
+    private final ConcurrentHashMap<String, Utterance> ttsUtterances =
+            new ConcurrentHashMap<String, Utterance>();
+    private final AtomicInteger ttsCounter = new AtomicInteger();
+
+    // One Storage Access Framework save at a time (UI thread).
+    private boolean savePending;
+    private String pendingSaveName;
+    private String pendingSaveText;
+
+    // UI thread only (notifyNative is posted there).
+    private int lastNotificationId;
+
+    // One update download at a time, on its own thread.
+    private final AtomicBoolean updateDownloading = new AtomicBoolean(false);
+    private final AtomicBoolean updateCancelRequested = new AtomicBoolean(false);
+    private volatile HttpURLConnection updateConnection;
+
+    private static class PendingSpeech {
+        final String id;
+        final String text;
+        final double rate;
+        final String voiceName;
+
+        PendingSpeech(String id, String text, double rate, String voiceName) {
+            this.id = id;
+            this.text = text;
+            this.rate = rate;
+            this.voiceName = voiceName;
+        }
+    }
+
+    /** One engine utterance: a long ttsSpeak may be split into several. */
+    private static class Utterance {
+        final String groupId;   // unique per ttsSpeak call
+        final String publicId;  // the id JS supplied
+        final boolean first;
+        final boolean last;
+
+        Utterance(String groupId, String publicId, boolean first, boolean last) {
+            this.groupId = groupId;
+            this.publicId = publicId;
+            this.first = first;
+            this.last = last;
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        webView = new WebView(this);
+        webView.setBackgroundColor(BACKGROUND);
+        webView.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        WebSettings s = webView.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+        s.setAllowFileAccess(true);       // needed to load the bundled asset
+        s.setAllowContentAccess(true);    // file-picker results
+        // Camera preview starts from JS after a permission round-trip, so
+        // media must not need a fresh user gesture.
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setTextZoom(100);
+        // Explicitly off, not just left at the default: the native bridge
+        // is the network path, and the bundled page (one self-contained
+        // asset, so it needs no other file) gets no reach into other files
+        // or origins. File/content access above stay on only so the asset
+        // itself loads and photo-picker results can be read; DOM storage,
+        // localStorage and getUserMedia are unaffected by these two.
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
+
+        webView.addJavascriptInterface(bridge, "PrizoraNative");
+        clearStaleUpdate();
+
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (url.startsWith("file:///android_asset/") || url.startsWith("about:")) {
+                    return false;
+                }
+                // External links (docs, model pages, ...) open in the browser
+                // instead of replacing the app.
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                } catch (Exception ignored) {
+                    // No app can handle it; stay put rather than blank the app.
+                }
+                return true;
+            }
+        });
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view,
+                                             ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (fileChooserCallback != null) {
+                    fileChooserCallback.onReceiveValue(null);
+                }
+                fileChooserCallback = callback;
+                try {
+                    Intent intent = params.createIntent();
+                    if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        // Photo attachments: let the picker return several
+                        // images at once. createIntent() sets this on current
+                        // WebViews, but not every version has, and parseResult
+                        // already understands ClipData results.
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
+                    startActivityForResult(intent, REQUEST_FILE_CHOOSER);
+                    return true;
+                } catch (Exception e) {
+                    fileChooserCallback = null;
+                    return false;
+                }
+            }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                // getUserMedia (camera preview/snapshot, mic). The WebView
+                // only ever loads the bundled asset -- external links go to
+                // the browser -- so the gate that matters is the Android
+                // runtime permission: grant each capture resource only if
+                // the user has already granted it (JS asks first through
+                // requestPermission), deny everything else outright.
+                List<String> granted = new ArrayList<String>();
+                String[] wanted = request.getResources();
+                if (wanted != null) {
+                    for (String resource : wanted) {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
+                                && hasNamedPermission("camera")) {
+                            granted.add(resource);
+                        } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
+                                && hasNamedPermission("audio")) {
+                            granted.add(resource);
+                        }
+                        // Protected media id, MIDI, anything future: not granted.
+                    }
+                }
+                if (granted.isEmpty()) {
+                    request.deny();
+                } else {
+                    request.grant(granted.toArray(new String[granted.size()]));
+                }
+            }
+        });
+
+        setContentView(webView);
+
+        if (savedInstanceState == null) {
+            webView.loadUrl(ASSET_URL);
+        } else {
+            webView.restoreState(savedInstanceState);
+            if (webView.getUrl() == null) {
+                webView.loadUrl(ASSET_URL);
+            }
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (webView != null) {
+            webView.saveState(outState);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent); // notification tap brings the existing app forward
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_FILE_CHOOSER && fileChooserCallback != null) {
+            fileChooserCallback.onReceiveValue(
+                    WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+            fileChooserCallback = null;
+        } else if (requestCode == REQUEST_SAVE_FILE) {
+            finishSaveTextFile(resultCode, data);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        String name = requestCode == REQUEST_PERMISSION_AUDIO ? "audio"
+                : requestCode == REQUEST_PERMISSION_CAMERA ? "camera"
+                : requestCode == REQUEST_PERMISSION_NOTIFICATIONS ? "notifications"
+                : null;
+        if (name == null) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+            return;
+        }
+        // An empty grantResults means the request was interrupted: not granted.
+        boolean granted = grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        emitNative("permission", "result",
+                put(put(new JSONObject(), "name", name), "granted", granted));
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView == null) {
+            super.onBackPressed();
+            return;
+        }
+        // Let the web app close sheets / go back a screen first. It returns
+        // true only when it actually handled the press.
+        webView.evaluateJavascript(
+                "(function(){try{return !!(window.__prizoraBack && window.__prizoraBack());}"
+                        + "catch(e){return false;}})()",
+                new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        if (!"true".equals(value)) {
+                            MainActivity.super.onBackPressed();
+                        }
+                    }
+                });
+    }
+
+    // Deliberately no onPause() work: the WebView is not paused, so a reply
+    // keeps streaming in the background and JS can fire notify() when it
+    // lands; TTS keeps reading aloud; and a live recognizer left alone gets
+    // a real terminal event from the speech service instead of a UI that
+    // thinks it is still listening. JS owns stopping live talk on
+    // visibilitychange if it wants that.
+
+    @Override
+    protected void onDestroy() {
+        speechGeneration++;
+        speechFinished = true;
+        destroySpeechRecognizer(true);
+        destroyTts();
+        bridge.shutdown();
+        if (webView != null) {
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
+    }
+
+    /** Deliver one bridge event to JS on the UI thread. */
+    private void emit(final String id, final String type, final String payload) {
+        final String safeId = id == null ? "" : id.replaceAll("[^A-Za-z0-9_\\-]", "");
+        final String b64 = Base64.encodeToString(
+                (payload == null ? "" : payload).getBytes(Charset.forName("UTF-8")),
+                Base64.NO_WRAP);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.__prizoraEvent&&window.__prizoraEvent('"
+                                    + safeId + "','" + type + "','" + b64 + "')",
+                            null);
+                }
+            }
+        });
+    }
+
+    /** Deliver one device event to JS on the UI thread, HTTP-event encoding. */
+    private void emitNative(final String channel, final String type, JSONObject payload) {
+        final String b64 = Base64.encodeToString(
+                (payload == null ? "{}" : payload.toString())
+                        .getBytes(Charset.forName("UTF-8")),
+                Base64.NO_WRAP);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    // channel/type are internal constants, never JS input.
+                    webView.evaluateJavascript(
+                            "window.__prizoraNativeEvent&&window.__prizoraNativeEvent('"
+                                    + channel + "','" + type + "','" + b64 + "')",
+                            null);
+                }
+            }
+        });
+    }
+
+    /** JSONObject.put without the checked exception; values here are safe. */
+    private static JSONObject put(JSONObject obj, String key, Object value) {
+        try {
+            obj.put(key, value == null ? JSONObject.NULL : value);
+        } catch (Exception ignored) { }
+        return obj;
+    }
+
+    private static String orEmpty(String s) {
+        return s == null ? "" : s;
+    }
+
+    /** The phone's locale when it is English, US English otherwise. */
+    private static Locale englishLocale() {
+        Locale def = Locale.getDefault();
+        return def != null && "en".equals(def.getLanguage()) ? def : Locale.US;
+    }
+
+    // ------------------------------------------------------------------
+    // Permissions
+    // ------------------------------------------------------------------
+
+    private static String androidPermission(String name) {
+        if ("audio".equals(name)) return Manifest.permission.RECORD_AUDIO;
+        if ("camera".equals(name)) return Manifest.permission.CAMERA;
+        if ("notifications".equals(name)) return Manifest.permission.POST_NOTIFICATIONS;
+        return null;
+    }
+
+    private boolean hasNamedPermission(String name) {
+        if ("notifications".equals(name) && Build.VERSION.SDK_INT < 33) {
+            return true; // no runtime notification permission before Android 13
+        }
+        String permission = androidPermission(name);
+        return permission != null
+                && checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** UI thread. Always answers with a permission/result event. */
+    private void requestNamedPermission(String name) {
+        String permission = androidPermission(name);
+        if (permission == null || hasNamedPermission(name)) {
+            // Already granted (or a name we do not know): answer now rather
+            // than leaving JS waiting on a dialog that will never appear.
+            emitNative("permission", "result",
+                    put(put(new JSONObject(), "name", orEmpty(name)),
+                            "granted", permission != null));
+            return;
+        }
+        int code = "audio".equals(name) ? REQUEST_PERMISSION_AUDIO
+                : "camera".equals(name) ? REQUEST_PERMISSION_CAMERA
+                : REQUEST_PERMISSION_NOTIFICATIONS;
+        try {
+            requestPermissions(new String[]{permission}, code);
+        } catch (Exception e) {
+            emitNative("permission", "result",
+                    put(put(new JSONObject(), "name", name), "granted", false));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Speech recognition (android.speech.SpeechRecognizer, UI thread)
+    // ------------------------------------------------------------------
+
+    private void startSpeech(String sessionId) {
+        destroySpeechRecognizer(true); // a previous session ends silently
+        final int generation = ++speechGeneration;
+        final String session = orEmpty(sessionId);
+        speechSession = session;
+        speechFinished = false;
+        speechLastPartial = null;
+        speechLastLevelAt = 0;
+
+        if (!hasNamedPermission("audio")) {
+            speechFinished = true;
+            emitSpeechError(session, SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+                    "Microphone permission is not granted.", false);
+            return;
+        }
+        boolean available;
+        try {
+            available = SpeechRecognizer.isRecognitionAvailable(this);
+        } catch (Exception e) {
+            available = false;
+        }
+        if (!available) {
+            speechFinished = true;
+            emitSpeechError(session, SpeechRecognizer.ERROR_CLIENT,
+                    "This phone has no speech recognition service.", false);
+            return;
+        }
+
+        Runnable begin = new Runnable() {
+            @Override
+            public void run() {
+                if (generation == speechGeneration && !speechFinished) {
+                    beginSpeech(generation, session);
+                }
+            }
+        };
+        // A recognizer recreated the instant the last one was destroyed is
+        // the classic ERROR_RECOGNIZER_BUSY loop (rapid live-talk restarts
+        // after a no-match). A short settle delay costs nothing audible.
+        long sinceDestroy = SystemClock.elapsedRealtime() - speechDestroyedAt;
+        long delay = speechDestroyedAt == 0 ? 0 : Math.max(0, 250 - sinceDestroy);
+        if (delay > 0) {
+            mainHandler.postDelayed(begin, delay);
+        } else {
+            begin.run();
+        }
+    }
+
+    private void beginSpeech(final int generation, final String session) {
+        try {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        } catch (Exception e) {
+            speechRecognizer = null;
+        }
+        if (speechRecognizer == null) {
+            speechFinished = true;
+            emitSpeechError(session, SpeechRecognizer.ERROR_CLIENT,
+                    "Speech recognition could not start on this phone.", false);
+            return;
+        }
+
+        speechRecognizer.setRecognitionListener(new RecognitionListener() {
+            private boolean stale() {
+                return generation != speechGeneration || speechFinished;
+            }
+
+            @Override
+            public void onReadyForSpeech(Bundle params) {
+                if (!stale()) {
+                    emitNative("speech", "ready", new JSONObject());
+                }
+            }
+
+            @Override
+            public void onBeginningOfSpeech() { }
+
+            @Override
+            public void onRmsChanged(float rmsdB) {
+                if (stale() || Float.isNaN(rmsdB) || Float.isInfinite(rmsdB)) {
+                    return;
+                }
+                long now = SystemClock.elapsedRealtime();
+                if (now - speechLastLevelAt < 100) {
+                    return; // ~10 level events a second is plenty for a meter
+                }
+                speechLastLevelAt = now;
+                emitNative("speech", "level",
+                        put(put(new JSONObject(), "session", session),
+                                "rms", (double) rmsdB));
+            }
+
+            @Override
+            public void onBufferReceived(byte[] buffer) { }
+
+            @Override
+            public void onEndOfSpeech() {
+                // Not an event yet: results (or an error) follow, and JS must
+                // see "final" before "end" or a restart could eat the words.
+            }
+
+            @Override
+            public void onError(int error) {
+                if (stale()) {
+                    return;
+                }
+                speechFinished = true;
+                destroySpeechRecognizer(false);
+                emitSpeechError(session, error, speechErrorMessage(error),
+                        speechErrorRestartable(error));
+            }
+
+            @Override
+            public void onResults(Bundle results) {
+                if (stale()) {
+                    return;
+                }
+                String text = firstSpeechResult(results);
+                speechFinished = true;
+                destroySpeechRecognizer(false);
+                emitNative("speech", "final",
+                        put(put(new JSONObject(), "session", session), "text", text));
+                emitNative("speech", "end", put(new JSONObject(), "session", session));
+            }
+
+            @Override
+            public void onPartialResults(Bundle partialResults) {
+                if (stale()) {
+                    return;
+                }
+                String text = firstSpeechResult(partialResults);
+                if (text.length() == 0 || text.equals(speechLastPartial)) {
+                    return;
+                }
+                speechLastPartial = text;
+                emitNative("speech", "partial",
+                        put(put(new JSONObject(), "session", session), "text", text));
+            }
+
+            @Override
+            public void onEvent(int eventType, Bundle params) { }
+        });
+
+        Locale locale = englishLocale();
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag());
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,
+                locale.toLanguageTag());
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+        // Silence timeouts are left to the speech service: the extras for
+        // them are honoured inconsistently and cutting the speaker off mid-thought
+        // is worse than the service's own end-of-speech detection.
+        try {
+            speechRecognizer.startListening(intent);
+        } catch (Exception e) {
+            speechFinished = true;
+            destroySpeechRecognizer(false);
+            emitSpeechError(session, SpeechRecognizer.ERROR_CLIENT,
+                    "Could not start the microphone.", true);
+        }
+    }
+
+    /** stopListening: the service still delivers final (or an error). */
+    private void stopSpeech() {
+        if (speechRecognizer != null && !speechFinished) {
+            try {
+                speechRecognizer.stopListening();
+            } catch (Exception ignored) { }
+        } else if (!speechFinished && speechSession != null) {
+            // Stopped during the settle delay, before listening ever began.
+            speechGeneration++;
+            speechFinished = true;
+            emitNative("speech", "end",
+                    put(new JSONObject(), "session", speechSession));
+        }
+    }
+
+    private void cancelSpeech() {
+        speechGeneration++; // any callback still in flight is now stale
+        speechFinished = true;
+        destroySpeechRecognizer(true);
+    }
+
+    private void destroySpeechRecognizer(boolean cancelFirst) {
+        if (speechRecognizer != null) {
+            try {
+                if (cancelFirst) {
+                    speechRecognizer.cancel();
+                }
+            } catch (Exception ignored) { }
+            try {
+                speechRecognizer.destroy();
+            } catch (Exception ignored) { }
+            speechRecognizer = null;
+            speechDestroyedAt = SystemClock.elapsedRealtime();
+        }
+    }
+
+    private static String firstSpeechResult(Bundle results) {
+        if (results == null) return "";
+        String stable = firstNonEmpty(
+                results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION));
+        // Samsung/Google partials often put the newest words only in the
+        // unstable tail; without it JS may have no partial to fall back on
+        // when stopListening() ends in no-match instead of a final.
+        String unstable = firstNonEmpty(
+                results.getStringArrayList("android.speech.extra.UNSTABLE_TEXT"));
+        if (unstable.length() == 0 || stable.endsWith(unstable)) return stable;
+        return (stable + " " + unstable).trim();
+    }
+
+    private static String firstNonEmpty(ArrayList<String> list) {
+        if (list != null) {
+            for (String s : list) {
+                if (s != null && s.trim().length() > 0) return s.trim();
+            }
+        }
+        return "";
+    }
+
+    private void emitSpeechError(String session, int code, String message,
+                                 boolean restartable) {
+        JSONObject payload = new JSONObject();
+        put(payload, "session", session);
+        put(payload, "code", code);
+        put(payload, "message", message);
+        put(payload, "restartable", restartable);
+        emitNative("speech", "error", payload);
+    }
+
+    private static String speechErrorMessage(int code) {
+        switch (code) {
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+                return "The speech service timed out. Check the connection and try again.";
+            case SpeechRecognizer.ERROR_NETWORK:
+                return "The speech service could not reach the network.";
+            case SpeechRecognizer.ERROR_AUDIO:
+                return "There was a microphone audio problem.";
+            case SpeechRecognizer.ERROR_SERVER:
+                return "The speech service had a server problem.";
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
+                return "No speech was heard.";
+            case SpeechRecognizer.ERROR_NO_MATCH:
+                return "Could not make out any speech.";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                return "The speech recognizer is busy.";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                return "Microphone permission is not granted.";
+            case 10: // ERROR_TOO_MANY_REQUESTS (API 31)
+                return "Too many speech requests. Wait a moment and try again.";
+            case 11: // ERROR_SERVER_DISCONNECTED (API 31)
+                return "The speech service disconnected.";
+            case 12: // ERROR_LANGUAGE_NOT_SUPPORTED (API 33)
+                return "This language is not supported for speech recognition.";
+            case 13: // ERROR_LANGUAGE_UNAVAILABLE (API 33)
+                return "This speech language is not available on this phone yet.";
+            case SpeechRecognizer.ERROR_CLIENT:
+                return "Speech recognition stopped unexpectedly.";
+            default:
+                return "Speech recognition failed (error " + code + ").";
+        }
+    }
+
+    private static boolean speechErrorRestartable(int code) {
+        // Everything transient -- silence, no match, busy, network -- can be
+        // retried (JS should back off a little); permission and language
+        // problems will fail identically until the user changes something.
+        return code != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                && code != 12 && code != 13;
+    }
+
+    // ------------------------------------------------------------------
+    // Text-to-speech (android.speech.tts.TextToSpeech, setup on UI thread)
+    // ------------------------------------------------------------------
+
+    private void initTts(boolean emitIfReady) {
+        if (ttsReady) {
+            if (emitIfReady) {
+                emitTtsVoices();
+            }
+            return;
+        }
+        if (ttsInitializing) {
+            return; // the init callback emits voices either way
+        }
+        ttsInitializing = true;
+        final int generation = ++ttsGeneration;
+        try {
+            tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+                @Override
+                public void onInit(final int status) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (generation == ttsGeneration) {
+                                finishTtsInit(status);
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (Exception e) {
+            tts = null;
+            finishTtsInit(TextToSpeech.ERROR);
+        }
+    }
+
+    private void finishTtsInit(int status) {
+        ttsInitializing = false;
+        if (status != TextToSpeech.SUCCESS || tts == null) {
+            ttsReady = false;
+            if (tts != null) {
+                try { tts.shutdown(); } catch (Exception ignored) { }
+                tts = null;
+            }
+            emitTtsVoices(); // {"ready":false,"voices":[]}
+            List<PendingSpeech> pending = new ArrayList<PendingSpeech>(ttsPending);
+            ttsPending.clear();
+            for (PendingSpeech p : pending) {
+                emitTtsError(p.id, "Text-to-speech is not available on this phone.");
+            }
+            return;
+        }
+
+        try {
+            int language = tts.setLanguage(englishLocale());
+            if (language == TextToSpeech.LANG_MISSING_DATA
+                    || language == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts.setLanguage(Locale.US);
+            }
+        } catch (Exception ignored) { }
+        try {
+            ttsDefaultVoice = tts.getDefaultVoice();
+        } catch (Exception e) {
+            ttsDefaultVoice = null;
+        }
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override
+            public void onStart(String utteranceId) {
+                Utterance u = ttsUtterances.get(utteranceId);
+                if (u != null && u.first) {
+                    emitNative("tts", "start", put(new JSONObject(), "id", u.publicId));
+                }
+            }
+
+            @Override
+            public void onDone(String utteranceId) {
+                Utterance u = ttsUtterances.remove(utteranceId);
+                if (u != null && u.last) {
+                    emitNative("tts", "done", put(new JSONObject(), "id", u.publicId));
+                }
+            }
+
+            @Override
+            public void onError(String utteranceId) {
+                handleError(utteranceId);
+            }
+
+            @Override
+            public void onError(String utteranceId, int errorCode) {
+                // Not calling super: that would route back into onError(id).
+                // Removing the utterance first also makes any double call a
+                // no-op, so JS gets exactly one error.
+                handleError(utteranceId);
+            }
+
+            private void handleError(String utteranceId) {
+                Utterance u = ttsUtterances.remove(utteranceId);
+                if (u == null) {
+                    return;
+                }
+                // One error per ttsSpeak: forget its remaining chunks so a
+                // later "done" cannot contradict the error JS just saw.
+                Iterator<Map.Entry<String, Utterance>> it =
+                        ttsUtterances.entrySet().iterator();
+                while (it.hasNext()) {
+                    if (u.groupId.equals(it.next().getValue().groupId)) {
+                        it.remove();
+                    }
+                }
+                emitTtsError(u.publicId, "The voice could not speak that text.");
+            }
+
+            @Override
+            public void onStop(String utteranceId, boolean interrupted) {
+                // ttsStop() is JS's own doing; a "done" here could advance a
+                // live-talk turn the user just interrupted. Stay silent.
+                ttsUtterances.remove(utteranceId);
+            }
+        });
+        ttsReady = true;
+        emitTtsVoices();
+
+        List<PendingSpeech> pending = new ArrayList<PendingSpeech>(ttsPending);
+        ttsPending.clear();
+        for (PendingSpeech p : pending) {
+            speakNow(p.id, p.text, p.rate, p.voiceName);
+        }
+    }
+
+    private void speakTts(String id, String text, double rate, String voiceName) {
+        id = orEmpty(id);
+        text = orEmpty(text);
+        if (text.trim().length() == 0) {
+            emitNative("tts", "done", put(new JSONObject(), "id", id));
+            return;
+        }
+        if (!ttsReady) {
+            if (ttsPending.size() >= 100) {
+                emitTtsError(id, "Too much speech is already waiting.");
+                return;
+            }
+            ttsPending.add(new PendingSpeech(id, text, rate, orEmpty(voiceName)));
+            initTts(false); // queued speech speaks as soon as the engine is up
+            return;
+        }
+        speakNow(id, text, rate, orEmpty(voiceName));
+    }
+
+    private void speakNow(String id, String text, double rate, String voiceName) {
+        if (tts == null || !ttsReady) {
+            emitTtsError(id, "Text-to-speech is not ready.");
+            return;
+        }
+        try {
+            Voice voice = voiceName.length() > 0 ? ttsVoicesByName.get(voiceName) : null;
+            if (voice == null) {
+                voice = ttsDefaultVoice; // "" or a voice this phone no longer has
+            }
+            if (voice != null) {
+                try { tts.setVoice(voice); } catch (Exception ignored) { }
+            }
+            double r = (Double.isNaN(rate) || Double.isInfinite(rate) || rate <= 0)
+                    ? 1.0 : Math.max(0.5, Math.min(2.0, rate));
+            tts.setSpeechRate((float) r);
+
+            // Engines reject very long input outright, so a whole read-aloud
+            // message is split here; JS still sees one start and one done.
+            List<String> chunks = splitSpeech(text);
+            String groupId = "prizora-" + ttsCounter.incrementAndGet();
+            for (int i = 0; i < chunks.size(); i++) {
+                String utteranceId = groupId + "-" + i;
+                ttsUtterances.put(utteranceId, new Utterance(groupId, id,
+                        i == 0, i == chunks.size() - 1));
+                int result = tts.speak(chunks.get(i), TextToSpeech.QUEUE_ADD,
+                        null, utteranceId);
+                if (result == TextToSpeech.ERROR) {
+                    Iterator<Map.Entry<String, Utterance>> it =
+                            ttsUtterances.entrySet().iterator();
+                    while (it.hasNext()) {
+                        if (groupId.equals(it.next().getValue().groupId)) {
+                            it.remove();
+                        }
+                    }
+                    emitTtsError(id, "The voice could not speak that text.");
+                    return;
+                }
+            }
+        } catch (Exception e) {
+            emitTtsError(id, "The voice could not speak that text.");
+        }
+    }
+
+    private static List<String> splitSpeech(String text) {
+        int max = TextToSpeech.getMaxSpeechInputLength();
+        int limit = Math.min(max > 0 ? max : 4000, 1000);
+        List<String> chunks = new ArrayList<String>();
+        String rest = text.trim();
+        while (rest.length() > limit) {
+            String head = rest.substring(0, limit);
+            int cut = -1;
+            String[] breaks = {". ", "! ", "? ", ".\n", "\n", "; ", ", "};
+            for (String b : breaks) {
+                int at = head.lastIndexOf(b);
+                if (at > limit / 2) {
+                    cut = Math.max(cut, at + b.trim().length());
+                }
+            }
+            if (cut <= 0) {
+                cut = head.lastIndexOf(' ');
+            }
+            if (cut <= 0) {
+                cut = limit;
+            }
+            String chunk = rest.substring(0, cut).trim();
+            if (chunk.length() > 0) {
+                chunks.add(chunk);
+            }
+            rest = rest.substring(cut).trim();
+        }
+        if (rest.length() > 0) {
+            chunks.add(rest);
+        }
+        return chunks;
+    }
+
+    private void stopTts() {
+        ttsPending.clear();
+        ttsUtterances.clear(); // before stop(), so flushed callbacks stay silent
+        if (tts != null) {
+            try { tts.stop(); } catch (Exception ignored) { }
+        }
+    }
+
+    private void destroyTts() {
+        ttsGeneration++;
+        ttsReady = false;
+        ttsInitializing = false;
+        stopTts();
+        if (tts != null) {
+            try { tts.shutdown(); } catch (Exception ignored) { }
+            tts = null;
+        }
+    }
+
+    private void emitTtsError(String id, String message) {
+        emitNative("tts", "error",
+                put(put(new JSONObject(), "id", orEmpty(id)), "message", message));
+    }
+
+    private void emitTtsVoices() {
+        JSONArray voices = new JSONArray();
+        if (ttsReady && tts != null) {
+            for (VoiceEntry entry : englishVoices()) {
+                JSONObject v = new JSONObject();
+                put(v, "name", entry.name);
+                put(v, "label", entry.label);
+                put(v, "locale", entry.localeTag);
+                put(v, "network", entry.network);
+                voices.put(v);
+            }
+        }
+        emitNative("tts", "voices",
+                put(put(new JSONObject(), "ready", ttsReady), "voices", voices));
+    }
+
+    private static class VoiceEntry {
+        String name;
+        String label;
+        String localeTag;
+        String country;
+        String variant;
+        boolean network;
+        int quality;
+        int priority;
+    }
+
+    /**
+     * English voices with human labels. Engine names look like
+     * "en-us-x-iom-local" / "en-us-x-iom-network": the same voice twice, so
+     * local and network copies are deduped (local wins -- it works offline)
+     * and what is left is numbered per accent, "US English 1", "UK English 2".
+     * Numbering is by sorted variant, so it is stable for a given voice set;
+     * selection is stored by name either way. Not-yet-downloaded voices are
+     * skipped, since picking one would silently fall back.
+     */
+    private List<VoiceEntry> englishVoices() {
+        Set<Voice> all = null;
+        try {
+            all = tts.getVoices();
+        } catch (Exception ignored) { }
+        ttsVoicesByName.clear();
+        Map<String, VoiceEntry> best = new LinkedHashMap<String, VoiceEntry>();
+        if (all != null) {
+            for (Voice voice : all) {
+                if (voice == null || voice.getName() == null
+                        || voice.getName().length() == 0) {
+                    continue;
+                }
+                // Cache every voice for selection, even ones not listed, so a
+                // name saved earlier keeps working.
+                ttsVoicesByName.put(voice.getName(), voice);
+                Locale locale = voice.getLocale();
+                if (locale == null || !"en".equals(locale.getLanguage())) {
+                    continue;
+                }
+                Set<String> features = voice.getFeatures();
+                if (features != null
+                        && features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) {
+                    continue;
+                }
+                VoiceEntry entry = new VoiceEntry();
+                entry.name = voice.getName();
+                entry.country = orEmpty(locale.getCountry()).toUpperCase(Locale.US);
+                entry.localeTag = entry.country.length() == 0
+                        ? "en" : "en-" + entry.country;
+                entry.variant = voiceVariant(entry.name, entry.country);
+                entry.network = voice.isNetworkConnectionRequired();
+                entry.quality = voice.getQuality();
+                entry.priority = voiceLocalePriority(entry.country);
+                String key = entry.localeTag + "|" + entry.variant;
+                VoiceEntry existing = best.get(key);
+                if (existing == null
+                        || (existing.network && !entry.network)
+                        || (existing.network == entry.network
+                                && entry.quality > existing.quality)) {
+                    best.put(key, entry);
+                }
+            }
+        }
+
+        List<VoiceEntry> entries = new ArrayList<VoiceEntry>(best.values());
+        Collections.sort(entries, new Comparator<VoiceEntry>() {
+            @Override
+            public int compare(VoiceEntry a, VoiceEntry b) {
+                if (a.priority != b.priority) return a.priority - b.priority;
+                int byLocale = a.localeTag.compareTo(b.localeTag);
+                return byLocale != 0 ? byLocale : a.variant.compareTo(b.variant);
+            }
+        });
+
+        Map<String, Integer> counts = new HashMap<String, Integer>();
+        for (VoiceEntry e : entries) {
+            Integer n = counts.get(e.localeTag);
+            counts.put(e.localeTag, n == null ? 1 : n + 1);
+        }
+        Map<String, Integer> seen = new HashMap<String, Integer>();
+        for (VoiceEntry e : entries) {
+            Integer n = seen.get(e.localeTag);
+            n = n == null ? 1 : n + 1;
+            seen.put(e.localeTag, n);
+            String region = voiceRegionName(e.country);
+            String base = region.length() == 0 ? "English" : region + " English";
+            e.label = counts.get(e.localeTag) > 1 ? base + " " + n : base;
+        }
+        return entries;
+    }
+
+    /** "en-us-x-iom-local" -> "iom"; "en_US_female" -> "female". */
+    private static String voiceVariant(String name, String country) {
+        String lower = name.toLowerCase(Locale.US);
+        int x = lower.indexOf("-x-");
+        if (x >= 0) {
+            String rest = lower.substring(x + 3);
+            int dash = rest.indexOf('-');
+            String variant = dash >= 0 ? rest.substring(0, dash) : rest;
+            if (variant.length() > 0) {
+                return variant;
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        for (String token : lower.split("[-_]")) {
+            if (token.length() == 0 || token.equals("en") || token.equals("local")
+                    || token.equals("network") || token.equals("default")
+                    || token.equals(country.toLowerCase(Locale.US))) {
+                continue;
+            }
+            if (out.length() > 0) {
+                out.append('-');
+            }
+            out.append(token);
+        }
+        return out.length() == 0 ? "default" : out.toString();
+    }
+
+    private int voiceLocalePriority(String country) {
+        if (country.equals(orEmpty(englishLocale().getCountry())
+                .toUpperCase(Locale.US)) && country.length() > 0) {
+            return 0; // the phone's own accent first
+        }
+        String[] order = {"US", "GB", "AU", "CA", "IE", "NZ", "IN", "ZA"};
+        for (int i = 0; i < order.length; i++) {
+            if (order[i].equals(country)) {
+                return i + 1;
+            }
+        }
+        return country.length() == 0 ? order.length + 2 : order.length + 1;
+    }
+
+    private static String voiceRegionName(String country) {
+        if (country.equals("US")) return "US";
+        if (country.equals("GB")) return "UK";
+        if (country.equals("AU")) return "Australian";
+        if (country.equals("CA")) return "Canadian";
+        if (country.equals("IE")) return "Irish";
+        if (country.equals("NZ")) return "New Zealand";
+        if (country.equals("IN")) return "Indian";
+        if (country.equals("ZA")) return "South African";
+        if (country.length() == 0) return "";
+        String display = new Locale("en", country).getDisplayCountry(Locale.US);
+        return display == null || display.length() == 0 ? country : display;
+    }
+
+    // ------------------------------------------------------------------
+    // Share, save, clipboard, notifications, screen
+    // ------------------------------------------------------------------
+
+    private void shareTextNative(String title, String text) {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        if (title != null && title.length() > 0) {
+            intent.putExtra(Intent.EXTRA_SUBJECT, title);
+        }
+        intent.putExtra(Intent.EXTRA_TEXT, orEmpty(text));
+        try {
+            startActivity(Intent.createChooser(intent,
+                    title == null || title.length() == 0 ? "Share" : title));
+        } catch (Exception ignored) {
+            // No app can take plain text; nothing sensible to report to JS.
+        }
+    }
+
+    /** UI thread. Storage Access Framework: the user picks where it goes. */
+    private void saveTextFileNative(String filename, String mime, String text) {
+        if (savePending) {
+            emitNative("file", "error", put(new JSONObject(), "message",
+                    "Another file save is already open."));
+            return;
+        }
+        pendingSaveName = filename == null || filename.trim().length() == 0
+                ? "prizora.txt" : filename;
+        pendingSaveText = orEmpty(text);
+        savePending = true;
+
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mime != null && mime.contains("/") ? mime : "text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, pendingSaveName);
+        try {
+            startActivityForResult(intent, REQUEST_SAVE_FILE);
+        } catch (Exception e) {
+            savePending = false;
+            pendingSaveName = null;
+            pendingSaveText = null;
+            emitNative("file", "error", put(new JSONObject(), "message",
+                    "No app on this phone can save files."));
+        }
+    }
+
+    private void finishSaveTextFile(int resultCode, Intent data) {
+        if (!savePending) {
+            return;
+        }
+        final String fallbackName = pendingSaveName;
+        final String text = orEmpty(pendingSaveText);
+        savePending = false;
+        pendingSaveName = null;
+        pendingSaveText = null;
+
+        final Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
+        if (uri == null) {
+            emitNative("file", "cancelled", new JSONObject());
+            return;
+        }
+        // A long chat export should not jank the UI thread.
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    OutputStream out = getContentResolver().openOutputStream(uri, "wt");
+                    if (out == null) {
+                        throw new IllegalStateException("the chosen place is not writable");
+                    }
+                    try {
+                        out.write(text.getBytes(Charset.forName("UTF-8")));
+                        out.flush();
+                    } finally {
+                        out.close();
+                    }
+                    emitNative("file", "saved", put(new JSONObject(), "name",
+                            displayName(uri, fallbackName)));
+                } catch (Exception e) {
+                    String msg = e.getMessage();
+                    emitNative("file", "error", put(new JSONObject(), "message",
+                            "Could not save the file"
+                                    + (msg == null || msg.length() == 0
+                                            ? "." : ": " + msg)));
+                }
+            }
+        }, "prizora-save").start();
+    }
+
+    /** The name the user actually saved under, if the provider will say. */
+    private String displayName(Uri uri, String fallback) {
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && name.length() > 0) {
+                    return name;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return orEmpty(fallback);
+    }
+
+    private boolean copyTextNative(String text) {
+        try {
+            ClipboardManager clipboard =
+                    (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null) {
+                return false;
+            }
+            ClipData clip = ClipData.newPlainText("Prizora", orEmpty(text));
+            // This path copies API keys as well as chat text, and the shell
+            // cannot tell them apart, so everything is marked sensitive:
+            // Android 13+ then shows no clipboard preview of the contents.
+            // The literal is ClipDescription.EXTRA_IS_SENSITIVE (API 33);
+            // older phones ignore an extra they do not know.
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+            clipboard.setPrimaryClip(clip);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Silently does nothing without notification permission. */
+    private void notifyNative(String title, String body) {
+        if (!hasNamedPermission("notifications")) {
+            return;
+        }
+        try {
+            NotificationManager manager =
+                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null || !manager.areNotificationsEnabled()) {
+                return;
+            }
+            NotificationChannel channel = new NotificationChannel(
+                    NOTIFICATION_CHANNEL_ID, "Prizora replies",
+                    NotificationManager.IMPORTANCE_DEFAULT);
+            channel.setDescription("Lets you know when a reply is ready.");
+            manager.createNotificationChannel(channel);
+
+            Intent open = new Intent(this, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent tap = PendingIntent.getActivity(this, 0, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            String text = orEmpty(body);
+            Notification.Builder builder =
+                    new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+                            .setSmallIcon(R.drawable.ic_stat_prizora)
+                            .setContentTitle(title == null || title.length() == 0
+                                    ? "Prizora" : title)
+                            .setContentText(text)
+                            .setContentIntent(tap)
+                            .setAutoCancel(true)
+                            .setCategory(Notification.CATEGORY_MESSAGE)
+                            // Reply text is private: keep it off a locked screen.
+                            .setVisibility(Notification.VISIBILITY_PRIVATE);
+            if (text.length() > 0) {
+                builder.setStyle(new Notification.BigTextStyle().bigText(text));
+            }
+            manager.notify(nextNotificationId(), builder.build());
+        } catch (Exception ignored) {
+            // A missed heads-up must never take the app down.
+        }
+    }
+
+    /**
+     * A counter starting from the same number every launch would replace a
+     * reply notification still sitting in the shade from the last run of
+     * the app, so the id comes from the clock. The last id is remembered
+     * only to keep a burst in the same millisecond (or a small clock step
+     * backwards) from reusing one; the masked clock wrapping round is a
+     * far bigger jump, and is taken as the new starting point.
+     */
+    private int nextNotificationId() {
+        int id = (int) (System.currentTimeMillis() & 0x7fffffffL);
+        if (id == 0) {
+            id = 1;
+        }
+        if (id <= lastNotificationId && lastNotificationId - id < 100000) {
+            id = lastNotificationId + 1;
+            if (id <= 0) {
+                id = 1;
+            }
+        }
+        lastNotificationId = id;
+        return id;
+    }
+
+    /**
+     * Open model-generated HTML in the sealed preview screen. The HTML is
+     * handed over through PreviewActivity's static holder, never an Intent
+     * extra: a large preview would blow the binder transaction limit.
+     * Returns false only when there is nothing to show or this Activity is
+     * on its way out, so JS can say so instead of falling back to showing
+     * the code inside the app page.
+     */
+    private boolean previewHtmlNative(final String html) {
+        if (html == null || html.trim().length() == 0
+                || isFinishing() || isDestroyed()) {
+            return false;
+        }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                PreviewActivity.setPendingHtml(html);
+                try {
+                    startActivity(new Intent(MainActivity.this, PreviewActivity.class));
+                } catch (Exception e) {
+                    PreviewActivity.clearPendingHtml();
+                }
+            }
+        });
+        return true;
+    }
+
+    private String appVersionNative() {
+        try {
+            String version = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+            if (version != null && version.length() > 0) {
+                return version;
+            }
+        } catch (Exception ignored) { }
+        // Only if the package manager somehow cannot answer; keep in sync
+        // with the manifest (the real value above is the source of truth).
+        return "0.2.7";
+    }
+
+
+    // ------------------------------------------------------------------
+    // In-app updates (0.2.7)
+    //
+    // JS asks GitHub what the latest release is and decides whether it is
+    // newer; everything that touches a file or the installer happens here,
+    // and the URL JS hands over is treated as a suggestion, not a fact.
+    // ------------------------------------------------------------------
+
+    /** The only place an update may come from: this project's releases. */
+    private static final String UPDATE_PATH_PREFIX =
+            "/retrozcube/prizora/releases/download/";
+    private static final long UPDATE_MAX_BYTES = 100L * 1024 * 1024;
+
+    private boolean canInstallUpdatesNative() {
+        try {
+            return getPackageManager().canRequestPackageInstalls();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Android's "install unknown apps" screen, already on this app. */
+    private boolean openInstallSettingsNative() {
+        if (isFinishing() || isDestroyed()) {
+            return false;
+        }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent intent = new Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(intent);
+                } catch (Exception e) {
+                    // A few builds hide that screen; the top-level settings
+                    // at least get the user somewhere they can search from.
+                    try {
+                        startActivity(new Intent(Settings.ACTION_SETTINGS));
+                    } catch (Exception ignored) { }
+                }
+            }
+        });
+        return true;
+    }
+
+    private static boolean plainHttps(URL url) {
+        return url != null
+                && "https".equalsIgnoreCase(url.getProtocol())
+                && url.getUserInfo() == null
+                && (url.getPort() == -1 || url.getPort() == 443);
+    }
+
+    /**
+     * An APK attached to a release of this project, and nothing else. No
+     * percent-escapes or dot segments either: a real release asset URL is
+     * plain, and anything cleverer is not one we want to install.
+     */
+    private static boolean isProjectReleaseApk(URL url) {
+        if (!plainHttps(url) || !"github.com".equalsIgnoreCase(url.getHost())) {
+            return false;
+        }
+        String path = url.getPath() == null ? "" : url.getPath();
+        String lower = path.toLowerCase(Locale.US);
+        return lower.startsWith(UPDATE_PATH_PREFIX)
+                && lower.endsWith(".apk")
+                && lower.length() > UPDATE_PATH_PREFIX.length() + 4
+                && path.indexOf('%') < 0
+                && path.indexOf("..") < 0
+                && path.indexOf('\\') < 0;
+    }
+
+    /**
+     * Where GitHub may send that download. Release assets redirect to a
+     * signed URL on its asset hosts (release-assets these days, objects
+     * before that); a redirect back to github.com has to stay inside this
+     * project's release downloads, so a login wall or a moved repo fails
+     * plainly instead of downloading a web page and calling it an app.
+     */
+    private static boolean isAllowedUpdateRedirect(URL url) {
+        if (!plainHttps(url)) {
+            return false;
+        }
+        String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.US);
+        if (host.equals("objects.githubusercontent.com")
+                || host.equals("release-assets.githubusercontent.com")) {
+            return true;
+        }
+        return isProjectReleaseApk(url);
+    }
+
+    private int installedVersionCode() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Why this file must not be installed, or null when it is a newer build
+     * of this very package. Signing is deliberately not checked here:
+     * Android compares the signature with the installed app itself and
+     * refuses a mismatch, which no check of ours could improve on.
+     */
+    private String updateFileProblem(File file) {
+        PackageInfo info;
+        try {
+            info = getPackageManager().getPackageArchiveInfo(file.getAbsolutePath(), 0);
+        } catch (Exception e) {
+            info = null;
+        }
+        if (info == null || !getPackageName().equals(info.packageName)) {
+            return "The downloaded file isn't a Prizora app, so it was thrown away. "
+                    + "Nothing was installed.";
+        }
+        if (info.versionCode <= installedVersionCode()) {
+            return "That download turned out not to be newer than the Prizora "
+                    + "you already have, so nothing was installed.";
+        }
+        return null;
+    }
+
+    private void emitUpdateError(String message, boolean cancelled) {
+        emitNative("update", "error",
+                put(put(new JSONObject(), "message", message), "cancelled", cancelled));
+    }
+
+    private void downloadUpdateNative(final String url, final String expectedSizeText) {
+        if (!updateDownloading.compareAndSet(false, true)) {
+            return; // one at a time; JS already shows its progress
+        }
+        updateCancelRequested.set(false);
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    doDownloadUpdate(url, expectedSizeText);
+                } finally {
+                    updateConnection = null;
+                    updateDownloading.set(false);
+                }
+            }
+        }, "prizora-update");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void cancelUpdateDownloadNative() {
+        updateCancelRequested.set(true);
+        HttpURLConnection conn = updateConnection;
+        if (conn != null) {
+            try { conn.disconnect(); } catch (Exception ignored) { }
+        }
+    }
+
+    private void doDownloadUpdate(String urlText, String expectedSizeText) {
+        long expected = 0;
+        try {
+            expected = Math.max(0, Long.parseLong(
+                    expectedSizeText == null ? "0" : expectedSizeText.trim()));
+        } catch (Exception ignored) { }
+        if (expected > UPDATE_MAX_BYTES) {
+            emitUpdateError("That update is far larger than Prizora should ever be, "
+                    + "so it wasn't downloaded.", false);
+            return;
+        }
+        URL url;
+        try {
+            url = new URL(urlText == null ? "" : urlText);
+        } catch (Exception e) {
+            url = null;
+        }
+        if (!isProjectReleaseApk(url)) {
+            emitUpdateError("That download address isn't a Prizora release on "
+                    + "GitHub, so nothing was downloaded.", false);
+            return;
+        }
+
+        File target = UpdateProvider.updateFile(this);
+        File part = new File(target.getParentFile(), UpdateProvider.FILE_NAME + ".part");
+        HttpURLConnection conn = null;
+        try {
+            if (!target.getParentFile().isDirectory()
+                    && !target.getParentFile().mkdirs()) {
+                emitUpdateError("Prizora couldn't make room for the download "
+                        + "on this phone.", false);
+                return;
+            }
+            // Redirects are followed by hand so every hop can be checked;
+            // HttpURLConnection would happily wander off to any host.
+            int status = 0;
+            for (int hop = 0; hop <= 5; hop++) {
+                conn = (HttpURLConnection) url.openConnection();
+                updateConnection = conn;
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(60000);
+                conn.setInstanceFollowRedirects(false);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("User-Agent", "Prizora-Android");
+                conn.setRequestProperty("Accept", "application/octet-stream");
+                // Identity, so the length GitHub reports is the file's own.
+                conn.setRequestProperty("Accept-Encoding", "identity");
+                status = conn.getResponseCode();
+                if (status != 301 && status != 302 && status != 303
+                        && status != 307 && status != 308) {
+                    break;
+                }
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                conn = null;
+                updateConnection = null;
+                URL next = null;
+                try {
+                    next = location == null ? null : new URL(url, location);
+                } catch (Exception ignored) { }
+                if (!isAllowedUpdateRedirect(next)) {
+                    emitUpdateError("GitHub sent the download somewhere Prizora "
+                            + "doesn't trust, so it stopped. Nothing was installed.",
+                            false);
+                    return;
+                }
+                url = next;
+                if (hop == 5) {
+                    emitUpdateError("The download kept being passed around and "
+                            + "never arrived. Try again later.", false);
+                    return;
+                }
+            }
+            if (conn == null || status < 200 || status >= 300) {
+                emitUpdateError(status == 404
+                        ? "That update file isn't on GitHub any more. "
+                                + "Check for updates again."
+                        : "GitHub wouldn't hand over the download right now "
+                                + "(it answered " + status + "). Try again later.",
+                        false);
+                return;
+            }
+
+            long reported = conn.getContentLengthLong();
+            long total = expected > 0 ? expected : Math.max(0, reported);
+            if (reported > UPDATE_MAX_BYTES) {
+                emitUpdateError("That update is far larger than Prizora should "
+                        + "ever be, so it wasn't downloaded.", false);
+                return;
+            }
+            long downloaded = 0;
+            int lastPercent = -2;
+            InputStream in = conn.getInputStream();
+            FileOutputStream out = new FileOutputStream(part);
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (updateCancelRequested.get()) {
+                        out.close();
+                        part.delete();
+                        emitUpdateError("Download cancelled.", true);
+                        return;
+                    }
+                    downloaded += n;
+                    if (downloaded > UPDATE_MAX_BYTES) {
+                        out.close();
+                        part.delete();
+                        emitUpdateError("That update is far larger than Prizora "
+                                + "should ever be, so it was thrown away.", false);
+                        return;
+                    }
+                    out.write(buf, 0, n);
+                    int percent = total > 0
+                            ? (int) Math.min(100, downloaded * 100 / total) : -1;
+                    if (percent != lastPercent) {
+                        lastPercent = percent;
+                        emitNative("update", "progress", put(put(put(new JSONObject(),
+                                "percent", percent), "downloaded", downloaded),
+                                "total", total));
+                    }
+                }
+                out.flush();
+            } finally {
+                try { in.close(); } catch (Exception ignored) { }
+                try { out.close(); } catch (Exception ignored) { }
+            }
+            if (updateCancelRequested.get()) {
+                part.delete();
+                emitUpdateError("Download cancelled.", true);
+                return;
+            }
+            // The size GitHub listed for the asset, when it listed one; the
+            // length the server itself promised otherwise. A short or
+            // padded file never reaches the installer.
+            long wanted = expected > 0 ? expected : reported;
+            if (downloaded == 0 || (wanted > 0 && downloaded != wanted)) {
+                part.delete();
+                emitUpdateError("The download didn't arrive whole, so it was "
+                        + "thrown away. Try again -- a steadier connection helps.",
+                        false);
+                return;
+            }
+            String problem = updateFileProblem(part);
+            if (problem != null) {
+                part.delete();
+                emitUpdateError(problem, false);
+                return;
+            }
+            if (target.exists() && !target.delete()) {
+                part.delete();
+                emitUpdateError("An older download is in the way and couldn't "
+                        + "be cleared. Try again in a moment.", false);
+                return;
+            }
+            if (!part.renameTo(target)) {
+                part.delete();
+                emitUpdateError("The download finished but couldn't be kept "
+                        + "on this phone. Try again.", false);
+                return;
+            }
+            emitNative("update", "done", put(new JSONObject(), "size", downloaded));
+        } catch (Exception e) {
+            try { part.delete(); } catch (Exception ignored) { }
+            if (updateCancelRequested.get()) {
+                emitUpdateError("Download cancelled.", true);
+            } else if (e instanceof UnknownHostException
+                    || e instanceof ConnectException) {
+                emitUpdateError("Couldn't reach GitHub. Check your internet "
+                        + "connection, then try again.", false);
+            } else if (e instanceof SocketTimeoutException) {
+                emitUpdateError("The download stalled and timed out. "
+                        + "Try again -- a steadier connection helps.", false);
+            } else {
+                emitUpdateError("The download didn't finish. Nothing was "
+                        + "installed; try again later.", false);
+            }
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    /**
+     * Show Android's own install prompt for the downloaded update.
+     * "permission" means the user has not allowed Prizora to install apps
+     * yet, "missing" that there is nothing sound to install.
+     */
+    private String installUpdateNative() {
+        File file = UpdateProvider.updateFile(this);
+        if (!file.isFile() || updateFileProblem(file) != null) {
+            return "missing";
+        }
+        if (!canInstallUpdatesNative()) {
+            return "permission";
+        }
+        if (isFinishing() || isDestroyed()) {
+            return "error";
+        }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(UpdateProvider.UPDATE_URI, UpdateProvider.MIME);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        intent.setClipData(ClipData.newUri(getContentResolver(),
+                                "Prizora update", UpdateProvider.UPDATE_URI));
+                    } catch (Exception ignored) { }
+                    startActivity(intent);
+                } catch (Exception e) {
+                    emitUpdateError("Android wouldn't open its install screen. "
+                            + "The download is kept -- try Install again.", false);
+                }
+            }
+        });
+        return "ok";
+    }
+
+    /** After an update lands, the APK that brought it is just dead weight. */
+    private void clearStaleUpdate() {
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File file = UpdateProvider.updateFile(MainActivity.this);
+                    if (file.isFile() && updateFileProblem(file) != null) {
+                        file.delete();
+                    }
+                    File part = new File(file.getParentFile(),
+                            UpdateProvider.FILE_NAME + ".part");
+                    if (part.isFile()) {
+                        part.delete();
+                    }
+                } catch (Exception ignored) { }
+            }
+        }, "prizora-update-cleanup");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** window.PrizoraNative */
+    public class HttpBridge {
+        private final ExecutorService pool = Executors.newCachedThreadPool();
+        private final ConcurrentHashMap<String, HttpURLConnection> active =
+                new ConcurrentHashMap<String, HttpURLConnection>();
+        private final Set<String> cancelled =
+                ConcurrentHashMap.newKeySet();
+        // Ids queued or running. cancel() only records one of these, so
+        // cancelling a request that has already finished (a Stop tap racing
+        // the last token, a second cancel, an id JS no longer tracks) cannot
+        // leave an entry behind for the life of the process. Transitions
+        // between the two sets happen under requestStateLock, so a cancel
+        // landing exactly as a request finishes is either seen by that
+        // request or finds nothing pending -- never a stranded entry.
+        private final Set<String> pending =
+                ConcurrentHashMap.newKeySet();
+        private final Object requestStateLock = new Object();
+
+        @JavascriptInterface
+        public void request(final String id, final String method, final String url,
+                            final String headersJson, final String body,
+                            final boolean stream) {
+            if (id == null || id.length() == 0) {
+                return;
+            }
+            synchronized (requestStateLock) {
+                cancelled.remove(id);
+                pending.add(id);
+                if (cancelled.size() > 256) {
+                    // Backstop only: pending ids are the only ones that can
+                    // still matter, so nothing in flight is un-cancelled.
+                    cancelled.retainAll(pending);
+                }
+            }
+            try {
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        doRequest(id, method, url, headersJson, body, stream);
+                    }
+                });
+            } catch (RuntimeException e) {
+                // Pool already shut down (the Activity is going away).
+                forget(id);
+            }
+        }
+
+        @JavascriptInterface
+        public void cancel(final String id) {
+            if (id == null) {
+                return;
+            }
+            synchronized (requestStateLock) {
+                if (pending.contains(id)) {
+                    cancelled.add(id);
+                }
+            }
+            final HttpURLConnection conn = active.remove(id);
+            if (conn != null) {
+                // disconnect() can block briefly; keep it off the JS thread.
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        try { conn.disconnect(); } catch (Exception ignored) { }
+                    }
+                });
+            }
+        }
+
+        // ---- Device bridge (0.2.0). JS calls arrive on the bridge thread;
+        // anything touching UI, speech, TTS setup or intents is posted to
+        // the UI thread, which is also where that state lives.
+
+        @JavascriptInterface
+        public boolean hasPermission(String name) {
+            return hasNamedPermission(name);
+        }
+
+        @JavascriptInterface
+        public void requestPermission(final String name) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { requestNamedPermission(name); }
+            });
+        }
+
+        @JavascriptInterface
+        public void speechStart(final String sessionId) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { startSpeech(sessionId); }
+            });
+        }
+
+        @JavascriptInterface
+        public void speechStop() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { stopSpeech(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void speechCancel() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { cancelSpeech(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void ttsInit() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { initTts(true); }
+            });
+        }
+
+        @JavascriptInterface
+        public void ttsSpeak(final String id, final String text, final double rate,
+                             final String voiceName) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { speakTts(id, text, rate, voiceName); }
+            });
+        }
+
+        @JavascriptInterface
+        public void ttsStop() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { stopTts(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void keepAwake(final boolean awake) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (awake) {
+                        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } else {
+                        getWindow().clearFlags(
+                                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void shareText(final String title, final String text) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { shareTextNative(title, text); }
+            });
+        }
+
+        @JavascriptInterface
+        public void saveTextFile(final String filename, final String mime,
+                                 final String text) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { saveTextFileNative(filename, mime, text); }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean copyText(String text) {
+            return copyTextNative(text);
+        }
+
+        @JavascriptInterface
+        public void notify(final String title, final String body) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { notifyNative(title, body); }
+            });
+        }
+
+        @JavascriptInterface
+        public String appVersion() {
+            return appVersionNative();
+        }
+
+        @JavascriptInterface
+        public boolean previewHtml(String html) {
+            return previewHtmlNative(html);
+        }
+
+        @JavascriptInterface
+        public boolean canInstallUpdates() {
+            return canInstallUpdatesNative();
+        }
+
+        @JavascriptInterface
+        public boolean openInstallSettings() {
+            return openInstallSettingsNative();
+        }
+
+        @JavascriptInterface
+        public void downloadUpdate(String url, String expectedSize) {
+            downloadUpdateNative(url, expectedSize);
+        }
+
+        @JavascriptInterface
+        public void cancelUpdateDownload() {
+            cancelUpdateDownloadNative();
+        }
+
+        @JavascriptInterface
+        public String installUpdate() {
+            return installUpdateNative();
+        }
+
+        void shutdown() {
+            for (HttpURLConnection c : active.values()) {
+                try { c.disconnect(); } catch (Exception ignored) { }
+            }
+            active.clear();
+            synchronized (requestStateLock) {
+                pending.clear();
+                cancelled.clear();
+            }
+            pool.shutdownNow();
+        }
+
+        private void forget(String id) {
+            synchronized (requestStateLock) {
+                pending.remove(id);
+                cancelled.remove(id);
+            }
+        }
+
+        private boolean isCancelled(String id) {
+            return cancelled.contains(id);
+        }
+
+        private void send(String id, String type, String payload) {
+            if (!isCancelled(id)) {
+                emit(id, type, payload);
+            }
+        }
+
+        private void doRequest(String id, String method, String url,
+                               String headersJson, String body, boolean stream) {
+            HttpURLConnection conn = null;
+            try {
+                String verb = (method == null || method.length() == 0)
+                        ? "GET" : method.toUpperCase();
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                active.put(id, conn);
+                if (isCancelled(id)) {
+                    return;
+                }
+
+                conn.setRequestMethod(verb);
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(stream ? 300000 : 180000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setUseCaches(false);
+
+                boolean hasContentType = false;
+                boolean hasAcceptEncoding = false;
+                if (headersJson != null && headersJson.trim().length() > 0) {
+                    JSONObject headers = new JSONObject(headersJson);
+                    Iterator<String> keys = headers.keys();
+                    while (keys.hasNext()) {
+                        String name = keys.next();
+                        String value = headers.optString(name, "");
+                        String lower = name.toLowerCase();
+                        // Hop-by-hop / computed headers HttpURLConnection owns.
+                        if (lower.equals("host") || lower.equals("content-length")
+                                || lower.equals("connection")) {
+                            continue;
+                        }
+                        if (lower.equals("content-type")) hasContentType = true;
+                        if (lower.equals("accept-encoding")) hasAcceptEncoding = true;
+                        conn.setRequestProperty(name, value);
+                    }
+                }
+                if (stream && !hasAcceptEncoding) {
+                    // Avoid gzip buffering so tokens arrive as they are sent.
+                    conn.setRequestProperty("Accept-Encoding", "identity");
+                }
+
+                boolean hasBody = body != null && body.length() > 0
+                        && !verb.equals("GET") && !verb.equals("HEAD");
+                if (hasBody) {
+                    if (!hasContentType) {
+                        conn.setRequestProperty("Content-Type",
+                                "application/json; charset=utf-8");
+                    }
+                    byte[] bytes = body.getBytes(Charset.forName("UTF-8"));
+                    conn.setDoOutput(true);
+                    conn.setFixedLengthStreamingMode(bytes.length);
+                    OutputStream out = conn.getOutputStream();
+                    try {
+                        out.write(bytes);
+                        out.flush();
+                    } finally {
+                        out.close();
+                    }
+                }
+
+                int status = conn.getResponseCode();
+                send(id, "status", "{\"status\":" + status + "}");
+
+                InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                if (in != null) {
+                    // A Reader never splits a multi-byte UTF-8 character across
+                    // chunks, and returns what has arrived, so SSE lines are
+                    // forwarded promptly with their newlines intact.
+                    Reader reader = new InputStreamReader(in, Charset.forName("UTF-8"));
+                    try {
+                        char[] buf = new char[8192];
+                        String held = ""; // trailing high surrogate, if any
+                        int n;
+                        while ((n = reader.read(buf)) != -1) {
+                            if (isCancelled(id)) {
+                                return;
+                            }
+                            if (n == 0) {
+                                continue;
+                            }
+                            String chunk = held + new String(buf, 0, n);
+                            held = "";
+                            if (chunk.length() > 0
+                                    && Character.isHighSurrogate(chunk.charAt(chunk.length() - 1))) {
+                                held = chunk.substring(chunk.length() - 1);
+                                chunk = chunk.substring(0, chunk.length() - 1);
+                            }
+                            if (chunk.length() > 0) {
+                                send(id, "data", chunk);
+                            }
+                        }
+                        if (held.length() > 0) {
+                            send(id, "data", held);
+                        }
+                    } finally {
+                        try { reader.close(); } catch (Exception ignored) { }
+                    }
+                }
+                send(id, "end", "");
+            } catch (Exception e) {
+                if (!isCancelled(id)) {
+                    send(id, "error", friendly(e, url));
+                }
+            } finally {
+                active.remove(id);
+                forget(id);
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) { }
+                }
+            }
+        }
+
+        private String friendly(Exception e, String url) {
+            String host = url == null ? "the server" : url;
+            try {
+                URL u = new URL(url);
+                host = u.getHost() + (u.getPort() > 0 ? ":" + u.getPort() : "");
+            } catch (Exception ignored) { }
+
+            if (e instanceof UnknownHostException) {
+                return "Could not find " + host
+                        + ". Check the address, and that Tailscale / Wi-Fi is connected.";
+            }
+            if (e instanceof ConnectException) {
+                return "Could not connect to " + host
+                        + ". Is the server running and reachable from this phone?";
+            }
+            if (e instanceof SocketTimeoutException) {
+                return "Timed out waiting for " + host
+                        + ". The server may still be loading a model.";
+            }
+            if (e instanceof SSLException) {
+                return "Secure connection to " + host + " failed: " + e.getMessage();
+            }
+            String msg = e.getMessage();
+            return (msg == null || msg.length() == 0)
+                    ? e.getClass().getSimpleName() + " talking to " + host
+                    : e.getClass().getSimpleName() + ": " + msg;
+        }
+    }
+}

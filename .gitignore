@@ -1,0 +1,23 @@
+# Signing keys — NEVER commit. Anyone with the keystore could sign
+# fake updates that Android would accept over the real app.
+*.keystore
+*.jks
+debug.keystore
+
+# Local toolchain (JDK + Android SDK, ~1.2 GB)
+toolchain/
+
+# Build output — APKs belong in GitHub Releases, not repo history
+build/
+*.apk
+*.aab
+*.dex
+
+# Local / editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.log
+local.properties
+.env
+.env.*

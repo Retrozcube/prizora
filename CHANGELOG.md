@@ -1,0 +1,100 @@
+# Prizora changelog
+
+## V1 (0.1.0)
+First-run setup; multiple connections (OpenAI, Anthropic, Gemini, OpenRouter,
+DeepSeek, Remote Unsloth, llama.cpp, Ollama, custom) with device-only keys;
+model picker grouped by connection + manual entry; saved chats on device;
+streaming replies with stop, thinking display, markdown/code/copy,
+edit/regenerate, thinking effort + Fast answer; Unsloth native web search
+with sources when detectable; brand marks by model; settings + privacy note.
+All provider traffic goes through the native HTTP bridge (no browser CORS).
+
+## Install (sideload)
+Copy Prizora.apk to the phone, tap it, allow "install unknown apps" for the
+app you opened it from if Android asks, then Install. Updates install over
+the top as long as they are signed with the same debug keystore.
+
+## V2 (0.2.0, versionCode 2)
+Full web parity: live talk (native SpeechRecognizer + TextToSpeech, prism
+call screen, camera snapshots via getUserMedia, voice search), photo
+attachments, memory, condense + auto-compact (50-90%), context meter +
+tokens/sec, web search modes (Auto / Provider's own / Tavily-Brave-Serper-
+SearXNG; no server built-in on Android), chat search/pinning/export, code
+copy/save/sealed preview, clean composer + grouped settings, dictation,
+optional reply notifications. Permissions now also RECORD_AUDIO, CAMERA,
+POST_NOTIFICATIONS. Same prizora.v1 storage, same debug keystore — updates
+over 0.1.0 keeping connections/chats/keys. Tests: tests/prizora.test.js
+(119 checks). Remaining: agents/tools (removed on purpose), system prompt
+presets, Play release work.
+
+## 0.2.1 (versionCode 3)
+Bug fixes from device testing: Done talking owns the turn (final,
+silence/800ms partial, no-match error, or end-only all send heard words;
+empty gives feedback; native partials include unstable tail), and
+provider detection regardless of chosen type (sk-unsloth- keys,
+unsloth/ model ids, exact cloud hosts) so a Custom-added Unsloth gets
+native web search and thinking fields. Provider type editable in the
+connection form, with detected note. Same storage/signing. 137 checks.
+
+## 0.2.3 (versionCode 5)
+Full bug scan. Reported issues: model told the live-camera snapshot is a
+fresh camera view (no "I can't see live view"); camera flip stops the old
+stream before opening the other camera, works in every call state. Plus
+~30 audit fixes: sealed native PreviewActivity (iframe could reach the
+bridge), stale recognizer sessions, transient ERROR_CLIENT, auto-compact
+repeat, streaming persistence/pending cleanup, corrupt-data salvage,
+per-service search keys, provider-dropdown URL, Tailscale/LAN scheme
+guessing, 422 retry, honest search label, timeouts, clipboard sensitive.
+179 checks. Same storage/signing.
+
+## 0.2.4 (versionCode 6)
+Black-flash fix (typed chat on a test device). Cause: `.msg` had a 250ms
+`rise` entry animation starting at opacity 0, while streaming replaced
+the reply node every 120ms and full renders at send/finish rebuilt
+every message — the fade restarted faster than it could finish.
+Messages have no entry animation now; the streaming reply is patched
+in place (node, header, thinking dots and open reasoning box persist,
+only changed parts update, unchanged HTML repaints nothing). Live talk
+hardened too: captions/partials coalesced to ~12 repaints/sec (speech
+clauses immediate), unchanged phase/captions not rewritten, rms meter
+throttled, spectrum bars animate transform instead of height.
+WebView/window background already matched the app (#0B0B12). Streaming
+save stays 1.5s (mid-stream recovery kept). 187 checks.
+
+## 0.2.5 (versionCode 7)
+Proper scrolling fix (on a test device: send flew up/down, finish snapped).
+Cause: `scroll-behavior:smooth` animated programmatic jumps, and full
+renders on send (twice) and finish recreated the scroll container at
+the top. Now the scroll container stays alive: user message and pending
+reply append in place, finished reply patches in place (open reasoning
+box kept), only meter/pills/composer buttons re-render so textarea
+focus/keyboard survive. Pinned-to-bottom is state from the user's own
+scrolling (hysteresis, touch pauses following, jump-to-latest button);
+stream follows instantly only while pinned, readers are never yanked.
+Action rows are disabled while busy, never stripped. Unavoidable full
+renders (chat switch, edit, condense, settings return) position
+instantly before paint, anchored by message. 210 checks.
+
+## 0.2.6 (versionCode 8)
+Model fetch + curation + rename,  Fetch models /
+Manage models on the connection screen (and from the picker) calls
+GET /models with the connection key, Add/Added toggles with search,
+Add all/None, manual add by name. Additive schema per connection:
+savedModels [{id, displayName?}] + modelsCurated; uncurated
+connections keep the full server list exactly as before. Curated
+picker shows the user's list even offline; a selected model removed
+mid-chat stays until another is picked; models missing from a fresh
+fetch are kept and labelled, never deleted; "show all server models
+again" escape hatch keeps names. Display names everywhere user-facing
+(picker, header, live, drawer, messages, notifications); real id
+still sent and drives brand detection. 240 checks.
+
+## 0.2.7 (versionCode 9)
+In-app updates from GitHub Releases: Settings > App updates with current
+version, manual Check for updates, and optional once-a-day check on open.
+One request to GitHub's releases API, nothing about the user sent. Newer
+releases show version, notes and size; the APK downloads natively with
+progress, is size- and package-checked, and opens Android's install
+prompt (same signing key required by Android). Plain messages when no
+release exists yet, offline, or rate-limited; a new version is announced
+once, never nagged. 291 checks.
