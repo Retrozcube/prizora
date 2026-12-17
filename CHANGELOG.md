@@ -200,3 +200,24 @@ assistant plugins, message tool activity); same prizora.v1 storage and
 signing key. 496 checks, including a simulated MCP server (SSE and JSON,
 sessions, expiry, 401), permission allow/deny/grant, the loop, limits,
 fallbacks and token isolation.
+
+## 0.4.1 (versionCode 14)
+Camera zoom and flip fixes from device testing. The app itself never
+zooms any more: native WebView zoom was already off, so the viewport is
+locked too (user-scalable=no), touch-action allows panning only,
+multi-touch moves are withheld from the browser, overview rescaling is
+off, and the keyboard sizing ignores visual-viewport scale (a magnified
+viewport used to shrink the whole app with black space below). The
+sealed code preview, a separate WebView, keeps its zoom. The one
+zoomable thing is the live camera preview, only while the camera is on:
+pinch for real track zoom where the phone offers one (coalesced
+applyConstraints, digital fallback if it refuses), otherwise a centred
+digital zoom to 5x, with a fading zoom pill, double-tap for 1x, and a
+reset on flip/off. The snapshot sent to the model is cropped to the
+framing on screen (cover crop divided by digital zoom; track zoom is
+already in the frame). Flipping cameras is smooth: the last frame is
+held exactly over the preview while the old stream stops and the new
+camera opens underneath (Android still refuses a second camera), then
+crossfaded away once the new feed is really playing, with the same
+serialized flips, fallback and plain note as before — no black screen,
+no layout jump. Same storage and signing key. 545 checks.

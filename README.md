@@ -49,7 +49,8 @@ chats and keys never leave your phone.
   the logo and colors follow the model.
 - **Talk to it out loud.** Real live voice conversation with a prism
   call screen — interrupt it mid-sentence, flip the camera on so a
-  vision model can see what you're holding, or ask it to search the web.
+  vision model can see what you're holding, pinch the preview to
+  zoom the camera, or ask it to search the web.
 - **Get answers with sources.** Web search uses your provider's own
   search where it exists, or your own search key or SearXNG instance.
   Every searched reply says which search ran.
@@ -199,7 +200,8 @@ own search — nobody gets a server bill.
 
 **Can the camera really see?**
 With a vision model, yes: each time you speak in live talk, a fresh
-snapshot goes with your words. A text-only model will say so plainly.
+snapshot goes with your words — cropped to exactly the framing on
+screen, zoom included. A text-only model will say so plainly.
 
 **Can the AI do things behind my back with plugins?**
 No. Every tool call stops at a permission sheet showing what would be

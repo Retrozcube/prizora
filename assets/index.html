@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<!-- Prizora itself never zooms (0.4.1): a pinch anywhere in the app
+     used to magnify the whole UI — huge cropped controls, black space
+     below. Native zoom is off in MainActivity too, and touch-action
+     below withholds pinch-zoom from the browser; the ONE zoomable
+     thing is the live camera preview, which handles its own pinch.
+     (The sealed code-preview screen is a separate WebView and keeps
+     its zoom, so a creation can still be inspected up close.) -->
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark">
 <title>Prizora</title>
 <style>
@@ -16,7 +23,11 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
   font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  font-size:16px;line-height:1.5;overscroll-behavior:none}
+  font-size:16px;line-height:1.5;overscroll-behavior:none;
+  /* pan only: no pinch-zoom, no double-tap zoom, anywhere in Prizora.
+     The camera preview opts out with touch-action:none and does its
+     own pinch math. */
+  touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 input,textarea,select{font:inherit;font-size:16px;color:var(--text)}
 a{color:var(--violet2)}
@@ -359,11 +370,29 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .captions .you.partial{color:var(--faint);font-style:italic}
 .captions .ai{font-size:18.5px;line-height:1.45;font-weight:560;margin:0}
 .captions .lnote{font-size:13px;color:var(--amber);margin-top:9px}
-.camwrap{position:absolute;inset:0;z-index:1;background:#000;display:none}
+.camwrap{position:absolute;inset:0;z-index:1;background:#000;display:none;overflow:hidden;
+  /* the one zoomable surface: we take every touch and pinch ourselves */
+  touch-action:none}
 .camwrap.on{display:block}
-.camwrap video{width:100%;height:100%;object-fit:cover}
-.camwrap .shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,5,10,.55),transparent 26%,transparent 52%,rgba(5,5,10,.82))}
-.live.cam-on .stage{justify-content:flex-end;z-index:2}
+.camwrap video{width:100%;height:100%;object-fit:cover;display:block;will-change:transform,opacity}
+/* Last frame of the old camera, held exactly over the preview while the
+   new one opens underneath (0.4.1): a flip used to show black, because
+   Android makes us stop the old stream before opening the new camera.
+   Same box, same cover crop, so nothing in the layout can move. */
+.camwrap .camfreeze{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
+  display:none;pointer-events:none;will-change:opacity}
+.camwrap .camfreeze.on{display:block}
+.camwrap .shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(5,5,10,.55),transparent 26%,transparent 52%,rgba(5,5,10,.82))}
+.camzoom{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(118px + var(--sab));
+  z-index:4;padding:5px 14px;border-radius:999px;background:rgba(10,10,18,.72);
+  border:1px solid rgba(255,255,255,.22);color:#fff;font-size:13.5px;font-weight:720;
+  font-variant-numeric:tabular-nums;pointer-events:none;opacity:0;transition:opacity .25s}
+.camzoom.on{opacity:1}
+.live.cam-on .stage{justify-content:flex-end;z-index:2;
+  /* the stage floats over the preview; let pinches fall through to the
+     camera except on the things that are really tappable/scrollable */
+  pointer-events:none}
+.live.cam-on .stage .orb,.live.cam-on .stage .captions{pointer-events:auto}
 .live.cam-on .orb{width:118px}
 .live.cam-on .captions{text-shadow:0 1px 10px rgba(0,0,0,.8)}
 .live.cam-on .ltop{text-shadow:0 1px 8px rgba(0,0,0,.8)}
@@ -2598,6 +2627,94 @@ var PLUGIN_SYSTEM_NOTE =
   "instead. Never claim you used a tool you did not use, and say plainly when a "+
   "tool failed or the user said no.";
 
+/* ---------------- live camera zoom + flip (0.4.1) ----------------
+   The app never zooms; the camera preview is the one zoomable thing,
+   and only while the camera is on. Zoom is a plain multiplier from
+   1x, centred — no pan to get lost in, and the snapshot the model
+   gets is cropped to exactly the framing on screen. Real track zoom
+   (MediaStreamTrack zoom capability) is preferred where the phone
+   offers it; otherwise the preview is scaled digitally and the
+   snapshot crop divides by the same multiplier. */
+var CAMERA_DIGITAL_ZOOM_MAX = 5;
+function clampCameraZoom(z, max){
+  z=+z; if(!isFinite(z)) z=1;
+  max=(+max>1) ? +max : CAMERA_DIGITAL_ZOOM_MAX;
+  return Math.min(max, Math.max(1, z));
+}
+function touchDistance(a, b){
+  if(!a || !b) return 0;
+  var dx=(+a.clientX||0)-(+b.clientX||0), dy=(+a.clientY||0)-(+b.clientY||0);
+  return Math.sqrt(dx*dx+dy*dy);
+}
+/* A pinch is a ratio, not a distance: fingers twice as far apart as
+   when they landed means twice the zoom they started with. */
+function pinchCameraZoom(startZoom, startDistance, distance, max){
+  if(!(startDistance>0) || !(distance>0)) return clampCameraZoom(startZoom, max);
+  return clampCameraZoom((+startZoom||1) * distance/startDistance, max);
+}
+/* capabilities.zoom, when the track has one, in the track's own units
+   (often 1..10, sometimes 0.5.. for an ultra-wide). The UI still
+   speaks multipliers from 1x = the track's minimum. */
+function cameraZoomRange(cap){
+  if(cap && isFinite(+cap.min) && isFinite(+cap.max) && +cap.min>0 && +cap.max>+cap.min){
+    /* 1x is the normal framing, not an ultra-wide minimum below it. */
+    var base=(+cap.min<1 && +cap.max>=1) ? 1 : +cap.min;
+    return {track:true, min:base, max:+cap.max,
+            maxMult:Math.min(10, +cap.max/base)};
+  }
+  return {track:false, min:1, max:CAMERA_DIGITAL_ZOOM_MAX, maxMult:CAMERA_DIGITAL_ZOOM_MAX};
+}
+function trackZoomValue(mult, range){
+  if(!range || !range.track) return null;
+  return Math.min(range.max, Math.max(range.min, range.min*clampCameraZoom(mult, range.maxMult)));
+}
+/* The part of the camera frame actually on screen. The preview is
+   object-fit:cover, so a 4:3 frame in a tall phone box is already
+   cropped at the sides before any zoom; digital zoom then centre-
+   crops that visible part by the multiplier. Real track zoom is
+   already in the frame, so callers pass zoom 1 for it and only the
+   cover crop applies. Unknown box = whole frame, still zoom-cropped. */
+function visibleCameraCrop(videoW, videoH, boxW, boxH, zoom){
+  videoW=+videoW||0; videoH=+videoH||0;
+  if(!videoW || !videoH) return null;
+  var w=videoW, h=videoH;
+  if(+boxW>0 && +boxH>0){
+    var boxRatio=+boxW/+boxH;
+    if(videoW/videoH > boxRatio) w=videoH*boxRatio; else h=videoW/boxRatio;
+  }
+  var z=clampCameraZoom(zoom, 10);
+  w/=z; h/=z;
+  return {x:(videoW-w)/2, y:(videoH-h)/2, w:w, h:h};
+}
+/* Flip transition, as a tiny state machine so it can be tested without
+   a phone. Android refuses a second camera while the first stream is
+   held, so the old stream must stop first — the freeze-frame is what
+   covers that gap. A flip asked for mid-transition is ignored (the
+   busy flag serializes flips the same way), failure still fades the
+   held frame out instead of dropping to black, and turning the
+   camera off always wins. */
+function initialCameraTransition(){ return {phase:"idle", frozen:false}; }
+function cameraTransition(s, ev){
+  s={phase:(s&&s.phase)||"idle", frozen:!!(s&&s.frozen)};
+  ev=ev||{};
+  switch(ev.type){
+    case "open":                       /* start or flip, frame or no frame */
+      if(s.phase!=="idle") break;      /* serialized: spam taps do nothing */
+      s.phase="opening"; s.frozen=!!ev.hasFrame; break;
+    case "ready":                      /* new feed is really playing a frame */
+    case "failed":                     /* or nothing opened / fell back */
+      if(s.phase!=="opening") break;
+      if(s.frozen) s.phase="fading"; else { s.phase="idle"; s.frozen=false; }
+      break;
+    case "fadeDone":
+      if(s.phase==="fading"){ s.phase="idle"; s.frozen=false; }
+      break;
+    case "off":
+      s.phase="idle"; s.frozen=false; break;
+  }
+  return s;
+}
+
 if(typeof module!=="undefined" && module.exports){
   module.exports={escapeHtml:escapeHtml,normalizeBaseUrl:normalizeBaseUrl,parseModels:parseModels,
     detectBrand:detectBrand,prettyModel:prettyModel,extractUrls:extractUrls,
@@ -2653,6 +2770,12 @@ if(typeof module!=="undefined" && module.exports){
     toolArgsText:toolArgsText, toolArgsSummary:toolArgsSummary,
     flattenToolActivity:flattenToolActivity, toolsRejected:toolsRejected,
     PLUGIN_MAX_STEPS:PLUGIN_MAX_STEPS, MCP_PROTOCOL:MCP_PROTOCOL,
+    CAMERA_DIGITAL_ZOOM_MAX:CAMERA_DIGITAL_ZOOM_MAX,
+    clampCameraZoom:clampCameraZoom, touchDistance:touchDistance,
+    pinchCameraZoom:pinchCameraZoom, cameraZoomRange:cameraZoomRange,
+    trackZoomValue:trackZoomValue, visibleCameraCrop:visibleCameraCrop,
+    initialCameraTransition:initialCameraTransition,
+    cameraTransition:cameraTransition,
     UPDATE_RELEASE_URL:UPDATE_RELEASE_URL};
 }
 
@@ -2664,7 +2787,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.4.0";
+var VERSION = "0.4.1";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -3234,6 +3357,21 @@ var pluginQuery = "", pluginBusy = null;   /* catalog search, one-tap add */
 var $app = document.getElementById("app"), $ov = document.getElementById("overlay");
 function el(id){ return document.getElementById(id); }
 function esc(s){ return escapeHtml(s); }
+/* Prizora itself never zooms (0.4.1) — belt and braces, because one
+   layer was not enough on a real phone: native WebView zoom was
+   already off, yet a pinch still magnified the whole app. So also:
+   locked viewport, touch-action:pan-x pan-y in CSS, and here every
+   multi-touch move is kept from the browser. preventDefault does not
+   stop our own handlers, so the camera preview still gets its pinch
+   and zooms the camera instead. */
+document.addEventListener("touchmove", function(e){
+  if(e.touches && e.touches.length>1) e.preventDefault();
+}, {passive:false});
+document.addEventListener("gesturestart", function(e){ e.preventDefault(); });
+document.addEventListener("gesturechange", function(e){ e.preventDefault(); });
+document.addEventListener("wheel", function(e){
+  if(e.ctrlKey) e.preventDefault();
+}, {passive:false});
 var toastTimer=null;
 function toast(msg){
   var t=el("toast"); if(!t) return;
@@ -5903,7 +6041,7 @@ function renderOverlay(){
       ["Just talk — Prizora notices when you finish. <b>Done</b> sends it sooner.",
        "Tap the prism, or <b>Interrupt</b>, to cut the model off mid-sentence.",
        "Say <b>“search the web for…”</b> to search once, or leave the globe on.",
-       "<b>Camera</b> shows the model one photo with each thing you say. It starts off every call.",
+       "<b>Camera</b> shows the model one photo with each thing you say. It starts off every call. <b>Pinch the preview</b> to zoom the camera — double-tap it for 1× again.",
        "Everything lands in this chat, so you can read it, copy code, or carry on typing afterwards.",
        "Voice is your phone's own — change it in Settings → AI voice."]
       .map(t=>'<div class="menuitem"><span class="brand">'+prismSvg("")+
@@ -6078,7 +6216,8 @@ function startCall(){
        session:null, partial:"", you:"", reply:"", note:"", deniedReason:"",
        turnId:0, turnInProgress:false, streamDone:false, ttsPending:new Set(),
        restartTimer:null, doneTimer:null, donePressed:false, pendingDone:null,
-       facing:"user", videoStream:null, cameraNote:"", cameraOp:0};
+       facing:"user", videoStream:null, cameraNote:"", cameraOp:0,
+       camZoom:1, camRange:cameraZoomRange(null), camTrans:initialCameraTransition()};
   screen="live"; overlay=null;
   buildLiveDom();
   nativeCall("keepAwake", true);
@@ -6097,7 +6236,9 @@ function buildLiveDom(){
   var c=chatById(L.chatId), conn=connById(c.connId);
   $app.innerHTML =
   '<div class="spectrum"></div><div class="live" id="live" data-phase="listening">'+
-    '<div class="camwrap" id="camwrap"><video id="camvideo" autoplay playsinline muted></video><div class="shade"></div></div>'+
+    '<div class="camwrap" id="camwrap"><video id="camvideo" autoplay playsinline muted></video>'+
+      '<img class="camfreeze" id="camfreeze" alt=""><div class="shade"></div></div>'+
+    '<div class="camzoom" id="camzoom">1.0×</div>'+
     '<div class="ltop">'+(chatAssistant(c) ? assistantAvatar(chatAssistant(c)) : brandChip(c.model))+
       '<div class="names"><div class="mname">'+esc(chatAssistant(c) ? chatAssistant(c).name : modelDisplayName(conn,c.model))+"</div>"+
       '<div class="cname">'+esc([chatAssistant(c)?modelDisplayName(conn,c.model):null, conn?conn.name:null].filter(Boolean).join(" · "))+" · live talk</div></div>"+
@@ -6112,6 +6253,7 @@ function buildLiveDom(){
     "</div>"+
     '<div class="lcontrols" id="lcontrols"></div>'+
   "</div>";
+  wireCameraPinch();
   updateLive();
 }
 function liveControlsHtml(){
@@ -6292,8 +6434,7 @@ async function handleLiveTurn(text){
   L.state=callTransition(L.state,{type:"final", text:text, searching:searchOn});
   var snapshot=null;
   if(L.state.camera){
-    var v=el("camvideo");
-    if(v && v.videoWidth && L.videoStream) snapshot=shrinkImage(v, 512, 0.8);
+    if(L.videoStream) snapshot=cameraSnapshot();
     if(!snapshot) L.cameraNote="The camera was still starting, so that one went without a picture.";
   }
   var m={role:"user", content:text};
@@ -6366,6 +6507,169 @@ function interruptCall(){
   L.state=callTransition(L.state,{type:"interrupt"});
   updateLive(); restartListening(420);
 }
+/* ---- camera zoom + smooth flip (0.4.1) ----
+   Pinch zooms the CAMERA, never the app: the real track zoom where
+   the phone offers one, a centred digital scale where it doesn't.
+   Flip holds the last frame over the preview while the new camera
+   opens underneath, then crossfades — Android still makes us stop
+   the old stream first, it just never shows. */
+function cameraVideoTransform(){
+  var digital = (L && !L.camRange.track) ? L.camZoom : 1;
+  return ((L && L.facing==="user") ? "scaleX(-1) " : "") +
+    (digital>1 ? "scale("+digital.toFixed(3)+")" : "");
+}
+function showCameraZoom(){
+  var pill=el("camzoom"); if(!pill || !L) return;
+  pill.textContent=L.camZoom.toFixed(1)+"×";
+  pill.classList.add("on");
+  clearTimeout(L._zoomPillTimer);
+  var call=L;
+  L._zoomPillTimer=setTimeout(function(){
+    if(L===call){ var p2=el("camzoom"); if(p2) p2.classList.remove("on"); }
+  }, 900);
+}
+function applyCameraZoom(show){
+  if(!L) return;
+  L.camZoom=clampCameraZoom(L.camZoom, L.camRange.maxMult);
+  var v=el("camvideo"); if(v) v.style.transform=cameraVideoTransform();
+  if(L.camRange.track && L.videoStream){
+    /* applyConstraints is async and a pinch fires far faster than a
+       camera reconfigures: one in flight, latest value queued. */
+    L._zoomWanted=L.camZoom;
+    if(!L._zoomBusy){
+      L._zoomBusy=true;
+      var call=L;
+      (async function(){
+        try{
+          while(L===call && call._zoomWanted!=null && call.videoStream){
+            var want=call._zoomWanted; call._zoomWanted=null;
+            var track=call.videoStream.getTracks()[0];
+            if(!track || !track.applyConstraints) break;
+            await track.applyConstraints(
+              {advanced:[{zoom:trackZoomValue(want, call.camRange)}]});
+          }
+        }catch(e){
+          /* The track said zoom, then refused it: digital from here,
+             same multiplier, no jump in what the user asked for. */
+          if(L===call){ call.camRange=cameraZoomRange(null);
+            call.camZoom=clampCameraZoom(call.camZoom, call.camRange.maxMult);
+            var v2=el("camvideo"); if(v2) v2.style.transform=cameraVideoTransform(); }
+        } finally { call._zoomBusy=false; }
+      })();
+    }
+  }
+  if(show) showCameraZoom();
+}
+function resetCameraZoom(show){
+  if(!L) return;
+  L.camZoom=1; applyCameraZoom(show);
+  if(!show){ var pill=el("camzoom"); if(pill) pill.classList.remove("on"); }
+}
+function wireCameraPinch(){
+  var wrap=el("camwrap"); if(!wrap) return;
+  var pinch=null, lastTap=0, pinchedAt=0;
+  wrap.addEventListener("touchstart", function(e){
+    if(!L || !L.state.camera) return;
+    if(e.touches.length===2){
+      pinch={d:touchDistance(e.touches[0], e.touches[1]), z:L.camZoom};
+      e.preventDefault();
+    }
+  }, {passive:false});
+  wrap.addEventListener("touchmove", function(e){
+    if(!L || !L.state.camera || !pinch || e.touches.length<2) return;
+    e.preventDefault();                /* the camera zooms, nothing else */
+    L.camZoom=pinchCameraZoom(pinch.z, pinch.d,
+      touchDistance(e.touches[0], e.touches[1]), L.camRange.maxMult);
+    applyCameraZoom(true);
+  }, {passive:false});
+  function endTouch(e){
+    if(pinch && e.touches.length<2){ pinch=null; pinchedAt=Date.now(); return; }
+    if(!L || !L.state.camera || e.touches.length) return;
+    if(Date.now()-pinchedAt<350) return;   /* fingers lifting is not a tap */
+    var now=Date.now();
+    if(now-lastTap<330){ lastTap=0; resetCameraZoom(true); }  /* double-tap: 1x */
+    else lastTap=now;
+  }
+  wrap.addEventListener("touchend", endTouch);
+  wrap.addEventListener("touchcancel", function(){ pinch=null; });
+}
+/* What the model gets is what is on screen: the cover crop, divided
+   by the digital zoom. Track zoom is already in the frame. The front
+   camera preview is mirrored like a mirror; the snapshot deliberately
+   is not, so text the user holds up reads the right way round. */
+function cameraSnapshot(){
+  var v=el("camvideo"), wrap=el("camwrap");
+  if(!v || !v.videoWidth) return null;
+  var crop=visibleCameraCrop(v.videoWidth, v.videoHeight,
+    wrap ? wrap.clientWidth : 0, wrap ? wrap.clientHeight : 0,
+    (L && !L.camRange.track) ? L.camZoom : 1);
+  if(!crop) return null;
+  var scale=Math.min(1, 512/Math.max(crop.w, crop.h));
+  var cv=document.createElement("canvas");
+  cv.width=Math.max(1, Math.round(crop.w*scale));
+  cv.height=Math.max(1, Math.round(crop.h*scale));
+  cv.getContext("2d").drawImage(v, crop.x, crop.y, crop.w, crop.h,
+    0, 0, cv.width, cv.height);
+  return cv.toDataURL("image/jpeg", 0.8);
+}
+function freezeCameraFrame(){
+  var v=el("camvideo"), img=el("camfreeze");
+  if(!v || !img || !v.videoWidth || !L.videoStream) return false;
+  try{
+    var scale=Math.min(1, 1280/Math.max(v.videoWidth, v.videoHeight));
+    var cv=document.createElement("canvas");
+    cv.width=Math.max(1, Math.round(v.videoWidth*scale));
+    cv.height=Math.max(1, Math.round(v.videoHeight*scale));
+    cv.getContext("2d").drawImage(v, 0, 0, cv.width, cv.height);
+    img.src=cv.toDataURL("image/jpeg", 0.85);
+    img.style.transition="none";
+    img.style.transform=v.style.transform||"";   /* mirror + zoom, exactly */
+    img.style.opacity="1";
+    img.classList.add("on");
+    return true;
+  }catch(e){ return false; }
+}
+function clearCameraFreeze(){
+  var img=el("camfreeze");
+  if(img){ img.classList.remove("on"); img.removeAttribute && img.removeAttribute("src");
+    img.style.opacity=""; img.style.transform=""; img.style.transition=""; }
+  if(L) L.camTrans=cameraTransition(L.camTrans, {type:"off"});
+}
+function fadeCameraFreeze(call){
+  var img=el("camfreeze");
+  if(!img || !call.camTrans.frozen){
+    call.camTrans=cameraTransition(call.camTrans, {type:"fadeDone"});
+    return Promise.resolve();
+  }
+  return new Promise(function(resolve){
+    img.style.transition="opacity .28s ease";
+    setTimeout(function(){ img.style.opacity="0"; }, 20);
+    setTimeout(function(){
+      if(L===call){ clearCameraFreeze(); }
+      resolve();
+    }, 330);
+  });
+}
+/* Resolves when the new feed is really showing a frame — or after a
+   bounded wait, because a held freeze-frame must never become the
+   new stuck screen. */
+function waitForCameraFrame(v){
+  return new Promise(function(resolve){
+    var done=false;
+    function finish(){ if(!done){ done=true; resolve(); } }
+    if(!v) return finish();
+    if(v.videoWidth && (v.readyState===undefined || v.readyState>=2)){
+      if(v.requestVideoFrameCallback){
+        v.requestVideoFrameCallback(function(){ finish(); });
+        setTimeout(finish, 450);
+      } else finish();
+      return;
+    }
+    ["loadeddata","playing"].forEach(function(t){
+      v.addEventListener(t, function(){ if(v.videoWidth) finish(); }); });
+    setTimeout(finish, 850);
+  });
+}
 function stopCamera(){
   if(L && L.videoStream){ L.videoStream.getTracks().forEach(t=>t.stop()); L.videoStream=null; }
   var v=el("camvideo"); if(v) v.srcObject=null;
@@ -6375,7 +6679,11 @@ async function startCamera(){
      open the second camera while the first stream is still held, so the
      old stream MUST stop before getUserMedia — asking first and stopping
      after (the old code) made flips fail, seemingly until talking
-     stopped. Ops are serialized so double taps / interrupt can't race. */
+     stopped. Ops are serialized so double taps / interrupt can't race.
+     0.4.1: the last frame is held over the preview for that whole gap
+     and crossfaded away once the new feed is really playing, so the
+     layout never moves and black never shows. Zoom resets to 1x on
+     every open — a new camera, a known framing. */
   if(!L || L.cameraBusy) return;
   L.cameraBusy=true;
   var call=L, wanted=L.facing, wasOn=!!L.videoStream, op=++L.cameraOp;
@@ -6384,6 +6692,8 @@ async function startCamera(){
     var granted=await ensurePermission("camera");       /* Android permission FIRST */
     if(L!==call || op!==L.cameraOp) return;
     if(!granted){ L.cameraNote="Camera permission was declined, so it's voice only. Tap Camera to try again."; return; }
+    L.camTrans=cameraTransition(L.camTrans,
+      {type:"open", hasFrame:wasOn && freezeCameraFrame()});
     var ms=null, lastErr=null;
     for(var attempt=0; attempt<3 && !ms; attempt++){
       var facing = attempt<2 ? wanted : (wanted==="user"?"environment":"user");
@@ -6398,26 +6708,42 @@ async function startCamera(){
     }
     if(L!==call || op!==L.cameraOp){ if(ms) ms.getTracks().forEach(t=>t.stop()); return; }
     if(!ms){
+      /* Both cameras refused: back to the prism, plainly — the held
+         frame goes with the preview, never a black void. */
+      L.camTrans=cameraTransition(L.camTrans, {type:"failed"});
+      clearCameraFreeze(); resetCameraZoom(false);
       L.state=callTransition(L.state,{type:"camera", on:false});
       L.cameraNote="The camera couldn't be opened. Another app may be using it. Tap Camera to try again.";
       return;
     }
     L.videoStream=ms;
+    var track=ms.getTracks()[0], cap=null;
+    try{ cap=track && track.getCapabilities ? track.getCapabilities().zoom : null; }catch(e){}
+    L.camRange=cameraZoomRange(cap);
+    L.camZoom=1;
     ms.getTracks().forEach(t=>{ t.onended=function(){
       if(L===call && L.videoStream===ms){
-        L.videoStream=null; L.state=callTransition(L.state,{type:"camera", on:false});
+        L.videoStream=null; clearCameraFreeze(); resetCameraZoom(false);
+        L.state=callTransition(L.state,{type:"camera", on:false});
         L.cameraNote="The camera stopped — another app may have taken it. Tap Camera to try again.";
         updateLive();
       } }; });
-    var v=el("camvideo"); if(v){ v.srcObject=ms;
-      v.style.transform = L.facing==="user" ? "scaleX(-1)" : "";
+    var v=el("camvideo");
+    if(v){ v.srcObject=ms;
+      v.style.transform=cameraVideoTransform();
       try{ await v.play(); }catch(e){} }
+    applyCameraZoom(false);             /* a known 1x, track included */
     if(L!==call || op!==L.cameraOp) return;
     L.state=callTransition(L.state,{type:"camera", on:true});
     L.cameraNote = (wasOn && L.facing!==wanted)
       ? "That camera wouldn't open, so you're back on the other one."
       : looksVisionCapable(c.model) ? ""
       : modelDisplayName(connById(c.connId),c.model)+" may not be able to see pictures — a vision model is needed. Trying anyway.";
+    updateLive();                       /* on, and controls right, at once */
+    await waitForCameraFrame(v);
+    if(L!==call || op!==L.cameraOp) return;
+    L.camTrans=cameraTransition(L.camTrans, {type:"ready"});
+    await fadeCameraFreeze(call);
   } finally {
     if(L===call){ L.cameraBusy=false; updateLive(); }
   }
@@ -6430,7 +6756,7 @@ function endCall(o){
   L.turnId++;
   clearTimeout(L.restartTimer); clearTimeout(L.doneTimer);
   nativeCall("speechCancel"); nativeCall("ttsStop"); nativeCall("keepAwake", false);
-  stopCamera();
+  stopCamera(); clearCameraFreeze();
   if(stream && stream.voice && !o.keepStream) stream.cancel();
   speechHandler=null; ttsHandler=null; L=null;
   screen="chat"; render();
@@ -7008,7 +7334,8 @@ document.addEventListener("click", function(e){
       if(!L) break;
       if(L.state.camera){
         L.cameraOp++;                    /* a pending flip/start must not revive it */
-        stopCamera(); L.state=callTransition(L.state,{type:"camera", on:false});
+        stopCamera(); clearCameraFreeze(); resetCameraZoom(false);
+        L.state=callTransition(L.state,{type:"camera", on:false});
         L.cameraNote=""; updateLive();
       } else startCamera();
       break;
@@ -7022,7 +7349,12 @@ document.addEventListener("click", function(e){
 /* Keyboard-friendly sizing: follow the visual viewport so the
    composer rides above the Android keyboard instead of hiding. */
 if(window.visualViewport){
-  var fit=function(){ $app.style.height = window.visualViewport.height+"px";
+  /* Height in unscaled pixels: a magnified visual viewport reports a
+     SMALLER height, and following it shrank the whole app with black
+     space below (the 0.4.0 zoom screenshot). Zoom is locked out now;
+     this stays so no stray scale can ever resize the app again. */
+  var fit=function(){ $app.style.height =
+      (window.visualViewport.height*(window.visualViewport.scale||1))+"px";
     var c=activeChat();
     if(screen==="chat" && c && chatViewId===c.id && scrollStateFor(c.id).pinned) scrollToBottom(); };
   window.visualViewport.addEventListener("resize", fit); fit();

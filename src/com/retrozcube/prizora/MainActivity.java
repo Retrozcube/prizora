@@ -242,7 +242,16 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setLoadWithOverviewMode(true);
+        // Prizora itself never zooms (0.4.1). Zoom was already off here,
+        // yet a pinch still magnified the whole app on a real phone, so
+        // the page locks it too (viewport user-scalable=no,
+        // touch-action:pan-x pan-y, multi-touch moves withheld in JS).
+        // Overview mode goes off as well: the page is device-width by
+        // design and must never be rescaled to fit. The one zoomable
+        // thing is the live camera preview, which handles its own
+        // pinch; PreviewActivity is a separate WebView and keeps zoom
+        // for inspecting a creation, which cannot zoom Prizora.
+        s.setLoadWithOverviewMode(false);
         s.setUseWideViewPort(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);

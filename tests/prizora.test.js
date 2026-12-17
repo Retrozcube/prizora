@@ -1682,5 +1682,147 @@ console.log("plugins through the UI: catalog, permission, loop");
   ok(true,"the pill turns plugins off for this chat only");
 }
 
+console.log("0.4.1 no app zoom, camera pinch zoom, smooth flip");
+{
+  const main=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  const preview=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/PreviewActivity.java"),"utf8");
+  ok(/user-scalable=no/.test(html) && /maximum-scale=1/.test(html),
+     "viewport locked: the app itself cannot be pinch-zoomed");
+  ok(/touch-action:pan-x pan-y/.test(html) && /touches\.length>1/.test(html),
+     "touch-action withholds pinch-zoom and multi-touch moves are kept from the browser");
+  ok(main.includes("s.setSupportZoom(false)") && main.includes("s.setBuiltInZoomControls(false)") &&
+     main.includes("s.setLoadWithOverviewMode(false)"),
+     "native WebView zoom off, no overview rescale");
+  ok(preview.includes("s.setSupportZoom(true)"),
+     "only the sealed code preview keeps zoom, in its own WebView");
+  ok(/visualViewport\.height\*\(window\.visualViewport\.scale\|\|1\)/.test(html),
+     "a magnified visual viewport can never shrink the app again");
+  ok(/\.camwrap\{[^}]*touch-action:none/.test(html),
+     "the camera preview alone takes its own touches");
+
+  eq(P.clampCameraZoom(0.2,5),1,"zoom never below 1x");
+  eq(P.clampCameraZoom(99,5),5,"zoom clamped at the top");
+  eq(P.clampCameraZoom(NaN,5),1,"garbage zoom is 1x");
+  eq(P.pinchCameraZoom(1,100,200,5),2,"fingers twice as far apart = twice the zoom");
+  eq(P.pinchCameraZoom(2,100,50,5),1,"pinching in from 2x lands on 1x, not below");
+  eq(P.pinchCameraZoom(4,100,300,5),5,"a wild pinch clamps");
+  eq(P.pinchCameraZoom(2,0,300,5),2,"no start distance, no jump");
+  eq(P.touchDistance({clientX:0,clientY:0},{clientX:3,clientY:4}),5,"touch distance");
+  eq(P.cameraZoomRange(null),{track:false,min:1,max:5,maxMult:5},"no track zoom = digital 1-5x");
+  eq(P.cameraZoomRange({min:1,max:10}).maxMult,10,"track zoom range honoured");
+  eq(P.cameraZoomRange({min:0.5,max:8}).min,1,"1x is normal framing, not ultra-wide");
+  eq(P.trackZoomValue(3,P.cameraZoomRange({min:1,max:10})),3,"multiplier to track units");
+  eq(P.trackZoomValue(99,P.cameraZoomRange({min:1,max:10})),10,"track value clamped");
+  eq(P.trackZoomValue(2,P.cameraZoomRange(null)),null,"digital has no track value");
+
+  /* Snapshot crop = what is on screen: cover first, then zoom */
+  eq(P.visibleCameraCrop(640,480,0,0,1),{x:0,y:0,w:640,h:480},"unknown box, whole frame");
+  eq(P.visibleCameraCrop(640,480,360,640,1),{x:185,y:0,w:270,h:480},
+     "a 4:3 frame in a tall box is side-cropped by cover");
+  eq(P.visibleCameraCrop(640,480,360,640,2),{x:252.5,y:120,w:135,h:240},
+     "2x digital snapshot is the centre half of the visible framing");
+  eq(P.visibleCameraCrop(480,640,640,360,1),{x:0,y:185,w:480,h:270},
+     "portrait frame in a wide box is top/bottom-cropped");
+  eq(P.visibleCameraCrop(0,480,360,640,2),null,"no frame, no crop");
+
+  /* Freeze-frame transition machine */
+  let t=P.initialCameraTransition();
+  t=P.cameraTransition(t,{type:"open",hasFrame:true});
+  eq(t,{phase:"opening",frozen:true},"flip holds the last frame");
+  eq(P.cameraTransition(t,{type:"open",hasFrame:true}),t,"flip spam mid-transition ignored");
+  t=P.cameraTransition(t,{type:"ready"});
+  eq(t.phase,"fading","new feed playing = crossfade, not a cut");
+  eq(P.cameraTransition(t,{type:"fadeDone"}),{phase:"idle",frozen:false},"fade ends clean");
+  eq(P.cameraTransition({phase:"opening",frozen:true},{type:"failed"}).phase,"fading",
+     "failure fades the held frame out, never black");
+  eq(P.cameraTransition({phase:"opening",frozen:false},{type:"ready"}),
+     {phase:"idle",frozen:false},"first open has nothing to freeze");
+  eq(P.cameraTransition({phase:"opening",frozen:true},{type:"off"}),
+     {phase:"idle",frozen:false},"camera off always wins");
+
+  /* The real UI, simulated streams */
+  bridge.responder=()=>({status:200,chunks:[sse("ok"),"data: [DONE]\n"]});
+  let gum=null, gumCalls=0;
+  const streamOf=track=>({getTracks:()=>[track]});
+  const digitalTrack=()=>({stop(){}});
+  gum=async()=>streamOf(digitalTrack());
+  /* Fresh context with speech + a camera: the plugins context has neither */
+  const store6=new Map([["prizora.v1",JSON.stringify({
+    connections:[{id:"c1",provider:"unsloth",name:"Remote Unsloth",
+      baseUrl:"https://example.ts.net/v1",apiKey:"k"}],
+    chats:[{id:"chat1",title:"Camera chat",connId:"c1",model:"gemma-3-example",
+      messages:[],thinking:null,fast:false,search:false,created:1,updated:2}],
+    activeChatId:"chat1",skippedSetup:true,
+    settings:{thinking:"medium",defaultConnId:"c1",defaultModel:"gemma-3-example",
+              updates:{autoCheck:false}}})]]);
+  ["app","overlay","toast","updatebar"].forEach(id=>{
+    const e=new El("div"); e.id=id; registry.set(id,e); });
+  const ctx6=vm.createContext({
+    console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,URL,
+    atob:s=>Buffer.from(s,"base64").toString("binary"),
+    module:{exports:{}},document:documentStub,
+    localStorage:{getItem:k=>store6.has(k)?store6.get(k):null,
+                  setItem:(k,v)=>store6.set(k,String(v))},
+    navigator:{mediaDevices:{getUserMedia:c=>{ gumCalls++; return gum(c); }}},
+    Image:class{},Blob:class{},
+    fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+  });
+  ctx6.window=ctx6; ctx6.window.PrizoraNative=PrizoraNative;
+  ctx6.window.matchMedia=()=>({matches:false});
+  vm.runInContext(script,ctx6,{filename:"index.html"});
+  click({"data-act":"live"}); await sleep(40);
+  click({"data-act":"live-camera"}); await sleep(60);
+  const wrap=registry.get("camwrap"), vid=registry.get("camvideo"), frz=registry.get("camfreeze");
+  const touch=(type,pts)=>wrap.handlers[type].forEach(f=>f({
+    touches:pts.map(p=>({clientX:p[0],clientY:p[1]})), preventDefault(){}}));
+  const pinchTo=(from,to)=>{ touch("touchstart",[[0,0],[from,0]]);
+    touch("touchmove",[[0,0],[to,0]]); touch("touchend",[]); };
+  pinchTo(100,200);
+  ok(/scale\(2\.000\)/.test(vid.style.transform||""),"pinch zooms the camera preview digitally");
+  eq(registry.get("camzoom").textContent,"2.0×","zoom pill says 2.0x");
+  await sleep(400);                       /* lifting fingers is not a tap */
+  touch("touchend",[]); touch("touchend",[]);
+  ok(!/scale\(2/.test(vid.style.transform||""),"double-tap the preview resets to 1x");
+  pinchTo(100,300);
+  ok(/scale\(3\.000\)/.test(vid.style.transform||""),"pinched to 3x before the flip");
+
+  /* Flip, new camera slow to open: freeze-frame covers the whole gap */
+  let openNew=null; const zoomCalls=[];
+  const trackZoomTrack={stop(){}, getCapabilities:()=>({zoom:{min:1,max:10}}),
+    applyConstraints:async c=>{ zoomCalls.push(c.advanced[0].zoom); }};
+  gum=()=>new Promise(r=>{ openNew=()=>r(streamOf(trackZoomTrack)); });
+  const callsBefore=gumCalls;
+  click({"data-act":"live-flip"}); await sleep(60);
+  ok(frz.classList.contains("on") && !!frz.src,
+     "last frame held over the preview while the new camera opens");
+  eq(vid.srcObject,null,"old stream really stopped first (Android refuses a second camera)");
+  click({"data-act":"live-flip"}); click({"data-act":"live-flip"}); await sleep(30);
+  eq(gumCalls,callsBefore+1,"flip spam serialized: one open, not three");
+  openNew(); await sleep(60);
+  ok(!!vid.srcObject,"new camera live underneath");
+  await sleep(450);
+  ok(!frz.classList.contains("on"),"freeze-frame crossfaded away once the feed played");
+  ok(!/scale\(/.test(vid.style.transform||"") && !/scaleX/.test(vid.style.transform||""),
+     "flip resets zoom to 1x, back camera unmirrored");
+  pinchTo(100,250); await sleep(30);
+  eq(zoomCalls[zoomCalls.length-1],2.5,"real track zoom used where the phone offers it");
+  ok(!/scale\(2\.500\)/.test(vid.style.transform||""),"track zoom is not faked digitally too");
+
+  /* Wanted camera refuses twice, fallback opens: note, no black void */
+  gum=async c=>{ if(c.video.facingMode.ideal==="user") throw new Error("busy");
+    return streamOf(digitalTrack()); };
+  click({"data-act":"live-flip"}); await sleep(60);
+  ok(frz.classList.contains("on"),"frame held through the failing attempts too");
+  await sleep(1400);
+  ok(!frz.classList.contains("on") && !!vid.srcObject,"fallback camera showing, freeze gone");
+  ok(/back on the other one/.test(registry.get("captions").innerHTML),
+     "and it says so plainly");
+  click({"data-act":"live-camera"}); await sleep(30);
+  ok(!frz.classList.contains("on"),"camera off clears any held frame");
+  click({"data-act":"live-end"}); await sleep(30);
+  ok(registry.get("app").innerHTML.includes("composer"),"back in typed chat");
+}
+
+
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });
