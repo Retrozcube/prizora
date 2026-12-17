@@ -1,0 +1,106 @@
+package com.retrozcube.prizora;
+
+import java.security.SecureRandom;
+
+/**
+ * The assistant pill's handoff into the app, and who may ask for what.
+ *
+ * MainActivity is exported (it is the launcher, share target and
+ * shortcut target), so any app on the phone could send it an intent
+ * that merely looks like the assistant pill's. That matters here in a
+ * way it does not for a shortcut: the pill can send a typed question
+ * straight to a model and can open the microphone, and no other app
+ * gets to do either on the user's behalf.
+ *
+ * So the pill mints a one-time random token in this process, puts it
+ * in the intent it launches, and MainActivity spends it. The session
+ * and the activity are the same process, so a real tap always has a
+ * live token; if the process was rebuilt in between, the token is
+ * gone and the request is treated as untrusted -- typed words are
+ * staged unsent rather than lost, and voice actions are dropped.
+ *
+ * No Android imports on purpose: the tests compile and run this file
+ * on a plain JVM.
+ */
+final class AssistantHandoff {
+
+    static final String ACTION = "com.retrozcube.prizora.action.ASSISTANT";
+    static final String EXTRA_KIND = "prizora.assistant.kind";
+    static final String EXTRA_TEXT = "prizora.assistant.text";
+    static final String EXTRA_TOKEN = "prizora.assistant.token";
+
+    /** A question typed in a pill, not a document. */
+    static final int MAX_TEXT = 8000;
+
+    private static String pendingToken;
+
+    private AssistantHandoff() { }
+
+    static synchronized String issueToken() {
+        byte[] bytes = new byte[24];
+        new SecureRandom().nextBytes(bytes);
+        StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            out.append(Character.forDigit((b >> 4) & 0xF, 16));
+            out.append(Character.forDigit(b & 0xF, 16));
+        }
+        pendingToken = out.toString();
+        return pendingToken;
+    }
+
+    /** One use only: a replayed intent is untrusted. */
+    static synchronized boolean spendToken(String token) {
+        boolean ok = token != null && token.length() > 0
+                && token.equals(pendingToken);
+        pendingToken = null;
+        return ok;
+    }
+
+    static boolean isKind(String kind) {
+        return "ask".equals(kind) || "voice".equals(kind)
+                || "live".equals(kind) || "attach".equals(kind)
+                || "new-chat".equals(kind);
+    }
+
+    /**
+     * What the app should actually do, or null for nothing.
+     * Trusted (the user's own tap in the pill): exactly what was
+     * tapped. Untrusted: words may be staged unsent for the user to
+     * look at, like a share, and everything else -- microphone, live
+     * talk, file picker -- is refused outright.
+     */
+    static String decide(String kind, String text, boolean trusted) {
+        if (!isKind(kind)) {
+            return null;
+        }
+        if ("ask".equals(kind) && (text == null || text.trim().length() == 0)) {
+            return null;
+        }
+        if (trusted) {
+            return kind;
+        }
+        return "ask".equals(kind) ? "staged" : null;
+    }
+
+    static String capText(String text) {
+        if (text == null) {
+            return "";
+        }
+        String trimmed = text.trim();
+        return trimmed.length() > MAX_TEXT
+                ? trimmed.substring(0, MAX_TEXT) : trimmed;
+    }
+
+    /**
+     * Is a Settings.Secure component string ("pkg/class", with the
+     * class sometimes abbreviated to ".Class") this app's?
+     */
+    static boolean isOwnComponent(String flattened, String packageName) {
+        if (flattened == null || packageName == null) {
+            return false;
+        }
+        int slash = flattened.indexOf('/');
+        String pkg = slash < 0 ? flattened : flattened.substring(0, slash);
+        return packageName.equals(pkg.trim());
+    }
+}

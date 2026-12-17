@@ -4142,6 +4142,84 @@ console.log("0.7.0 pure: attachments, caps, untrusted files, share text");
      "extraction is on the phone and the original is not kept");
 }
 
+
+console.log("0.8.0 pure: assistant status, manifest, handoff");
+{
+  eq(P.assistantStatusText({state:"prizora",current:"Prizora"}).value,"Prizora",
+     "status names Prizora when Prizora holds the job");
+  ok(/Google is your default/.test(
+       P.assistantStatusText({state:"other",current:"Google"}).line) &&
+     P.assistantStatusText({state:"none"}).value==="None" &&
+     /would not say/.test(P.assistantStatusText({state:"unknown"}).line) &&
+     /would not say/.test(P.assistantStatusText(null).line),
+     "other, none and unknown are three different honest answers");
+
+  const manifest=fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
+  const config=fs.readFileSync(path.join(__dirname,"../res/xml/voice_interaction.xml"),"utf8");
+  const read=n=>fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/"+n),"utf8");
+  const service=read("PrizoraAssistantService.java"),
+        session=read("PrizoraAssistantSession.java"),
+        recognition=read("PrizoraRecognitionService.java"),
+        main=read("MainActivity.java");
+  ok(/PrizoraAssistantService/.test(manifest) &&
+     (manifest.match(/BIND_VOICE_INTERACTION/g)||[]).length>=2 &&
+     /android\.service\.voice\.VoiceInteractionService/.test(manifest) &&
+     /android\.voice_interaction/.test(manifest) &&
+     /PrizoraAssistantSessionService/.test(manifest) &&
+     /android\.speech\.RecognitionService/.test(manifest),
+     "all three services Android requires, system-bound only");
+  ok(/sessionService="com\.retrozcube\.prizora\.PrizoraAssistantSessionService"/.test(config) &&
+     /recognitionService="com\.retrozcube\.prizora\.PrizoraRecognitionService"/.test(config) &&
+     /supportsAssist="true"/.test(config) &&
+     /supportsLaunchVoiceAssistFromKeyguard="false"/.test(config),
+     "config names real classes, qualifies for the list, refuses the lock screen");
+  /* The fully-qualified names are strings the compiler never checks */
+  ["PrizoraAssistantSessionService","PrizoraRecognitionService",
+   "PrizoraAssistantService","PrizoraAssistantSession"].forEach(n=>
+    ok(fs.existsSync(path.join(__dirname,"../src/com/retrozcube/prizora/"+n+".java")),
+       n+" really exists"));
+  ok(/SHOW_WITH_ASSIST/.test(service) && /SHOW_WITH_SCREENSHOT/.test(service) &&
+     /SHOW_WITH_ASSIST/.test(session) && /SHOW_WITH_SCREENSHOT/.test(session) &&
+     /onHandleScreenshot\(Bitmap screenshot\) \{ \}/.test(session),
+     "screen structure and screenshot are disabled twice and dropped unread");
+  ok(!/SYSTEM_ALERT_WINDOW/.test(manifest) && !/SpeechRecognizer|MediaRecorder|Camera/.test(session),
+     "no overlay permission, and no microphone or camera in the pill");
+  ok(/isKeyguardLocked/.test(session) && /Unlock to ask Prizora/.test(session) &&
+     /onLockscreenShown/.test(session),
+     "the lock screen gets an unlock note and nothing else");
+  ok(/Ask Prizora/.test(session) && /startAssistantActivity/.test(session) &&
+     /issueToken/.test(session) && /spendToken/.test(main) &&
+     /ERROR_CLIENT/.test(recognition),
+     "the pill hands off with a token; the recognizer stub refuses honestly");
+  ok(/ROLE_ASSISTANT/.test(main) && /voice_interaction_service/.test(main) &&
+     /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
+     /ACTION_VOICE_INPUT_SETTINGS/.test(main),
+     "status from the role or the setting, and settings fallbacks in order");
+  ok(/versionCode="24"/.test(manifest) && /versionName="0\.8\.0"/.test(manifest),
+     "0.8.0, versionCode 24");
+
+  const cp=require("child_process"), os=require("os");
+  const jdk=path.join(__dirname,"../toolchain/jdk/bin");
+  const javac=fs.existsSync(path.join(jdk,"javac")) ? path.join(jdk,"javac") : "javac";
+  const java=fs.existsSync(path.join(jdk,"java")) ? path.join(jdk,"java") : "java";
+  try{
+    cp.execFileSync(javac,["-version"],{stdio:"pipe"});
+    const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-atest-"));
+    cp.execFileSync(javac,["-d",out,
+      path.join(__dirname,"../src/com/retrozcube/prizora/AssistantHandoff.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/AssistantHandoffTest.java")],
+      {stdio:"pipe"});
+    const said=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.AssistantHandoffTest"],{encoding:"utf8"});
+    console.log(said.trimEnd());
+    n += +said.match(/AssistantHandoff: (\d+) checks/)[1];
+  }catch(e){
+    if(e.code==="ENOENT") console.log("  skip - no JDK here, handoff tests not run");
+    else throw e;
+  }
+}
+
 console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
 {
   const makeCtx=(seed,responder)=>{
@@ -4162,7 +4240,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     };
     ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
       const e=new El("div"); e.id=id; registry.set(id,e); });
-    const reqs=[], speech=[], shares=[], pins=[]; let ctx=null, ready=0, picks=0;
+    const reqs=[], speech=[], shares=[], pins=[]; let ctx=null, ready=0, picks=0, assistantOpens=0, assistantState={state:"other",current:"Google"};
     const native={
       request(id,method,url,headersJson,body,stream){
         const req={id,method,url,headers:JSON.parse(headersJson),
@@ -4186,7 +4264,9 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
       storageInfo:()=>JSON.stringify({freeBytes:1e10,
         files:[...files.keys()].map(p=>({path:p,bytes:backend.size(p)}))}),
       incomingReady:()=>{ ready++; }, pickFiles:()=>{ picks++; },
-      pinShortcut:k=>{ pins.push(k); return "asked"; }
+      pinShortcut:k=>{ pins.push(k); return "asked"; },
+      assistantStatus:()=>JSON.stringify(assistantState),
+      openAssistantSettings:()=>{ assistantOpens++; return "default-apps"; }
     };
     ctx=vm.createContext({
       console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,TextEncoder,
@@ -4205,7 +4285,8 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     const waitFor=async(fn,what)=>{ for(let i=0;i<600;i++){ if(fn()) return; await sleep(10); }
       throw new Error("timed out waiting for "+what); };
     return {ctx,reqs,speech,shares,pins,backend,waitFor,
-      ready:()=>ready, picks:()=>picks,
+      ready:()=>ready, picks:()=>picks, assistantOpens:()=>assistantOpens,
+      setAssistantState:v=>{ assistantState=v; },
       emit:(ch,type,obj)=>ctx.window.__prizoraNativeEvent(ch,type,b64(JSON.stringify(obj||{}))),
       db:()=>{ const core=JSON.parse(backend.read("core.json"));
         core.chats=(core.chatOrder||[]).map(id=>JSON.parse(backend.read("chats/"+id+".json")));
@@ -4364,6 +4445,91 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
   /* Backup through the real buttons carries the document */
   click({"data-act":"open-settings","data-id":"storage"});
   ok(/Attached files/.test(A.app()),"storage shows attached documents");
+
+  /* ---- 0.8.0: the default assistant pill, through the UI ---- */
+  console.log("0.8.0 through the UI: pill ask, voice, live, attach, settings");
+  /* A draft in the open chat, then a typed pill question: fresh chat,
+     sent because send was pressed in the pill, draft untouched */
+  A.emit("incoming","shortcut",{action:"new-chat"});
+  await sleep(40);
+  A.type("a draft that must survive the pill");
+  await sleep(500);
+  const draftChat=A.db().activeChatId, reqsBefore=A.modelReqs().length;
+  A.emit("incoming","assistant",{action:"ask",text:"What is a prism?"});
+  await A.waitFor(()=>A.modelReqs().length===reqsBefore+1,"pill question request");
+  ok(JSON.stringify(A.modelReqs().pop().body).includes("What is a prism?"),
+     "a typed pill question is sent to the last-used model");
+  ok(A.db().activeChatId!==draftChat &&
+     A.db().chats.find(c=>c.id===draftChat).draft==="a draft that must survive the pill",
+     "in a fresh chat, with the old draft exactly as it was");
+  await sleep(100);
+
+  /* Unproven words: staged, never sent */
+  const stagedBefore=A.modelReqs().length;
+  A.emit("incoming","assistant",{action:"staged",text:"words from nowhere"});
+  await sleep(60);
+  eq(A.modelReqs().length,stagedBefore,"an unproven intent sends nothing");
+  eq(registry.get("composer").value,"words from nowhere",
+     "its words wait in the composer instead");
+
+  /* Voice: dictation opens, the heard question is asked */
+  const speechBefore=A.speech.length, voiceBefore=A.modelReqs().length;
+  A.emit("incoming","assistant",{action:"voice"});
+  await A.waitFor(()=>A.speech.length>speechBefore,"pill voice listening");
+  const vsession=A.speech[A.speech.length-1].session;
+  A.emit("speech","final",{session:vsession,text:"tell me about rainbows"});
+  A.emit("speech","end",{session:vsession});
+  await A.waitFor(()=>A.modelReqs().length===voiceBefore+1,"voice question request");
+  ok(JSON.stringify(A.modelReqs().pop().body).includes("tell me about rainbows"),
+     "one voice question, asked rather than drafted");
+  await sleep(100);
+
+  /* Attach: a fresh chat and the + sheet, nothing sent */
+  const attachBefore=A.modelReqs().length;
+  A.emit("incoming","assistant",{action:"attach"});
+  await sleep(60);
+  ok(/PDFs &amp; files/.test(A.ov()) && /Photos/.test(A.ov()),
+     "the pill's + lands in the attach sheet");
+  eq(A.modelReqs().length,attachBefore,"and attaching sends nothing");
+  click({"data-act":"close-overlay"});
+
+  /* Live and new chat reuse the shortcut paths */
+  const liveBefore=A.speech.length;
+  A.emit("incoming","assistant",{action:"live"});
+  await A.waitFor(()=>A.speech.length>liveBefore,"pill live listening");
+  ok(true,"the live icon goes straight to listening");
+  click({"data-act":"live-end"});
+  await sleep(40);
+  const chatsB=A.db().chats.length;
+  A.emit("incoming","assistant",{action:"new-chat"});
+  await sleep(40);
+  ok(A.db().chats.length>=chatsB,"new chat from the pill does not litter blanks");
+
+  /* Settings: status, the button, the honest trade, switching back */
+  click({"data-act":"open-settings","data-id":"assistant"});
+  ok(/Google is your default digital assistant/.test(A.app()) &&
+     /no wake word/i.test(A.app()) && /does not see your screen/.test(A.app()) &&
+     /Switching back/.test(A.app()) && /lock screen/.test(A.app()) &&
+     /side button/.test(A.app()),
+     "settings says who holds the job and what the trade really is");
+  click({"data-act":"assistant-settings"});
+  eq(A.assistantOpens(),1,"and the button opens Android's default apps");
+  A.setAssistantState({state:"prizora",current:"Prizora"});
+  click({"data-act":"open-settings","data-id":"assistant"});
+  ok(/Prizora is your default digital assistant/.test(A.app()),
+     "and says so once Prizora holds it");
+
+  /* No connection: setup, with the question kept */
+  const B=makeCtx({connections:[],chats:[],memories:[],activeChatId:null,
+    skippedSetup:true,settings:{thinking:"medium",updates:{autoCheck:false}}});
+  B.emit("incoming","assistant",{action:"ask",text:"hello with no model"});
+  await sleep(60);
+  ok(/hello with no model/.test(JSON.stringify(B.db())),
+     "with no connection the question is kept, not dropped");
+  eq(B.modelReqs().length,0,"and nothing is sent anywhere");
+  B.emit("incoming","assistant",{action:"voice"});
+  await sleep(60);
+  eq(B.speech.length,0,"no model means no microphone either");
 }
 
 

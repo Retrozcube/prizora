@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Prizora as the default digital assistant (0.8.0).
+
+     supportsAssist has to be true or Android's assistant-role check
+     refuses the service and Prizora never appears in the digital
+     assistant list at all. It does not mean Prizora looks at the
+     screen: the service and every session disable assist structure
+     and screenshot before anything is shown, so the system is told
+     not to collect them. No screen context in this version.
+
+     supportsLaunchVoiceAssistFromKeyguard is false on purpose: no
+     chats, no microphone and no model from the lock screen. -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.retrozcube.prizora.PrizoraAssistantSessionService"
+    android:recognitionService="com.retrozcube.prizora.PrizoraRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

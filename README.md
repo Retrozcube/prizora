@@ -256,6 +256,44 @@ chats, and **backups include it** — restoring on a new phone keeps
 document chats working. A backup made before 0.7.0, or one missing a
 document, says which documents it does not carry.
 
+## Prizora as your default assistant
+
+Prizora can be Android's **default digital assistant app**, next to
+Google and the rest. Set it in Prizora under **Settings → Default
+assistant**, or yourself in Android Settings → Apps → Default apps
+(on a Samsung: Choose default apps) → **Digital assistant app** →
+Prizora.
+
+Then the assistant gesture — long-press the home button, or swipe in
+from a bottom corner with gesture navigation — raises a small dark
+prism pill over whatever app you are in. Type a question and send it,
+tap the mic and ask one question by voice, tap the sound bars for
+live talk, or use **+** to attach a photo or file or start a new
+chat. The pill asks; Prizora answers in the app, in a fresh chat on
+the model you last used, so the chat you were in keeps its draft.
+Tap anywhere else and the pill goes away.
+
+The honest limits, also in the app:
+
+- **No wake word.** There is no "Hey Prizora" and Prizora never
+  listens in the background. The microphone opens only on your tap.
+- **It does not see your screen.** Android offers assistants the
+  contents and a screenshot of the app underneath; Prizora turns
+  both off before the pill shows, so nothing is collected. Share
+  something to Prizora, or attach a photo, to ask about it.
+- **Replacing Google loses Google's tricks** from that gesture:
+  timers, calls, smart-home controls, what's-on-my-screen answers.
+  Prizora asks your models, including one on your own computer.
+- **The side button is your phone maker's call.** Whether a
+  long-press calls the default assistant, and which gesture you get,
+  varies by phone; on a Samsung, Settings → Advanced features →
+  Side button decides, and it may only offer Samsung's own choices.
+- **Nothing on the lock screen:** no chats, microphone or model
+  until you unlock.
+
+Switching back is the same screen: Default apps → Digital assistant
+app → Google, or None.
+
 ## Install
 
 1. Download `Prizora.apk` from the latest

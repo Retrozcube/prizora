@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.retrozcube.prizora"
-    android:versionCode="23"
-    android:versionName="0.7.0">
+    android:versionCode="24"
+    android:versionName="0.8.0">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -120,5 +120,50 @@
             android:authorities="com.retrozcube.prizora.updates"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <!-- Default digital assistant (0.8.0). The voice interaction
+             service is what puts Prizora in Android's digital
+             assistant list; only the system can bind it or the
+             session service (BIND_VOICE_INTERACTION is a signature
+             permission). The session draws the floating pill and
+             hands off into the app. Screen structure and screenshot
+             are disabled in code before any session shows, and the
+             config refuses the lock screen. No new permissions: the
+             pill opens no microphone, camera or overlay of its own
+             Android's assistant window is the window. -->
+        <service
+            android:name=".PrizoraAssistantService"
+            android:label="@string/assistant_label"
+            android:icon="@mipmap/ic_launcher"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".PrizoraAssistantSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <!-- Android refuses to list a voice interaction service whose
+             config names no recognition service. Prizora recognises
+             nothing itself (dictation and live talk use the phone's
+             own recognizer), so this one refuses at once and honestly
+             rather than pretending to listen. -->
+        <service
+            android:name=".PrizoraRecognitionService"
+            android:label="@string/recognition_label"
+            android:exported="true">
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/recognition_service" />
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

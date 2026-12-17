@@ -172,6 +172,17 @@ import javax.net.ssl.SSLException;
  * PdfText); a PDF with no readable text also carries pagePhotos,
  * rendered here, for the user to choose instead. Nothing shared is
  * ever auto-sent, and the original file is never kept.
+ * Default digital assistant (0.8.0), same object again:
+ *   assistantStatus() -> JSON {"state":"prizora"|"other"|"none"|
+ *            "unknown","current":label} -- RoleManager where it
+ *            exists, Settings.Secure where it does not, and
+ *            "unknown" said plainly rather than guessed
+ *   openAssistantSettings() -> "default-apps"|"voice-input"|
+ *            "settings"|"error"
+ *   "incoming" "assistant" {"action":"ask"|"staged"|"voice"|"live"|
+ *            "attach"|"new-chat","text":...}
+ *            Only a tap in the pill can produce anything but
+ *            "staged": see AssistantHandoff for the one-time token.
  * Camera/microphone for WebView getUserMedia are granted in
  * WebChromeClient.onPermissionRequest only when the matching Android runtime
  * permission is already granted, so JS asks via requestPermission first.
@@ -2227,6 +2238,23 @@ public class MainActivity extends Activity {
             return;
         }
         String action = intent.getAction();
+        if (AssistantHandoff.ACTION.equals(action)) {
+            // The assistant pill, or something dressed as it. The
+            // one-time token decides: the user's own tap does what
+            // was tapped, anything else can at most stage words
+            // unsent, and never opens a microphone.
+            String text = AssistantHandoff.capText(
+                    intent.getStringExtra(AssistantHandoff.EXTRA_TEXT));
+            String decided = AssistantHandoff.decide(
+                    intent.getStringExtra(AssistantHandoff.EXTRA_KIND), text,
+                    AssistantHandoff.spendToken(
+                            intent.getStringExtra(AssistantHandoff.EXTRA_TOKEN)));
+            if (decided != null) {
+                deliverIncoming("incoming", "assistant",
+                        put(put(new JSONObject(), "action", decided), "text", text));
+            }
+            return;
+        }
         if (ACTION_NEW_CHAT.equals(action) || ACTION_LIVE_TALK.equals(action)) {
             deliverIncoming("incoming", "shortcut", put(new JSONObject(), "action",
                     ACTION_LIVE_TALK.equals(action) ? "live" : "new-chat"));
@@ -2712,6 +2740,91 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    // ------------------------------------------------------------------
+    // Default digital assistant (0.8.0): status and the way to the
+    // setting. The pill itself is PrizoraAssistantSession; nothing
+    // here can make Prizora the assistant, because Android quite
+    // rightly leaves that choice to the user in system settings.
+
+    private String assistantStatusNative() {
+        JSONObject out = new JSONObject();
+        String state = "unknown";
+        String current = "";
+        try {
+            boolean held = false;
+            boolean known = false;
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.app.role.RoleManager roles = (android.app.role.RoleManager)
+                        getSystemService(Context.ROLE_SERVICE);
+                if (roles != null && roles.isRoleAvailable(
+                        android.app.role.RoleManager.ROLE_ASSISTANT)) {
+                    held = roles.isRoleHeld(
+                            android.app.role.RoleManager.ROLE_ASSISTANT);
+                    known = true;
+                }
+            }
+            String service = Settings.Secure.getString(getContentResolver(),
+                    "voice_interaction_service");
+            if (service == null || service.trim().length() == 0) {
+                service = Settings.Secure.getString(getContentResolver(), "assistant");
+            }
+            if (held || AssistantHandoff.isOwnComponent(service, getPackageName())) {
+                state = "prizora";
+                current = "Prizora";
+            } else if (service != null && service.trim().length() > 0) {
+                state = "other";
+                current = appLabelFor(service);
+            } else if (known) {
+                state = "none";
+            }
+        } catch (Exception ignored) {
+            // A phone that will not say gets "unknown", not a guess.
+        }
+        put(out, "state", state);
+        put(out, "current", current);
+        return out.toString();
+    }
+
+    private String appLabelFor(String flattened) {
+        try {
+            int slash = flattened.indexOf('/');
+            String pkg = (slash < 0 ? flattened
+                    : flattened.substring(0, slash)).trim();
+            CharSequence label = getPackageManager().getApplicationLabel(
+                    getPackageManager().getApplicationInfo(pkg, 0));
+            return label == null ? "" : label.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * Default apps first, on purpose: it is the screen with
+     * "Digital assistant app" on it on Samsung and stock alike, and
+     * it also shows how to switch back. A role-request prompt is
+     * prettier when it works and a dead end when a phone swallows it.
+     */
+    private String openAssistantSettingsNative() {
+        String[][] tries = {
+                {Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS, "default-apps"},
+                {Settings.ACTION_VOICE_INPUT_SETTINGS, "voice-input"},
+                {Settings.ACTION_SETTINGS, "settings"}};
+        for (String[] attempt : tries) {
+            try {
+                Intent intent = new Intent(attempt[0]);
+                if (intent.resolveActivity(getPackageManager()) == null) {
+                    continue;
+                }
+                startActivity(intent);
+                return attempt[1];
+            } catch (Exception ignored) {
+                // The next, plainer screen.
+            }
+        }
+        return "error";
+    }
+
     /** window.PrizoraNative */
     public class HttpBridge {
         private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -3004,6 +3117,18 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String pinShortcut(String kind) {
             return pinShortcutNative(kind);
+        }
+
+        // ---- Default digital assistant (0.8.0)
+
+        @JavascriptInterface
+        public String assistantStatus() {
+            return assistantStatusNative();
+        }
+
+        @JavascriptInterface
+        public String openAssistantSettings() {
+            return openAssistantSettingsNative();
         }
 
         void shutdown() {

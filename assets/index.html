@@ -4716,6 +4716,25 @@ function archiveFileNames(messages){
   return Object.keys(out);
 }
 
+/* What the Default assistant settings page says, from what the phone
+   actually reported. "unknown" is a real answer on some phones and
+   is said as one, never dressed up as off. */
+function assistantStatusText(status){
+  var st = status && typeof status==="object" ? status : {};
+  var current = String(st.current||"").trim();
+  if(st.state==="prizora")
+    return {value:"Prizora", on:true,
+      line:"Prizora is your default digital assistant."};
+  if(st.state==="other")
+    return {value:current||"Another app", on:false,
+      line:(current||"Another app")+" is your default digital assistant right now."};
+  if(st.state==="none")
+    return {value:"None", on:false,
+      line:"No default digital assistant is set right now."};
+  return {value:"Check in Settings", on:false,
+    line:"This phone would not say which assistant is set — the Android setting below shows it."};
+}
+
 if(typeof module!=="undefined" && module.exports){
   module.exports={escapeHtml:escapeHtml,normalizeBaseUrl:normalizeBaseUrl,parseModels:parseModels,
     detectBrand:detectBrand,prettyModel:prettyModel,extractUrls:extractUrls,
@@ -4837,7 +4856,7 @@ if(typeof module!=="undefined" && module.exports){
     attachmentBlockText:attachmentBlockText,
     shareDraftText:shareDraftText,
     referencedAttachments:referencedAttachments,
-    archiveFileNames:archiveFileNames,
+    archiveFileNames:archiveFileNames,assistantStatusText:assistantStatusText,
     UPDATE_RELEASE_URL:UPDATE_RELEASE_URL};
 }
 
@@ -4849,7 +4868,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.7.0";
+var VERSION = "0.8.0";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -5250,6 +5269,7 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
   } else if(channel==="incoming"){
     if(type==="share") handleShare(p);
     else if(type==="shortcut") handleShortcut(p.action);
+    else if(type==="assistant") handleAssistant(p);
   } else if(channel==="attachments"){
     if(type==="working"){
       attachmentBusy++;
@@ -7699,6 +7719,76 @@ function handleShortcut(action){
   screen = "chat"; overlay = null; render(); renderOverlay();
   setTimeout(function(){ var ta=el("composer"); if(ta) ta.focus(); }, 80);
 }
+/* ---------------- the default assistant pill (0.8.0) ----------------
+   The pill asks; this answers. A question from over another app gets
+   a fresh chat on the model last used, so the chat that was open
+   keeps its draft, its staged files and any reply still streaming
+   in it. "ask" and a voice question are sent because the user
+   pressed send, or spoke, in the pill; "staged" is what an intent
+   the shell could not prove came from the pill is allowed, and it
+   is never sent. No connection or no model lands in setup with the
+   words kept, exactly as sending from the composer does. */
+function assistantChat(){
+  var current = ensureChat();
+  stageFor(current);
+  var blank = !current.messages.length && !(current.draft||"").trim() &&
+    !pendingPhotos.length && !pendingFiles.length;
+  if(blank) return current;
+  var connId = current.connId, model = current.model;
+  var c = newChat();
+  if(connById(connId)){ c.connId = connId; c.model = model; }
+  stageFor(c);
+  return c;
+}
+function handleAssistant(p){
+  p = p||{};
+  var action = p.action;
+  if(action==="live"){ handleShortcut("live"); return; }
+  if(action==="new-chat"){ handleShortcut("new-chat"); return; }
+  if(["ask","staged","voice","attach"].indexOf(action)<0) return;
+  if(L) endCall({keepStream:true});
+  if(dictation) stopDictation(true);
+  var c = assistantChat();
+  screen = "chat"; overlay = null;
+  if(action==="ask" || action==="staged"){
+    var text = String(p.text||"").trim();
+    if(!text){ render(); renderOverlay(); return; }
+    c.draft = text; c.updated = Date.now(); save();
+    renderChat(); renderOverlay();
+    if(action==="staged"){
+      toast("In the composer, unsent — check it, then send");
+      return;
+    }
+    if(stream || busyTask){
+      toast("Kept in a new chat — the other reply is still finishing");
+      return;
+    }
+    sendCurrent();   /* setup, model picker and search prompts included */
+    return;
+  }
+  renderChat(); renderOverlay();
+  if(!DB.connections.length){
+    overlay={kind:"providers"}; formReturn="chat"; renderOverlay();
+    toast("Set up a connection first — then the pill can ask it");
+    return;
+  }
+  if(action==="attach"){
+    overlay={kind:"options"}; renderOverlay();
+    return;
+  }
+  /* Voice: one question. No model yet means the picker, not a
+     microphone listening for a question nobody can answer. */
+  var conn = connById(c.connId);
+  if(!conn){ overlay={kind:"providers"}; formReturn="chat"; renderOverlay(); return; }
+  if(!c.model){ openModels(conn.id); toast("Choose a model first — then ask by voice"); return; }
+  if(stream || busyTask){ toast("Wait for this reply, or stop it first"); return; }
+  toggleDictation(true);
+}
+function assistantStatus(){
+  if(!nativeHas("assistantStatus")) return null;
+  try{ return JSON.parse(nativeCall("assistantStatus")||"null"); }catch(e){ return null; }
+}
+
 /* Desktop browser: text files only, said plainly. PDFs and Office
    documents are read by the Android shell, and pretending otherwise
    here would be a second parser to keep honest. */
@@ -8441,6 +8531,10 @@ function settingsSections(){
     {id:"notifications", t:"Notifications", icon:ICON.bell,
      d:"A ping when a reply finishes in the background",
      v:notificationsOn()?"On":"Off", k:"notify alert ping"},
+    {id:"assistant", t:"Default assistant", icon:ICON.brain,
+     d:"Ask Prizora from any app, with the assistant gesture",
+     v:nativeHas("assistantStatus") ? assistantStatusText(assistantStatus()).value : "Android app",
+     k:"default digital assistant gemini google pill overlay gesture home button side button wake"},
     {id:"sharing", t:"Share & shortcuts", icon:ICON.file,
      d:"Share to Prizora, PDFs and files, home-screen shortcuts",
      v:nativeHas("pickFiles") ? "On" : "Browser", k:"share pdf file attachment document shortcut home screen live talk docx csv"},
@@ -8667,6 +8761,31 @@ function renderSettingsSection(id){
         nativeHas("notify") ? "If you switch away while a model is answering, a notification tells you when it's done — as long as Android keeps Prizora running in the background. Swiping Prizora away, or aggressive battery saving, can stop the reply itself, and then there is nothing to notify about. Nothing is sent anywhere; the phone does it."
                              : "Notifications need the Prizora Android app.",
         notificationsOn(), "toggle-notify", !nativeHas("notify")));
+  }
+  if(id==="assistant"){
+    if(!nativeHas("assistantStatus")){
+      return sectionPage("Default assistant",
+        '<div class="card"><p style="margin:0">Being the default digital assistant needs the Prizora Android app. This copy is running in a browser, so there is no assistant gesture to answer.</p></div>');
+    }
+    var ast = assistantStatusText(assistantStatus());
+    return sectionPage("Default assistant",
+      '<div class="card"><p style="margin:0 0 10px"><b>'+esc(ast.line)+'</b></p>'+
+      '<p class="small" style="margin:0">As the default assistant, the assistant gesture raises a small Prizora pill over whatever app you are in: type a question and send it, tap the mic and ask by voice, jump straight into live talk, or attach a photo or file. The pill asks and Prizora answers in the app, in a fresh chat on the model you last used — the chat you were in keeps its draft.</p></div>'+
+      '<div class="btnstack" style="margin-top:14px">'+
+      '<button class="btn" data-act="assistant-settings">'+
+      (ast.on ? "Open Android default apps settings" : "Make Prizora the default assistant")+
+      '</button></div>'+
+      '<p class="hint">That opens Android\'s <b>Default apps</b> screen. Tap <b>Digital assistant app</b>, then <b>Prizora</b>. On a Samsung the long way round is Settings → Apps → Choose default apps → Digital assistant app. Android leaves this choice to you, so no app can set it for you.</p>'+
+      "<h2>Calling it up</h2>"+
+      '<div class="card small">'+
+      '<p style="margin:0 0 10px"><b>Buttons:</b> long-press the home button. <b>Gesture navigation:</b> swipe in from a bottom corner. Which one your phone offers, and whether a long-press of the side button calls the default assistant at all, is your phone maker\'s call — on a Samsung, Settings → Advanced features → Side button decides that, and it may only offer Samsung\'s own choices.</p>'+
+      '<p style="margin:0 0 10px"><b>There is no wake word.</b> No \u201cHey Prizora\u201d: Prizora is not listening in the background, ever. The microphone opens only when you tap the mic or live talk.</p>'+
+      '<p style="margin:0"><b>It does not see your screen.</b> Android offers assistants the contents and a screenshot of the app underneath; Prizora turns both off before the pill shows, so nothing is collected. To ask about something on screen, share it to Prizora or attach a photo.</p></div>'+
+      "<h2>The honest trade</h2>"+
+      '<div class="card small">'+
+      '<p style="margin:0 0 10px">Replacing Google or Gemini here loses what they do from that gesture: timers, calls, smart-home controls, what\'s-on-my-screen answers, and their wake word. Prizora does none of those — it asks your models, including the one on your own computer. Google\'s app still works when you open it yourself.</p>'+
+      '<p style="margin:0 0 10px">The pill does nothing on the lock screen: no chats, no microphone, no model until you unlock. And it needs a connection and a model set up here first; without them it lands in setup with your question kept.</p>'+
+      '<p style="margin:0"><b>Switching back</b> is the same screen: the button above, <b>Digital assistant app</b>, then Google (or None). Nothing in Prizora changes either way.</p></div>');
   }
   if(id==="sharing"){
     return sectionPage("Share & shortcuts",
@@ -11015,7 +11134,7 @@ document.addEventListener("visibilitychange", ()=>{
 });
 
 /* ---------------- dictation ---------------- */
-async function toggleDictation(){
+async function toggleDictation(autoSend){
   var c=ensureChat();
   if(dictation){
     nativeCall("speechStop");              /* final/error usually follows… */
@@ -11031,7 +11150,7 @@ async function toggleDictation(){
   }
   var granted=await ensurePermission("audio");
   if(!granted){ toast("Microphone permission was declined."); return; }
-  dictation={session:uid(), base:(c.draft||"").replace(/\s+$/,""), chatId:c.id};
+  dictation={session:uid(), base:(c.draft||"").replace(/\s+$/,""), chatId:c.id, autoSend:!!autoSend};
   speechHandler=(type,p)=>{
     if(!dictation || (p.session && p.session!==dictation.session)) return;
     var chat=chatById(dictation.chatId); if(!chat) return;
@@ -11054,11 +11173,21 @@ async function toggleDictation(){
   renderChat(true);
 }
 function stopDictation(cancel){
+  var d=dictation;
   if(dictation) clearTimeout(dictation.stopTimer);
   if(cancel && dictation) nativeCall("speechCancel");
   dictation=null; if(!L) speechHandler=null;
   save();
   if(screen==="chat") renderChat(true);
+  /* A voice question from the assistant pill was asked, not drafted:
+     the words the recognizer heard go to the model, the same as if
+     send had been pressed in the pill. Ordinary dictation never
+     does this, and a cancelled one never does either. */
+  if(d && d.autoSend && !cancel){
+    var c=chatById(d.chatId);
+    if(c && (c.draft||"").trim() && activeChat()===c)
+      setTimeout(sendCurrent, 30);
+  }
 }
 
 /* ---------------- actions ---------------- */
@@ -11539,6 +11668,14 @@ document.addEventListener("click", function(e){
       var sm2=c.messages[+t.getAttribute("data-i")];
       if(sm2 && sm2.content)
         shareOrCopy(c.title || "Prizora", sm2.content);
+      break; }
+    case "assistant-settings": {
+      var opened=nativeCall("openAssistantSettings");
+      if(opened==="default-apps")
+        toast("Tap Digital assistant app, then Prizora");
+      else if(opened && opened!=="error")
+        toast("Look for Default apps, then Digital assistant app");
+      else toast("Open Android Settings → Apps → Default apps → Digital assistant app");
       break; }
     case "pin-shortcut": {
       var pinKind=t.getAttribute("data-v");

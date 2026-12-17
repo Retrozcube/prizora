@@ -5,4 +5,6 @@
     <string name="shortcut_live_long">Live talk with Prizora</string>
     <string name="shortcut_new">New chat</string>
     <string name="shortcut_new_long">New Prizora chat</string>
+    <string name="assistant_label">Prizora</string>
+    <string name="recognition_label">Prizora (assistant only — uses your phone\'s recognizer)</string>
 </resources>

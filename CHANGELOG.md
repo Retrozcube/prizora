@@ -720,3 +720,53 @@ second), DOCX/XLSX/ODT/RTF. Same signing key, existing chats,
 connections, keys and plugins untouched. Not yet verified on a physical
 phone: Samsung share sheet and picker shapes, PdfRenderer page photos,
 shortcut pinning on One UI.
+
+## 0.8.0 (versionCode 24) -- default digital assistant
+
+Prizora can now be chosen as Android's default digital assistant app,
+alongside Google and the rest. A real VoiceInteractionService (plus
+the session and recognition services Android requires before it will
+list an app at all), system-bound only, no new permissions and no
+overlay permission: Android's assistant window is the window. The
+recognition service refuses honestly, because Prizora recognises
+nothing itself -- dictation and live talk still use the phone's own
+recognizer.
+
+The assist gesture raises a native dark prism pill over the current
+app: drag handle, spectrum line, +, "Ask Prizora", a violet mic and
+live-talk bars. The pill asks and the app answers, in a fresh chat on
+the model last used, so an open chat keeps its draft, staged files
+and any streaming reply. Typed questions are sent because send was
+pressed in the pill; the mic asks one voice question through the
+existing dictation path; live talk goes straight to listening; +
+offers attach photo/file or new chat through the existing sheets.
+Tap outside, back, or the lock screen puts it away. No connection or
+model lands in setup with the question kept, and no model means no
+microphone.
+
+Security and privacy: the pill mints a one-time in-process token for
+its handoff, so another app sending a lookalike intent to the
+exported MainActivity can at most stage words unsent -- never a model
+request, microphone, live talk or file picker. Screen context is
+deferred, not quietly taken: the config must declare supportsAssist
+or Android refuses to list the app, but the service and every session
+disable assist structure and screenshot before showing, and the
+callbacks drop anything a phone sends anyway, unread. No wake word,
+no background listening, nothing on the lock screen
+(supportsLaunchVoiceAssistFromKeyguard is false, and a locked pill
+only says to unlock).
+
+Settings gains Default assistant: who holds the job now (RoleManager,
+then Settings.Secure, then "unknown" said plainly), a button to
+Android's default-apps screen with fallbacks, how to call the pill up,
+the side-button caveat, what replacing Google loses, and how to
+switch back.
+
+1131 checks: handoff token and forged-intent cases on a plain JVM,
+manifest/config/service agreement, status wording, and pill ask,
+staged, voice, attach, live, settings and no-connection flows through
+the real UI. Same signing key, existing chats, connections, keys,
+assistants, plugins, memory and attachments untouched. Not yet
+verified on a physical phone: whether One UI lists Prizora and which
+gestures it routes, pill window and keyboard behaviour over other
+apps, and the side button.

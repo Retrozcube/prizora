@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Required metadata for the recognition service Android insists a
+     voice interaction service name. No settings activity: there is
+     nothing to configure, because Prizora uses the phone's own
+     recognizer and recognises nothing itself. -->
+<recognition-service xmlns:android="http://schemas.android.com/apk/res/android" />
