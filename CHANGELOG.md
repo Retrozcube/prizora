@@ -221,3 +221,67 @@ camera opens underneath (Android still refuses a second camera), then
 crossfaded away once the new feed is really playing, with the same
 serialized flips, fallback and plain note as before — no black screen,
 no layout jump. Same storage and signing key. 545 checks.
+
+## 0.4.2 (versionCode 15)
+Quick wins from a deep scan, all data-compatible: same prizora.v1
+storage and signing key, and chats, connections, keys, plugins and
+assistants survive exactly (one additive per-chat precedence field,
+one additive cut-off flag on a reply).
+
+Plugins are opt-in. Adding a plugin used to offer its tools in every
+chat that had never said no, which silently switched Unsloth's own web
+search off and printed a note under every reply. Now only a chat (or
+assistant) explicitly switched on gets tools; an explicit yes or no
+already saved is kept. Unsloth search and plugin tools still cannot
+share one request, so a search service of your own in Auto mode runs
+alongside plugins, and otherwise the + menu shows a Web search /
+Plugins choice — search by default, no note under every reply.
+Assistants saved in 0.4.0/0.4.1 with the then-default switch on keep
+that setting until changed.
+
+Cut-off replies say so. finish_reason is read from streams and plain
+JSON; a token-limit stop gets a plain note and a Continue button that
+extends the same reply in place, joining without a repeated tail,
+preamble or whole reply (mid-word and mid-code-fence included). Live
+talk says it plainly and points at the chat's Continue. A continuation
+that fails leaves the cut-off reply untouched, and auto-compact never
+condenses a cut-off reply away from its button.
+
+The live camera asks for 1080p (an ideal, never a demand) instead of
+accepting a 640x480 default, and the snapshot cap rises from 512 to
+1024px, never upscaled, with JPEG quality squeezed only for a very
+busy frame. The snapshot is still sent for one turn and never stored.
+
+Code preview: replacement functions instead of strings, so $$5, $&
+and friends are no longer rewritten on the way in; an alert/confirm/
+prompt loop gets three dialogs and then the screen back; Copy code
+copies the model's original block, not the wrapped document; a
+self-contained page no longer absorbs unrelated CSS/JS examples
+(referenced or plainly-related blocks still combine, left-out blocks
+keep their own tabs); standalone ES modules run as modules. Relative
+imports still have nowhere to load from in a sealed one-page preview.
+
+Forms: Android Back on the plugin form goes to the plugins list, not
+out of the app. Async Test/Fetch completions (plugin, assistant,
+connection, search) read back whatever was typed while waiting before
+re-rendering, and a plugin test whose address or token changed
+meanwhile keeps neither result nor edits lost. Test is not Save —
+backing out cancels, token included. A catalog add that finishes
+after you left completes quietly instead of hijacking the screen.
+
+Web search sends a query, never the message: code fences and quoted
+walls dropped, keys, tokens and addresses removed, the actual
+question preferred, hard cap, enforced again where the request is
+built (URLs included). "Searched with" needs evidence for OpenRouter
+too — a search or citation event, or real sources; a plugin tool call
+is not proof of a search.
+
+Regenerate and Edit keep the old chat until the new reply lands
+successfully — on screen the proposal streams, but every save writes
+the previous messages, so offline, a timeout, a context rejection,
+Stop or the app being killed mid-reply restores the old reply and, for
+an edit, everything after it. And a slow model switch is explained:
+after a few seconds of silence, typed and live, "Still waiting — 12s.
+Your computer may be loading the model…", with no false timeout.
+
+620 checks.

@@ -21,7 +21,7 @@ class El {
     const set=new Set(); this.classList={add:c=>set.add(c),remove:c=>set.delete(c),
       toggle:(c,f)=>f?set.add(c):set.delete(c),contains:c=>set.has(c)}; }
   set innerHTML(v){ this._html=String(v);
-    for (const m of this._html.matchAll(/id="([^"]+)"/g)) {
+    for (const m of this._html.matchAll(/(?<![-\w])id="([^"]+)"/g)) {  /* not data-id */
       const e=new El("div"); e.id=m[1];
       const vm2=this._html.slice(m.index).match(/value="([^"]*)"/);
       if (vm2 && this._html.slice(m.index, m.index+300).includes("value=")) e.value=vm2[1];
@@ -35,7 +35,7 @@ class El {
         .replace(/&gt;/g,">").replace(/&amp;/g,"&");
     } }
   get innerHTML(){ return this._html; }
-  get firstChild(){ return new El("div"); }
+  get firstChild(){ const e=new El("div"); e._html=this._html; return e; }
   addEventListener(t,f){ (this.handlers[t]=this.handlers[t]||[]).push(f); }
   focus(){} select(){} click(){} setSelectionRange(){} replaceWith(){}
   appendChild(){} removeChild(){} async play(){}
@@ -1410,7 +1410,7 @@ console.log("plugins: catalog honesty + pure MCP helpers");
   const chatA={connId:null,model:null,messages:[]};
   P.applyAssistantToChat(chatA,{id:"a",name:"No tools",plugins:false},[]);
   eq(chatA.plugins,false,"an assistant can keep plugins out of its chats");
-  ok(html.includes('opts.voice ? null : buildToolset'),"live talk never gets tools");
+  ok(html.includes('(opts.voice || continuing) ? null : buildToolset'),"live talk never gets tools");
   const mainJava2=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
   ok(mainJava2.includes('"Mcp-Session-Id"') && mainJava2.includes("whitelist"),
      "the bridge returns a header whitelist, not everything");
@@ -1554,7 +1554,12 @@ console.log("plugins through the UI: catalog, permission, loop");
   eq(db5().plugins[0].tools[0].enabled,false,"a tool switch saves at once");
   click({"data-act":"plugin-tool","data-tool":"resolve-library-id"});
   click({"data-act":"back-chat"});
-  ok(app5().includes("Plugins: Context7"),"the chat pill shows plugins are on");
+  ok(!app5().includes("Plugins: Context7"),
+     "0.4.2: adding a plugin does NOT switch it on in an existing chat");
+  click({"data-act":"options"});
+  click({"data-act":"toggle-plugins"});
+  click({"data-act":"close-overlay"});
+  ok(app5().includes("Plugins: Context7"),"opted in: the chat pill shows plugins are on");
 
   /* Allow once */
   modelScript=wantsDocs;
@@ -1640,17 +1645,30 @@ console.log("plugins through the UI: catalog, permission, loop");
   ok(/didn't accept plugin tools/.test(lastMsg().note||""),
      "a tools refusal is a plain note, one retry, no loop");
 
-  /* Unsloth's own search yields to plugins */
+  /* 0.4.2: the conflict is a choice in the + menu, never a silent
+     loss and never a note under every reply. Search just switched
+     on runs; choosing Plugins runs the tools instead. */
   modelScript=req=>({status:200,chunks:[sse("Just an answer."),"data: [DONE]\n"]});
   click({"data-act":"options"});
   click({"data-act":"toggle-search"});
+  ok(ov5().includes("cannot run in one request") && ov5().includes("search-plugin-priority"),
+     "the + menu shows the choice where it is made");
   click({"data-act":"close-overlay"});
   await send5("Search and plugins together?");
-  await waitFor(()=>/Just an answer/.test(lastMsg().content||""),"search yield");
+  await waitFor(()=>/Just an answer/.test(lastMsg().content||""),"search runs");
   const yieldReq=reqs5.filter(r=>r.url.includes("/chat/completions")).pop();
-  eq([yieldReq.body.enable_tools,yieldReq.headers["X-Unsloth-Events"]],[false,undefined],
-     "no Unsloth server tools in a plugin request");
-  ok(/sat this reply out/.test(lastMsg().note||""),"and the reply says why");
+  eq([yieldReq.body.enable_tools,!!yieldReq.body.tools],[true,false],
+     "Unsloth search works again by default, plugins sit out");
+  ok(!/sat this reply out/.test(lastMsg().note||""),"no nagging note under the reply");
+  click({"data-act":"options"});
+  click({"data-act":"search-plugin-priority","data-v":"plugins"});
+  click({"data-act":"close-overlay"});
+  await send5("Plugins this time?");
+  await waitFor(()=>/Just an answer/.test(lastMsg().content||""),"plugins chosen");
+  const prioReq=reqs5.filter(r=>r.url.includes("/chat/completions")).pop();
+  eq([prioReq.body.enable_tools,!!prioReq.body.tools,prioReq.headers["X-Unsloth-Events"]],
+     [false,true,undefined],"chosen plugins: no Unsloth server tools in the request");
+  ok(!/sat this reply out/.test(lastMsg().note||""),"still no note every reply");
   click({"data-act":"options"});
   ok(ov5().includes("Forget allowed tools"),"grants can be forgotten from the + menu");
   click({"data-act":"toggle-search"});
@@ -1821,6 +1839,364 @@ console.log("0.4.1 no app zoom, camera pinch zoom, smooth flip");
   ok(!frz.classList.contains("on"),"camera off clears any held frame");
   click({"data-act":"live-end"}); await sleep(30);
   ok(registry.get("app").innerHTML.includes("composer"),"back in typed chat");
+}
+
+
+
+/* ---------- quick wins (0.4.2) ---------- */
+console.log("0.4.2 pure: opt-in plugins, truncation, camera, preview, search query");
+{
+  /* 1. plugins opt-in */
+  const old=P.migrateDB({connections:V1.connections,settings:{},
+    chats:[{id:"a",messages:[]},{id:"b",messages:[],plugins:true},
+           {id:"c",messages:[],plugins:false,searchPluginPriority:"bogus"}]});
+  eq(old.chats.map(c=>c.plugins),[null,true,false],
+     "old chat stays undecided/off, an explicit yes and no are kept exactly");
+  eq(old.chats[2].searchPluginPriority,"search","a bogus precedence falls back to search");
+  eq(P.normalizeAssistant({id:"x",name:"X"}).plugins,false,
+     "an assistant from before plugins does not gain them");
+  eq(P.normalizeAssistant({id:"x",name:"X",plugins:true}).plugins,true,
+     "an assistant set to use plugins keeps it");
+  const chatP={messages:[]};
+  P.applyAssistantToChat(chatP,{id:"a",name:"Plain"},[]);
+  eq(chatP.plugins,false,"a plain assistant brings no plugins");
+  eq(P.searchPluginPlan({routeKind:"unsloth",hasTools:true,mode:"auto",serviceConfigured:true}),
+     {route:"service",tools:true,coexist:true},
+     "own search service in Auto: search and plugins really coexist");
+  eq(P.searchPluginPlan({routeKind:"unsloth",hasTools:true,mode:"auto"}),
+     {route:"unsloth",tools:false},"no service: search runs by default");
+  eq(P.searchPluginPlan({routeKind:"unsloth",hasTools:true,mode:"provider",
+       serviceConfigured:true,priority:"plugins"}),
+     {route:"none",tools:true},"chosen plugins run, provider mode never borrows a service");
+  eq(P.searchPluginPlan({routeKind:"openrouter",hasTools:true}),
+     {route:"openrouter",tools:true},"other providers are untouched");
+
+  /* 2. finish_reason + joining */
+  const parser=P.createSSEParser();
+  const evs=parser.push(sse("half a sen")+
+    "data: "+JSON.stringify({choices:[{delta:{},finish_reason:"length"}]})+"\n");
+  ok(evs.some(e=>e.type==="finish" && e.reason==="length"),"finish_reason is heard, not thrown away");
+  ok(P.isTruncatedFinish("length") && P.isTruncatedFinish("max_tokens") &&
+     !P.isTruncatedFinish("stop") && !P.isTruncatedFinish("tool_calls") &&
+     !P.isTruncatedFinish(null),"only token limits count as cut off");
+  eq(P.joinedContinuation("The answer is forty-","answer is forty-two."),
+     "The answer is forty-two.","a repeated tail is joined once, mid-word tight");
+  eq(P.joinedContinuation("First part of the reply here.",
+       "Continuing from where I left off: And the rest."),
+     "First part of the reply here. And the rest.","preamble dropped, sentence spaced");
+  eq(P.joinedContinuation("A whole reply that got cut","A whole reply that got cut and then finished."),
+     "A whole reply that got cut and then finished.","the whole reply again is not doubled");
+  eq(P.joinedContinuation("```js\nfunction f(){ ret","urn 1; }\n```"),
+     "```js\nfunction f(){ return 1; }\n```","a code fence continues inside itself");
+  eq(P.joinedContinuation("Kept.","   "),"Kept.","an empty continuation changes nothing");
+
+  /* 3. camera */
+  eq(P.cameraVideoConstraints("environment"),
+     {facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1080},
+      frameRate:{ideal:30}},"1080p asked for as an ideal, never a demand");
+  eq(P.cameraSnapshotSize({w:1920,h:1080}),{width:1024,height:576},
+     "snapshot cap is 1024, not 512");
+  eq(P.cameraSnapshotSize({w:270,h:480}),{width:270,height:480},
+     "a zoomed crop keeps every pixel it has, un-upscaled");
+  ok(html.includes("cameraVideoConstraints(facing)") && !/512\/Math\.max\(crop/.test(html),
+     "the real camera open and snapshot use them");
+
+  /* 4. preview */
+  const dollar=P.previewDocsForBlocks(P.scanFences(
+    ("```html\n<!DOCTYPE html><html><head><link href='style.css' rel='stylesheet'></head>"+
+     "<body><p id='p'></p><script src='app.js'></script></body></html>\n```\n"+
+     "```css\n#p{content:'$$5 $&'}\n```\n"+
+     "```js\ndocument.getElementById('p').textContent='$$5 and $& and $`';\n```").split("\n")));
+  ok(dollar[0].includes("$$5 and $& and $`") && dollar[0].includes("'$$5 $&'"),
+     "$$, $& and $` survive into the preview exactly");
+  ok(!dollar[0].includes("$5 and </body>"),"$& never becomes the matched tag");
+  const sealed=P.previewDocument("js","while(true){alert('hi')}");
+  ok(/dlg<=3/.test(sealed) && /stopped repeated alerts/.test(sealed) &&
+     /window\.confirm=/.test(sealed) && /window\.prompt=/.test(sealed),
+     "an alert loop gets three dialogs, then the screen back");
+  ok(P.looksLikeModule("import {x} from 'https://cdn.example/x.js';\nconsole.log(x)") &&
+     P.looksLikeModule("export const a=1;") && !P.looksLikeModule("const a=1; // import later"),
+     "modules are recognised, classic code is not misread");
+  ok(P.previewDocument("js","export const a=1;\nconsole.log(a)").includes('type="module"'),
+     "standalone ES module runs as a module");
+  ok(!P.previewDocument("js","console.log(1)").includes('type="module"'),
+     "classic JS stays classic");
+  const unrelated=P.previewDocsForBlocks(P.scanFences(
+    ("```html\n<!DOCTYPE html><html><head><style>body{color:red}</style></head>"+
+     "<body><h1>Mine</h1><script>console.log('mine')</script></body></html>\n```\n"+
+     "```css\n.other-example{color:blue}\n```\n"+
+     "```js\nconsole.log('unrelated example');\n```").split("\n")));
+  ok(!unrelated[0].includes("other-example") && !unrelated[0].includes("unrelated example"),
+     "a self-contained page does not absorb unrelated examples");
+  ok(unrelated[1].includes("other-example") && unrelated[2].includes("unrelated example"),
+     "the left-out blocks keep their own previews");
+  const rendered=P.renderMarkdown("```js\nconsole.log('original block')\n```");
+  const src=rendered.match(/data-code-source="([^"]+)"/);
+  eq(src && decodeURIComponent(src[1].replace(/&#39;/g,"'")),"console.log('original block')",  /* a real DOM decodes the entity */
+     "the preview carries the model's original block separately");
+  const previewJava=fs.readFileSync(
+    path.join(__dirname,"../src/com/retrozcube/prizora/PreviewActivity.java"),"utf8");
+  ok(/sourceCode != null/.test(previewJava) && !previewJava.includes("addJavascriptInterface"),
+     "Copy code copies the original, and the seal is untouched");
+
+  /* 6. search query, never the document */
+  eq(P.searchQueryFrom("who won the game last night?"),"who won the game last night?",
+     "a short question passes through");
+  const doc="Internal notes. ".repeat(60)+"\nThe budget was 123456 dollars and the code is hunter2.\n"+
+    "```js\nconst secret='in-a-fence';\n```\nIs the new model out yet?";
+  eq(P.searchQueryFrom(doc),"Is the new model out yet?",
+     "a pasted document sends only the actual question");
+  ok(P.searchQueryFrom("word ".repeat(400)).length<=P.SEARCH_QUERY_MAX,"hard cap, always");
+  const leaky=P.searchQueryFrom("check sk-abcdefghijklmnopqrstuvwxyz and someone@example.com "+
+    "Bearer abcdefghijklmnopqrstuvwxyz in this long message "+"x ".repeat(200)+"what is new?");
+  ok(!/sk-|example\.com|Bearer/.test(leaky),"keys, tokens and addresses never reach a query");
+  const brave=P.buildSearchRequest({kind:"brave",apiKey:"k"},doc);
+  ok(brave.url.length<400 && !/hunter2|Internal/.test(decodeURIComponent(brave.url)),
+     "even in a URL, Brave gets a query and not the paste");
+  ok(!/hunter2/.test(P.buildSearchRequest({kind:"tavily",apiKey:"k"},doc).body),
+     "and Tavily's body is just as clean");
+
+  /* 8. waiting hint */
+  eq(P.waitingHint(3000,true),"","no hint for an ordinary wait");
+  ok(/Still waiting — 12s/.test(P.waitingHint(12000,true)) &&
+     /loading the model/.test(P.waitingHint(12000,true)),
+     "a slow local switch says how long, and why");
+  ok(/1m 5s/.test(P.waitingHint(65000,false)),"elapsed time stays readable");
+  ok(html.includes("onWait:hint=>") && html.includes("clearInterval(waitTimer)"),
+     "live talk gets the same hint, and the timer is always cleared");
+}
+
+console.log("0.4.2 through the UI: search back, Continue, nothing lost");
+{
+  /* One small harness per scenario, like the sections above. */
+  const makeCtx=(seed,responder)=>{
+    const store=new Map([["prizora.v1",JSON.stringify(seed)]]);
+    ["app","overlay","toast","updatebar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const reqs=[]; let ctx=null;
+    const native={
+      request(id,method,url,headersJson,body,stream){
+        const req={id,method,url,headers:JSON.parse(headersJson),
+                   body:body?JSON.parse(body):null,stream};
+        reqs.push(req);
+        const r=responder(req) || {status:200,chunks:[sse("ok"),"data: [DONE]\n"]};
+        setTimeout(()=>{ ctx.window.__prizoraEvent(id,"status",
+            b64(JSON.stringify({status:r.status,headers:r.headers||{}})));
+          (r.chunks||[]).forEach(c=>ctx.window.__prizoraEvent(id,"data",b64(c)));
+          ctx.window.__prizoraEvent(id,"end",b64("")); }, r.delay||5);
+      },
+      cancel(){}, appVersion:()=>"0.4.2", copyText:()=>true, previewHtml:()=>true
+    };
+    ctx=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,URL,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store.has(k)?store.get(k):null,
+                    setItem:(k,v)=>store.set(k,String(v))},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx.window=ctx; ctx.window.PrizoraNative=native;
+    ctx.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx,{filename:"index.html"});
+    const waitFor=async(fn,what)=>{ for(let i=0;i<300;i++){ if(fn()) return; await sleep(10); }
+      throw new Error("timed out waiting for "+what); };
+    return {ctx,reqs,waitFor,
+      db:()=>JSON.parse(store.get("prizora.v1")),
+      app:()=>registry.get("app").innerHTML,
+      ov:()=>registry.get("overlay").innerHTML,
+      last:function(){ const c=this.db().chats[0]; return c.messages[c.messages.length-1]; },
+      send:async text=>{ registry.get("composer").value=text; fire("composer","input");
+        click({"data-act":"send"}); }};
+  };
+  const plugin={id:"p1",catalogId:"context7",name:"Context7",url:"https://mcp.context7.com/mcp",
+    token:"",headersText:"",enabled:true,
+    tools:[{name:"get-library-docs",description:"Docs",enabled:true,
+            inputSchema:{type:"object",properties:{}}}]};
+  const baseSeed=(conn,chat,extra)=>Object.assign({
+    connections:[conn],chats:[Object.assign({id:"chat1",title:"Chat",connId:conn.id,
+      model:"m-example",messages:[],thinking:null,fast:false,search:false,
+      created:1,updated:2},chat||{})],
+    memories:[],activeChatId:"chat1",skippedSetup:true,
+    settings:{thinking:"medium",defaultConnId:conn.id,defaultModel:"m-example",
+              updates:{autoCheck:false}}},extra||{});
+  const unsloth={id:"c1",provider:"unsloth",name:"Remote Unsloth",
+    baseUrl:"https://example.ts.net/v1",apiKey:"k",knownModels:["m-example"]};
+
+  /* A user who added Context7 once: an old search chat just searches */
+  let scriptA=null;
+  const A=makeCtx(baseSeed(unsloth,{search:true,plugins:null},{plugins:[plugin]}),
+    req=>scriptA(req));
+  scriptA=req=>({status:200,chunks:[
+    "data: "+JSON.stringify({type:"web_search",urls:["https://example.com/story"]})+"\n",
+    sse("Searched answer."),"data: [DONE]\n"]});
+  await A.send("what happened today?");
+  await A.waitFor(()=>/Searched answer/.test(A.last().content||""),"old chat searches");
+  eq([A.reqs[0].body.enable_tools,!!A.reqs[0].body.tools],[true,false],
+     "Context7 added once: Unsloth search on, no tools offered in an old chat");
+  eq(A.last().searchLabel,"Searched with Unsloth","and it really searched");
+  ok(!/sat this reply out/.test(A.last().note||""),"with no note about plugins at all");
+
+  /* Truncated, then Continue */
+  click({"data-act":"pill-search"});
+  scriptA=req=>({status:200,chunks:[sse("The answer is forty-"),
+    "data: "+JSON.stringify({choices:[{delta:{},finish_reason:"length"}]})+"\n",
+    "data: [DONE]\n"]});
+  await A.send("a very long answer please");
+  await A.waitFor(()=>A.last().truncated,"cut-off reply");
+  ok(/cut off at the model's token limit/.test(A.last().note||""),
+     "the reply says it was cut off, plainly");
+  ok(A.app().includes('data-act="continue-reply"'),"with a Continue button");
+  scriptA=req=>({status:200,chunks:[sse("answer is forty-two, exactly."),
+    "data: "+JSON.stringify({choices:[{delta:{},finish_reason:"stop"}]})+"\n","data: [DONE]\n"]});
+  click({"data-act":"continue-reply"});
+  await A.waitFor(()=>/exactly/.test(A.last().content||""),"continuation");
+  eq(A.last().content,"The answer is forty-two, exactly.",
+     "Continue joins the rest on, without the repeat");
+  eq([A.last().truncated,A.db().chats[0].messages.length],[undefined,4],
+     "same reply, no longer cut off, no extra turns");
+  const contReq=A.reqs[A.reqs.length-1];
+  ok(contReq.body.messages.some(m=>m.role==="assistant" && /forty-$/.test(m.content||"")) &&
+     contReq.body.messages.some(m=>/cut off at the token limit/.test(m.content||"")),
+     "the model is shown the cut-off reply and told to continue it");
+
+  /* Regenerate that fails: old reply on disk throughout, and after */
+  scriptA=req=>({status:500,delay:160,chunks:[JSON.stringify({error:{message:"model gone"}})]});
+  click({"data-act":"regenerate"});
+  await sleep(40);
+  eq(A.last().content,"The answer is forty-two, exactly.",
+     "mid-regenerate, the stored chat still has the old reply");
+  await sleep(350);
+  eq([A.last().content,A.db().chats[0].messages.length],
+     ["The answer is forty-two, exactly.",4],
+     "a failed regenerate loses nothing");
+  ok(/kept/.test(registry.get("toast").textContent),"and the user is told it was kept");
+
+  /* Edit that fails: the whole history after it survives */
+  click({"data-act":"edit-msg","data-i":"0"});
+  registry.get("edit-field").value="a different first question";
+  click({"data-act":"save-edit"});
+  await sleep(400);
+  eq(A.db().chats[0].messages.map(m=>m.content),
+     ["what happened today?","Searched answer.","a very long answer please",
+      "The answer is forty-two, exactly."],
+     "a failed edit puts the entire chat back");
+
+  /* And a regenerate that lands really replaces */
+  scriptA=req=>({status:200,chunks:[sse("A fresh answer."),"data: [DONE]\n"]});
+  click({"data-act":"regenerate"});
+  await A.waitFor(()=>/fresh answer/.test(A.last().content||""),"regenerate lands");
+  eq(A.db().chats[0].messages.length,4,"success commits, once");
+
+  /* Slow model switch: silence, explained (hint threshold lowered) */
+  A.ctx.WAITING_HINT_MS=50;
+  scriptA=req=>({status:200,delay:1500,chunks:[sse("Finally."),"data: [DONE]\n"]});
+  await A.send("are you loaded yet?");
+  await sleep(60);
+  const liveNode=registry.get("live-msg");   /* patched in place, like a real DOM node */
+  await A.waitFor(()=>/Still waiting/.test(liveNode.innerHTML||""),"waiting hint on screen");
+  ok(/loading the model/.test(liveNode.innerHTML),
+     "typed chat says the computer may be loading the model");
+  await A.waitFor(()=>/Finally/.test(A.last().content||""),"slow reply still lands");
+  ok(true,"no false timeout: the slow reply was waited for");
+
+  /* OpenRouter: the label needs evidence */
+  let scriptB=req=>({status:200,chunks:[sse("From memory."),"data: [DONE]\n"]});
+  const B=makeCtx(baseSeed({id:"c1",provider:"openrouter",name:"OpenRouter",
+    baseUrl:"https://openrouter.ai/api/v1",apiKey:"k"},{search:true}),req=>scriptB(req));
+  await B.send("latest news?");
+  await B.waitFor(()=>/From memory/.test(B.last().content||""),"openrouter plain");
+  eq(B.last().searchLabel,undefined,"no Searched-with label without evidence");
+  ok(/no search or sources/.test(B.last().note||""),"and the reply says so plainly");
+  scriptB=req=>({status:200,chunks:[
+    "data: "+JSON.stringify({choices:[{delta:{content:"With sources.",
+      annotations:[{type:"url_citation",url_citation:{url:"https://example.com/a",title:"A"}}]}}]})+"\n",
+    "data: [DONE]\n"]});
+  await B.send("and now?");
+  await B.waitFor(()=>/With sources/.test(B.last().content||""),"openrouter cited");
+  eq(B.last().searchLabel,"Searched with OpenRouter web search",
+     "citations earn the label");
+
+  /* A pasted document with a search service, and coexistence */
+  const seedC=baseSeed(unsloth,{search:true,plugins:true},{plugins:[plugin]});
+  seedC.settings.searchService={kind:"tavily",apiKey:"",url:"",
+    keys:{tavily:"tv-key",brave:"",serper:""}};
+  const C=makeCtx(seedC,req=> req.url.includes("api.tavily.com")
+    ? {status:200,chunks:[JSON.stringify({results:[
+        {title:"Story",url:"https://example.com/s",content:"It is out."}]})]}
+    : {status:200,chunks:[sse("Both worked."),"data: [DONE]\n"]});
+  await C.send("Private paste. ".repeat(80)+"\nThe code is hunter2.\nIs the new model out yet?");
+  await C.waitFor(()=>/Both worked/.test(C.last().content||""),"coexist reply");
+  const tv=C.reqs.find(r=>r.url.includes("api.tavily.com"));
+  eq(tv.body.query,"Is the new model out yet?","Tavily got the question, not the paste");
+  const modelC=C.reqs.filter(r=>r.url.includes("/chat/completions")).pop();
+  ok(!!modelC.body.tools && modelC.body.enable_tools===false &&
+     /It is out/.test(JSON.stringify(modelC.body.messages)),
+     "search results and plugin tools in the same reply");
+  eq(C.last().searchLabel,"Searched with Tavily","and the label names the real search");
+
+  /* Forms: Back, edits while waiting, Test is not Save, no hijack */
+  let mcpDelay=5;
+  const rpc2=(id,result)=>JSON.stringify({jsonrpc:"2.0",id,result});
+  const seedD=baseSeed(unsloth,{},{plugins:[Object.assign({},plugin,{token:"old-token"})]});
+  const D=makeCtx(seedD,req=>{
+    if(req.url.includes("/models"))
+      return {status:200,delay:160,chunks:[JSON.stringify({data:[{id:"m-example"}]})]};
+    if(req.body && req.body.method){
+      const m=req.body.method;
+      if(m==="initialize") return {status:200,delay:mcpDelay,chunks:[rpc2(req.body.id,
+        {protocolVersion:"2025-03-26",capabilities:{},serverInfo:{name:"Context7"}})]};
+      if(m==="notifications/initialized") return {status:202,chunks:[]};
+      if(m==="tools/list") return {status:200,chunks:[rpc2(req.body.id,{tools:[
+        {name:"get-library-docs",description:"Docs",inputSchema:{type:"object",properties:{}}}]})]};
+    }
+    return {status:200,chunks:[sse("ok"),"data: [DONE]\n"]};
+  });
+  click({"data-act":"open-settings","data-id":"plugins"});
+  click({"data-act":"plugin-manage","data-id":"p1"});
+  ok(D.app().includes("pl-token"),"plugin form open");
+  eq(D.ctx.window.__prizoraBack(),true,"Android Back on the plugin form is handled");
+  ok(D.app().includes("Plugins &amp; MCP tools") || D.app().includes("Plugins & MCP tools"),
+     "Back goes to the plugins list, not out of the app");
+
+  click({"data-act":"plugin-manage","data-id":"p1"});
+  registry.get("pl-token").value="brand-new-token";
+  mcpDelay=180;
+  click({"data-act":"plugin-test"});
+  await sleep(30);
+  registry.get("pl-name").value="Edited while waiting";
+  await D.waitFor(()=>/It works/.test(D.app()),"plugin test result");
+  ok(D.app().includes("Edited while waiting"),
+     "edits typed while the server thought survive the completion");
+  eq(D.db().plugins[0].token,"old-token",
+     "Test did not auto-save the new token");
+  eq(D.db().plugins[0].name,"Context7","nor anything else: backing out cancels");
+  mcpDelay=5;
+  click({"data-act":"plugin-back"});
+
+  /* Assistant fetch, same class */
+  click({"data-act":"open-settings","data-id":"assistants"});
+  click({"data-act":"asst-new"});
+  click({"data-act":"asst-fetch-models"});
+  await sleep(30);
+  registry.get("asst-name").value="Typed meanwhile";
+  registry.get("asst-instructions").value="And these instructions too.";
+  await D.waitFor(()=>/models listed/.test(D.app()),"assistant fetch");
+  ok(D.app().includes("Typed meanwhile") && D.app().includes("And these instructions too."),
+     "assistant edits survive a model fetch");
+  eq(D.ctx.window.__prizoraBack(),true,"assistant Back still handled");
+
+  /* Catalog add finishing after the user left must not hijack */
+  click({"data-act":"open-settings","data-id":"plugins"});
+  mcpDelay=250;
+  click({"data-act":"plugin-add","data-id":"deepwiki"});
+  await sleep(30);
+  click({"data-act":"back-chat"});
+  await D.waitFor(()=>(D.db().plugins||[]).length===2,"quiet catalog add");
+  await sleep(60);
+  ok(D.app().includes("composer") && !D.app().includes("pl-token"),
+     "the add finished quietly in the chat, no screen hijack");
+  eq(D.db().chats[0].plugins||null,null,"and it switched itself on nowhere");
 }
 
 

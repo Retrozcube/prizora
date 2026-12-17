@@ -1459,7 +1459,7 @@ public class MainActivity extends Activity {
      * on its way out, so JS can say so instead of falling back to showing
      * the code inside the app page.
      */
-    private boolean previewHtmlNative(final String html) {
+    private boolean previewHtmlNative(final String html, final String source) {
         if (html == null || html.trim().length() == 0
                 || isFinishing() || isDestroyed()) {
             return false;
@@ -1470,7 +1470,7 @@ public class MainActivity extends Activity {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
-                PreviewActivity.setPendingHtml(html);
+                PreviewActivity.setPendingHtml(html, source);
                 try {
                     startActivityForResult(new Intent(MainActivity.this, PreviewActivity.class),
                             REQUEST_PREVIEW);
@@ -1492,7 +1492,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
         // Only if the package manager somehow cannot answer; keep in sync
         // with the manifest (the real value above is the source of truth).
-        return "0.3.0";
+        return "0.4.2";
     }
 
 
@@ -2073,8 +2073,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean previewHtml(String html) {
-            return previewHtmlNative(html);
+        public boolean previewHtml(String html, String source) {
+            return previewHtmlNative(html, source);
         }
 
         @JavascriptInterface

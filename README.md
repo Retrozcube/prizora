@@ -78,7 +78,9 @@ chats and keys never leave your phone.
   shows you every single tool call before it runs — Allow once, Allow
   for this chat, or Deny — and there is no silent always-allow.
 - **The everyday stuff, done right.** Streaming replies, thinking
-  effort, Fast answer, edit and regenerate, photo attachments,
+  effort, Fast answer, edit and regenerate that never give up the old
+  reply until the new one lands, a Continue button on replies cut off
+  at a token limit, photo attachments,
   dictation, tokens/sec, chat search, pinning, export, and in-app
   updates from GitHub Releases.
 
@@ -128,9 +130,12 @@ not faked; **stdio** servers and the older HTTP+SSE transport cannot run
 on the phone (stdio needs an HTTP bridge on your computer); and the
 **model has to be able to call tools** — coding models like Qwen usually
 do it best, small chat models may ignore plugins, and if a provider
-refuses tools Prizora says so and answers without them. With Unsloth,
-plugins and its own built-in web search cannot run in one request, so
-plugins win the reply and the note under it says so.
+refuses tools Prizora says so and answers without them. Plugins are
+**opt-in per chat** (or per assistant): adding one never changes a chat
+that already exists. With Unsloth, its own built-in web search and
+plugin tools cannot run in one request — your own search service in
+Auto mode runs alongside plugins, and otherwise the chat's + menu asks
+which one you want, with web search the default.
 
 ## Install
 
@@ -200,8 +205,9 @@ own search — nobody gets a server bill.
 
 **Can the camera really see?**
 With a vision model, yes: each time you speak in live talk, a fresh
-snapshot goes with your words — cropped to exactly the framing on
-screen, zoom included. A text-only model will say so plainly.
+snapshot goes with your words — a 1080p-ideal camera, cropped to
+exactly the framing on screen, zoom included, at up to 1024px so text
+you hold up can actually be read. A text-only model will say so plainly.
 
 **Can the AI do things behind my back with plugins?**
 No. Every tool call stops at a permission sheet showing what would be

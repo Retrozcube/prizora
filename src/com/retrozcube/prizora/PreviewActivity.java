@@ -75,13 +75,19 @@ public class PreviewActivity extends Activity {
      * not kept alive in a static field after it has been loaded.
      */
     private static String pendingHtml;
+    /** The model's original code block (0.4.2), so Copy code copies
+     *  that -- not Prizora's wrapped preview document with its hook,
+     *  demo markup and console pane. Same hand-off, same clearing. */
+    private static String pendingSource;
 
-    static void setPendingHtml(String html) {
+    static void setPendingHtml(String html, String source) {
         pendingHtml = html;
+        pendingSource = source;
     }
 
     static void clearPendingHtml() {
         pendingHtml = null;
+        pendingSource = null;
     }
 
     static final String EXTRA_FIX_ERRORS = "com.retrozcube.prizora.FIX_ERRORS";
@@ -90,6 +96,7 @@ public class PreviewActivity extends Activity {
 
     private WebView webView;
     private String html;
+    private String sourceCode;
     private final List<String> errors = new ArrayList<String>();
     private LinearLayout errorStrip;
     private LinearLayout errorDetails;
@@ -102,7 +109,9 @@ public class PreviewActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         html = pendingHtml;
+        sourceCode = pendingSource;
         pendingHtml = null; // cleared once taken, whatever happens next
+        pendingSource = null;
 
         webView = new WebView(this);
         webView.setBackgroundColor(BACKGROUND);
@@ -343,7 +352,11 @@ public class PreviewActivity extends Activity {
         actions.addView(barButton("Copy code", "Copy the preview code",
                 new View.OnClickListener() {
             @Override public void onClick(View v) {
-                copyToClipboard("Prizora preview", html == null ? "" : html, "Code copied");
+                // The original block, never the wrapped document.
+                copyToClipboard("Prizora code",
+                        sourceCode != null && sourceCode.length() > 0 ? sourceCode
+                                : (html == null ? "" : html),
+                        "Code copied");
             }
         }));
         actions.addView(barButton("Save", "Save the preview as an HTML file",

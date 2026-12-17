@@ -776,6 +776,8 @@ function createSSEParser(){
       });
       if(aurls.length){ events.push({type:"tool", urls:aurls, titles:atitles, raw:d.annotations}); emitted=true; }
     }
+    var finishReason = (choice && choice.finish_reason) || j.stop_reason || j.finish_reason;
+    if(finishReason) events.push({type:"finish", reason:String(finishReason)});
     if(j.usage || j.timings) events.push({type:"usage", usage:j.usage||null, timings:j.timings||null});
     /* Unsloth / provider tool & search event frames arrive in several
        shapes; detect defensively by type/event/tool keys. */
@@ -1255,10 +1257,16 @@ function migrateDB(d){
     if(typeof c.assistantId!=="string" || !c.assistantId) c.assistantId=null;
     c.assistantSnapshot = normalizeAssistantSnapshot(c.assistantSnapshot);
     if(!c.assistantId) c.assistantSnapshot=null;
-    /* 0.4.0 additive: plugins in this chat (null = on when a plugin
-       is added and enabled, so a new plugin works in the chat the
-       user is already in), plus tools allowed for this chat only. */
+    /* Plugins in this chat, opt-in only (0.4.2): true is the one
+       value that offers tools. null (every pre-plugin chat, and
+       every new one) and false both mean off, so adding a plugin
+       can never silently change a chat that already exists — or
+       switch off the web search it was using. An explicit true the
+       user chose is kept exactly. searchPluginPriority only matters
+       when Unsloth search and plugins are both on in one chat. */
     if(typeof c.plugins!=="boolean") c.plugins=null;
+    if(["search","plugins"].indexOf(c.searchPluginPriority)<0)
+      c.searchPluginPriority="search";
     c.pluginGrants = (Array.isArray(c.pluginGrants)?c.pluginGrants:[])
       .filter(function(g){ return g && typeof g.s==="string" && typeof g.t==="string"; })
       .slice(0,200);
@@ -1470,8 +1478,130 @@ function routeSearch(o){
   return {kind:"unavailable",
     reason:"Prizora has no search server of its own, and this connection doesn't search by itself. Add a search service in Settings → Web search — a Tavily, Brave or Serper key, or your own SearXNG (no key needed)."};
 }
+
+/* A search service gets a QUERY, never the whole message (0.4.2).
+   The old code sent the entire last message — a pasted document, an
+   email thread, code — to Tavily/Brave/Serper/SearXNG, in the URL
+   for two of them. Now: code fences and quoted walls are dropped,
+   anything that looks like a key, token or email address is removed,
+   the user's actual question is preferred, and the result is capped
+   hard. Short ordinary questions pass through essentially unchanged. */
+var SEARCH_QUERY_MAX = 240;
+function searchQueryFrom(text){
+  var s = String(text==null?"":text).replace(/\r\n?/g,"\n");
+  s = s.replace(/```[\s\S]*?(```|$)/g," ").replace(/~~~[\s\S]*?(~~~|$)/g," ");
+  /* Secrets and addresses never belong in a search query. */
+  s = s.replace(/\b(?:sk|ghp|github_pat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g," ")
+       .replace(/\bBearer\s+\S+/gi," ")
+       .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g," ")
+       .replace(/\b[0-9a-f]{32,}\b/gi," ")
+       .replace(/\b[A-Za-z0-9+/=_-]{40,}\b/g," ");
+  function tidy(x){
+    return String(x||"").replace(/^[\s>#"']+|[\s"']+$/g,"")
+      .replace(/\s+/g," ").trim();
+  }
+  function cap(x){
+    x = tidy(x);
+    if(x.length<=SEARCH_QUERY_MAX) return x;
+    x = x.slice(0,SEARCH_QUERY_MAX);
+    var at = x.lastIndexOf(" ");
+    return (at>80 ? x.slice(0,at) : x).trim();
+  }
+  var lines = s.split("\n").filter(function(l){ return !/^\s*>/.test(l); })
+    .map(tidy).filter(function(l){ return l && l.length>2; });
+  var whole = tidy(s);
+  if(!whole) return "";
+  if(whole.length<=SEARCH_QUERY_MAX && lines.length<=3) return cap(whole);
+  /* A long paste usually wraps the real ask: a question line, most
+     often the last one ("…document… Is this still true?"), or the
+     short instruction at the top. Prefer a question that is itself
+     query-sized; a 900-character "question" is a document. */
+  var questions = [];
+  lines.forEach(function(l){
+    var parts = l.match(/[^.!?]*\?/g) || [];
+    parts.forEach(function(q){ q=tidy(q);
+      if(q.length>=8 && q.length<=SEARCH_QUERY_MAX) questions.push(q); });
+  });
+  if(questions.length){
+    /* The last question is the ask after a paste; if the message
+       opened with the question and then pasted, that question is
+       also in the list and the paste's own "?" lines are the risk —
+       a short first line that asks something wins over those. */
+    var first = lines[0] || "";
+    if(first.length<=SEARCH_QUERY_MAX && /\?/.test(first)) return cap(first);
+    return cap(questions[questions.length-1]);
+  }
+  var short = lines.filter(function(l){ return l.length<=SEARCH_QUERY_MAX; });
+  if(short.length && (lines[0]||"").length<=SEARCH_QUERY_MAX) return cap(lines[0]);
+  if(short.length) return cap(short[0]);
+  return cap(whole);
+}
+/* Unsloth's server-side search and client plugin tools cannot run in
+   one request. The plan, in order: both really run when the user has
+   their own search service in Auto mode; otherwise the precedence
+   the user chose in the chat's + menu decides (search until they say
+   otherwise, so search is never lost by adding a plugin). No note is
+   printed under every reply — the + menu shows the choice. */
+function searchPluginPlan(o){
+  o=o||{};
+  if(!o.hasTools || o.routeKind!=="unsloth") return {route:o.routeKind||"none", tools:!!o.hasTools};
+  if(o.mode==="auto" && o.serviceConfigured) return {route:"service", tools:true, coexist:true};
+  return o.priority==="plugins"
+    ? {route:"none", tools:true}
+    : {route:"unsloth", tools:false};
+}
+/* ---- cut-off replies (0.4.2) ----------------------------------------
+   Providers say why they stopped; Prizora used to throw that away,
+   so a reply cut at the token limit just looked like the model
+   trailing off mid-sentence. */
+function isTruncatedFinish(reason){
+  return /^(length|max[_ ]?tokens?|max[_ ]?output|token[_ ]?limit)$/i
+    .test(String(reason||"").trim()) || /max.*tokens?/i.test(String(reason||""));
+}
+/* Join a continuation onto the cut-off reply without the repeat
+   models love to add: the whole reply again, its last sentence, or
+   "Continuing from where I left off:". Exact overlaps only — text
+   that merely resembles the tail is the model's, and stays. */
+function joinedContinuation(original, cont){
+  var a=String(original||""), b=String(cont||"");
+  if(!a) return b;
+  if(!b.trim()) return a;
+  b = b.replace(/^\s*(?:continuing(?:\s+from\s+where\s+I\s+left\s+off)?|to\s+continue|continued)\s*[:\-—]\s*/i,"");
+  if(b.indexOf(a)===0) b=b.slice(a.length);          /* the whole reply again */
+  else {
+    var trimmed=b.replace(/^\s+/,"");
+    if(trimmed.indexOf(a.trim())===0 && a.trim().length>40)
+      b=trimmed.slice(a.trim().length);
+    else {
+      /* Longest exact overlap: the reply's tail repeated at the
+         start of the continuation (leading space differences aside). */
+      var probe=trimmed, max=Math.min(a.length, probe.length, 800), cut=0;
+      for(var k=max;k>=12;k--){
+        if(a.slice(a.length-k)===probe.slice(0,k)){ cut=k; break; }
+      }
+      if(cut) b=probe.slice(cut);
+      else if(b!==trimmed && /\s$/.test(a)) b=trimmed;
+    }
+  }
+  if(!b) return a;
+  /* A cut mid-word joins tight; a cut after a full stop gets its space. */
+  if(/[.!?:]$/.test(a) && /^[A-Z0-9"“(]/.test(b)) return a+" "+b;
+  return a+b;
+}
+/* A local model switch can take a minute of silence. Say so, with the
+   elapsed time, instead of a bare "Thinking…" — and never invent a
+   timeout: the request is still running, Stop still works. */
+var WAITING_HINT_MS = 8000;
+function waitingHint(elapsedMs, local){
+  if(!(+elapsedMs>=WAITING_HINT_MS)) return "";
+  var secs=Math.round(elapsedMs/1000);
+  var when = secs<60 ? secs+"s" : Math.floor(secs/60)+"m "+(secs%60)+"s";
+  return "Still waiting — "+when+". "+
+    (local ? "Your computer may be loading the model; a first reply after a switch can take a while."
+           : "The provider may be loading the model or busy.");
+}
 function buildSearchRequest(service, query){
-  var q = String(query||"").trim(), s = service||{};
+  var q = searchQueryFrom(query), s = service||{};   /* capped here too, whoever called */
   if(s.kind==="brave")
     return {method:"GET", stream:false,
       url:"https://api.search.brave.com/res/v1/web/search?count=5&q="+encodeURIComponent(q),
@@ -1699,7 +1829,7 @@ function normalizeAssistant(a){
     model:(typeof a.model==="string" && a.model) ? a.model : null,
     modelTyped:!!a.modelTyped,
     thinking:["none","low","medium","high","extra"].indexOf(a.thinking)>=0 ? a.thinking : null,
-    fast:!!a.fast, search:!!a.search, plugins:a.plugins!==false,
+    fast:!!a.fast, search:!!a.search, plugins:a.plugins===true,
     created:+a.created||0, updated:+a.updated||0};
 }
 function normalizeAssistants(list){
@@ -1743,7 +1873,7 @@ function applyAssistantToChat(chat, a, connections){
   if(a.thinking) chat.thinking = a.thinking;
   chat.fast = !!a.fast;
   chat.search = !!a.search;
-  chat.plugins = a.plugins===false ? false : true;
+  chat.plugins = a.plugins===true;   /* opt-in: an assistant only brings plugins if set */
   var note = "";
   if(a.connId){
     var conn = (connections||[]).filter(function(c){ return c && c.id===a.connId; })[0];
@@ -2024,7 +2154,7 @@ function codeWrapHtml(lang, code, opts){
   var left = doc
     ? '<span class="codetabs"><button class="codetab on" aria-current="true">Code</button>'+
       '<button class="codetab previewtab" data-code-preview="'+
-      escapeHtml(encodeURIComponent(doc))+'">&#9654; Preview</button></span>'+
+      escapeHtml(encodeURIComponent(doc))+'" data-code-source="'+enc+'">&#9654; Preview</button></span>'+
       '<span class="clang">'+escapeHtml(l)+'</span>'
     : '<span class="clang">'+escapeHtml(l)+'</span>';
   return '<div class="codewrap"><div class="codebar">'+left+
@@ -2037,6 +2167,14 @@ function codeWrapHtml(lang, code, opts){
    native screen hears in onConsoleMessage. No bridge is involved in
    either direction: the page can shout, it still cannot reach in. */
 var PREVIEW_HOOK = "<script>(function(){"+
+  /* An alert() loop used to soft-lock the preview behind endless
+     native dialogs. Three dialogs of any kind, then Prizora answers
+     for the page (and says so once, in the error strip). */
+  "var dlg=0,realAlert=window.alert,realConfirm=window.confirm,realPrompt=window.prompt;"+
+  "function dlgOk(){dlg++;if(dlg===4){try{console.error('Prizora stopped repeated alerts from this preview, so it cannot lock the screen. Reload to run it again.')}catch(x){}}return dlg<=3}"+
+  "window.alert=function(m){if(dlgOk())realAlert.call(window,m)};"+
+  "window.confirm=function(m){return dlgOk()?realConfirm.call(window,m):false};"+
+  "window.prompt=function(m,d){return dlgOk()?realPrompt.call(window,m,d):null};"+
   "window.addEventListener('error',function(e){try{console.error("+
   "(e.message||'Script error')+(e.lineno?' (line '+e.lineno+')':''))}catch(x){}});"+
   "window.addEventListener('unhandledrejection',function(e){try{console.error("+
@@ -2073,7 +2211,20 @@ function consolePaneHtml(){
     "}catch(e){return String(a)}}).join(' ')+'\\n'};});})();<\/script>";
 }
 function styleTag(css){ return "<style>\n"+String(css).replace(/<\/style/gi,"<\\/style")+"\n</style>"; }
-function scriptTag(js){ return "<script>\n"+String(js).replace(/<\/script/gi,"<\\/script")+"\n<\/script>"; }
+/* ES modules run as modules: a top-level import/export, or
+   import.meta, is a syntax error in a classic script, which made
+   perfectly good standalone module code look broken. Relative
+   imports still have nowhere to load from in a sealed one-page
+   preview — the error strip says so, and a public CDN import works. */
+function looksLikeModule(js){
+  var s=String(js||"");
+  return /^\s*(?:import\s+(?:[\w*{]|['"])|export\s+(?:default|const|let|var|function|class|async|\{|\*))/m.test(s)
+    || /\bimport\.meta\b/.test(s);
+}
+function scriptTag(js){
+  return "<script"+(looksLikeModule(js)?' type="module"':"")+">\n"+
+    String(js).replace(/<\/script/gi,"<\\/script")+"\n<\/script>";
+}
 function htmlDocument(s){
   s=String(s||"");
   if(/<!doctype\s+html/i.test(s) || /<html[\s>]/i.test(s)){
@@ -2096,10 +2247,14 @@ function injectIntoHtml(doc, cssList, jsList){
   var s=dropRelativeAssets(doc);
   var css=(cssList||[]).map(styleTag).join("\n");
   var js=(jsList||[]).map(scriptTag).join("\n");
-  if(css) s = /<\/head>/i.test(s) ? s.replace(/<\/head>/i, css+"</head>")
+  /* Replacement FUNCTIONS, never strings (0.4.2): in a replacement
+     string "$$5" collapses to "$5" and "$&" becomes the matched
+     "</body>", so prices, regexes and template code were silently
+     rewritten on their way into the preview. */
+  if(css) s = /<\/head>/i.test(s) ? s.replace(/<\/head>/i, function(m){ return css+m; })
         : /<body[^>]*>/i.test(s) ? s.replace(/<body[^>]*>/i, function(m){ return m+css; })
         : css+s;
-  if(js) s = /<\/body>/i.test(s) ? s.replace(/<\/body>/i, js+"</body>") : s+js;
+  if(js) s = /<\/body>/i.test(s) ? s.replace(/<\/body>/i, function(m){ return js+m; }) : s+js;
   return s;
 }
 /* Preview document. In the Android app it runs in a separate
@@ -2140,10 +2295,49 @@ function previewDocsForBlocks(blocks){
   function idx(kind){ var o=[]; kinds.forEach(function(k,i){ if(k===kind) o.push(i); }); return o; }
   var htmls=idx("html"), css=idx("css"), js=idx("js");
   if(htmls.length===1 && (css.length || js.length)){
-    var combined=withPreviewHook(injectIntoHtml(htmlDocument(blocks[htmls[0]].code),
-      css.map(function(i){ return blocks[i].code; }),
-      js.map(function(i){ return blocks[i].code; })));
-    htmls.concat(css, js).forEach(function(i){ docs[i]=combined; });
+    /* Absorb what belongs to the page, not everything in the reply
+       (0.4.2): a self-contained page plus an unrelated CSS or JS
+       example further down used to be welded into one broken
+       preview. A block belongs when the page references a relative
+       file of its kind, when it names the page's own ids/classes,
+       or when the page has none of its own and the block plainly
+       works on a document. Anything left out keeps its own tab. */
+    var page=String(blocks[htmls[0]].code||"");
+    var ids={}, classes={};
+    (page.match(/\bid\s*=\s*['"][^'"]+['"]/gi)||[]).forEach(function(m){
+      ids[m.replace(/^.*['"]|['"]$/g,"")]=1; });
+    (page.match(/\bclass\s*=\s*['"][^'"]+['"]/gi)||[]).forEach(function(m){
+      m.replace(/^.*['"]|['"]$/g,"").split(/\s+/).forEach(function(c){ if(c) classes[c]=1; }); });
+    var wantsCss=/<link\b[^>]*\bhref=['"](?!https?:\/\/|\/\/|data:)[^'"]*\.css[^'"]*['"]/i.test(page);
+    var wantsJs=/<script\b[^>]*\bsrc=['"](?!https?:\/\/|\/\/|data:)[^'"]*['"]/i.test(page);
+    var hasStyle=/<style[\s>]/i.test(page);
+    var hasInlineJs=/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?\S[\s\S]*?<\/script>/i.test(page);
+    function cssBelongs(code){
+      if(wantsCss) return true;
+      if(hasStyle) return false;               /* the page brought its own */
+      var named=false;
+      (String(code).match(/[#\.][A-Za-z_][\w-]*/g)||[]).forEach(function(t){
+        if(t.charAt(0)==="#" ? ids[t.slice(1)] : classes[t.slice(1)]) named=true; });
+      return named || css.length===1 && /^\s*(?:\*|:root|html|body)\b/m.test(code);
+    }
+    function jsBelongs(code){
+      if(wantsJs) return true;
+      if(hasInlineJs) return false;
+      var s=String(code), named=false;
+      (s.match(/(?:getElementById|querySelector(?:All)?|getElementsByClassName)\s*\(\s*['"][^'"]+['"]/g)||[])
+        .forEach(function(m){
+          var v=m.replace(/^.*['"]|['"]$/g,"").replace(/^[#.]/,"");
+          if(ids[v] || classes[v]) named=true; });
+      return named || (js.length===1 && /\bdocument\.|\bwindow\.|addEventListener\s*\(/.test(s));
+    }
+    var inCss=css.filter(function(i){ return cssBelongs(blocks[i].code); });
+    var inJs=js.filter(function(i){ return jsBelongs(blocks[i].code); });
+    if(inCss.length || inJs.length){
+      var combined=withPreviewHook(injectIntoHtml(htmlDocument(page),
+        inCss.map(function(i){ return blocks[i].code; }),
+        inJs.map(function(i){ return blocks[i].code; })));
+      htmls.concat(inCss, inJs).forEach(function(i){ docs[i]=combined; });
+    }
   } else if(!htmls.length && css.length && js.length){
     var demo=withPreviewHook(previewShell(
       css.map(function(i){ return styleTag(blocks[i].code); }).join("\n"),
@@ -2686,6 +2880,27 @@ function visibleCameraCrop(videoW, videoH, boxW, boxH, zoom){
   w/=z; h/=z;
   return {x:(videoW-w)/2, y:(videoH-h)/2, w:w, h:h};
 }
+/* Ask for a real camera, not whatever the default was (0.4.2).
+   With no size requested many phones hand over 640x480, and the
+   snapshot was then capped at 512px — a zoomed crop of that cannot
+   be read, so "what does this say?" never stood a chance. 1080p is
+   an ideal, not a demand: a camera that cannot do it gives its best
+   instead of failing. */
+function cameraVideoConstraints(facing){
+  return {facingMode:{ideal:facing},
+          width:{ideal:1920}, height:{ideal:1080},
+          frameRate:{ideal:30}};
+}
+var CAMERA_SNAPSHOT_MAX = 1024;
+/* Snapshot pixels: the crop itself, up to 1024px on the long side,
+   never upscaled (invented pixels help no vision model). A zoomed
+   crop keeps every pixel it has, which is the whole point of zoom. */
+function cameraSnapshotSize(crop){
+  if(!crop || !(crop.w>0) || !(crop.h>0)) return null;
+  var scale=Math.min(1, CAMERA_SNAPSHOT_MAX/Math.max(crop.w, crop.h));
+  return {width:Math.max(1, Math.round(crop.w*scale)),
+          height:Math.max(1, Math.round(crop.h*scale))};
+}
 /* Flip transition, as a tiny state machine so it can be tested without
    a phone. Android refuses a second camera while the first stream is
    held, so the old stream must stop first — the freeze-frame is what
@@ -2776,6 +2991,12 @@ if(typeof module!=="undefined" && module.exports){
     trackZoomValue:trackZoomValue, visibleCameraCrop:visibleCameraCrop,
     initialCameraTransition:initialCameraTransition,
     cameraTransition:cameraTransition,
+    searchQueryFrom:searchQueryFrom, SEARCH_QUERY_MAX:SEARCH_QUERY_MAX,
+    searchPluginPlan:searchPluginPlan, isTruncatedFinish:isTruncatedFinish,
+    joinedContinuation:joinedContinuation, waitingHint:waitingHint,
+    WAITING_HINT_MS:WAITING_HINT_MS, looksLikeModule:looksLikeModule,
+    cameraVideoConstraints:cameraVideoConstraints,
+    cameraSnapshotSize:cameraSnapshotSize, CAMERA_SNAPSHOT_MAX:CAMERA_SNAPSHOT_MAX,
     UPDATE_RELEASE_URL:UPDATE_RELEASE_URL};
 }
 
@@ -2787,7 +3008,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.4.1";
+var VERSION = "0.4.2";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -2911,12 +3132,23 @@ function load(){
   return migrateDB(d);
 }
 var storageWarned = false;
+/* A regenerate/edit in flight (0.4.2): the screen shows the proposed
+   chat, but every save writes the PREVIOUS messages until the new
+   reply lands successfully. Offline, a timeout, a context rejection
+   or the app being killed mid-reply can no longer cost the old reply
+   or the history after an edit. */
+var pendingReplacement = null;   /* {chatId, previous} */
 function save(){
+  var guarded = pendingReplacement && chatById(pendingReplacement.chatId);
+  var shown = guarded ? guarded.messages : null;
+  if(guarded) guarded.messages = pendingReplacement.previous;
   try{ localStorage.setItem(LS_KEY, JSON.stringify(DB)); storageWarned=false; return true; }
   catch(e){
     if(!storageWarned){ storageWarned=true;
       toast("Prizora's storage on this phone is full — delete some chats with photos."); }
     return false;
+  } finally {
+    if(guarded) guarded.messages = shown;
   }
 }
 function connById(id){ return DB.connections.find(c=>c.id===id) || null; }
@@ -3187,7 +3419,7 @@ var mcpSessions = {};   /* pluginId -> {key, session} — memory only */
 var mcpSeq = 0;
 function pluginById(id){ return (DB.plugins||[]).find(p=>p.id===id) || null; }
 function pluginsForChat(c){
-  if(!c || c.plugins===false) return [];
+  if(!c || c.plugins!==true) return [];   /* opt-in only (0.4.2) */
   return (DB.plugins||[]).filter(p=>p.enabled!==false &&
     (p.tools||[]).some(t=>t.enabled!==false));
 }
@@ -3396,6 +3628,7 @@ window.__prizoraBack = function(){
   if(screen==="modelManage"){ backFromModelManage(); return true; }
   if(screen==="connForm"){ screen=formReturn; render(); return true; }
   if(screen==="assistantForm"){ assistantForm=null; screen="settings"; settingsSection="assistants"; render(); return true; }
+  if(screen==="pluginForm"){ pluginForm=null; screen="settings"; settingsSection="plugins"; render(); return true; }
   if(screen==="settings" && settingsSection){ settingsSection=null; render(); return true; }
   if(screen==="settings"){ screen="chat"; renderChat(true); renderOverlay(); return true; }
   return false;
@@ -3487,29 +3720,58 @@ async function runSearchService(query, setReq){
 }
 
 /* opts: voice, transientImage, searchOn, searchQuery, onDelta(msg),
-   onPhase("searching"|"thinking"), fastVoice. Resolves {msg,cancelled}. */
+   onPhase("searching"|"thinking"), onWait(hint), fastVoice,
+   replaceMessages (regenerate/edit, old kept until success),
+   continueMsg (a cut-off reply to extend in place).
+   Resolves {msg,cancelled}. */
 async function generate(c, opts){
   opts = opts||{};
   var conn = connById(c.connId);
   if(!conn || !c.model) return null;
-  var msg = {role:"assistant", content:"", reasoning:"", model:c.model, sources:[], pending:true};
-  c.messages.push(msg); save();
-  var searchOn = opts.searchOn!==undefined ? !!opts.searchOn : !!c.search;
+  var continuing = opts.continueMsg || null;
+  var continueWas = continuing ? {content:continuing.content||"",
+    reasoning:continuing.reasoning, note:continuing.note,
+    stats:continuing.stats, sources:continuing.sources,
+    searchLabel:continuing.searchLabel, interrupted:continuing.interrupted} : null;
+  var replacement = null;
+  if(opts.replaceMessages){
+    replacement = {chatId:c.id, previous:c.messages};
+    pendingReplacement = replacement;
+    c.messages = opts.replaceMessages;
+  }
+  var msg = continuing ||
+    {role:"assistant", content:"", reasoning:"", model:c.model, sources:[], pending:true};
+  if(continuing){
+    msg.pending = true; delete msg.error; delete msg.interrupted;
+    delete msg.truncated; delete msg.stats;
+  } else c.messages.push(msg);
+  save();   /* guarded: a replacement still writes the old chat */
+  /* Continuing just finishes the text: no fresh search, no plugins. */
+  var searchOn = continuing ? false
+    : opts.searchOn!==undefined ? !!opts.searchOn : !!c.search;
   var route = searchOn ? routeSearch({mode:DB.settings.searchMode, provider:detectProvider(conn,c.model),
                                       service:DB.settings.searchService}) : {kind:"none"};
   var lastUser = c.messages.slice().reverse().find(m=>m.role==="user");
-  var query = opts.searchQuery || (lastUser && lastUser.content) || "";
+  var query = searchQueryFrom(opts.searchQuery || (lastUser && lastUser.content) || "");
   var notes = [], searchContext = "", serviceSources = [];
   /* Plugins are typed-chat only: a permission sheet mid-sentence
      would wreck live talk, and the Plugins screen says so. */
-  var toolset = opts.voice ? null : buildToolset(pluginsForChat(c));
+  var toolset = (opts.voice || continuing) ? null : buildToolset(pluginsForChat(c));
   if(toolset && route.kind==="unsloth"){
     /* Unsloth's own server-side tools swallow client tool calls, so
-       the two cannot run in one request. Plugins win the reply —
-       enable_tools:false is Unsloth's documented "only your own
-       tools" — and the note under the reply says what happened. */
-    route = {kind:"none"};
-    notes.push("Plugins were on, so Unsloth's own web search sat this reply out — the two cannot run in one request. Turn plugins off in this chat to search that way.");
+       the two cannot run in one Unsloth request. They still coexist
+       when the user has their own search service in Auto mode;
+       otherwise the precedence chosen in the + menu decides, search
+       by default. No note under every reply — the menu shows it,
+       and a chat that never opted into plugins never gets here. */
+    var plan = searchPluginPlan({routeKind:route.kind, hasTools:true,
+      mode:DB.settings.searchMode, priority:c.searchPluginPriority,
+      serviceConfigured:searchServiceConfigured(DB.settings.searchService)});
+    if(plan.route==="service")
+      route = routeSearch({mode:"service", provider:detectProvider(conn,c.model),
+                           service:DB.settings.searchService});
+    else if(plan.route==="none") route = {kind:"none"};
+    if(!plan.tools) toolset = null;
   }
   if(toolset && toolset.dropped)
     notes.push("Only the first 128 plugin tools were offered — switch off tools you do not need in Settings → Plugins.");
@@ -3529,7 +3791,8 @@ async function generate(c, opts){
        pin to the bottom and append the pending reply in place. No
        screen rebuild, so no reset-to-top and no fly-down. */
     scrollStateFor(c.id).pinned = true;
-    if(activeChat()===c && appendMessageInPlace(c, c.messages.length-1)){
+    if(replacement && activeChat()===c) renderChat();
+    else if(activeChat()===c && appendMessageInPlace(c, c.messages.length-1)){
       setActionsBusy(true); updateChatChrome(c); scrollToBottom();
     } else renderChat();
   }
@@ -3538,6 +3801,31 @@ async function generate(c, opts){
     if(opts.onPhase && phase) opts.onPhase(phase);
     if(!opts.voice) refreshLive();
   };
+  /* Silence, explained (0.4.2): a model switch on the user's own
+     computer can take a minute before the first token. After a few
+     seconds the status says how long it has been and why, typed and
+     live alike. It is a hint, never a timeout — nothing is cancelled,
+     and the first delta, tool event or answer clears it. */
+  var waitSince = null, waitHintShown = false;
+  var waitLocal = ["unsloth","llamacpp","ollama","custom"]
+    .indexOf(detectProvider(conn,c.model))>=0;
+  var waitTimer = setInterval(function(){
+    if(!waitSince || stream!==myStream) return;
+    var hint = waitingHint(Date.now()-waitSince, waitLocal);
+    if(!hint) return;
+    waitHintShown = true;
+    stream.statusText = hint;
+    if(opts.onWait) opts.onWait(hint);
+    if(!opts.voice) refreshLive();
+  }, 1000);
+  function startWaiting(){ waitSince = Date.now(); }
+  function stopWaiting(){
+    waitSince = null;
+    if(waitHintShown){ waitHintShown = false;
+      if(stream===myStream && /^Still waiting/.test(stream.statusText||""))
+        stream.statusText = "Thinking…";
+      if(opts.onWait) opts.onWait(""); }
+  }
 
   if(route.kind==="unavailable"){
     notes.push("Web search didn't run. "+route.reason);
@@ -3577,7 +3865,7 @@ async function generate(c, opts){
 
   function attempt(o){
     var withOptional=o.withOptional, noImages=o.noImages;
-    if(!o.preserve){ msg.content=""; msg.reasoning=""; msg.sources=serviceSources.slice(); }
+    if(!o.preserve && !continuing){ msg.content=""; msg.reasoning=""; msg.sources=serviceSources.slice(); }
     var contentAtStart=msg.content.length, reasoningAtStart=(msg.reasoning||"").length;
     var sys = system;
     if(noImages){
@@ -3591,6 +3879,12 @@ async function generate(c, opts){
       messages:buildHistory(c, {system:sys, noImages:noImages, exclude:msg,
                                  transientImage:opts.transientImage,
                                  transientImages:opts.transientImages})
+                 .concat(continuing ? [
+                   {role:"assistant", content:continueWas.content},
+                   {role:"user", content:"[Prizora: your previous reply above was cut off at the token limit. "+
+                     "Continue from exactly where it stops — mid-word, mid-sentence or mid-code-fence if that is where it is. "+
+                     "Do not repeat any of it, do not summarise it, and do not add a preamble like \"Continuing\": "+
+                     "your first character should be the next character of the reply.]"}] : [])
                  .concat(o.extra||[])};
     var optional = {};
     if(withOptional){
@@ -3611,18 +3905,23 @@ async function generate(c, opts){
     var headers = authHeaders(conn,
       (withOptional && route.kind==="unsloth") ? {"X-Unsloth-Events":"1"} : null);
     var parser = createSSEParser(), status=0, sawDelta=false, sseError=null, sawTool=false;
+    var sawSearch=false, finishReason=null;
     var firstAt=null, usage=null, timings=null, callState={};
     function apply(events){
       events.forEach(ev=>{
         if(ev.type==="delta"){
-          sawDelta=true;
+          sawDelta=true; stopWaiting();
           if(!firstAt) firstAt=Date.now();
           if(ev.reasoning) msg.reasoning += ev.reasoning;
           if(ev.content){ msg.content += ev.content; if(stream) stream.statusText=""; }
           if(Date.now()-lastStreamSave>1500){ lastStreamSave=Date.now(); save(); }
           if(opts.onDelta) opts.onDelta(msg);
+        } else if(ev.type==="finish"){ finishReason=ev.reason;
         } else if(ev.type==="tool"){
-          sawTool=true;
+          sawTool=true; stopWaiting();
+          /* Search evidence is a search/citation event or sources —
+             a plugin tool_call is not proof the web was searched. */
+          if(!ev.calls || (ev.urls && ev.urls.length)) sawSearch=true;
           if(ev.calls && o.tools) accumulateToolCalls(callState, ev.calls);
           if(stream && !msg.content)
             setStatus(ev.calls && o.tools ? "Reaching for a plugin…" : "Searching the web…",
@@ -3637,19 +3936,29 @@ async function generate(c, opts){
       });
       if(events.length && !opts.voice) refreshLive();
     }
+    startWaiting();
     var req = httpRequest({method:"POST", url:conn.baseUrl+"/chat/completions",
       headers:headers, body:JSON.stringify(body), stream:true,
       onStatus:s=>{ status=s; },
       onData:chunk=>{ if(status>=200 && status<300) apply(parser.push(chunk)); }});
     currentReq = req;
     return req.promise.then(r=>{
+      stopWaiting();
       if(r.status>=200 && r.status<300){
         apply(parser.flush());
         if(!sawDelta){
           /* A server that answered one JSON object instead of a
              stream: its text, thinking and tool calls all count. */
           try{
-            var j=JSON.parse(r.text), d=j.choices && j.choices[0] && j.choices[0].message;
+            var j=JSON.parse(r.text), ch0=j.choices && j.choices[0], d=ch0 && ch0.message;
+            if(ch0 && ch0.finish_reason) finishReason=String(ch0.finish_reason);
+            if(d && Array.isArray(d.annotations) && d.annotations.length){
+              sawSearch=true;
+              extractUrls(JSON.stringify(d.annotations)).forEach(u=>{
+                if(!msg.sources) msg.sources=[];
+                if(!msg.sources.some(x=>sourceUrl(x)===u) && msg.sources.length<12)
+                  msg.sources.push(u); });
+            }
             if(d){
               var txt = typeof d.content==="string" ? d.content
                 : Array.isArray(d.content) ? d.content.map(function(x){
@@ -3665,7 +3974,8 @@ async function generate(c, opts){
         }
       }
       return {status:r.status, text:r.text, cancelled:!!r.cancelled||stopRequested,
-              sawDelta:sawDelta, sawTool:sawTool, sseError:sseError, firstAt:firstAt, usage:usage,
+              sawDelta:sawDelta, sawTool:sawTool, sawSearch:sawSearch,
+              finishReason:finishReason, sseError:sseError, firstAt:firstAt, usage:usage,
               timings:timings, hadOptional:Object.keys(optional).length>0,
               toolCalls:o.tools ? finalizedToolCalls(callState) : [],
               roundText:msg.content.slice(contentAtStart),
@@ -3782,15 +4092,53 @@ async function generate(c, opts){
     r = r||{};
     var wasStream = myStream; if(stream===myStream) stream=null; c.updated=Date.now();
     delete msg.pending;
+    clearInterval(waitTimer); stopWaiting();
     clearTimeout(refreshTimer); refreshTimer=null;
+    if(continuing){
+      if(msg.error){
+        /* The continuation never landed: the cut-off reply goes back
+           exactly as it was, Continue button and all. */
+        var why=msg.error;
+        msg.content=continueWas.content; msg.truncated=true;
+        ["reasoning","note","stats","sources","searchLabel","interrupted"].forEach(function(k){
+          if(continueWas[k]===undefined) delete msg[k]; else msg[k]=continueWas[k]; });
+        delete msg.error;
+        setTimeout(()=>toast("Couldn't continue that reply — it is kept as it was. "+why),0);
+        notes.length=0;
+      } else {
+        msg.content = joinedContinuation(continueWas.content,
+          (msg.content||"").slice(continueWas.content.length));
+        if(r.cancelled) msg.truncated = true;   /* stopped mid-continue: still continuable */
+      }
+    }
+    if(replacement){
+      var landed = !r.cancelled && !msg.error && !r.sseError && !!msg.content;
+      if(pendingReplacement===replacement) pendingReplacement=null;
+      if(!landed){
+        /* Offline, timeout, context rejection, Stop: the old reply
+           (and, for an edit, everything after it) was never given up. */
+        var failedWhy = msg.error || r.sseError || "";
+        c.messages = replacement.previous;
+        save();
+        if(screen==="chat" && activeChat()===c) renderChat(true);
+        setTimeout(()=>toast(r.cancelled
+          ? "Stopped — your previous chat is kept exactly as it was."
+          : "That didn't land, so your previous chat is kept."+
+            (failedWhy ? " "+failedWhy : "")),0);
+        return {msg:c.messages[c.messages.length-1]||msg, cancelled:!!r.cancelled,
+                error:failedWhy||null, restored:true, stream:wasStream,
+                networkDrop:!!r.networkDrop};
+      }
+    }
     if(r.cancelled){
       msg.interrupted = true;
       notes.push(msg.content ? "Stopped — this is the reply so far." : "Stopped before the reply started.");
     }
     if(notes.length) msg.note = notes.join(" ");
+    else if(continuing && !msg.truncated) delete msg.note;   /* the cut-off note did its job */
     if(!msg.sources || !msg.sources.length) delete msg.sources;
     if(!msg.reasoning) delete msg.reasoning;
-    if(msg.content && !msg.error && !(msg.toolActivity && msg.toolActivity.length)){
+    if(msg.content && !msg.error && !continuing && !(msg.toolActivity && msg.toolActivity.length)){
       /* No tokens/sec on a plugin reply: the clock included tool
          calls and the user's own reading time at the sheet. */
       var stats = computeTokPerSec({content:msg.content, reasoning:msg.reasoning||"",
@@ -3811,7 +4159,8 @@ async function generate(c, opts){
         if(scrollStateFor(c.id).pinned) scrollToBottom(); else syncJumpButton(c);
       } else renderChat(true);
     }
-    if(!opts.voice && !r.cancelled && !msg.error)
+    /* Never auto-compact a cut-off reply away from its Continue. */
+    if(!opts.voice && !r.cancelled && !msg.error && !msg.truncated)
       setTimeout(()=>maybeAutoCompact(c), 350);
     return {msg:msg, cancelled:!!r.cancelled, error:msg.error||null, stream:wasStream, networkDrop:!!r.networkDrop};
   }
@@ -3894,11 +4243,25 @@ async function generate(c, opts){
       (msg.content ? " The connection dropped mid-reply, so the reply above may be unfinished." : "");
     return finish({networkDrop:!!msg.content});
   }
-  if(!r.cancelled && r.status>=200 && r.status<300 && route.kind==="openrouter")
-    msg.searchLabel = route.label;
-  else if(!r.cancelled && r.status>=200 && r.status<300 && route.kind==="unsloth"){
-    if(r.sawTool) msg.searchLabel = route.label;
-    else notes.push("Web search was on, but the model didn't search this time, so this answer is from the model alone.");
+  if(!r.cancelled && r.status>=200 && r.status<300 &&
+     (route.kind==="openrouter" || route.kind==="unsloth")){
+    /* "Searched with" only with evidence (0.4.2): a search or
+       citation event, or sources that really arrived. OpenRouter
+       used to get the label for merely being asked. */
+    if(r.sawSearch || (msg.sources && msg.sources.length)) msg.searchLabel = route.label;
+    else notes.push(route.kind==="unsloth"
+      ? "Web search was on, but the model didn't search this time, so this answer is from the model alone."
+      : "Web search was on, but OpenRouter showed no search or sources for this reply, so treat it as the model alone.");
+  }
+  if(!r.cancelled && r.status>=200 && r.status<300 && !r.sseError){
+    if(isTruncatedFinish(r.finishReason) && msg.content){
+      msg.truncated = true;
+      notes.push("This reply was cut off at the model's token limit, so it may stop mid-sentence or mid-code."+
+        (opts.voice ? " It is in the chat, with a Continue button."
+                    : " Tap Continue and Prizora will ask for the rest, joined on without a repeat."));
+    } else if(/content[_ ]?filter|refusal/i.test(String(r.finishReason||"")) && msg.content){
+      notes.push("The provider stopped this reply early with its content filter.");
+    }
   }
   if(!r.cancelled){
     if(r.status<200 || r.status>=300) msg.error = friendlyHttpError(r.status, r.text, "chat");
@@ -3920,7 +4283,9 @@ async function generate(c, opts){
           ? "The plugins ran, but the model sent no reply text afterwards. Try again, or try a model that handles tools better."
           : msg.reasoning
           ? "The model thought for a while but sent no reply text. Try again, or turn thinking down."
-          : "The server answered but sent no reply text. The model may still be loading — try again.";
+          : isTruncatedFinish(r.finishReason)
+        ? "The model hit its token limit before any reply text came out — thinking can use the whole allowance. Try again, or turn thinking down."
+        : "The server answered but sent no reply text. The model may still be loading — try again.";
     }
   }
   return finish(r);
@@ -4084,7 +4449,7 @@ function messageHtml(c, m, idx){
          (live && !m.content ? "Thinking…" : "Thinking")+"</summary>"+
          '<div class="tin">'+esc(m.reasoning)+"</div></details>";
   h += toolCardsHtml(m);
-  if(live && stream.statusText && !m.content)
+  if(live && stream.statusText && (!m.content || /^Still waiting/.test(stream.statusText)))
     h += '<div class="statusline"><span class="dots"><i></i><i></i><i></i><i></i></span>'+esc(stream.statusText)+"</div>";
   if(m.content)
     h += '<div class="body">'+renderMarkdown(m.content)+(live?'<span class="cursor"></span>':"")+"</div>";
@@ -4103,6 +4468,8 @@ function messageHtml(c, m, idx){
     var dis = (stream||busyTask) ? " disabled" : "";
     h += '<div class="actions">';
     if(m.content) h += '<button data-act="copy-msg" data-i="'+idx+'">'+ICON.copy+"Copy</button>";
+    if(isLast && m.truncated && m.content)
+      h += '<button data-act="continue-reply"'+dis+'>'+ICON.send+"Continue</button>";
     if(isLast) h += '<button data-act="regenerate"'+dis+'>'+ICON.redo+
       (m.error||m.interrupted ? "Try again" : "Regenerate")+"</button>";
     if(isLast && m.interrupted && m.content)
@@ -5107,13 +5474,15 @@ function testConn(){
   var myForm=form;
   fetchModels(conn).then(models=>{
     if(form!==myForm) return;
+    if(screen==="connForm") readForm();   /* edits typed while waiting survive */
     form.testing=false; form.knownModels=models.slice(0,600); form._knownUrl=conn.baseUrl;
     form.result={ok:true, msg: models.length
       ? "It works. "+models.length+(models.length===1?" model is":" models are")+" available: "+
         models.slice(0,4).map(prettyModel).join(", ")+(models.length>4?", and more.":".")
       : "The server answered, but it listed no models. You can still save and type a model name by hand."};
     if(screen==="connForm") renderConnForm();
-  }, e=>{ if(form!==myForm) return; form.testing=false; form.result={ok:false,msg:e.message};
+  }, e=>{ if(form!==myForm) return; if(screen==="connForm") readForm();
+          form.testing=false; form.result={ok:false,msg:e.message};
           if(screen==="connForm") renderConnForm(); });
 }
 function saveConn(){
@@ -5349,7 +5718,7 @@ function applyAssistantHere(a){
 function blankAssistant(){
   return {id:null, name:"", color:"violet", icon:"initial", instructions:"",
           connId:null, model:null, modelTyped:false, thinking:null,
-          fast:false, search:false, plugins:true, manualModel:"", fetching:false, fetchNote:"",
+          fast:false, search:false, plugins:false, manualModel:"", fetching:false, fetchNote:"",
           pickConns:false, pickModels:false};
 }
 function openAssistantForm(draft){
@@ -5468,7 +5837,7 @@ function renderAssistantForm(){
         '" data-act="asst-thinking" data-v="'+t.id+'">'+t.label+"</button>").join("")+"</div>"+
     switchRow("Fast answer","Skip thinking and reply straight away", !!f.fast, "asst-toggle-fast")+
     switchRow("Web search","Start its chats with web search on", !!f.search, "asst-toggle-search")+
-    switchRow("Plugins","Let its chats use your MCP plugins — Prizora still asks before every call", f.plugins!==false, "asst-toggle-plugins")+
+    switchRow("Plugins","Switch your MCP plugins on in its chats — Prizora still asks before every call", f.plugins===true, "asst-toggle-plugins")+
     '<div class="btnstack" style="margin-top:20px">'+
       '<button class="btn primary" data-act="asst-save">'+(f.id?"Save changes":"Create assistant")+"</button>"+
       (f.id ? '<button class="btn danger" data-act="asst-delete" data-id="'+f.id+'">Delete assistant</button>' : "")+
@@ -5627,8 +5996,8 @@ function readPluginForm(){
   if(el("pl-token")) f.token=el("pl-token").value;
   if(el("pl-headers")) f.headersText=el("pl-headers").value;
 }
-function pluginFormRecord(){
-  var f=pluginForm;
+function pluginFormRecord(){ return pluginRecordOf(pluginForm); }
+function pluginRecordOf(f){
   return {id:f.id, catalogId:f.catalogId,
           name:String(f.name||"").trim() ||
                (pluginCatalogEntry(f.catalogId)||{}).name || "MCP server",
@@ -5656,8 +6025,8 @@ function renderPluginForm(){
             (f.protocolVersion?" · MCP "+esc(f.protocolVersion):"")+"</div>" : "")+
       "</div></div>"+
     (e && e.notes ? '<div class="card small" style="margin-top:12px">'+esc(e.notes)+"</div>" : "")+
-    switchRow("On in your chats",
-      "Offered to the model in typed chats, with your permission asked for every call",
+    switchRow("Available",
+      "You switch plugins on in each chat's + menu, and Prizora asks your permission for every call",
       f.enabled!==false, "plugin-toggle-enabled")+
     '<label class="fl" for="pl-name">NAME</label>'+
     '<input class="field" id="pl-name" value="'+esc(f.name)+'" placeholder="My MCP server" autocomplete="off" maxlength="60">'+
@@ -5699,16 +6068,17 @@ function renderPluginForm(){
     "</div></div></main>";
   if(el("plugin-scroll")) el("plugin-scroll").scrollTop=oldScroll;
 }
-function persistPluginForm(){
-  var rec=pluginFormRecord(), now=Date.now();
+function persistPluginForm(){ return persistPluginDraft(pluginForm); }
+function persistPluginDraft(f){
+  var rec=pluginRecordOf(f), now=Date.now();
   var existing=rec.id ? pluginById(rec.id) : null;
   if(existing){
-    Object.assign(existing, rec, {updated:now, lastChecked:pluginForm.lastChecked||existing.lastChecked});
+    Object.assign(existing, rec, {updated:now, lastChecked:f.lastChecked||existing.lastChecked});
     save(); return existing;
   }
-  rec.id=uid(); rec.created=now; rec.updated=now; rec.lastChecked=pluginForm.lastChecked||0;
+  rec.id=uid(); rec.created=now; rec.updated=now; rec.lastChecked=f.lastChecked||0;
   var clean=normalizePlugin(rec);
-  DB.plugins.push(clean); pluginForm.id=clean.id; save();
+  DB.plugins.push(clean); f.id=clean.id; save();
   return clean;
 }
 async function testPluginForm(thenSave){
@@ -5729,17 +6099,32 @@ async function testPluginForm(thenSave){
   try{
     var got=await mcpDiscover(rec);
     if(pluginForm!==myForm) return;
+    /* Whatever was typed while the server was thinking is read back
+       BEFORE any re-render (0.4.2) — an async completion must never
+       wipe edits. If the address or token changed meanwhile, the
+       discovered tools belong to the old ones, so they are not kept. */
+    if(screen==="pluginForm") readPluginForm();
+    var nowRec=pluginFormRecord();
+    if(nowRec.url!==rec.url || nowRec.token!==rec.token ||
+       nowRec.headersText!==rec.headersText){
+      f.testing=false;
+      f.result={ok:false, msg:"You changed the address or token while that test was running, so its result was not kept. Your edits are here — test again when ready."};
+      return renderPluginForm();
+    }
     f.testing=false; f.tools=got.tools; f.serverInfo=got.serverInfo;
     f.protocolVersion=got.protocolVersion; f.lastChecked=Date.now();
     f.result={ok:true, msg:got.tools.length
       ? "It works — "+got.tools.length+(got.tools.length===1?" tool":" tools")+
         " discovered. Switch off any you do not want the AI offered."
       : "The server connected, but it offers no tools, so there is nothing for the AI to use yet."};
-    if(f.id) persistPluginForm();   /* verified address/token/tools, kept */
+    /* A test is a test (0.4.2): nothing is saved until Save/Add is
+       tapped, so backing out really cancels — token included. The
+       one exception is the test Save itself asked for. */
     if(thenSave) return savePluginForm(true);
     renderPluginForm();
   }catch(e){
     if(pluginForm!==myForm) return;
+    if(screen==="pluginForm") readPluginForm();
     f.testing=false; f.result={ok:false, msg:e.message||String(e)};
     renderPluginForm();
   }
@@ -5756,28 +6141,32 @@ function savePluginForm(alreadyTested){
   if(!f.id && !(f.tools||[]).length && !alreadyTested) return testPluginForm(true);
   var isNew=!f.id, saved=persistPluginForm();
   pluginForm=null; screen="settings"; settingsSection="plugins"; render();
-  toast(isNew ? saved.name+" added — it's on in your typed chats" : saved.name+" saved");
+  toast(isNew ? saved.name+" added — switch plugins on in a chat's + menu to use it" : saved.name+" saved");
 }
 async function addCatalogPlugin(e){
   if(e.auth==="token" || e.auth==="custom") return openPluginForm(pluginDraftFromCatalog(e));
   pluginBusy=e.id; renderPlugins();
   var draft=pluginDraftFromCatalog(e);
+  /* Still looking at the catalog when the server answers? Then the
+     manage screen is welcome. Anywhere else, the add finishes
+     quietly — a slow server must never hijack the screen (0.4.2). */
+  var stillHere=()=>screen==="settings" && settingsSection==="plugins" && !pluginForm;
   try{
     var got=await mcpDiscover(draft);
-    pluginBusy=null;
+    if(pluginBusy===e.id) pluginBusy=null;
     draft.tools=got.tools; draft.serverInfo=got.serverInfo;
     draft.protocolVersion=got.protocolVersion; draft.lastChecked=Date.now();
     draft.result={ok:true, msg:"Added — "+got.tools.length+
-      (got.tools.length===1?" tool":" tools")+" discovered, and it's on in your typed chats. "+
+      (got.tools.length===1?" tool":" tools")+" discovered. Switch plugins on in a chat's + menu to use it; "+
       "Prizora will ask before every call."};
-    pluginForm=draft;
-    persistPluginForm();
-    openPluginForm(draft);
-    toast(e.name+" added");
+    persistPluginDraft(draft);
+    if(stillHere()) openPluginForm(draft);
+    toast(e.name+" added — switch plugins on in a chat's + menu");
   }catch(err){
-    pluginBusy=null;
+    if(pluginBusy===e.id) pluginBusy=null;
     draft.result={ok:false, msg:err.message||String(err)};
-    openPluginForm(draft);
+    if(stillHere()) openPluginForm(draft);
+    else toast(e.name+" couldn't be added: "+(err.message||err));
   }
 }
 function pluginsOptionHtml(c){
@@ -5786,13 +6175,35 @@ function pluginsOptionHtml(c){
       ICON.blocks+'</span><span class="grow"><div class="t">Plugins & MCP tools</div>'+
       '<div class="d">Give the AI live docs, your GitHub or your computer — it asks you first, every time</div></span>'+
       '<span class="faint">&#8250;</span></button>';
-  var active=pluginsForChat(c), on=c.plugins!==false;
-  var desc=!on ? "Off in this chat"
+  var active=pluginsForChat(c), on=c.plugins===true;
+  var desc=!on ? "Off in this chat — plugins are only offered where you switch them on"
     : active.length ? active.map(p=>p.name).join(", ")+" — Prizora asks before every call"
-    : "Added, but every plugin or tool is switched off";
+    : "On here, but every plugin or tool is switched off";
+  /* The one real conflict, shown where the choice is made instead of
+     nagged under every reply: Unsloth's own search and plugin tools
+     cannot share a request. A search service of the user's own in
+     Auto mode runs alongside plugins, so there is nothing to choose. */
+  var conn=connById(c.connId);
+  var route=conn ? routeSearch({mode:DB.settings.searchMode,
+    provider:detectProvider(conn,c.model), service:DB.settings.searchService}) : {kind:"none"};
+  var conflict = on && c.search && active.length && route.kind==="unsloth";
+  var coexist = conflict && DB.settings.searchMode==="auto" &&
+    searchServiceConfigured(DB.settings.searchService);
+  var prio = c.searchPluginPriority==="plugins" ? "plugins" : "search";
+  var choice = !conflict ? ""
+    : coexist ? '<p class="hint" style="margin:0 10px 8px 56px">Web search runs through '+
+        esc(SEARCH_SERVICE_NAMES[DB.settings.searchService.kind]||"your search service")+
+        ' in this chat, so search and plugins can both work. Unsloth\'s own search cannot share a request with plugin tools.</p>'
+    : '<div style="margin:0 10px 8px 56px"><p class="hint" style="margin:0 0 7px">'+
+        "Unsloth's own web search and plugins cannot run in one request. In this chat, which one runs?</p>"+
+        '<div class="choices" style="padding:0">'+
+        '<button class="choice'+(prio==="search"?" on":"")+'" data-act="search-plugin-priority" data-v="search">Web search</button>'+
+        '<button class="choice'+(prio==="plugins"?" on":"")+'" data-act="search-plugin-priority" data-v="plugins">Plugins</button>'+
+        "</div></div>";
   return '<div class="menuitem"><span class="brand">'+ICON.blocks+'</span><span class="grow">'+
       '<div class="t">Plugins</div><div class="d">'+esc(desc)+"</div></span>"+
       '<button class="switch'+(on?" on":"")+'" data-act="toggle-plugins" aria-label="Plugins in this chat"></button></div>'+
+    choice+
     '<div style="display:flex;gap:8px;padding:0 10px 6px 56px;flex-wrap:wrap">'+
       '<button class="minibtn" data-act="open-settings" data-id="plugins">Manage plugins</button>'+
       ((c.pluginGrants||[]).length
@@ -6455,6 +6866,10 @@ async function handleLiveTurn(text){
       L.state=callTransition(L.state,{type:phase==="searching"?"searchStarted":"replyStarted"});
       updateLive();
     },
+    onWait:hint=>{
+      if(!L || turn!==L.turnId) return;
+      L.note=hint||""; updateLive();
+    },
     onDelta:msg=>{
       if(!L || turn!==L.turnId) return;
       L.reply=stripForSpeech(msg.content);
@@ -6604,13 +7019,18 @@ function cameraSnapshot(){
     wrap ? wrap.clientWidth : 0, wrap ? wrap.clientHeight : 0,
     (L && !L.camRange.track) ? L.camZoom : 1);
   if(!crop) return null;
-  var scale=Math.min(1, 512/Math.max(crop.w, crop.h));
+  var size=cameraSnapshotSize(crop);
+  if(!size) return null;
   var cv=document.createElement("canvas");
-  cv.width=Math.max(1, Math.round(crop.w*scale));
-  cv.height=Math.max(1, Math.round(crop.h*scale));
+  cv.width=size.width; cv.height=size.height;
   cv.getContext("2d").drawImage(v, crop.x, crop.y, crop.w, crop.h,
     0, 0, cv.width, cv.height);
-  return cv.toDataURL("image/jpeg", 0.8);
+  /* Readable text first; only a very busy frame is squeezed harder.
+     The snapshot is sent this turn and never stored, so this is
+     request size, not phone storage. */
+  var data=cv.toDataURL("image/jpeg", 0.85);
+  if(data && data.length>950000) data=cv.toDataURL("image/jpeg", 0.72);
+  return data;
 }
 function freezeCameraFrame(){
   var v=el("camvideo"), img=el("camfreeze");
@@ -6702,7 +7122,7 @@ async function startCamera(){
       if(L!==call || op!==L.cameraOp) return;
       try{
         ms=await navigator.mediaDevices.getUserMedia(
-          {video:{facingMode:{ideal:facing}}, audio:false});  /* video only */
+          {video:cameraVideoConstraints(facing), audio:false});  /* video only, 1080p ideal */
         L.facing=facing;
       }catch(e){ lastErr=e; ms=null; }
     }
@@ -6837,11 +7257,14 @@ document.addEventListener("click", function(e){
   var prevBtn=closest("[data-code-preview]");
   if(prevBtn){
     var pdoc=decodeURIComponent(prevBtn.getAttribute("data-code-preview"));
+    var psource=prevBtn.getAttribute("data-code-source")
+      ? decodeURIComponent(prevBtn.getAttribute("data-code-source")) : "";
     if(nativeHas("previewHtml")){
       /* Separate bridge-free WebView. Never an iframe in the app:
          Android injects the JS bridge into iframes, so previewed
-         code could call it. */
-      if(!nativeCall("previewHtml", pdoc))
+         code could call it. The model's original block rides along
+         separately, so Copy code copies that — not Prizora's wrapper. */
+      if(!nativeCall("previewHtml", pdoc, psource))
         toast("That preview couldn't be opened.");
       return;
     }
@@ -6945,10 +7368,10 @@ document.addEventListener("click", function(e){
         searchTest = results.length
           ? {ok:true, msg:"It works — "+results.length+" results came back. First: "+results[0].title}
           : {ok:false, msg:"The service answered, but with no results. Check the key or address."};
-        if(screen==="settings" && settingsSection==="search") renderSettings();
+        if(screen==="settings" && settingsSection==="search"){ readSearchFields(); renderSettings(); }
       }, err=>{
         searchTest={ok:false, msg:"That didn't work: "+(err.message||err)};
-        if(screen==="settings" && settingsSection==="search") renderSettings();
+        if(screen==="settings" && settingsSection==="search"){ readSearchFields(); renderSettings(); }
       });
       break; }
     case "voice-pick":
@@ -7082,7 +7505,9 @@ document.addEventListener("click", function(e){
           return renderOverlay();
         }
       }
-      c.search=!c.search; save(); renderChat(true); renderOverlay(); break; }
+      c.search=!c.search;
+      if(c.search) c.searchPluginPriority="search";   /* just switched on: it runs */
+      save(); renderChat(true); renderOverlay(); break; }
     case "send-without-search":
       c.search=false; save(); overlay=null; renderOverlay(); sendCurrent(); break;
     case "chat-thinking": c.thinking=t.getAttribute("data-v"); save(); renderChat(true); renderOverlay(); break;
@@ -7091,8 +7516,12 @@ document.addEventListener("click", function(e){
     case "pill-thinking": c.thinking=null; save(); renderChat(true); break;
     case "pill-plugins": e.stopPropagation(); c.plugins=false; save(); renderChat(true); break;
     case "toggle-plugins":
-      c.plugins = c.plugins===false ? true : false; save();
-      renderChat(true); renderOverlay(); break;
+      c.plugins = c.plugins!==true;
+      if(c.plugins) c.searchPluginPriority="plugins"; /* just switched on: they run */
+      save(); renderChat(true); renderOverlay(); break;
+    case "search-plugin-priority":
+      c.searchPluginPriority = t.getAttribute("data-v")==="plugins" ? "plugins" : "search";
+      save(); renderChat(true); renderOverlay(); break;
     case "plugin-grants-reset":
       c.pluginGrants=[]; save(); renderOverlay();
       toast("Forgotten — Prizora will ask before every tool again"); break;
@@ -7184,11 +7613,21 @@ document.addEventListener("click", function(e){
         if(lm.note) lm.note=lm.note.replace(/Stopped — this is the reply so far\.\s*/,"").trim()||undefined;
         if(!lm.note) delete lm.note;
         save(); renderChat(true); } break; }
-    case "regenerate":
+    case "continue-reply": {
       if(stream || busyTask) break;
       if(!connById(c.connId) || !c.model){ toast("Choose a model first — nothing was changed"); break; }
-      if(c.messages.length && c.messages[c.messages.length-1].role==="assistant") c.messages.pop();
-      save(); if(c.messages.length) generate(c); break;
+      var cut=c.messages[c.messages.length-1];
+      if(cut && cut.role==="assistant" && cut.truncated && cut.content)
+        generate(c, {continueMsg:cut});
+      break; }
+    case "regenerate": {
+      if(stream || busyTask) break;
+      if(!connById(c.connId) || !c.model){ toast("Choose a model first — nothing was changed"); break; }
+      /* The old reply is only given up when the new one lands. */
+      var proposed=c.messages.slice();
+      if(proposed.length && proposed[proposed.length-1].role==="assistant") proposed.pop();
+      if(proposed.length) generate(c, {replaceMessages:proposed});
+      break; }
     case "edit-msg": {
       var i=+t.getAttribute("data-i"), em=c.messages[i];
       if(em){ overlay={kind:"edit", index:i, text:em.content, truncates:i<c.messages.length-2}; renderOverlay(); }
@@ -7199,12 +7638,16 @@ document.addEventListener("click", function(e){
       if(stream || busyTask){ toast("Wait for the current reply to finish first"); break; }
       if(!connById(c.connId) || !c.model){ toast("Choose a model first — nothing was changed"); break; }
       var orig=c.messages[idx]||{};
-      c.messages=c.messages.slice(0,idx);
+      var edited=c.messages.slice(0,idx);
       var nm={role:"user", content:text};
       if(orig.images) nm.images=orig.images;
       if(orig.hadPhoto) nm.hadPhoto=true;
-      c.messages.push(nm);
-      c.updated=Date.now(); overlay=null; save(); renderChat(); generate(c); break; }
+      if(orig.livePhoto) nm.livePhoto=true;
+      edited.push(nm);
+      /* Everything after the edit survives until a new reply lands:
+         offline or a rejection puts the whole chat back. */
+      c.updated=Date.now(); overlay=null; renderOverlay();
+      generate(c, {replaceMessages:edited}); break; }
 
     /* custom assistants */
     case "asst-new": openAssistantForm(null); break;
@@ -7221,7 +7664,7 @@ document.addEventListener("click", function(e){
       assistantForm.thinking=t.getAttribute("data-v")||null; renderAssistantForm(); break;
     case "asst-toggle-fast": readAssistantForm(); assistantForm.fast=!assistantForm.fast; renderAssistantForm(); break;
     case "asst-toggle-search": readAssistantForm(); assistantForm.search=!assistantForm.search; renderAssistantForm(); break;
-    case "asst-toggle-plugins": readAssistantForm(); assistantForm.plugins=assistantForm.plugins===false; renderAssistantForm(); break;
+    case "asst-toggle-plugins": readAssistantForm(); assistantForm.plugins=assistantForm.plugins!==true; renderAssistantForm(); break;
     case "asst-toggle-conns":
       readAssistantForm(); assistantForm.pickConns=!assistantForm.pickConns;
       assistantForm.pickModels=false; renderAssistantForm(); break;
@@ -7250,15 +7693,21 @@ document.addEventListener("click", function(e){
       readAssistantForm();
       var fc2=connById(assistantForm.connId); if(!fc2) break;
       assistantForm.fetching=true; assistantForm.fetchNote=""; renderAssistantForm();
+      var myAsst=assistantForm;
       fetchModels(fc2).then(models=>{
         modelCache[fc2.id]={state:"ok", models:models, error:null, at:Date.now()};
-        if(assistantForm){ assistantForm.fetching=false;
-          assistantForm.fetchNote=models.length+" models listed. Pick one above.";
-          if(screen==="assistantForm") renderAssistantForm(); }
+        if(assistantForm!==myAsst) return;
+        if(screen==="assistantForm") readAssistantForm();   /* typed edits survive */
+        assistantForm.fetching=false;
+        assistantForm.fetchNote=assistantForm.connId===fc2.id
+          ? models.length+" models listed. Pick one above." : "";
+        if(screen==="assistantForm") renderAssistantForm();
       }, e=>{
-        if(assistantForm){ assistantForm.fetching=false;
-          assistantForm.fetchNote="Couldn't fetch models: "+(e.message||e);
-          if(screen==="assistantForm") renderAssistantForm(); }
+        if(assistantForm!==myAsst) return;
+        if(screen==="assistantForm") readAssistantForm();
+        assistantForm.fetching=false;
+        assistantForm.fetchNote="Couldn't fetch models: "+(e.message||e);
+        if(screen==="assistantForm") renderAssistantForm();
       });
       break; }
     case "asst-save": saveAssistantForm(); break;
