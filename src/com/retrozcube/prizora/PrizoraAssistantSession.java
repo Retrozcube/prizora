@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.service.voice.VoiceInteractionSession;
 import android.text.Editable;
@@ -15,6 +16,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
@@ -22,6 +25,8 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.List;
 
 /**
  * The floating pill over whatever app the user is in.
@@ -51,7 +56,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private static final int VIOLET = Color.rgb(0x7C, 0x5C, 0xFF);
     private static final int CHIP = Color.rgb(0x22, 0x22, 0x38);
 
+    private FrameLayout root;
     private LinearLayout pill;
+    // The last ground the pill was placed on. A session is kept
+    // around between invocations, and remembering the navigation
+    // bar means the next rise starts in the right place even if
+    // the phone is slow handing over fresh insets.
+    private int systemLeft, systemRight, systemBottom = -1, keyboardBottom;
     private EditText input;
     private View micButton;
     private View sendButton;
@@ -84,7 +95,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     @Override
     public View onCreateContentView() {
         Context context = getContext();
-        FrameLayout root = new FrameLayout(context);
+        root = new FrameLayout(context);
         // A whisper of shade so the pill reads over a white app, and
         // a tap anywhere else puts it away and gives the app back.
         root.setBackgroundColor(Color.argb(0x33, 0x05, 0x05, 0x0C));
@@ -141,7 +152,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                         ? View.GONE : View.VISIBLE);
             }
         });
-        row.addView(plus, new LinearLayout.LayoutParams(dp(42), dp(48)));
+        row.addView(plus, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         ImageView prism = new ImageView(context);
         prism.setImageResource(R.mipmap.ic_launcher_foreground);
@@ -155,6 +166,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         input.setTextSize(17);
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setPadding(dp(6), dp(8), dp(6), dp(8));
+        input.setGravity(Gravity.CENTER_VERTICAL);
         input.setMaxLines(3);
         input.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -184,14 +196,14 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 "Ask by voice", new View.OnClickListener() {
                     @Override public void onClick(View v) { handOff("voice", null); }
                 });
-        row.addView(micButton, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        row.addView(micButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         sendButton = circle(context, R.drawable.ic_assistant_send, VIOLET,
                 "Send", new View.OnClickListener() {
                     @Override public void onClick(View v) { ask(); }
                 });
         sendButton.setVisibility(View.GONE);
-        row.addView(sendButton, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        row.addView(sendButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         ImageView live = new ImageView(context);
         live.setImageResource(R.drawable.ic_assistant_live);
@@ -201,7 +213,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         live.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { handOff("live", null); }
         });
-        row.addView(live, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        row.addView(live, new LinearLayout.LayoutParams(dp(48), dp(48)));
         pill.addView(row);
 
         actions = new LinearLayout(context);
@@ -221,12 +233,125 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
         FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        pillParams.leftMargin = dp(12);
-        pillParams.rightMargin = dp(12);
-        pillParams.bottomMargin = dp(18);
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         root.addView(pill, pillParams);
+        // Above the navigation bar from the very first frame, on
+        // the bar's own declared height, then exactly once the
+        // phone hands over real insets. The session window is the
+        // whole screen behind the bars -- a fixed small margin
+        // left half the pill under a button navigation bar.
+        if (systemBottom < 0) {
+            systemBottom = navigationBarHeight();
+        }
+        placePill();
+        watchInsets();
         return root;
+    }
+
+    /** Put the pill on the ground the insets describe. */
+    private void placePill() {
+        if (pill == null || root == null) {
+            return;
+        }
+        int width = root.getWidth();
+        if (width <= 0) {
+            width = getContext().getResources()
+                    .getDisplayMetrics().widthPixels;
+        }
+        int[] place = PillLayout.place(width, systemLeft, systemRight,
+                systemBottom, keyboardBottom, dp(14), dp(14), dp(640));
+        FrameLayout.LayoutParams params =
+                (FrameLayout.LayoutParams) pill.getLayoutParams();
+        if (params == null) {
+            return;
+        }
+        if (params.leftMargin != place[0] || params.rightMargin != place[1]
+                || params.bottomMargin != place[2] || params.width != place[3]) {
+            params.leftMargin = place[0];
+            params.rightMargin = place[1];
+            params.bottomMargin = place[2];
+            params.width = place[3];
+            pill.setLayoutParams(params);
+        }
+    }
+
+    private int navigationBarHeight() {
+        try {
+            int id = getContext().getResources().getIdentifier(
+                    "navigation_bar_height", "dimen", "android");
+            return id > 0 ? getContext().getResources()
+                    .getDimensionPixelSize(id) : dp(48);
+        } catch (Exception e) {
+            return dp(48);
+        }
+    }
+
+    private void watchInsets() {
+        root.setOnApplyWindowInsetsListener(
+                new View.OnApplyWindowInsetsListener() {
+                    @Override
+                    public WindowInsets onApplyWindowInsets(View v,
+                                                            WindowInsets insets) {
+                        readInsets(insets);
+                        placePill();
+                        return insets;
+                    }
+                });
+        if (Build.VERSION.SDK_INT >= 30) {
+            // The keyboard arrives as an animation, not a jump:
+            // follow it frame by frame so the pill rides up on
+            // top of it the way the phone's own assistant does.
+            root.setWindowInsetsAnimationCallback(
+                    new WindowInsetsAnimation.Callback(
+                            WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP) {
+                        @Override
+                        public WindowInsets onProgress(WindowInsets insets,
+                                List<WindowInsetsAnimation> running) {
+                            readInsets(insets);
+                            placePill();
+                            return insets;
+                        }
+                    });
+        }
+        root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b,
+                                       int ol, int ot, int or, int ob) {
+                if (r - l != or - ol) {
+                    placePill();
+                }
+            }
+        });
+    }
+
+    private void readInsets(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Fully qualified: this session class has an Insets of its own.
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout());
+            android.graphics.Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+            systemLeft = bars.left;
+            systemRight = bars.right;
+            systemBottom = bars.bottom;
+            keyboardBottom = keyboard.bottom;
+        } else {
+            systemLeft = insets.getSystemWindowInsetLeft();
+            systemRight = insets.getSystemWindowInsetRight();
+            systemBottom = PillLayout.legacySystemBottom(
+                    insets.getSystemWindowInsetBottom(),
+                    navigationBarHeight());
+            keyboardBottom = 0;
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(
+            android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (root != null) {
+            root.requestApplyInsets();
+        }
     }
 
     @Override
@@ -241,9 +366,20 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT);
                 window.setGravity(Gravity.BOTTOM);
-                window.setSoftInputMode(
-                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+                if (Build.VERSION.SDK_INT >= 30) {
+                    // The whole screen, insets ours to honour: the
+                    // pill is placed above the bars and rides the
+                    // keyboard itself, so Android must not also
+                    // resize the window underneath it.
+                    window.setDecorFitsSystemWindows(false);
+                    window.setSoftInputMode(
+                            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+                } else {
+                    window.setSoftInputMode(
+                            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+                }
             }
         } catch (Exception ignored) {
             // The pill still shows in the window Android gave it.
@@ -260,10 +396,24 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             actions.setVisibility(View.GONE);
         }
         syncButtons();
+        keyboardBottom = 0;
+        placePill();
+        if (root != null) {
+            root.requestApplyInsets();
+        }
         if (pill != null) {
             pill.setAlpha(0f);
             pill.setTranslationY(dp(36));
-            pill.animate().alpha(1f).translationY(0f).setDuration(220).start();
+            // Rise a frame later, once fresh insets have had their
+            // chance to land, so the pill arrives at its real
+            // place instead of rising and then jumping to it.
+            pill.post(new Runnable() {
+                @Override public void run() {
+                    placePill();
+                    pill.animate().alpha(1f).translationY(0f)
+                            .setDuration(220).start();
+                }
+            });
         }
     }
 

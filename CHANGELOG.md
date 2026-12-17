@@ -770,3 +770,27 @@ assistants, plugins, memory and attachments untouched. Not yet
 verified on a physical phone: whether One UI lists Prizora and which
 gestures it routes, pill window and keyboard behaviour over other
 apps, and the side button.
+
+## 0.8.1 (versionCode 25) -- the pill clears the navigation bar
+
+First real-phone test of the assistant found it at once: the session
+window Android hands an assistant is the whole screen behind the
+bars, and the pill had only a fixed small bottom margin, so button
+navigation hid half of it. The pill is now placed from the window
+insets, dynamically: above whichever is taller, the system bars or
+the keyboard, plus a consistent floating margin. Button navigation,
+gesture navigation, a hidden bar and no bar at all each get the same
+comfortable float with no clipping and no bar-sized empty gap, and
+changing navigation mode is just new insets on the next invocation.
+The keyboard inset already spans the bar's ground, so the two are
+never added; on Android 11 and up the pill follows the keyboard
+animation frame by frame, and older phones keep the resized window
+without counting the keyboard twice. Side insets and cutouts are
+honoured in landscape, the pill's width is capped so it stays a pill,
+touch targets are 48dp, and the rise waits a frame for fresh insets
+so it arrives at its real place instead of rising and jumping. Before
+any insets arrive it stands on the navigation bar's declared height,
+never under it.
+
+Layout cases (buttons, gestures, nothing, keyboard, side bar, cutout,
+nonsense) run on a plain JVM. Same signing key, no data change.

@@ -4196,8 +4196,13 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="24"/.test(manifest) && /versionName="0\.8\.0"/.test(manifest),
-     "0.8.0, versionCode 24");
+  ok(/versionCode="25"/.test(manifest) && /versionName="0\.8\.1"/.test(manifest),
+     "0.8.1, versionCode 25");
+  ok(/setDecorFitsSystemWindows\(false\)/.test(session) &&
+     /Type\.systemBars\(\)/.test(session) && /Type\.ime\(\)/.test(session) &&
+     /WindowInsetsAnimation/.test(session) && /navigation_bar_height/.test(session) &&
+     !/bottomMargin = dp\(18\)/.test(session),
+     "the pill is placed from insets, rides the keyboard, no fixed margin");
 
   const cp=require("child_process"), os=require("os");
   const jdk=path.join(__dirname,"../toolchain/jdk/bin");
@@ -4208,12 +4213,18 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
     const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-atest-"));
     cp.execFileSync(javac,["-d",out,
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantHandoff.java"),
-      path.join(__dirname,"java/com/retrozcube/prizora/AssistantHandoffTest.java")],
+      path.join(__dirname,"java/com/retrozcube/prizora/AssistantHandoffTest.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/PillLayout.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/PillLayoutTest.java")],
       {stdio:"pipe"});
     const said=cp.execFileSync(java,["-cp",out,
       "com.retrozcube.prizora.AssistantHandoffTest"],{encoding:"utf8"});
     console.log(said.trimEnd());
     n += +said.match(/AssistantHandoff: (\d+) checks/)[1];
+    const placed=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.PillLayoutTest"],{encoding:"utf8"});
+    console.log(placed.trimEnd());
+    n += +placed.match(/PillLayout: (\d+) checks/)[1];
   }catch(e){
     if(e.code==="ENOENT") console.log("  skip - no JDK here, handoff tests not run");
     else throw e;
