@@ -914,5 +914,296 @@ console.log("in-app updates: versions and releases");
      "picker subtitle is not break-all");
 }
 
+
+/* ---------- custom assistants (0.3.0) ---------- */
+console.log("custom assistants");
+{
+  const conns=[{id:"c1",name:"Home",baseUrl:"https://example.test/v1",
+                knownModels:["code-model","chat-model"],savedModels:[]},
+               {id:"c2",name:"Cloud",baseUrl:"https://example.org/v1",knownModels:[]}];
+  const coder=P.normalizeAssistant({id:"a1",name:"  Coder ",color:"blue",icon:"code",
+    instructions:"Always give full code.",connId:"c1",model:"code-model",
+    thinking:"high",fast:false,search:false,created:1,updated:2});
+  eq([coder.name,coder.color,coder.thinking],["Coder","blue","high"],"assistant normalised");
+  eq(P.normalizeAssistant({id:"x",name:"X",color:"beige",icon:"rocket",thinking:"turbo"}).color,
+     "violet","unknown colour falls back to the prism violet");
+  eq(P.normalizeAssistant({name:"No id"}),null,"an assistant needs an id");
+  eq(P.normalizeAssistants([coder,coder,{junk:1},"nope"]).length,1,"duplicates and junk dropped");
+  eq(P.ASSISTANT_TEMPLATES.map(t=>t.name),
+     ["Coder","Everyday","Writing helper","Explain simply"],"four starter templates");
+  ok(P.ASSISTANT_TEMPLATES.every(t=>!t.connId && !t.model && t.instructions.length>80),
+     "templates are neutral: no connection, no model, real instructions");
+  ok(P.ASSISTANT_TEMPLATES[0].instructions.includes("single"),
+     "Coder template asks for one previewable HTML file");
+
+  const chat={id:"ch",connId:"c1",model:"chat-model",thinking:null,fast:true,search:true,
+              assistantId:null,assistantSnapshot:null,messages:[]};
+  eq(P.applyAssistantToChat(chat,coder,conns).note,"","applying a good assistant needs no note");
+  eq([chat.assistantId,chat.model,chat.thinking,chat.fast,chat.search],
+     ["a1","code-model","high",false,false],
+     "assistant writes the chat's own model/thinking/fast/search");
+  eq(chat.assistantSnapshot.name,"Coder","chat keeps a snapshot");
+  eq(P.assistantForChat(chat,[coder]).deleted,false,"live assistant wins while it exists");
+  const edited=Object.assign({},coder,{instructions:"New instructions."});
+  eq(P.assistantForChat(chat,[edited]).instructions,"New instructions.","edits reach its chats");
+  const gone=P.assistantForChat(chat,[]);
+  eq([gone.name,gone.deleted,gone.instructions],["Coder",true,"Always give full code."],
+     "deleted assistant: the chat keeps name and instructions");
+
+  const keep={connId:"c1",model:"chat-model",thinking:"low",fast:false,search:false};
+  const noThink=P.normalizeAssistant({id:"a2",name:"Plain",thinking:null});
+  P.applyAssistantToChat(keep,noThink,conns);
+  eq([keep.thinking,keep.model],["low","chat-model"],
+     "no thinking/model preference leaves the chat as it was");
+  const lostConn=P.normalizeAssistant({id:"a3",name:"Lost",connId:"gone",model:"m"});
+  ok(P.applyAssistantToChat(keep,lostConn,conns).note.includes("connection that is gone"),
+     "missing connection is said plainly");
+  eq(keep.model,"chat-model","and the chat keeps its model");
+  const lostModel=P.normalizeAssistant({id:"a4",name:"Lost model",connId:"c1",model:"retired-model"});
+  ok(P.applyAssistantToChat(keep,lostModel,conns).note.includes("no longer lists"),
+     "a model the server no longer lists falls back with a note");
+  eq(keep.model,"chat-model","missing model never breaks the chat");
+  const typed=P.normalizeAssistant({id:"a5",name:"Typed",connId:"c1",
+    model:"my-manual-model",modelTyped:true});
+  eq(P.applyAssistantToChat(keep,typed,conns).note,"","a hand-typed model is trusted");
+  eq(keep.model,"my-manual-model","and applied");
+  P.removeAssistantFromChat(keep);
+  eq([keep.assistantId,keep.assistantSnapshot,keep.model],[null,null,"my-manual-model"],
+     "removing an assistant keeps model and settings");
+  const dup=P.duplicateAssistant(coder,"a9",99);
+  eq([dup.id,dup.name,dup.model,dup.instructions],
+     ["a9","Coder copy","code-model","Always give full code."],"duplicate copies everything");
+
+  const typedSys=P.buildSystemPrompt({assistant:coder,
+    memories:[{text:"I like short answers"}]});
+  ok(typedSys.includes('"Coder"') && typedSys.includes("Always give full code."),
+     "typed chat gets the assistant instructions");
+  ok(typedSys.includes("I like short answers"),"memory rides alongside the assistant");
+  const liveSys=P.buildSystemPrompt({voice:true,fastVoice:true,assistant:coder,
+    memories:[{text:"I like short answers"}]});
+  ok(liveSys.indexOf("spoken conversation")>=0 && liveSys.indexOf("spoken conversation")<20 &&
+     liveSys.indexOf("spoken conversation")<liveSys.indexOf("Always give full code."),
+     "live talk keeps the spoken-style rule on top of the assistant");
+  ok(liveSys.includes("I like short answers"),"live talk keeps memory too");
+  eq(P.buildSystemPrompt({}),"","no assistant, no memory, no system prompt");
+
+  const old=P.migrateDB(JSON.parse(JSON.stringify(V1)));
+  eq([old.assistants,old.chats[0].assistantId,old.chats[0].assistantSnapshot],[[],null,null],
+     "0.2.8 data migrates with no assistants and chats untouched");
+  eq(old.connections,V1.connections,"keys still exactly there after 0.3.0 migration");
+  const withAsst=P.migrateDB(Object.assign(JSON.parse(JSON.stringify(V1)),
+    {assistants:[coder,{bad:1}]}));
+  eq(withAsst.assistants.length,1,"saved assistants survive migration, junk does not");
+  ok(P.exportChatMarkdown({title:"T",model:"m",assistantSnapshot:{name:"Coder"},
+     messages:[{role:"user",content:"hi"}]},"Home").includes("Assistant: Coder"),
+     "export names the assistant");
+}
+
+/* ---------- code preview detection (0.3.0) ---------- */
+console.log("code preview tabs");
+{
+  const kind=P.detectPreviewKind;
+  eq(kind("html","<h1>Hi</h1>"),"html","html snippet, no doctype");
+  eq(kind("code","<!DOCTYPE html><html><body>Game</body></html>"),"html","unlabeled full page");
+  eq(kind("code","<div class='g'><button>Go</button></div>"),"html","unlabeled html snippet");
+  eq(kind("code","<canvas id='c'></canvas><script>draw()</script>"),"html","unlabeled canvas game");
+  eq(kind("js","console.log(1)"),"js","js only");
+  eq(kind("javascript","let x=1"),"js","javascript alias");
+  eq(kind("code","document.getElementById('x').textContent='hi';"),"js","unlabeled DOM js");
+  eq(kind("css","body{color:red}"),"css","css");
+  eq(kind("code",".card { padding: 12px; color: red; }"),"css","unlabeled css");
+  eq(kind("xml",'<svg viewBox="0 0 10 10"><circle r="4"/></svg>'),"svg","svg labelled xml");
+  eq(kind("md","# Title"),"md","markdown");
+  eq(kind("python","print('<div>hi</div>')"),null,"python is never sniffed into a preview");
+  eq(kind("python","def f():\n    return 1"),null,"python: no preview");
+  eq(kind("rust","fn main(){}"),null,"rust: no preview");
+  eq(kind("code","just some words <p> in a sentence"),null,"one stray tag is not a page");
+  eq(kind("html",""),null,"empty code has no preview");
+  eq(kind("code",'{\n  "a": {"b": 1}\n}'),null,"unlabeled JSON is not CSS");
+
+  const snippet=P.previewDocument("code","<button>Go</button>");
+  ok(snippet.includes("width=device-width") && snippet.includes("<button>Go</button>"),
+     "a snippet gets a phone-sized page");
+  const full=P.previewDocument("html",
+    "<!DOCTYPE html><html><head><title>G</title></head><body>Game</body></html>");
+  ok(full.includes("<title>G</title>") && full.includes("Game"),"a full page stays itself");
+  ok(full.includes("addEventListener('error'"),"errors report through console.error");
+  ok(P.previewDocument("js","console.log(42)").includes("prizora-out"),
+     "standalone js shows its console output");
+  ok(P.previewDocument("css",".card{color:red}").includes("class='card box container'"),
+     "css previews over demo markup");
+  ok(P.previewDocument("svg",'<svg><circle r="4"/></svg>').includes("<circle"),
+     "svg previews centred");
+  ok(P.previewDocument("md","# Hello\n\n**bold**").includes("<h1>Hello</h1>"),
+     "markdown previews rendered");
+  ok(!P.previewDocument("md","<script>evil()</script>").includes("<script>evil"),
+     "markdown preview stays escaped");
+
+  const reply="Here:\n\n```html index.html\n<!DOCTYPE html><html><head>"+
+    "<link rel='stylesheet' href='style.css'>"+
+    "<script src='https://cdn.example.com/lib.js'></script></head>"+
+    "<body><canvas id='c'></canvas><script src='game.js'></script></body></html>\n```\n\n"+
+    "```css\ncanvas{background:#123}\n```\n\n```js\nstartGame();\n```\n\n"+
+    "```python\nprint('no')\n```";
+  const blocks=P.scanFences(reply.split("\n"));
+  eq(blocks.map(b=>b.lang),["html","css","js","python"],
+     "a fence with a filename after the language is still a fence");
+  const docs=P.previewDocsForBlocks(blocks);
+  ok(docs[0]===docs[1] && docs[1]===docs[2],
+     "HTML+CSS+JS in one reply share one combined preview");
+  ok(docs[0].includes("canvas{background:#123}") && docs[0].includes("startGame();") &&
+     docs[0].includes("id='c'"),"the combined page really has all three");
+  ok(!docs[0].includes("style.css") && !docs[0].includes("game.js"),
+     "relative style/script references are dropped, not errored");
+  ok(docs[0].includes("https://cdn.example.com/lib.js"),"public CDNs are left alone");
+  eq(docs[3],null,"python in the same reply gets no tab");
+  const rendered=P.renderMarkdown(reply);
+  eq((rendered.match(/Preview<\/button>/g)||[]).length,3,
+     "three obvious Preview tabs, none for python");
+  ok(rendered.includes('class="codetabs"') && rendered.includes(">Code</button>"),
+     "Code | Preview tabs, not a small text button");
+  ok(rendered.includes("data-copy=") && rendered.includes("data-code-save="),
+     "Copy and Save stay");
+  const cssJs=P.previewDocsForBlocks(P.scanFences(
+    "```css\n.btn{color:red}\n```\n```js\nconsole.log(1)\n```".split("\n")));
+  ok(cssJs[0]===cssJs[1] && cssJs[0].includes(".btn{color:red}"),
+     "CSS+JS with no HTML combine over demo markup");
+  const twoPages=P.previewDocsForBlocks(P.scanFences(
+    "```html\n<h1>One</h1>\n```\n```html\n<h1>Two</h1>\n```".split("\n")));
+  ok(twoPages[0].includes("One") && !twoPages[0].includes("Two") &&
+     twoPages[1].includes("Two"),"two HTML pages stay separate");
+  ok(!P.renderMarkdown("```html\n<h1>Still streaming").includes("Preview</button>"),
+     "no Preview tab while the fence is still streaming");
+  ok(P.renderMarkdown("```html\n<h1>Done</h1>\n```").includes("Preview</button>"),
+     "the tab appears when the block is complete");
+  ok(!/\.codewrap\{[^}]*animation/.test(html),
+     "no entry animation or smooth scroll brought back");
+  ok(P.previewFixText(["TypeError: x is not a function (line 4)"])
+       .includes("TypeError: x is not a function"),"fix text carries the error");
+  eq(P.previewFixText([]),"","no errors, no fix text");
+
+  /* Sealed preview security invariants, in the Java itself. */
+  const previewJava=fs.readFileSync(
+    path.join(__dirname,"../src/com/retrozcube/prizora/PreviewActivity.java"),"utf8");
+  const mainJava=fs.readFileSync(
+    path.join(__dirname,"../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  ok(!previewJava.includes("addJavascriptInterface"),
+     "sealed preview still has no JavaScript bridge, ever");
+  for(const needle of ["setDomStorageEnabled(false)","setAllowFileAccess(false)",
+      "LOAD_NO_CACHE","loadDataWithBaseURL(null",".ts.net","isPrivateHost",
+      "a == 100 && b >= 64","onConsoleMessage","request.deny()"])
+    ok(previewJava.includes(needle),"preview security kept: "+needle);
+  ok(mainJava.includes("REQUEST_PREVIEW") && mainJava.includes("EXTRA_FIX_ERRORS"),
+     "fix flow is an activity result, not a bridge");
+  const fixHandler=html.slice(html.indexOf('channel==="preview"'),
+                              html.indexOf('channel==="preview"')+900);
+  ok(fixHandler.includes("fc.draft") && !fixHandler.includes("generate(") &&
+     !fixHandler.includes("sendCurrent"),
+     "Ask model to fix fills the composer and never auto-sends");
+}
+
+/* ---------- assistants through the real UI (0.3.0) ---------- */
+console.log("assistants through the UI");
+{
+  const store3=new Map([["prizora.v1",JSON.stringify({
+    connections:[{id:"c1",provider:"custom",name:"Home",
+      baseUrl:"https://example.test/v1",apiKey:"keep-me",
+      knownModels:["code-model","chat-model"]}],
+    chats:[{id:"chat1",title:"Old chat",connId:"c1",model:"chat-model",
+      messages:[{role:"user",content:"hi"},{role:"assistant",content:"hello",model:"chat-model"}],
+      thinking:null,fast:false,search:false,created:1,updated:2}],
+    assistants:[{id:"a1",name:"Coder",color:"blue",icon:"code",
+      instructions:"Always give full code.",connId:"c1",model:"code-model",
+      thinking:"high",fast:false,search:false,created:1,updated:1}],
+    memories:[{id:"m1",text:"I like short answers"}],
+    activeChatId:"chat1",skippedSetup:true,
+    settings:{thinking:"medium",defaultConnId:"c1",defaultModel:"chat-model",
+              updates:{autoCheck:false}}})]]);
+  const requests3=[]; let ctx3=null, previewed3=null;
+  ["app","overlay","toast","updatebar"].forEach(id=>{
+    const e=new El("div"); e.id=id; registry.set(id,e); });
+  const native3={
+    request(id,method,url,headersJson,body,stream){
+      requests3.push({url,body:body?JSON.parse(body):null});
+      setTimeout(()=>{ ctx3.window.__prizoraEvent(id,"status",b64(JSON.stringify({status:200})));
+        ctx3.window.__prizoraEvent(id,"data",b64(
+          "data: "+JSON.stringify({choices:[{delta:{content:"Done."}}]})+"\n"+
+          "data: [DONE]\n"));
+        ctx3.window.__prizoraEvent(id,"end",b64("")); },5);
+    },
+    cancel(){}, appVersion:()=>"0.3.0", copyText:()=>true,
+    previewHtml:h=>{ previewed3=h; return true; }
+  };
+  ctx3=vm.createContext({
+    console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,URL,
+    atob:s=>Buffer.from(s,"base64").toString("binary"),
+    module:{exports:{}},document:documentStub,
+    localStorage:{getItem:k=>store3.has(k)?store3.get(k):null,
+                  setItem:(k,v)=>store3.set(k,String(v))},
+    navigator:{},Image:class{},Blob:class{},
+    fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+  });
+  ctx3.window=ctx3; ctx3.window.PrizoraNative=native3;
+  ctx3.window.matchMedia=()=>({matches:false});
+  vm.runInContext(script,ctx3,{filename:"index.html"});
+  const db3=()=>JSON.parse(store3.get("prizora.v1"));
+
+  click({"data-act":"drawer"});
+  ok(registry.get("overlay").innerHTML.includes("Assistants") &&
+     registry.get("overlay").innerHTML.includes("Coder"),
+     "drawer lists assistants above chats");
+  click({"data-act":"asst-start","data-id":"a1"});
+  let active=db3().chats.find(c=>c.id===db3().activeChatId);
+  eq([active.assistantId,active.model,active.thinking],["a1","code-model","high"],
+     "one tap starts a Coder chat on its model");
+  eq(db3().settings.defaultModel,"chat-model",
+     "an assistant never hijacks the global default model");
+  eq(db3().chats.find(c=>c.id==="chat1").model,"chat-model","old chat untouched");
+  ok(registry.get("app").innerHTML.includes("Coder") &&
+     registry.get("app").innerHTML.includes("#4da3ff"),
+     "header shows the assistant name and colour");
+
+  registry.get("composer").value="Make a game"; fire("composer","input");
+  click({"data-act":"send"}); await sleep(90);
+  const sent=requests3[requests3.length-1];
+  const sys=(sent.body.messages.find(m=>m.role==="system")||{}).content||"";
+  ok(sys.includes("Always give full code.") && sys.includes("I like short answers"),
+     "the real request carries assistant instructions and memory");
+  eq(sent.body.model,"code-model","on the assistant's model");
+
+  const before=requests3.length;
+  ctx3.window.__prizoraNativeEvent("preview","fix",
+    b64(JSON.stringify({errors:["TypeError: startGame is not a function (line 9)"]})));
+  active=db3().chats.find(c=>c.id===db3().activeChatId);
+  ok(active.draft.includes("TypeError: startGame") &&
+     active.draft.includes("full corrected version"),
+     "Ask model to fix lands in the draft");
+  eq(requests3.length,before,"and sends nothing");
+
+  click({"data-act":"open-settings","data-id":"assistants"});
+  ok(registry.get("app").innerHTML.includes("Start from a template") &&
+     registry.get("app").innerHTML.includes("Explain simply"),
+     "settings offers templates, unforced");
+  click({"data-act":"asst-template","data-i":"2"});
+  ok(registry.get("app").innerHTML.includes("Writing helper") &&
+     registry.get("app").innerHTML.includes("Preferred connection"),
+     "a template opens the form prefilled, unsaved");
+  eq(db3().assistants.length,1,"nothing added until saved");
+  registry.get("asst-instructions").value="Keep my voice.";
+  click({"data-act":"asst-save"});
+  eq(db3().assistants.map(a=>a.name),["Coder","Writing helper"],"template saved");
+  click({"data-act":"asst-duplicate","data-id":"a1"});
+  eq(db3().assistants.length,3,"duplicate from settings");
+  click({"data-act":"asst-delete","data-id":"a1"});
+  ok(registry.get("overlay").innerHTML.includes("keep its name and instructions"),
+     "delete says what happens to its chats");
+  click({"data-act":"confirm-yes"});
+  click({"data-act":"back-chat"});
+  ok(registry.get("app").innerHTML.includes("Coder") &&
+     registry.get("app").innerHTML.includes("instructions kept"),
+     "the Coder chat still works after Coder is deleted");
+  eq(db3().connections[0].apiKey,"keep-me","key still exactly there");
+}
+
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

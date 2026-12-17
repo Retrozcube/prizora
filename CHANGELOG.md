@@ -107,3 +107,42 @@ can never touch it again (the model picker's Fetch / Type a model name
 buttons did); gapped containers opt out so nothing double-spaces.
 Model picker section gap tightened, and the context label in model
 subtitles no longer breaks mid-word.
+
+## 0.3.0 (versionCode 11)
+Custom assistants and a code preview you can actually find.
+
+Assistants: saved presets with a name, spectrum colour and icon,
+instructions, a preferred connection and model, thinking effort, Fast
+and web search — created from scratch or from four neutral templates
+(Coder, Everyday, Writing helper, Explain simply; nothing is added
+until you save it). One tap in the drawer, the start screen or Settings
+starts a chat with one; the + options switch or remove it mid-chat.
+Applying an assistant writes the chat's own model/thinking/Fast/search
+fields, never the global defaults, so a Coder chat cannot hijack plain
+new chats and anything can still be changed per chat. Instructions go
+with every typed and live-talk message, alongside memory, with the
+spoken-style rule still on top in live talk. A connection or model that
+is gone falls back to the chat's current model with a plain note. Chats
+keep a snapshot of name, colour and instructions, so deleting an
+assistant never breaks or silently changes old chats; while it exists,
+edits to its instructions reach its chats. Prizora has no temperature
+setting, so assistants do not pretend to have one.
+
+Code preview: the old Preview button only appeared when a fence was
+labelled exactly html/htm/css/js/javascript — unlabeled HTML became
+"code" and was never looked at, SVG/XML/markdown and aliases had
+nothing, ```html index.html was not recognised as a fence, and when the
+button did appear it was one small text button among Save/Copy. Now
+previewable code gets clear Code | Preview tabs: HTML with or without a
+doctype, unlabeled HTML sniffed from the code itself, HTML+CSS+JS in one
+reply combined into one page (relative style.css/script.js dropped,
+public CDNs kept), standalone JS with visible console output, CSS over
+demo markup, SVG, and rendered markdown. Python and friends keep
+Copy/Save only. The tab appears when a block finishes streaming, never
+mid-fence. The preview screen keeps every 0.2.3 seal (separate WebView,
+no JavaScript bridge, no app storage or keys, private/LAN/Tailscale
+blocked, public CDNs allowed) and adds Reload, Copy code, Save, a
+console error strip heard natively in onConsoleMessage, and "Ask model
+to fix", which puts the error in the chat composer for you to review —
+never auto-sent. Additive schema only (assistants, chat assistantId and
+snapshot); same prizora.v1 storage and signing key. 398 checks.

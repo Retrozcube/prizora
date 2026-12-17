@@ -58,8 +58,18 @@ chats and keys never leave your phone.
 - **Long chats that don't fall over.** A context meter, one-tap
   condensing, and auto-compact at a percentage you choose — plus saved
   memories so you stop repeating yourself.
-- **Code that behaves.** Markdown, copy/save for every code block, and a
-  sealed in-app preview for HTML/CSS/JS that can't touch your keys.
+- **Your own assistants.** A Coder on your coding model, an everyday
+  helper on a fast one — saved instructions, model, thinking, Fast and
+  web search, in a spectrum colour, started in one tap from the drawer.
+  Four templates to start from, or make your own from scratch. Deleting
+  one never breaks its old chats.
+- **Code that behaves.** Markdown, copy/save for every code block, and
+  clear Code | Preview tabs on anything a browser can run — HTML even
+  when the model forgot to label it, HTML+CSS+JS replies combined into
+  one page, JS with its console output, CSS, SVG and markdown. The
+  preview is sealed (no bridge, no keys, no local network), shows
+  console errors, and can drop an error back into the chat for the
+  model to fix — for you to review and send, never auto-sent.
 - **The everyday stuff, done right.** Streaming replies, thinking
   effort, Fast answer, edit and regenerate, photo attachments,
   dictation, tokens/sec, chat search, pinning, export, and in-app

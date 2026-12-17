@@ -1,6 +1,10 @@
 package com.retrozcube.prizora;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -8,6 +12,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -18,9 +23,14 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Toast;
 import android.widget.TextView;
 
 import java.io.ByteArrayInputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -41,6 +51,13 @@ import java.util.Locale;
  * image -- but requests to this phone, the local network, link-local and
  * Tailscale addresses are blocked, so preview code cannot probe the
  * user's own servers either. What it has is exactly the HTML it was given.
+ *
+ * 0.3.0: reload / copy / save, and a console error strip. Errors are
+ * heard natively in onConsoleMessage (the page's own error hook reports
+ * through console.error) -- still no bridge in either direction. "Ask
+ * model to fix" returns the error text to MainActivity as an activity
+ * result, which puts it in the chat composer for the user to review;
+ * nothing is ever sent for them, and the page cannot trigger it.
  */
 public class PreviewActivity extends Activity {
 
@@ -67,13 +84,24 @@ public class PreviewActivity extends Activity {
         pendingHtml = null;
     }
 
+    static final String EXTRA_FIX_ERRORS = "com.retrozcube.prizora.FIX_ERRORS";
+    private static final int REQUEST_SAVE_PREVIEW = 3001;
+    private static final int MAX_ERRORS = 20;
+
     private WebView webView;
+    private String html;
+    private final List<String> errors = new ArrayList<String>();
+    private LinearLayout errorStrip;
+    private LinearLayout errorDetails;
+    private Button errorSummary;
+    private TextView errorText;
+    private boolean errorsOpen;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        String html = pendingHtml;
+        html = pendingHtml;
         pendingHtml = null; // cleared once taken, whatever happens next
 
         webView = new WebView(this);
@@ -114,6 +142,23 @@ public class PreviewActivity extends Activity {
             @Override
             public void onPermissionRequest(PermissionRequest request) {
                 request.deny(); // camera, microphone, anything else: no
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                // Native-side hearing only: no interface is exposed to
+                // the page, so this cannot become a way back in.
+                if (message != null
+                        && message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    final String text = message.message() == null ? ""
+                            : message.message().trim();
+                    if (text.length() > 0) {
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { addError(text); }
+                        });
+                    }
+                }
+                return true;
             }
         });
 
@@ -156,6 +201,87 @@ public class PreviewActivity extends Activity {
         webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }
 
+    private Button barButton(String text, String description, View.OnClickListener onClick) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setTextColor(TEXT);
+        button.setTextSize(14);
+        button.setAllCaps(false);
+        button.setBackgroundColor(Color.rgb(0x1E, 0x1E, 0x30));
+        button.setMinHeight(dp(48));
+        button.setContentDescription(description);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        params.setMargins(dp(4), dp(4), dp(4), dp(8));
+        button.setLayoutParams(params);
+        button.setOnClickListener(onClick);
+        return button;
+    }
+
+    private void addError(String text) {
+        String trimmed = text.length() > 500 ? text.substring(0, 500) + "\u2026" : text;
+        if (!errors.isEmpty() && errors.get(errors.size() - 1).equals(trimmed)) {
+            return; // a loop shouting the same error is one error
+        }
+        if (errors.size() >= MAX_ERRORS) {
+            return;
+        }
+        errors.add(trimmed);
+        updateErrorStrip();
+    }
+
+    private String joinedErrors() {
+        StringBuilder out = new StringBuilder();
+        for (String error : errors) {
+            if (out.length() > 0) out.append('\n');
+            out.append(error);
+        }
+        return out.toString();
+    }
+
+    private void updateErrorStrip() {
+        if (errorStrip == null) return;
+        errorStrip.setVisibility(errors.isEmpty() ? View.GONE : View.VISIBLE);
+        errorSummary.setText("\u26a0 " + errors.size()
+                + (errors.size() == 1 ? " error" : " errors")
+                + (errorsOpen ? "  \u25be" : "  \u2014 tap to see"));
+        errorText.setText(joinedErrors());
+        errorDetails.setVisibility(errorsOpen && !errors.isEmpty()
+                ? View.VISIBLE : View.GONE);
+    }
+
+    private void copyToClipboard(String label, String text, String toast) {
+        ClipboardManager clipboard =
+                (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText(label, text));
+            Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_SAVE_PREVIEW || resultCode != RESULT_OK
+                || data == null || data.getData() == null) {
+            return;
+        }
+        OutputStream out = null;
+        try {
+            out = getContentResolver().openOutputStream(data.getData());
+            if (out == null) throw new Exception("no stream");
+            out.write((html == null ? "" : html).getBytes("UTF-8"));
+            Toast.makeText(this, "Preview saved", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "That preview could not be saved.",
+                    Toast.LENGTH_SHORT).show();
+        } finally {
+            if (out != null) {
+                try { out.close(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
     private View buildLayout() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -165,12 +291,15 @@ public class PreviewActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setOrientation(LinearLayout.VERTICAL);
         bar.setBackgroundColor(BAR);
-        bar.setPadding(dp(16), dp(6), dp(8), dp(6));
         bar.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(dp(16), dp(6), dp(8), 0);
 
         TextView title = new TextView(this);
         title.setText("Preview \u2014 sealed, no access to your keys");
@@ -180,7 +309,7 @@ public class PreviewActivity extends Activity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bar.addView(title);
+        titleRow.addView(title);
 
         Button close = new Button(this);
         close.setText("Close");
@@ -191,20 +320,117 @@ public class PreviewActivity extends Activity {
         close.setMinHeight(dp(48));
         close.setMinWidth(dp(64));
         close.setContentDescription("Close preview");
-        close.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         close.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                finish();
-            }
+            @Override public void onClick(View v) { finish(); }
         });
-        bar.addView(close);
+        titleRow.addView(close);
+        bar.addView(titleRow);
 
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setPadding(dp(8), 0, dp(8), 0);
+        actions.addView(barButton("\u21bb Reload", "Run the preview again",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                errors.clear();
+                errorsOpen = false;
+                updateErrorStrip();
+                if (webView != null && html != null) {
+                    webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+                }
+            }
+        }));
+        actions.addView(barButton("Copy code", "Copy the preview code",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                copyToClipboard("Prizora preview", html == null ? "" : html, "Code copied");
+            }
+        }));
+        actions.addView(barButton("Save", "Save the preview as an HTML file",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("text/html");
+                intent.putExtra(Intent.EXTRA_TITLE, "prizora-preview.html");
+                try {
+                    startActivityForResult(intent, REQUEST_SAVE_PREVIEW);
+                } catch (Exception e) {
+                    Toast.makeText(PreviewActivity.this,
+                            "No app on this phone can save that file.",
+                            Toast.LENGTH_SHORT).show();
+                }
+            }
+        }));
+        bar.addView(actions);
         root.addView(bar);
+
         webView.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(webView);
+
+        // Console errors, out of the way until there are any.
+        errorStrip = new LinearLayout(this);
+        errorStrip.setOrientation(LinearLayout.VERTICAL);
+        errorStrip.setBackgroundColor(Color.rgb(0x2A, 0x14, 0x1C));
+        errorStrip.setVisibility(View.GONE);
+
+        errorSummary = new Button(this);
+        errorSummary.setTextColor(Color.rgb(0xFF, 0xC4, 0xC4));
+        errorSummary.setTextSize(14);
+        errorSummary.setAllCaps(false);
+        errorSummary.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        errorSummary.setBackgroundColor(Color.TRANSPARENT);
+        errorSummary.setMinHeight(dp(52));
+        errorSummary.setPadding(dp(16), 0, dp(16), 0);
+        errorSummary.setContentDescription("Show preview errors");
+        errorSummary.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                errorsOpen = !errorsOpen;
+                updateErrorStrip();
+            }
+        });
+        errorStrip.addView(errorSummary);
+
+        errorDetails = new LinearLayout(this);
+        errorDetails.setOrientation(LinearLayout.VERTICAL);
+        errorDetails.setVisibility(View.GONE);
+        errorText = new TextView(this);
+        errorText.setTextColor(Color.rgb(0xFF, 0xD9, 0xD9));
+        errorText.setTextSize(13);
+        errorText.setPadding(dp(16), dp(4), dp(16), dp(8));
+        errorText.setTextIsSelectable(true);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(130)));
+        scroll.addView(errorText);
+        errorDetails.addView(scroll);
+
+        LinearLayout errorActions = new LinearLayout(this);
+        errorActions.setOrientation(LinearLayout.HORIZONTAL);
+        errorActions.setPadding(dp(8), 0, dp(8), 0);
+        errorActions.addView(barButton("Ask model to fix",
+                "Put this error in the chat message box to review and send",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                // The user's tap, an activity result, and nothing else:
+                // MainActivity drops the text in the composer unsent.
+                Intent result = new Intent();
+                result.putStringArrayListExtra(EXTRA_FIX_ERRORS,
+                        new ArrayList<String>(errors));
+                setResult(RESULT_OK, result);
+                finish();
+            }
+        }));
+        errorActions.addView(barButton("Copy error", "Copy the error text",
+                new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                copyToClipboard("Preview error", joinedErrors(), "Error copied");
+            }
+        }));
+        errorDetails.addView(errorActions);
+        errorStrip.addView(errorDetails);
+        root.addView(errorStrip);
         return root;
     }
 

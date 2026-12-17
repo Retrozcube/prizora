@@ -120,6 +120,8 @@ import javax.net.ssl.SSLException;
  *         "start"/"done" {"id":...} | "error" {"id":...,"message":...}
  *         ttsStop() flushes silently (no done for flushed utterances).
  *   "file" "saved" {"name":...} | "cancelled" {} | "error" {"message":...}
+ *   "preview" "fix" {"errors":[...]}  the user tapped "Ask model to fix"
+ *            in the sealed preview; JS drops it in the composer, unsent
  * In-app updates (0.2.7), same window.PrizoraNative object:
  *   appVersion() -> String   the installed versionName, from the package
  *   canInstallUpdates() -> boolean   "install unknown apps" allowed?
@@ -145,6 +147,7 @@ public class MainActivity extends Activity {
     private static final int BACKGROUND = Color.rgb(0x0B, 0x0B, 0x12);
     private static final int REQUEST_FILE_CHOOSER = 1001;
     private static final int REQUEST_SAVE_FILE = 1002;
+    private static final int REQUEST_PREVIEW = 1003;
     private static final int REQUEST_PERMISSION_AUDIO = 2001;
     private static final int REQUEST_PERMISSION_CAMERA = 2002;
     private static final int REQUEST_PERMISSION_NOTIFICATIONS = 2003;
@@ -368,6 +371,21 @@ public class MainActivity extends Activity {
             fileChooserCallback = null;
         } else if (requestCode == REQUEST_SAVE_FILE) {
             finishSaveTextFile(resultCode, data);
+        } else if (requestCode == REQUEST_PREVIEW && resultCode == RESULT_OK && data != null) {
+            // "Ask model to fix" in the sealed preview: error text only,
+            // capped here as well as there, and JS puts it in the composer
+            // for the user to review. The previewed page cannot produce
+            // this result; only the user's tap on a native button can.
+            ArrayList<String> errors =
+                    data.getStringArrayListExtra(PreviewActivity.EXTRA_FIX_ERRORS);
+            if (errors != null && !errors.isEmpty()) {
+                JSONArray list = new JSONArray();
+                for (int i = 0; i < errors.size() && i < 8; i++) {
+                    String error = errors.get(i) == null ? "" : errors.get(i);
+                    list.put(error.length() > 500 ? error.substring(0, 500) : error);
+                }
+                emitNative("preview", "fix", put(new JSONObject(), "errors", list));
+            }
         }
     }
 
@@ -1442,7 +1460,8 @@ public class MainActivity extends Activity {
                 }
                 PreviewActivity.setPendingHtml(html);
                 try {
-                    startActivity(new Intent(MainActivity.this, PreviewActivity.class));
+                    startActivityForResult(new Intent(MainActivity.this, PreviewActivity.class),
+                            REQUEST_PREVIEW);
                 } catch (Exception e) {
                     PreviewActivity.clearPendingHtml();
                 }
@@ -1461,7 +1480,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
         // Only if the package manager somehow cannot answer; keep in sync
         // with the manifest (the real value above is the source of truth).
-        return "0.2.7";
+        return "0.3.0";
     }
 
 

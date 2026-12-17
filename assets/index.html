@@ -411,6 +411,39 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
   overflow:hidden;margin:12px 0 7px}
 .updatebar-fill{height:100%;width:0;border-radius:99px;transition:width .2s ease;
   background:linear-gradient(90deg,#4da3ff,#7c5cff)}
+/* ---------- 0.3.0 custom assistants + code tabs ---------- */
+.asstava{width:34px;height:34px;flex:none;border-radius:11px;display:grid;place-items:center;
+  color:#fff;font-weight:780;font-size:15px;border:1px solid rgba(255,255,255,.22)}
+.asstava.sm{width:30px;height:30px;border-radius:10px;font-size:13px}
+.asstava svg{width:19px;height:19px}
+.swatches{display:flex;gap:10px;flex-wrap:wrap;padding:4px 2px}
+.swatch{width:46px;height:46px;border-radius:50%;border:3px solid transparent;flex:none}
+.swatch.on{border-color:#fff;box-shadow:0 0 0 2px var(--bg),0 0 0 4px rgba(255,255,255,.55)}
+.iconchoices{display:flex;gap:8px;flex-wrap:wrap}
+.iconchoice{width:52px;height:52px;border-radius:15px;background:var(--surface2);
+  border:1px solid var(--line);display:grid;place-items:center;color:var(--muted);font-weight:760}
+.iconchoice svg{width:22px;height:22px}
+.iconchoice.on{border-color:var(--violet2);color:var(--text);background:rgba(124,92,255,.18)}
+.asstrow{display:flex;align-items:center;gap:11px;width:100%;text-align:left;
+  padding:10px 12px;min-height:60px;border-radius:16px;background:var(--surface);
+  border:1px solid var(--line)}
+.asstrow:active{background:var(--surface2)}
+.asstrow .grow{flex:1;min-width:0}
+.asstrow .t{font-weight:660;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.asstrow .d{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drawer .asstrow{background:transparent;border-color:transparent;min-height:54px;padding:7px 10px}
+.drawer .asstrow:active{background:var(--surface2)}
+.codetabs{display:flex;gap:3px;background:var(--surface2);border:1px solid var(--line);
+  border-radius:12px;padding:3px;flex:none}
+.codetab{min-height:42px;padding:8px 14px;border-radius:9px;font-size:13.5px;font-weight:720;
+  color:var(--muted);letter-spacing:.1px}
+.codetab.on{background:var(--surface3);color:var(--text)}
+.codetab.previewtab{color:#d8cfff;background:rgba(124,92,255,.16)}
+.codetab.previewtab:active{background:var(--violet);color:#fff}
+.codebar{gap:8px;flex-wrap:wrap}
+.codebar .clang{color:var(--faint)}
+.codebar .copycode{min-height:42px;font-size:13px}
+select.field{appearance:none;-webkit-appearance:none}
 </style>
 </head>
 <body>
@@ -708,21 +741,26 @@ function renderInline(s){
 function splitTableRow(line){
   return line.trim().replace(/^\||\|$/g,"").split("|").map(function(c){return c.trim();});
 }
-function renderMarkdown(src){
+function renderMarkdown(src, opts){
+  opts = opts||{};
   var lines = String(src||"").replace(/\r\n?/g,"\n").split("\n");
+  /* All fences first, so HTML+CSS+JS in one reply can share one
+     combined preview, and a fence still streaming (no closing line
+     yet) simply has no Preview tab until it is complete. */
+  var blocks = scanFences(lines), blockAt = {};
+  var docs = opts.plain ? [] : previewDocsForBlocks(blocks);
+  blocks.forEach(function(b,k){ b._doc = docs[k]||null; blockAt[b.start]=b; });
   var html="", i=0, para=[];
   function flushPara(){
     if(para.length){ html += "<p>"+para.map(renderInline).join("<br>")+"</p>"; para=[]; }
   }
   while(i<lines.length){
     var line = lines[i];
-    var fence = line.match(/^```\s*([\w+#.-]*)\s*$/);
-    if(fence){
-      flushPara(); var lang=fence[1]||"code", code=[]; i++;
-      while(i<lines.length && !/^```\s*$/.test(lines[i])) code.push(lines[i++]);
-      i++; /* closing fence (or EOF while streaming) */
-      var raw = code.join("\n");
-      html += codeWrapHtml(lang, raw);
+    if(blockAt[i]){
+      flushPara(); var blk = blockAt[i];
+      html += codeWrapHtml(blk.lang, blk.code,
+        opts.plain ? {plain:true} : {previewDoc:blk._doc});
+      i = blk.end; /* first line after the fence (or EOF while streaming) */
       continue;
     }
     if(!line.trim()){ flushPara(); i++; continue; }
@@ -1041,7 +1079,7 @@ function defaultSettings(){
 }
 function migrateDB(d){
   if(!d || typeof d!=="object" || Array.isArray(d))
-    return {connections:[], chats:[], memories:[], activeChatId:null,
+    return {connections:[], chats:[], memories:[], assistants:[], activeChatId:null,
             skippedSetup:false, settings:defaultSettings()};
   /* Salvage each half independently: malformed chats must never cost
      the user their connections and keys, and vice versa. */
@@ -1069,6 +1107,8 @@ function migrateDB(d){
   upd.dismissedVersion = normalizeVersion(upd.dismissedVersion);
   upd.noticedVersion = normalizeVersion(upd.noticedVersion);
   upd.release = normalizeStoredUpdate(upd.release);
+  /* 0.3.0 additive: custom assistants. Older data simply has none. */
+  d.assistants = normalizeAssistants(d.assistants);
   if(!Array.isArray(d.memories)) d.memories=[];
   d.memories = d.memories.filter(function(m){ return m && typeof m.text==="string" && m.text.trim(); });
   d.connections = d.connections.filter(function(c){ return c && typeof c==="object" && c.id && c.baseUrl; });
@@ -1105,6 +1145,11 @@ function migrateDB(d){
     if(c.fast===undefined) c.fast=false;
     if(c.search===undefined) c.search=false;
     if(c.thinking===undefined) c.thinking=null;
+    /* 0.3.0 additive: which assistant a chat uses, plus a snapshot so
+       the chat keeps working if that assistant is later deleted. */
+    if(typeof c.assistantId!=="string" || !c.assistantId) c.assistantId=null;
+    c.assistantSnapshot = normalizeAssistantSnapshot(c.assistantSnapshot);
+    if(!c.assistantId) c.assistantSnapshot=null;
   });
   return d;
 }
@@ -1235,6 +1280,10 @@ function buildSystemPrompt(o){
   if(o.voice) parts.push(VOICE_INSTRUCTION + (o.fastVoice
     ? " Keep it brief — a few sentences unless asked for more." : ""));
   if(o.liveCamera) parts.push(LIVE_CAMERA_INSTRUCTION);
+  /* Voice/camera rules stay on top in live talk; the assistant the user
+     set up comes next, then memory, then any search results. */
+  var asst = assistantSystemBlock(o.assistant);
+  if(asst) parts.push(asst);
   var mem = memoryBlock(o.memories);
   if(mem) parts.push(mem);
   if(o.searchContext) parts.push(o.searchContext);
@@ -1491,12 +1540,167 @@ function callTransition(s, ev){
   return s;
 }
 
+/* ---- custom assistants (0.3.0) --------------------------------------
+   A saved preset: name, spectrum colour, icon, instructions, and the
+   chat settings it likes. Applying one writes the CHAT's own fields
+   (connId/model/thinking/fast/search — the same per-chat fields the
+   + options sheet edits), never the global defaults, so a Coder chat
+   cannot hijack what plain new chats start with, and anything can
+   still be changed per chat afterwards. There is no temperature in
+   Prizora, so assistants do not pretend to have one.
+   A chat also keeps a snapshot (name/colour/icon/instructions), so
+   deleting an assistant never breaks or silently changes old chats;
+   while the assistant exists, its current version wins. */
+var ASSISTANT_COLORS = [
+  {id:"red",    hex:"#ff5a5a", label:"Red"},
+  {id:"amber",  hex:"#ffb224", label:"Amber"},
+  {id:"green",  hex:"#34d399", label:"Green"},
+  {id:"teal",   hex:"#2dd4bf", label:"Teal"},
+  {id:"blue",   hex:"#4da3ff", label:"Blue"},
+  {id:"violet", hex:"#7c5cff", label:"Violet"},
+  {id:"purple", hex:"#c084fc", label:"Purple"},
+  {id:"pink",   hex:"#f472b6", label:"Pink"}
+];
+var ASSISTANT_ICONS = ["initial","code","chat","pen","bulb","book"];
+function assistantColor(id){
+  for(var i=0;i<ASSISTANT_COLORS.length;i++)
+    if(ASSISTANT_COLORS[i].id===id) return ASSISTANT_COLORS[i].hex;
+  return "#7c5cff";
+}
+function normalizeAssistantSnapshot(a){
+  if(!a || typeof a!=="object") return null;
+  var name = String(a.name||"").trim().slice(0,60);
+  if(!name) return null;
+  return {name:name,
+    color:ASSISTANT_COLORS.some(function(c){ return c.id===a.color; }) ? a.color : "violet",
+    icon:ASSISTANT_ICONS.indexOf(a.icon)>=0 ? a.icon : "initial",
+    instructions:String(a.instructions||"").slice(0,12000)};
+}
+function normalizeAssistant(a){
+  if(!a || typeof a!=="object" || !a.id) return null;
+  var snap = normalizeAssistantSnapshot(a);
+  if(!snap) return null;
+  return {id:String(a.id), name:snap.name, color:snap.color, icon:snap.icon,
+    instructions:snap.instructions,
+    connId:(typeof a.connId==="string" && a.connId) ? a.connId : null,
+    model:(typeof a.model==="string" && a.model) ? a.model : null,
+    modelTyped:!!a.modelTyped,
+    thinking:["none","low","medium","high","extra"].indexOf(a.thinking)>=0 ? a.thinking : null,
+    fast:!!a.fast, search:!!a.search,
+    created:+a.created||0, updated:+a.updated||0};
+}
+function normalizeAssistants(list){
+  var seen={}, out=[];
+  (Array.isArray(list)?list:[]).forEach(function(a){
+    var n=normalizeAssistant(a);
+    if(n && !seen[n.id]){ seen[n.id]=1; out.push(n); }
+  });
+  return out;
+}
+function assistantSnapshotOf(a){
+  return a ? normalizeAssistantSnapshot(a) : null;
+}
+/* The assistant a chat is really using: the live one while it exists
+   (edits apply), otherwise the chat's own snapshot, marked deleted. */
+function assistantForChat(chat, assistants){
+  if(!chat || !chat.assistantId) return null;
+  var found = (assistants||[]).filter(function(a){ return a && a.id===chat.assistantId; })[0];
+  if(found){ var live=Object.assign({},found); live.deleted=false; return live; }
+  var snap = normalizeAssistantSnapshot(chat.assistantSnapshot);
+  if(!snap) return null;
+  snap.id = chat.assistantId; snap.deleted = true;
+  return snap;
+}
+function assistantSystemBlock(a){
+  if(!a || !String(a.name||"").trim()) return "";
+  var text = String(a.instructions||"").trim();
+  return "You are \""+String(a.name).trim()+"\", a custom assistant the user set up in Prizora."+
+    (text ? " Follow the user's instructions for this assistant:\n\n"+text : "");
+}
+/* Write an assistant onto a chat's own fields. Returns {note} — a plain
+   sentence when the preferred connection or model is gone and the chat
+   kept what it had, so the UI can say so instead of failing quietly.
+   A model only counts as gone when a fetch has listed the connection's
+   models and it is in neither that list nor the user's saved list; a
+   model the user typed by hand is always trusted. */
+function applyAssistantToChat(chat, a, connections){
+  if(!chat || !a) return {note:""};
+  chat.assistantId = a.id;
+  chat.assistantSnapshot = assistantSnapshotOf(a);
+  if(a.thinking) chat.thinking = a.thinking;
+  chat.fast = !!a.fast;
+  chat.search = !!a.search;
+  var note = "";
+  if(a.connId){
+    var conn = (connections||[]).filter(function(c){ return c && c.id===a.connId; })[0];
+    if(!conn){
+      note = "\""+a.name+"\" pointed at a connection that is gone, so this chat kept its current model.";
+    } else if(!a.model){
+      if(chat.connId!==conn.id){ chat.connId=conn.id; chat.model=null;
+        note = "Choose a model on "+(conn.name||"that connection")+" for this chat."; }
+    } else {
+      var known = Array.isArray(conn.knownModels) ? conn.knownModels : [];
+      var saved = normalizeSavedModels(conn.savedModels).map(function(m){ return m.id; });
+      if(!a.modelTyped && known.length && known.indexOf(a.model)<0 && saved.indexOf(a.model)<0){
+        note = "\""+a.name+"\" preferred a model "+(conn.name||"that connection")+
+          " no longer lists, so this chat kept its current model.";
+      } else { chat.connId = conn.id; chat.model = a.model; }
+    }
+  }
+  return {note:note};
+}
+function removeAssistantFromChat(chat){
+  if(chat){ chat.assistantId=null; chat.assistantSnapshot=null; }
+}
+function duplicateAssistant(a, newId, now){
+  var copy = normalizeAssistant(Object.assign({}, a, {id:newId}));
+  if(!copy) return null;
+  copy.name = (copy.name+" copy").slice(0,60);
+  copy.created = copy.updated = now||0;
+  return copy;
+}
+/* Starter templates: offered, never forced, and deliberately neutral —
+   no connection or model, so they work with whatever the user has. */
+var ASSISTANT_TEMPLATES = [
+  {name:"Coder", color:"blue", icon:"code", thinking:"high", fast:false, search:false,
+   blurb:"Complete, runnable code first",
+   instructions:"You are an expert programmer and a patient pair-programming partner.\n\n"+
+     "Give complete, runnable code, not fragments with pieces left as an exercise. "+
+     "When something can be one file, make it one file — for web pages and games, a single "+
+     "HTML file with the CSS and JavaScript inside it, in one html code block, so it can be previewed as-is.\n\n"+
+     "Keep the explanation around the code short: what it does, how to run it, and anything the user "+
+     "needs to change. When fixing a bug, say what was wrong in a sentence or two, then give the full "+
+     "corrected version unless the change is tiny. Never claim you ran or tested code you did not run. "+
+     "If a request is ambiguous, pick the most sensible reading, say which one you picked, and keep going."},
+  {name:"Everyday", color:"green", icon:"chat", thinking:"medium", fast:false, search:false,
+   blurb:"Plain, useful help with daily life",
+   instructions:"You are a warm, practical everyday assistant.\n\n"+
+     "Answer plainly and directly, in everyday words. Lead with the useful part, keep it as short as "+
+     "the question allows, and use a short list only when a list is genuinely easier to follow. "+
+     "Give concrete next steps rather than general advice. If you are not sure about something, say so "+
+     "instead of guessing. Do not pad, do not lecture, and do not repeat the question back."},
+  {name:"Writing helper", color:"amber", icon:"pen", thinking:"medium", fast:false, search:false,
+   blurb:"Drafts, rewrites and tricky messages",
+   instructions:"You help the user write.\n\n"+
+     "When they give you a draft, keep their voice and meaning — fix what is unclear, awkward or too long, "+
+     "and do not turn it into corporate speak. When they ask for something new, ask at most one question "+
+     "if something essential is missing, otherwise write a good first draft they can react to. "+
+     "Offer a shorter or warmer alternative only when it would genuinely help. "+
+     "Show the writing first; keep notes about it brief and afterwards."},
+  {name:"Explain simply", color:"teal", icon:"bulb", thinking:"low", fast:false, search:false,
+   blurb:"Hard things in easy words",
+   instructions:"You explain things simply, without talking down to anyone.\n\n"+
+     "Start with the one-sentence version. Then explain it in plain words, with one everyday comparison "+
+     "if it helps. Avoid jargon; when a technical word is unavoidable, say what it means the first time. "+
+     "Short paragraphs. End with the part people usually find confusing, or a question the user could ask next. "+
+     "Never make the explanation longer than the confusion deserves."}
+];
+
 /* ---- code, condense, export ---------------------------------------- */
 function codeBlocksIn(text){
-  var out=[], re=/```([\w+#.-]*)\s*\n([\s\S]*?)(?:```|$)/g, m;
-  while((m=re.exec(String(text||""))))
-    if(m[2].trim()) out.push({lang:(m[1]||"code").toLowerCase(), code:m[2].replace(/\n+$/,"")});
-  return out;
+  return scanFences(String(text||"").replace(/\r\n?/g,"\n").split("\n"))
+    .filter(function(b){ return b.code.trim(); })
+    .map(function(b){ return {lang:b.lang, code:b.code.replace(/\n+$/,"")}; });
 }
 function newestCode(messages){
   var list = messages||[];
@@ -1512,7 +1716,7 @@ var CODE_EXT = {html:"html", htm:"html", css:"css", js:"js", javascript:"js",
   kt:"kt", kotlin:"kt", c:"c", cpp:"cpp", "c++":"cpp", cs:"cs", "c#":"cs",
   go:"go", rust:"rs", rs:"rs", sh:"sh", bash:"sh", shell:"sh", sql:"sql",
   md:"md", markdown:"md", xml:"xml", yaml:"yaml", yml:"yaml", toml:"toml",
-  php:"php", rb:"rb", ruby:"rb", swift:"swift", lua:"lua", txt:"txt"};
+  php:"php", svg:"svg", rb:"rb", ruby:"rb", swift:"swift", lua:"lua", txt:"txt"};
 function codeFilename(lang, code){
   var l = String(lang||"").toLowerCase(), ext = CODE_EXT[l] || "txt";
   var s = String(code||""), name=null, m;
@@ -1563,6 +1767,8 @@ function exportChatMarkdown(chat, connName){
   var c = chat||{}, lines=[];
   lines.push("# "+(c.title||"Prizora chat"), "");
   var meta=[];
+  if(c.assistantSnapshot && c.assistantSnapshot.name)
+    meta.push("Assistant: "+c.assistantSnapshot.name);
   if(c.model) meta.push("Model: "+c.model);
   if(connName) meta.push("Connection: "+connName);
   if(c.updated) meta.push("Last updated: "+new Date(c.updated).toISOString().slice(0,10));
@@ -1631,40 +1837,218 @@ function looksVisionCapable(model){
   if(!s) return false;
   return /gemma-?[34]|gemini|gpt-4o|gpt-4\.1|gpt-5|claude|qwen[^/]*vl|qwen2\.5-vl|qwen3-vl|vision|llava|pixtral|multimodal|moondream|smolvlm|internvl|minicpm-v|phi-4-multi|(^|[\/\-_:])o[34]([\-\d._]|$)|llama-?4|grok-?[24]|mistral-medium|mistral-large|ministral|e4b|e2b/.test(s);
 }
-function codeWrapHtml(lang, code){
+/* ---- code preview (0.3.0) -------------------------------------------
+   Why Preview used to be invisible: the button appeared ONLY when the
+   fence label was exactly html/htm/css/js/javascript. An unlabeled
+   fence became "code" and was never even looked at, svg/xml/markdown
+   and aliases had nothing, a fence with anything after the language
+   (```html index.html) was not recognised as a fence at all, and when
+   the button did appear it was one small text button among Save/Copy.
+   Now: labels are normalised, unlabeled code is sniffed, HTML+CSS+JS
+   in one reply combine into one page, and previewable code gets clear
+   Code | Preview tabs. Python and friends still get Copy/Save only —
+   a browser cannot run them, and a dead tab would be a lie. */
+function scanFences(lines){
+  var out=[], i=0;
+  while(i<lines.length){
+    var m = String(lines[i]).match(/^\s{0,3}(```+|~~~+)\s*([\w+#.-]*)[^\n]*$/);
+    if(!m){ i++; continue; }
+    var mark=m[1].charAt(0), len=m[1].length, start=i, code=[], closed=false;
+    i++;
+    while(i<lines.length){
+      var c = String(lines[i]).match(/^\s{0,3}(```+|~~~+)\s*$/);
+      if(c && c[1].charAt(0)===mark && c[1].length>=len){ closed=true; i++; break; }
+      code.push(lines[i++]);
+    }
+    out.push({lang:(m[2]||"code").toLowerCase(), code:code.join("\n"),
+              closed:closed, start:start, end:i});
+  }
+  return out;
+}
+function looksLikeHtml(s){
+  if(/<!doctype\s+html/i.test(s) || /<html[\s>]/i.test(s)) return true;
+  var tags = s.match(/<\/?(div|span|p|h[1-6]|button|canvas|section|main|header|footer|nav|article|form|input|select|textarea|label|ul|ol|li|a|img|body|head|style|script|table|video|audio|br|hr|title|meta|link)[\s>\/]/gi) || [];
+  if(!tags.length) return false;
+  /* A closing tag, several tags, or one honest void element. One stray
+     "<p>" in prose or a string is not a page. */
+  return /<\/[a-z][\w-]*\s*>/i.test(s) || tags.length>=2 ||
+    /<(img|input|br|hr|meta|link|canvas)[\s>\/]/i.test(s);
+}
+/* -> "html" | "css" | "js" | "svg" | "md" | null */
+function detectPreviewKind(lang, code){
+  var l=String(lang||"").toLowerCase(), s=String(code||"");
+  if(!s.trim()) return null;
+  if(/^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(s) && ["svg","xml","html","code","text","txt",""].indexOf(l)>=0)
+    return "svg";
+  if(["html","htm","xhtml"].indexOf(l)>=0) return "html";
+  if(l==="css") return "css";
+  if(["js","javascript","mjs","cjs"].indexOf(l)>=0) return "js";
+  if(l==="svg") return "svg";
+  if(["md","markdown"].indexOf(l)>=0) return "md";
+  if(["code","text","txt","plaintext","unknown","xml",""].indexOf(l)<0) return null;
+  /* Unlabeled (or xml): look at the code itself. Explicit labels like
+     python are trusted above and never sniffed into a preview. */
+  if(looksLikeHtml(s)) return "html";
+  if(l==="xml") return null;
+  if(/^\s*[{[]/.test(s)) return null;   /* JSON is not CSS with extra steps */
+  if(/(^|[^\w])(console\.(log|error|warn)|document\.|window\.|addEventListener\s*\()/.test(s) &&
+     !/^\s*(def|import|from|print\s*\()/m.test(s)) return "js";
+  if(/^[^{}<>]+\{[^{}]*:[^{}]*\}/m.test(s) && !/function|=>|console\./.test(s)) return "css";
+  return null;
+}
+function codeWrapHtml(lang, code, opts){
+  opts = opts||{};
   var l = String(lang||"code").toLowerCase();
   var enc = escapeHtml(encodeURIComponent(code));
-  var preview = ["html","htm","css","js","javascript"].indexOf(l)>=0
-    ? '<button class="copycode" data-code-preview="'+enc+'" data-lang="'+escapeHtml(l)+'">Preview</button>' : "";
-  return '<div class="codewrap"><div class="codebar"><span>'+escapeHtml(l)+'</span>'+
-    '<span class="cacts">'+preview+
+  if(opts.plain)
+    return '<div class="codewrap"><div class="codebar"><span class="clang">'+escapeHtml(l)+'</span></div>'+
+      '<pre><code>'+escapeHtml(code)+"</code></pre></div>";
+  var doc = ("previewDoc" in opts) ? opts.previewDoc
+    : (detectPreviewKind(l, code) ? previewDocument(l, code) : null);
+  var left = doc
+    ? '<span class="codetabs"><button class="codetab on" aria-current="true">Code</button>'+
+      '<button class="codetab previewtab" data-code-preview="'+
+      escapeHtml(encodeURIComponent(doc))+'">&#9654; Preview</button></span>'+
+      '<span class="clang">'+escapeHtml(l)+'</span>'
+    : '<span class="clang">'+escapeHtml(l)+'</span>';
+  return '<div class="codewrap"><div class="codebar">'+left+
+    '<span class="cacts" style="margin-left:auto">'+
     '<button class="copycode" data-code-save="'+enc+'" data-lang="'+escapeHtml(l)+'">Save</button>'+
     '<button class="copycode" data-copy="'+enc+'">Copy</button></span></div>'+
     '<pre><code>'+escapeHtml(code)+"</code></pre></div>";
+}
+/* Errors report themselves through console.error, which the sealed
+   native screen hears in onConsoleMessage. No bridge is involved in
+   either direction: the page can shout, it still cannot reach in. */
+var PREVIEW_HOOK = "<script>(function(){"+
+  "window.addEventListener('error',function(e){try{console.error("+
+  "(e.message||'Script error')+(e.lineno?' (line '+e.lineno+')':''))}catch(x){}});"+
+  "window.addEventListener('unhandledrejection',function(e){try{console.error("+
+  "'Unhandled promise rejection: '+((e.reason&&e.reason.message)||e.reason))}catch(x){}});"+
+  "})();<\/script>";
+function withPreviewHook(doc){
+  var s=String(doc||"");
+  if(/<head[^>]*>/i.test(s)) return s.replace(/<head[^>]*>/i, function(m){ return m+PREVIEW_HOOK; });
+  if(/<html[^>]*>/i.test(s)) return s.replace(/<html[^>]*>/i, function(m){ return m+PREVIEW_HOOK; });
+  if(/^\s*<!doctype[^>]*>/i.test(s)) return s.replace(/^\s*<!doctype[^>]*>/i, function(m){ return m+PREVIEW_HOOK; });
+  return PREVIEW_HOOK+s;
+}
+function previewShell(head, body){
+  return "<!DOCTYPE html><html><head><meta charset=utf-8>"+
+    "<meta name=viewport content='width=device-width,initial-scale=1'>"+(head||"")+
+    "</head><body>"+(body||"")+"</body></html>";
+}
+var PREVIEW_DEMO =
+  "<h1>Heading</h1><p>A paragraph of text with a <a href='#'>link</a>.</p>"+
+  "<button id='btn' class='btn button'>A button</button>"+
+  "<div id='app' class='card box container'><h2>Card</h2><p>Some content in a box.</p></div>"+
+  "<ul><li>One</li><li>Two</li></ul>"+
+  "<input placeholder='An input'> <label><input type=checkbox> A checkbox</label>";
+function consolePaneHtml(){
+  /* Visible output for standalone JS, while the real console still
+     gets every message (so the native error strip hears errors too). */
+  return "<pre id='prizora-out' style=\"background:#111;color:#d8ffd8;padding:12px;"+
+    "border-radius:10px;white-space:pre-wrap;font:13px ui-monospace,monospace\"></pre>"+
+    "<script>(function(){var o=document.getElementById('prizora-out');"+
+    "['log','info','warn','error'].forEach(function(k){var real=console[k];"+
+    "console[k]=function(){try{real.apply(console,arguments)}catch(e){}"+
+    "o.textContent+=[].map.call(arguments,function(a){try{"+
+    "return typeof a==='object'&&a!==null?JSON.stringify(a,null,2):String(a)"+
+    "}catch(e){return String(a)}}).join(' ')+'\\n'};});})();<\/script>";
+}
+function styleTag(css){ return "<style>\n"+String(css).replace(/<\/style/gi,"<\\/style")+"\n</style>"; }
+function scriptTag(js){ return "<script>\n"+String(js).replace(/<\/script/gi,"<\\/script")+"\n<\/script>"; }
+function htmlDocument(s){
+  s=String(s||"");
+  if(/<!doctype\s+html/i.test(s) || /<html[\s>]/i.test(s)){
+    if(!/<meta[^>]+name=['"]?viewport/i.test(s) && /<head[^>]*>/i.test(s))
+      s=s.replace(/<head[^>]*>/i, function(m){
+        return m+"<meta name=viewport content='width=device-width,initial-scale=1'>"; });
+    return s;
+  }
+  return previewShell("", s);   /* a snippet still gets a phone-sized page */
+}
+/* Relative style.css / script.js references can never load from an
+   opaque origin — and when the CSS/JS arrived in the same reply they
+   are injected anyway. Public CDN references are left alone. */
+function dropRelativeAssets(s){
+  return String(s)
+    .replace(/<link\b[^>]*\bhref=['"](?!https?:\/\/|\/\/|data:)[^'"]*['"][^>]*>/gi, "")
+    .replace(/<script\b[^>]*\bsrc=['"](?!https?:\/\/|\/\/|data:)[^'"]*['"][^>]*>\s*<\/script>/gi, "");
+}
+function injectIntoHtml(doc, cssList, jsList){
+  var s=dropRelativeAssets(doc);
+  var css=(cssList||[]).map(styleTag).join("\n");
+  var js=(jsList||[]).map(scriptTag).join("\n");
+  if(css) s = /<\/head>/i.test(s) ? s.replace(/<\/head>/i, css+"</head>")
+        : /<body[^>]*>/i.test(s) ? s.replace(/<body[^>]*>/i, function(m){ return m+css; })
+        : css+s;
+  if(js) s = /<\/body>/i.test(s) ? s.replace(/<\/body>/i, js+"</body>") : s+js;
+  return s;
 }
 /* Preview document. In the Android app it runs in a separate
    bridge-free WebView (PrizoraNative.previewHtml) — never an iframe,
    because Android injects JS interfaces into iframes too. The
    sandboxed iframe is only for a plain browser with no bridge. */
 function previewDocument(lang, code){
-  var l=String(lang||"").toLowerCase(), s=String(code||"");
-  if(l==="html"||l==="htm") return s;
-  if(l==="css")
-    return "<!DOCTYPE html><html><head><meta charset=utf-8>"+
-      "<meta name=viewport content='width=device-width,initial-scale=1'><style>"+
-      s.replace(/<\/style/gi,"<\\/style")+"</style></head><body>"+
-      "<h1>Heading</h1><p>A paragraph of text with a <a href='#'>link</a>.</p>"+
-      "<button>A button</button><div class='card box container'><h2>Card</h2>"+
-      "<p>Some content in a box.</p></div><ul><li>One</li><li>Two</li></ul></body></html>";
-  return "<!DOCTYPE html><html><head><meta charset=utf-8>"+
-    "<meta name=viewport content='width=device-width,initial-scale=1'>"+
-    "<style>body{font-family:system-ui,sans-serif;padding:16px}pre{background:#111;color:#d8ffd8;"+
-    "padding:12px;border-radius:10px;white-space:pre-wrap}</style></head><body><div id=app></div>"+
-    "<pre id=out></pre><script>var o=document.getElementById('out');"+
-    "console.log=console.info=console.warn=console.error=function(){o.textContent+="+
-    "[].map.call(arguments,function(a){try{return typeof a==='object'?JSON.stringify(a,null,2):String(a)}catch(e){return String(a)}}).join(' ')+'\\n'};"+
-    "window.onerror=function(m){o.textContent+='Error: '+m+'\\n'};<\/script><script>\n"+
-    s.replace(/<\/script/gi,"<\\/script")+"\n<\/script></body></html>";
+  var kind=detectPreviewKind(lang, code) || String(lang||"").toLowerCase();
+  var s=String(code||"");
+  var doc;
+  if(kind==="html") doc=htmlDocument(s);
+  else if(kind==="css") doc=previewShell(styleTag(s), PREVIEW_DEMO);
+  else if(kind==="svg")
+    doc=previewShell("<style>body{margin:0;min-height:100vh;display:grid;place-items:center;"+
+      "background:#14141f}svg{max-width:96vw;max-height:96vh}</style>", s);
+  else if(kind==="md")
+    doc=previewShell("<style>body{background:#0b0b12;color:#f2f1fa;font-family:system-ui,sans-serif;"+
+      "line-height:1.55;padding:20px;max-width:720px;margin:0 auto}a{color:#9d85ff}"+
+      "pre{background:#171725;padding:14px;border-radius:12px;overflow-x:auto}"+
+      "code{font-family:ui-monospace,monospace;font-size:13px}"+
+      "table{border-collapse:collapse}th,td{border:1px solid #2a2a42;padding:8px 11px}"+
+      ".codebar{font-size:12px;color:#73718f;padding:6px 2px}</style>",
+      renderMarkdown(s, {plain:true}));
+  else /* js, and anything a caller insists on running */
+    doc=previewShell("<style>body{font-family:system-ui,sans-serif;padding:16px}</style>",
+      "<div id='app'></div>"+consolePaneHtml()+scriptTag(s));
+  return withPreviewHook(doc);
+}
+/* One document (or null) per block in a reply. A single HTML block
+   absorbs the reply's CSS and JS blocks, and every block that went
+   into the page previews that same combined page. CSS+JS with no HTML
+   combine over demo markup. Several HTML blocks stay separate pages.
+   Unclosed (still streaming) blocks get nothing yet. */
+function previewDocsForBlocks(blocks){
+  var kinds=(blocks||[]).map(function(b){
+    return (b && b.closed!==false) ? detectPreviewKind(b.lang, b.code) : null; });
+  var docs=kinds.map(function(){ return null; });
+  function idx(kind){ var o=[]; kinds.forEach(function(k,i){ if(k===kind) o.push(i); }); return o; }
+  var htmls=idx("html"), css=idx("css"), js=idx("js");
+  if(htmls.length===1 && (css.length || js.length)){
+    var combined=withPreviewHook(injectIntoHtml(htmlDocument(blocks[htmls[0]].code),
+      css.map(function(i){ return blocks[i].code; }),
+      js.map(function(i){ return blocks[i].code; })));
+    htmls.concat(css, js).forEach(function(i){ docs[i]=combined; });
+  } else if(!htmls.length && css.length && js.length){
+    var demo=withPreviewHook(previewShell(
+      css.map(function(i){ return styleTag(blocks[i].code); }).join("\n"),
+      PREVIEW_DEMO+consolePaneHtml()+
+      js.map(function(i){ return scriptTag(blocks[i].code); }).join("\n")));
+    css.concat(js).forEach(function(i){ docs[i]=demo; });
+  }
+  kinds.forEach(function(k,i){
+    if(k && !docs[i]) docs[i]=previewDocument(blocks[i].lang, blocks[i].code);
+  });
+  return docs;
+}
+/* What "Ask model to fix" puts in the composer — for the user to read
+   and send themselves, never sent for them. */
+function previewFixText(errors){
+  var list=(Array.isArray(errors)?errors:[errors])
+    .map(function(e){ return String(e||"").trim(); }).filter(Boolean).slice(0,8);
+  if(!list.length) return "";
+  return "The preview of that code showed "+(list.length===1?"this error":"these errors")+":\n\n"+
+    "```\n"+list.join("\n").slice(0,3000)+"\n```\n\n"+
+    "Please fix it and give me the full corrected version.";
 }
 
 /* Pinned-to-bottom tracking for the chat view. Pinned is a STATE
@@ -1714,6 +2098,16 @@ if(typeof module!=="undefined" && module.exports){
     updateCheckOutcome:updateCheckOutcome,
     shouldAutoCheckUpdates:shouldAutoCheckUpdates,
     shouldShowUpdateNotice:shouldShowUpdateNotice,fmtBytes:fmtBytes,
+    ASSISTANT_COLORS:ASSISTANT_COLORS,ASSISTANT_ICONS:ASSISTANT_ICONS,
+    ASSISTANT_TEMPLATES:ASSISTANT_TEMPLATES,assistantColor:assistantColor,
+    normalizeAssistant:normalizeAssistant,normalizeAssistants:normalizeAssistants,
+    normalizeAssistantSnapshot:normalizeAssistantSnapshot,
+    assistantForChat:assistantForChat,assistantSystemBlock:assistantSystemBlock,
+    applyAssistantToChat:applyAssistantToChat,
+    removeAssistantFromChat:removeAssistantFromChat,
+    duplicateAssistant:duplicateAssistant,
+    scanFences:scanFences,detectPreviewKind:detectPreviewKind,
+    previewDocsForBlocks:previewDocsForBlocks,previewFixText:previewFixText,
     UPDATE_RELEASE_URL:UPDATE_RELEASE_URL};
 }
 
@@ -1725,7 +2119,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.2.8";
+var VERSION = "0.3.0";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -1885,7 +2279,7 @@ function contextLimitFor(c){
 }
 function chatContext(c){
   var lim = contextLimitFor(c);
-  return {tokens: chatTokens(c.messages, buildSystemPrompt({memories:DB.memories})),
+  return {tokens: chatTokens(c.messages, buildSystemPrompt({memories:DB.memories, assistant:chatAssistant(c)})),
           limit: lim.limit, source: lim.source};
 }
 
@@ -1930,6 +2324,19 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
       if(screen==="settings" && settingsSection==="voice") renderSettings();
     }
     if(ttsHandler) ttsHandler(type, p);
+  } else if(channel==="preview" && type==="fix"){
+    /* "Ask model to fix": the error lands in the composer for the user
+       to read and send themselves. Nothing is ever auto-sent. */
+    var fix=previewFixText(p.errors || p.text || "");
+    if(fix){
+      var fc=ensureChat();
+      fc.draft=(fc.draft||"").trim() ? fc.draft.replace(/\s+$/,"")+"\n\n"+fix : fix;
+      save();
+      if(screen!=="chat"){ screen="chat"; render(); }
+      var fta=el("composer");
+      if(fta){ fta.value=fc.draft; autoGrow(fta); syncComposer(); }
+      toast("Error added to your message — check it, then send");
+    }
   } else if(channel==="update"){
     handleUpdateEvent(type, p);
   } else if(channel==="file"){
@@ -2099,6 +2506,7 @@ var chatScrollById = {};    /* id -> {pinned, touching, anchor, top} */
 var scrollCaptureTimer = null;
 var L = null;               /* live call */
 var modelMgr = null;        /* manage-models screen state */
+var assistantForm = null;   /* assistant being created / edited */
 var $app = document.getElementById("app"), $ov = document.getElementById("overlay");
 function el(id){ return document.getElementById(id); }
 function esc(s){ return escapeHtml(s); }
@@ -2125,6 +2533,7 @@ window.__prizoraBack = function(){
   if(screen==="live"){ endCall(); return true; }
   if(screen==="modelManage"){ backFromModelManage(); return true; }
   if(screen==="connForm"){ screen=formReturn; render(); return true; }
+  if(screen==="assistantForm"){ assistantForm=null; screen="settings"; settingsSection="assistants"; render(); return true; }
   if(screen==="settings" && settingsSection){ settingsSection=null; render(); return true; }
   if(screen==="settings"){ screen="chat"; renderChat(true); renderOverlay(); return true; }
   return false;
@@ -2134,6 +2543,7 @@ function render(){
   if(screen==="welcome") renderWelcome();
   else if(screen==="settings") renderSettings();
   else if(screen==="connForm") renderConnForm();
+  else if(screen==="assistantForm") renderAssistantForm();
   else if(screen==="modelManage") renderModelManage();
   else if(screen==="live"){ /* live DOM is built once, updated in place */ }
   else renderChat();
@@ -2271,6 +2681,7 @@ async function generate(c, opts){
   var level = fastVoice ? "none" : chatThinking(c);
   var system = buildSystemPrompt({voice:!!opts.voice, fastVoice:fastVoice,
                                   liveCamera:!!opts.liveCamera && !!opts.transientImage,
+                                  assistant:chatAssistant(c),
                                   memories:DB.memories, searchContext:searchContext});
   var hasImages = !!opts.transientImage || !!(opts.transientImages && opts.transientImages.length) ||
     !!(lastUser && lastUser.images && lastUser.images.length);
@@ -2774,9 +3185,17 @@ function renderChat(keepScroll){
     '<div class="spectrum"></div><header>'+
     '<button class="iconbtn" data-act="drawer" aria-label="Chats">'+ICON.menu+"</button>"+
     (conn
-      ? '<button class="modelbtn" data-act="models">'+brandChip(c.model||conn.name)+
-        '<span class="names"><div class="mname">'+esc(c.model?modelDisplayName(conn,c.model):"Choose a model")+"</div>"+
-        '<div class="cname">'+esc(conn.name)+(c.pinned?" · pinned":"")+"</div></span>"+ICON.chev+"</button>"
+      ? (function(){
+          var a=chatAssistant(c);
+          return '<button class="modelbtn" data-act="models">'+
+            (a ? assistantAvatar(a) : brandChip(c.model||conn.name))+
+            '<span class="names"><div class="mname">'+
+            esc(a ? a.name : c.model?modelDisplayName(conn,c.model):"Choose a model")+"</div>"+
+            '<div class="cname">'+esc(a
+              ? [c.model?modelDisplayName(conn,c.model):"no model yet", conn.name,
+                 a.deleted?"assistant deleted, instructions kept":null].filter(Boolean).join(" · ")
+              : conn.name)+(c.pinned?" · pinned":"")+"</div></span>"+ICON.chev+"</button>";
+        })()
       : '<div class="modelbtn"><span class="wordmark">'+prismSvg("")+"Prizora</span></div>")+
     '<button class="iconbtn" data-act="new-chat" aria-label="New chat">'+ICON.edit+"</button></header>";
   var body;
@@ -2786,15 +3205,26 @@ function renderChat(keepScroll){
       "<p>Add a connection — a cloud provider, or your own computer — and start chatting. Your keys and chats stay on this device.</p>"+
       '<button class="btn primary" data-act="add-conn" data-from="chat" style="margin-top:18px">Add a connection</button></div>';
   } else if(!c.messages.length){
-    body = '<div class="empty rise">'+prismSvg("prism")+
-      "<h1>What can "+esc(c.model?modelDisplayName(conn,c.model):"your model")+" do for you?</h1>"+
+    var ea=chatAssistant(c);
+    body = '<div class="empty rise">'+
+      (ea ? '<div style="display:flex;justify-content:center;margin:8px 0 14px">'+
+              assistantAvatar(ea,false,true)+"</div>"
+          : prismSvg("prism"))+
+      "<h1>What can "+esc(ea ? ea.name : c.model?modelDisplayName(conn,c.model):"your model")+" do for you?</h1>"+
       (c.model ? '<div class="suggest">'+
         ["Explain something I have always wondered about",
          "Help me write a tricky message",
          "Give me a plan for this week",
          "Write some code with me"].map(s=>
            '<button data-act="suggest" data-text="'+esc(s)+'">'+esc(s)+"</button>").join("")+"</div>"+
-        '<p class="small faint" style="margin-top:16px">Or tap the voice button below and just talk.</p>'
+        '<p class="small faint" style="margin-top:16px">Or tap the voice button below and just talk.</p>'+
+        (ea ? "" : DB.assistants.length
+          ? '<div class="groupt" style="text-align:left">Start with an assistant</div>'+
+            '<div class="stack" style="text-align:left">'+DB.assistants.map(a=>
+              '<button class="asstrow" data-act="asst-start" data-id="'+a.id+'">'+assistantAvatar(a)+
+              '<span class="grow"><div class="t">'+esc(a.name)+'</div><div class="d">'+
+              esc(assistantBlurb(a))+'</div></span><span class="faint">&#8250;</span></button>').join("")+"</div>"
+          : '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="margin-top:8px;color:var(--muted)">Set up a custom assistant</button>') 
         : '<p>Pick a model for '+esc(conn?conn.name:"this connection")+" and you are ready.</p>"+
           '<button class="btn primary" data-act="models" style="margin-top:16px">Choose a model</button>')+
       "</div>";
@@ -3240,6 +3670,10 @@ function settingsSections(){
      d:"Providers and your own computers",
      v:DB.connections.length ? DB.connections.length+(DB.connections.length===1?" connection":" connections") : "None yet",
      k:"api key provider openai anthropic gemini openrouter deepseek unsloth ollama llama custom"},
+    {id:"assistants", t:"Assistants", icon:ICON.brain,
+     d:"Saved instructions, models and settings",
+     v:DB.assistants.length ? DB.assistants.length+" saved" : "None yet",
+     k:"custom assistant preset coder instructions system prompt template"},
     {id:"memory", t:"Memory", icon:ICON.brain,
      d:"Things every model should know about you",
      v:DB.memories.length ? DB.memories.length+" saved" : "Empty", k:"remember facts about me"},
@@ -3320,6 +3754,7 @@ function renderSettingsSection(id){
       '<button class="btn primary" data-act="add-conn" data-from="settings" style="margin-top:14px">+ Add a connection</button>'+
       '<p class="hint" style="margin-top:14px">Keys are stored only on this device and sent only to their own provider.</p>');
   }
+  if(id==="assistants") return sectionPage("Assistants", assistantsSectionHtml());
   if(id==="memory"){
     return sectionPage("Memory",
       '<p class="sub">Things Prizora tells every model, in typed chat and live talk. '+
@@ -3773,6 +4208,194 @@ function renderModelManage(){
 }
 
 /* ---------------- overlays ---------------- */
+/* ---------------- custom assistants (0.3.0) ---------------- */
+var ASST_GLYPHS = {
+  code:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6 3 12l5 6M16 6l5 6-5 6"/></svg>',
+  chat:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/></svg>',
+  pen:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+  bulb:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.7 1 1.5 1 2.5h6c0-1 .2-1.8 1-2.5A6 6 0 0 0 12 3z"/></svg>',
+  book:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 4h13v16H5zM5 4v16M9 8h6"/></svg>'
+};
+function assistantAvatar(a, sm, big){
+  if(!a) return "";
+  var inner = ASST_GLYPHS[a.icon] ||
+    esc((String(a.name||"A").trim().charAt(0)||"A").toUpperCase());
+  return '<span class="asstava'+(sm?" sm":"")+'" style="background:'+
+    assistantColor(a.color)+(big?";width:58px;height:58px;border-radius:18px;font-size:24px":"")+
+    '">'+inner+"</span>";
+}
+function chatAssistant(c){ return assistantForChat(c, DB.assistants); }
+function assistantById(id){ return DB.assistants.find(a=>a.id===id) || null; }
+function assistantBlurb(a){
+  var bits=[];
+  var conn=connById(a.connId);
+  if(a.connId) bits.push(conn ? (a.model ? modelDisplayName(conn,a.model) : conn.name)
+                              : "connection gone");
+  if(a.fast) bits.push("Fast");
+  else if(a.thinking) bits.push("Thinking "+thinkingLabel(a.thinking).toLowerCase());
+  if(a.search) bits.push("web search");
+  return bits.join(" · ") || "Uses the chat's model";
+}
+function startAssistantChat(a){
+  if(stream || busyTask){ toast("Wait for this reply, or stop it first"); return; }
+  if(!DB.connections.length){ formReturn="chat"; overlay={kind:"providers"}; return renderOverlay(); }
+  var c=ensureChat();
+  if(c.messages.length) c=newChat();   /* an empty chat is reused, not stacked */
+  var r=applyAssistantToChat(c, a, DB.connections);
+  c.updated=Date.now(); DB.activeChatId=c.id; pendingPhotos=[];
+  overlay=null; screen="chat"; save(); render();
+  if(r.note) toast(r.note);
+  else setTimeout(()=>{ var ta=el("composer"); if(ta) ta.focus(); },60);
+}
+function applyAssistantHere(a){
+  if(stream || busyTask){ toast("Wait for this reply, or stop it first"); return; }
+  var c=ensureChat(), r=applyAssistantToChat(c, a, DB.connections);
+  c.updated=Date.now(); overlay=null; save(); renderChat(true); renderOverlay();
+  toast(r.note || (a.name+" is on this chat now"));
+}
+function blankAssistant(){
+  return {id:null, name:"", color:"violet", icon:"initial", instructions:"",
+          connId:null, model:null, modelTyped:false, thinking:null,
+          fast:false, search:false, manualModel:"", fetching:false, fetchNote:""};
+}
+function openAssistantForm(draft){
+  assistantForm=Object.assign(blankAssistant(), draft||{});
+  assistantForm.manualModel=""; assistantForm.fetching=false; assistantForm.fetchNote="";
+  overlay=null; screen="assistantForm"; render();
+}
+function modelsForAssistant(conn){
+  var out=[], seen={};
+  function add(m){ if(m && !seen[m]){ seen[m]=1; out.push(m); } }
+  normalizeSavedModels(conn.savedModels).forEach(m=>add(m.id));
+  ((modelCache[conn.id]||{}).models||[]).forEach(add);
+  (conn.knownModels||[]).forEach(add);
+  DB.chats.forEach(c=>{ if(c.connId===conn.id) add(c.model); });
+  if(assistantForm && assistantForm.connId===conn.id) add(assistantForm.model);
+  return out;
+}
+function readAssistantForm(){
+  var f=assistantForm; if(!f) return;
+  if(el("asst-name")) f.name=el("asst-name").value;
+  if(el("asst-instructions")) f.instructions=el("asst-instructions").value;
+  if(el("asst-manual")) f.manualModel=el("asst-manual").value.trim();
+  if(el("asst-conn")) f.connId=el("asst-conn").value || null;
+  if(!f.connId){ f.model=null; f.modelTyped=false; return; }
+  if(f.manualModel){ f.model=f.manualModel; f.modelTyped=true; }
+  else if(el("asst-model")){
+    var sel=el("asst-model").value || null;
+    if(sel!==f.model){ f.model=sel; f.modelTyped=false; }
+  }
+}
+function renderAssistantForm(){
+  var f=assistantForm; if(!f){ screen="settings"; settingsSection="assistants"; return render(); }
+  var conn=connById(f.connId);
+  var modelPart="";
+  if(conn){
+    var models=modelsForAssistant(conn);
+    modelPart =
+      '<label class="fl" for="asst-model">Preferred model</label>'+
+      '<select class="field" id="asst-model">'+
+        '<option value="">No preference — choose in the chat</option>'+
+        models.map(m=>'<option value="'+esc(m)+'"'+(f.model===m?" selected":"")+'>'+
+          esc(modelDisplayName(conn,m))+"</option>").join("")+"</select>"+
+      (models.length ? "" : '<p class="hint">No models listed for this connection yet — fetch them, or type one below.</p>')+
+      '<div class="btnrow" style="margin-top:10px">'+
+        '<button class="btn" data-act="asst-fetch-models" '+(f.fetching?"disabled":"")+' style="min-height:48px">'+
+        (f.fetching?"Asking the server…":"Fetch models")+"</button></div>"+
+      (f.fetchNote ? '<p class="hint">'+esc(f.fetchNote)+"</p>" : "")+
+      '<label class="fl" for="asst-manual">Or type a model name</label>'+
+      '<input class="field" id="asst-manual" value="'+esc(f.manualModel||"")+
+        '" placeholder="Exactly as the provider calls it" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">';
+  }
+  $app.innerHTML = topbar(f.id ? "Edit assistant" : "New assistant", "back-assistants")+
+  '<main><div class="pad rise">'+
+    '<div style="display:flex;gap:13px;align-items:center;margin:2px 2px 4px">'+
+      assistantAvatar({name:f.name||"Assistant", color:f.color, icon:f.icon})+
+      '<p class="small" style="margin:0">A saved way of chatting: instructions, a model it likes, and chat settings. One tap starts a chat with it.</p></div>'+
+    '<label class="fl" for="asst-name">Name</label>'+
+    '<input class="field" id="asst-name" value="'+esc(f.name)+'" placeholder="Coder" autocomplete="off" maxlength="60">'+
+    '<label class="fl">Colour</label><div class="swatches">'+
+      ASSISTANT_COLORS.map(c=>'<button class="swatch'+(f.color===c.id?" on":"")+
+        '" style="background:'+c.hex+'" data-act="asst-color" data-v="'+c.id+
+        '" aria-label="'+c.label+'"></button>').join("")+"</div>"+
+    '<label class="fl">Icon</label><div class="iconchoices">'+
+      ASSISTANT_ICONS.map(i=>'<button class="iconchoice'+(f.icon===i?" on":"")+
+        '" data-act="asst-icon" data-v="'+i+'" aria-label="'+i+'">'+
+        (ASST_GLYPHS[i] || esc((String(f.name||"A").trim().charAt(0)||"A").toUpperCase()))+
+        "</button>").join("")+"</div>"+
+    '<label class="fl" for="asst-instructions">Instructions</label>'+
+    '<textarea class="field" id="asst-instructions" rows="7" style="resize:vertical;line-height:1.5" '+
+      'placeholder="How should this assistant behave? What should it always do, and never do?">'+
+      esc(f.instructions)+"</textarea>"+
+    '<p class="hint">Sent with every message in its chats, typed and live talk, alongside your memory. '+
+      "Editing them updates its chats too; model and settings below apply when a chat is started or switched.</p>"+
+    '<label class="fl" for="asst-conn">Preferred connection</label>'+
+    '<select class="field" id="asst-conn"><option value="">No preference — keep the chat\'s model</option>'+
+      DB.connections.map(c=>'<option value="'+c.id+'"'+(f.connId===c.id?" selected":"")+'>'+
+        esc(c.name)+"</option>").join("")+"</select>"+
+    modelPart+
+    '<label class="fl">Thinking effort</label><div class="choices">'+
+      '<button class="choice'+(!f.thinking?" on":"")+'" data-act="asst-thinking" data-v="">Chat default</button>'+
+      THINKING.map(t=>'<button class="choice'+(f.thinking===t.id?" on":"")+
+        '" data-act="asst-thinking" data-v="'+t.id+'">'+t.label+"</button>").join("")+"</div>"+
+    switchRow("Fast answer","Skip thinking and reply straight away", !!f.fast, "asst-toggle-fast")+
+    switchRow("Web search","Start its chats with web search on", !!f.search, "asst-toggle-search")+
+    '<div class="btnstack" style="margin-top:20px">'+
+      '<button class="btn primary" data-act="asst-save">'+(f.id?"Save changes":"Create assistant")+"</button>"+
+      (f.id ? '<button class="btn danger" data-act="asst-delete" data-id="'+f.id+'">Delete assistant</button>' : "")+
+      '<button class="btn ghost" data-act="back-assistants">Cancel</button></div>'+
+  "</div></main>";
+  var cs=el("asst-conn");
+  if(cs) cs.addEventListener("change", ()=>{
+    var before=f.connId; readAssistantForm();
+    if(f.connId!==before){ f.model=null; f.modelTyped=false; f.manualModel=""; f.fetchNote=""; }
+    renderAssistantForm();
+  });
+}
+function saveAssistantForm(){
+  readAssistantForm();
+  var f=assistantForm;
+  if(!String(f.name||"").trim()){ toast("Give the assistant a name first"); return; }
+  var now=Date.now();
+  var a=normalizeAssistant(Object.assign({}, f,
+    {id:f.id||uid(), created:f.created||now, updated:now}));
+  if(!a){ toast("That assistant couldn't be saved"); return; }
+  var at=DB.assistants.findIndex(x=>x.id===a.id);
+  if(at>=0) DB.assistants[at]=a; else DB.assistants.push(a);
+  /* Chats using it get the fresh snapshot, so a later delete keeps the
+     version they were actually using. Their own model/settings fields
+     are left exactly as the user last set them. */
+  DB.chats.forEach(c=>{ if(c.assistantId===a.id) c.assistantSnapshot=assistantSnapshotOf(a); });
+  assistantForm=null; save();
+  screen="settings"; settingsSection="assistants"; render();
+  toast(a.name+" saved");
+}
+function assistantsSectionHtml(){
+  var list = DB.assistants.length
+    ? '<div class="stack">'+DB.assistants.map(a=>
+        '<div class="card" style="padding:12px 14px">'+
+        '<div style="display:flex;gap:11px;align-items:center">'+assistantAvatar(a)+
+        '<span class="grow" style="flex:1;min-width:0"><div style="font-weight:680">'+esc(a.name)+"</div>"+
+        '<div class="small faint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+
+          esc(assistantBlurb(a))+"</div></span></div>"+
+        '<div class="minirow" style="margin:12px 0 0;flex-wrap:wrap">'+
+          '<button class="minibtn" data-act="asst-start" data-id="'+a.id+'" style="color:#d8cfff;border-color:rgba(124,92,255,.55)">Start chat</button>'+
+          '<button class="minibtn" data-act="asst-edit" data-id="'+a.id+'">Edit</button>'+
+          '<button class="minibtn" data-act="asst-duplicate" data-id="'+a.id+'">Duplicate</button>'+
+          '<button class="minibtn danger" data-act="asst-delete" data-id="'+a.id+'">Delete</button>'+
+        "</div></div>").join("")+"</div>"
+    : '<div class="card small">No assistants yet. Make one — a Coder on your coding model, an everyday helper on a fast one — and start a chat with it in one tap.</div>';
+  return '<p class="sub">Saved ways of chatting: instructions, a preferred model, thinking, Fast and web search. They live only on this phone.</p>'+
+    list+
+    '<button class="btn primary" data-act="asst-new" style="margin-top:14px">+ New assistant</button>'+
+    '<div class="groupt">Start from a template</div>'+
+    '<div class="stack">'+ASSISTANT_TEMPLATES.map((t,i)=>
+      '<button class="asstrow" data-act="asst-template" data-i="'+i+'">'+assistantAvatar(t)+
+      '<span class="grow"><div class="t">'+esc(t.name)+'</div><div class="d">'+esc(t.blurb)+
+      '</div></span><span class="faint">&#8250;</span></button>').join("")+"</div>"+
+    '<p class="hint" style="margin-top:14px">Templates are just a starting point — nothing is added until you save it, and everything can be changed.</p>';
+}
+
 function closeOverlay(){ overlay=null; renderOverlay(); }
 function sheet(title, body){
   return '<div class="scrim" data-act="close-overlay"></div><div class="sheet" role="dialog" aria-label="'+esc(title)+'">'+
@@ -3793,13 +4416,21 @@ function renderOverlay(){
       '<div style="padding:4px 14px 10px"><button class="btn primary" data-act="new-chat">+ New chat</button></div>'+
       '<div class="dsearch"><input class="field" id="chat-search" placeholder="Search chats…" value="'+esc(q)+'" autocomplete="off"></div>'+
       '<div class="list">'+
+      (!q && DB.assistants.length
+        ? '<div class="groupt" style="margin-top:6px">Assistants</div>'+
+          DB.assistants.map(a=>'<button class="asstrow" data-act="asst-start" data-id="'+a.id+'">'+
+            assistantAvatar(a,true)+'<span class="grow"><div class="t">'+esc(a.name)+
+            '</div><div class="d">'+esc(assistantBlurb(a))+"</div></span></button>").join("")+
+          '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="min-height:42px;font-size:13.5px;color:var(--faint)">Manage assistants</button>'+
+          '<div class="groupt">Chats</div>'
+        : !q ? '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="min-height:46px;font-size:14px;color:var(--muted)">+ Custom assistants</button>' : "")+
       (chats.length ? chats.map(c=>{
         var conn=connById(c.connId);
         return '<div class="chatrow'+(c.id===DB.activeChatId?" on":"")+'">'+
           (c.pinned?'<span class="pinmark" title="Pinned">●</span>':"")+
           '<button class="main" data-act="open-chat" data-id="'+c.id+'">'+
           '<div class="t">'+esc(c.title||"New chat")+"</div>"+
-          '<div class="d">'+esc([c.model?modelDisplayName(conn,c.model):null, conn?conn.name:null].filter(Boolean).join(" · ")||"No model yet")+"</div></button>"+
+          '<div class="d">'+esc([(chatAssistant(c)||{}).name||null, c.model?modelDisplayName(conn,c.model):null, conn?conn.name:null].filter(Boolean).join(" · ")||"No model yet")+"</div></button>"+
           '<button class="more" data-act="chat-menu" data-id="'+c.id+'" aria-label="Chat options">&#8943;</button></div>';
       }).join("") : '<p class="small faint" style="padding:14px">'+
           (q?"No chats match that.":"No chats yet.")+"</p>")+
@@ -3838,7 +4469,15 @@ function renderOverlay(){
       : route.kind==="openrouter" ? "OpenRouter's web search, with sources"
       : route.label.replace("Searched with","Search with")+", with sources";
     var real=realMessages(c).length;
+    var oa=chatAssistant(c);
     $ov.innerHTML = sheet("Add & options",
+      '<button class="menuitem" data-act="asst-picker">'+
+        (oa ? assistantAvatar(oa) : '<span class="brand">'+ICON.brain+"</span>")+
+        '<span class="grow"><div class="t">Assistant</div><div class="d">'+
+        esc(oa ? oa.name+(oa.deleted?" (deleted — its instructions are kept on this chat)":"")+" — tap to switch or remove"
+               : DB.assistants.length ? "None — tap to use one of yours"
+               : "None yet — tap to set one up")+
+        '</div></span><span class="faint">&#8250;</span></button>'+
       '<button class="menuitem" data-act="add-photos"><span class="brand">'+ICON.photo+'</span><span class="grow">'+
         '<div class="t">Photos</div><div class="d">Up to three, shrunk on this phone. '+
         (c.model && !looksVisionCapable(c.model)
@@ -3864,6 +4503,23 @@ function renderOverlay(){
       '<button class="menuitem" data-act="export-chat" data-id="'+c.id+'"><span class="brand">'+ICON.copy.replace("<svg",'<svg width="20" height="20"')+
         '</span><span class="grow"><div class="t">Export chat</div><div class="d">Share or save it as markdown</div></span></button>'+
       '<p class="hint" style="margin-top:12px">Some providers ignore thinking levels — Prizora only sends them where they are understood, and quietly retries without them if a provider objects.</p>');
+    return;
+  }
+  if(k==="assistantPicker"){
+    var pc=ensureChat(), pa=chatAssistant(pc);
+    $ov.innerHTML = sheet("Assistant for this chat",
+      '<p class="small" style="margin:2px 4px 10px">Switching applies its instructions, preferred model and settings to this chat. The conversation stays.</p>'+
+      '<button class="menuitem" data-act="asst-none"><span class="brand">'+prismSvg("")+'</span>'+
+        '<span class="grow"><div class="t">No assistant</div><div class="d">Just the model, and your memory</div></span>'+
+        (!pa?'<span class="check">&#10003;</span>':"")+"</button>"+
+      DB.assistants.map(a=>'<button class="menuitem" data-act="asst-apply" data-id="'+a.id+'">'+
+        assistantAvatar(a)+'<span class="grow"><div class="t">'+esc(a.name)+'</div>'+
+        '<div class="d">'+esc(assistantBlurb(a))+"</div></span>"+
+        (pa && pa.id===a.id && !pa.deleted ? '<span class="check">&#10003;</span>' : "")+"</button>").join("")+
+      (pa && pa.deleted ? '<p class="small" style="margin:10px 4px">'+esc(pa.name)+
+        " was deleted, so this chat is keeping the instructions it had. Pick another assistant, or No assistant, to change that.</p>" : "")+
+      '<div class="btnstack" style="margin-top:16px">'+
+      '<button class="btn" data-act="open-settings" data-id="assistants">Manage assistants</button></div>');
     return;
   }
   if(k==="searchPrompt"){
@@ -3943,7 +4599,7 @@ function renderOverlay(){
       '<iframe class="previewframe" id="preview-frame" sandbox="allow-scripts" title="Code preview"></iframe>'+
       '<div class="btnrow" style="margin-top:14px"><button class="btn" data-act="preview-reload">Run again</button>'+
       '<button class="btn" data-act="close-overlay">Close</button></div>');
-    el("preview-frame").srcdoc = previewDocument(overlay.lang, overlay.code);
+    el("preview-frame").srcdoc = overlay.doc || previewDocument(overlay.lang, overlay.code);
     return;
   }
   if(k==="liveHints"){
@@ -4120,9 +4776,9 @@ function buildLiveDom(){
   $app.innerHTML =
   '<div class="spectrum"></div><div class="live" id="live" data-phase="listening">'+
     '<div class="camwrap" id="camwrap"><video id="camvideo" autoplay playsinline muted></video><div class="shade"></div></div>'+
-    '<div class="ltop">'+brandChip(c.model)+
-      '<div class="names"><div class="mname">'+esc(modelDisplayName(conn,c.model))+"</div>"+
-      '<div class="cname">'+esc(conn?conn.name:"")+" · live talk</div></div>"+
+    '<div class="ltop">'+(chatAssistant(c) ? assistantAvatar(chatAssistant(c)) : brandChip(c.model))+
+      '<div class="names"><div class="mname">'+esc(chatAssistant(c) ? chatAssistant(c).name : modelDisplayName(conn,c.model))+"</div>"+
+      '<div class="cname">'+esc([chatAssistant(c)?modelDisplayName(conn,c.model):null, conn?conn.name:null].filter(Boolean).join(" · "))+" · live talk</div></div>"+
       '<button class="iconbtn" data-act="live-hints" aria-label="Live talk tips">'+ICON.help+"</button></div>"+
     '<button class="flipbtn" data-act="live-flip" aria-label="Flip camera">'+ICON.flip+"</button>"+
     '<div class="stage">'+
@@ -4532,18 +5188,17 @@ document.addEventListener("click", function(e){
   }
   var prevBtn=closest("[data-code-preview]");
   if(prevBtn){
-    var plang=prevBtn.getAttribute("data-lang");
-    var pcode=decodeURIComponent(prevBtn.getAttribute("data-code-preview"));
+    var pdoc=decodeURIComponent(prevBtn.getAttribute("data-code-preview"));
     if(nativeHas("previewHtml")){
       /* Separate bridge-free WebView. Never an iframe in the app:
          Android injects the JS bridge into iframes, so previewed
          code could call it. */
-      if(!nativeCall("previewHtml", previewDocument(plang, pcode)))
+      if(!nativeCall("previewHtml", pdoc))
         toast("That preview couldn't be opened.");
       return;
     }
     if(window.PrizoraNative){ toast("Code preview needs a newer Prizora — it opens in a separate safe screen."); return; }
-    overlay={kind:"preview", lang:plang, code:pcode};
+    overlay={kind:"preview", doc:pdoc};
     return renderOverlay();
   }
   var t=closest("[data-act]");
@@ -4829,6 +5484,65 @@ document.addEventListener("click", function(e){
       if(orig.hadPhoto) nm.hadPhoto=true;
       c.messages.push(nm);
       c.updated=Date.now(); overlay=null; save(); renderChat(); generate(c); break; }
+
+    /* custom assistants */
+    case "asst-new": openAssistantForm(null); break;
+    case "asst-template": {
+      var tpl=ASSISTANT_TEMPLATES[+t.getAttribute("data-i")];
+      if(tpl) openAssistantForm(Object.assign({}, tpl, {id:null}));
+      break; }
+    case "asst-edit": { var ae=assistantById(id); if(ae) openAssistantForm(ae); break; }
+    case "back-assistants":
+      assistantForm=null; screen="settings"; settingsSection="assistants"; render(); break;
+    case "asst-color": readAssistantForm(); assistantForm.color=t.getAttribute("data-v"); renderAssistantForm(); break;
+    case "asst-icon": readAssistantForm(); assistantForm.icon=t.getAttribute("data-v"); renderAssistantForm(); break;
+    case "asst-thinking": readAssistantForm();
+      assistantForm.thinking=t.getAttribute("data-v")||null; renderAssistantForm(); break;
+    case "asst-toggle-fast": readAssistantForm(); assistantForm.fast=!assistantForm.fast; renderAssistantForm(); break;
+    case "asst-toggle-search": readAssistantForm(); assistantForm.search=!assistantForm.search; renderAssistantForm(); break;
+    case "asst-fetch-models": {
+      readAssistantForm();
+      var fc2=connById(assistantForm.connId); if(!fc2) break;
+      assistantForm.fetching=true; assistantForm.fetchNote=""; renderAssistantForm();
+      fetchModels(fc2).then(models=>{
+        modelCache[fc2.id]={state:"ok", models:models, error:null, at:Date.now()};
+        if(assistantForm){ assistantForm.fetching=false;
+          assistantForm.fetchNote=models.length+" models listed. Pick one above.";
+          if(screen==="assistantForm") renderAssistantForm(); }
+      }, e=>{
+        if(assistantForm){ assistantForm.fetching=false;
+          assistantForm.fetchNote="Couldn't fetch models: "+(e.message||e);
+          if(screen==="assistantForm") renderAssistantForm(); }
+      });
+      break; }
+    case "asst-save": saveAssistantForm(); break;
+    case "asst-start": { var as=assistantById(id); if(as){ assistantForm=null; startAssistantChat(as); } break; }
+    case "asst-picker":
+      if(!DB.assistants.length && !chatAssistant(c)){
+        overlay=null; screen="settings"; settingsSection="assistants"; render();
+      } else { overlay={kind:"assistantPicker"}; renderOverlay(); }
+      break;
+    case "asst-apply": { var ap=assistantById(id); if(ap) applyAssistantHere(ap); break; }
+    case "asst-none":
+      if(stream || busyTask){ toast("Wait for this reply, or stop it first"); break; }
+      removeAssistantFromChat(c); overlay=null; save(); renderChat(true); renderOverlay();
+      toast("Assistant removed — model and settings stay as they are"); break;
+    case "asst-duplicate": {
+      var ad=assistantById(id);
+      if(ad){ var copy=duplicateAssistant(ad, uid(), Date.now());
+        if(copy){ DB.assistants.push(copy); save(); render(); toast(copy.name+" created"); } }
+      break; }
+    case "asst-delete": {
+      var ax=assistantById(id); if(!ax) break;
+      overlay={kind:"confirm", title:"Delete assistant?", yes:"Delete",
+        msg:"“"+ax.name+"” will be removed. Chats that used it keep its name and instructions, so they carry on exactly as they were.",
+        run:function(){
+          DB.assistants=DB.assistants.filter(x=>x.id!==id);
+          assistantForm=null; save();
+          screen="settings"; settingsSection="assistants"; render();
+          toast("Assistant deleted — its chats keep its instructions");
+        }};
+      renderOverlay(); break; }
 
     /* live talk */
     case "live-end": endCall(); break;
