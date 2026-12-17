@@ -273,7 +273,10 @@ console.log("manual condense keeps summary + newest code");
 bridge.responder=req=> req.body.stream===false
   ? {status:200,chunks:[JSON.stringify({choices:[{message:{content:"## State\nGame notes, code v1, Thursday plan."}}]})]}
   : {status:200,chunks:[sse("ok"),"data: [DONE]\n"]};
-click({"data-act":"condense"}); await sleep(80);
+click({"data-act":"condense"});
+ok(registry.get("overlay").innerHTML.includes("Nothing is deleted"),
+   "manual condense asks first, and says the originals are archived");
+click({"data-act":"condense-yes"}); await sleep(80);
 {
   const msgs=db().chats[0].messages;
   eq(msgs[0].role,"summary","summary replaces older messages");
@@ -2613,6 +2616,419 @@ console.log("0.5.0 storage files: migration, failure, recovery");
      "release.sh checks the certificate fingerprint");
 }
 
+
+
+console.log("0.5.1 condense safety: validation, guards, code, archives");
+{
+  const good="## State\nThe player is building a small valley game. The map, river crossing and score screen work; saving is the open problem. They prefer short answers and plain JavaScript. The plugin reported 42 points on the test board, and the next step is a save button that survives a reload. The blue palette was chosen over the green one after two tries.";
+  eq(P.validateCondenseSummary(good,{originalChars:20000,finishReason:"stop"}).ok,true,
+     "a real dense summary passes");
+  const bad=(s,o,what)=>eq(P.validateCondenseSummary(s,Object.assign(
+    {originalChars:20000,finishReason:"stop"},o||{})).ok,false,what);
+  bad("I'm sorry, but I can't summarize this conversation for you.",null,"a refusal never becomes the chat");
+  bad("I cannot help with that request.",null,"nor a blunter refusal");
+  bad(good,{refusal:true},"a provider refusal field is a refusal, whatever the text");
+  bad(good,{finishReason:"length"},"a summary cut off at the token limit is refused");
+  bad(good,{finishReason:"max_tokens"},"under any of its names");
+  bad(good,{finishReason:"content_filter"},"a blocked summary is refused");
+  bad("",null,"empty is still refused");
+  bad("They talked about a game and some code.",null,"far too short for the chat it would replace");
+  bad(good+" "+("More detail about the valley and the river and the map. ".repeat(60)),
+      {originalChars:3000},"longer than the original is refused");
+  bad(("The valley game has a map and a river and a score screen today. ".repeat(40)),
+      {originalChars:3000},"barely shorter (and repeating) is refused");
+  bad(Array(12).fill("The game is about a valley with a river.").join("\n"),null,
+      "a repetition loop is refused");
+  bad("#### ---- **** >>>> |||| ".repeat(30),null,"symbol garbage is refused");
+  bad("User: hi there\n\nAssistant: hello\n\nUser: more please\n\nAssistant: here it is, with plenty of words about the valley game and the river crossing and the score screen and saving.",null,
+      "the transcript echoed back is not a summary");
+  bad("You condense conversations so they can continue in less space. Write a faithful dense summary of the valley game, the river, the map, the score screen and the saving problem, with names and numbers.",null,
+      "nor the instructions echoed back");
+  ok(P.validateCondenseSummary(
+    "## State\nThe user asked a model to refuse a refund letter and it would not, so they drafted a polite one themselves. "+good,
+    {originalChars:20000,finishReason:"stop"}).ok,
+     "a summary ABOUT a refusal is not one");
+
+  /* Plans: cut-off replies and waiting messages are never eaten */
+  const M=(role,content,extra)=>Object.assign({role,content},extra||{});
+  const longChat=[M("user","one"),M("assistant","two"),M("user","three"),
+    M("assistant","four"),M("user","five"),M("assistant","six"),
+    M("user","seven"),M("assistant","eight")];
+  eq(P.condensePlan(longChat).olderCount,6,"the last exchange stays verbatim");
+  const cut=longChat.slice(); cut[7]=M("assistant","partial reply",{truncated:true});
+  ok(!P.condensePlan(cut).older.some(m=>m.truncated),
+     "a cut-off reply is never in the condensed part");
+  const beforeSend=cut.concat([M("user","next question")]);
+  const planBs=P.condensePlan(beforeSend);
+  ok(planBs.kept.some(m=>m.truncated) && planBs.kept[planBs.kept.length-1].content==="next question",
+     "before a send, the cut-off reply and the waiting message both stay");
+  eq(P.condensePlan([M("user","a"),M("assistant","b"),M("user","c"),
+      M("assistant","partial",{truncated:true})]),null,
+     "too little older chat is a plain no, never a whole-chat fallback");
+  eq(P.condensePlan(longChat.slice(0,3)),null,"short chats are not condensed");
+
+  /* The re-fire probe: success that leaves the chat over the line */
+  const auto={enabled:true,limit:32000,pct:75,messageCount:20,olderCount:10,
+              olderTokens:9000,now:1000000};
+  eq(P.shouldAutoCompact({...auto,tokens:26500,lastResultTokens:26000}),false,
+     "still over the line after a condense: the next reply does NOT re-condense");
+  eq(P.shouldAutoCompact({...auto,tokens:27500,lastResultTokens:26000}),false,
+     "nor the reply after that");
+  eq(P.shouldAutoCompact({...auto,tokens:29000,lastResultTokens:26000}),true,
+     "real growth past what the condense left may try again");
+  eq(P.shouldAutoCompact({...auto,tokens:30000,notBefore:2000000}),false,
+     "a failure or cancel backoff is honoured even when full");
+  eq(P.shouldAutoCompact({...auto,tokens:30000,cutOff:true}),false,
+     "a cut-off last reply is never auto-condensed");
+  eq(P.shouldAutoCompact({...auto,tokens:30000,olderTokens:400}),false,
+     "big only because of kept code is not churned");
+  eq(P.shouldAutoCompact({...auto,tokens:30000,olderCount:2}),false,
+     "and neither is a summary plus one exchange");
+  ok(P.compactBackoffMs(1)<P.compactBackoffMs(2) &&
+     P.compactBackoffMs(2)<P.compactBackoffMs(3) &&
+     P.compactBackoffMs(99)===P.compactBackoffMs(4),
+     "failure backoff grows, then stops growing");
+  ok(/loading the model/.test(P.waitingHint(9000,true)),
+     "a slow condense can say the computer may be loading the model");
+
+  /* Code: the project, not the last snippet */
+  const fence=(l,c)=>"```"+l+"\n"+c+"\n```";
+  const htmlCode="<html><body><canvas id=\"g\"></canvas>"+"<div class=\"row\">valley</div>".repeat(20)+"</body></html>";
+  const cssCode=".row{color:#7cc4ff;padding:8px}\n".repeat(14);
+  const jsCode="function valley(){ return drawRiver(); }\n".repeat(22);
+  const project=[M("user","make it"),
+    M("assistant","Here:\n"+fence("html",htmlCode)+"\n"+fence("css",cssCode)+"\n"+fence("js",jsCode)),
+    M("user","fix the score"),M("assistant","Tiny fix:\n"+fence("js","score++;\n"))];
+  const keptCode=P.codeToKeep(project);
+  eq(keptCode.map(b=>b.lang),["html","css","js"],
+     "HTML+CSS+JS stay together, in order");
+  ok(keptCode[2].code.includes("drawRiver") && !keptCode.some(b=>b.code==="score++;"),
+     "a tiny snippet never replaces the big file");
+  const medium=project.concat([M("user","and this"),
+    M("assistant",fence("js","function helper(){ return 1; }\n".repeat(9)))]);
+  ok(P.codeToKeep(medium).some(b=>b.code.includes("drawRiver")),
+     "nor a medium snippet next to a much bigger file");
+  const v2="function valley(){ return drawRiverV2(); }\n".repeat(20);
+  const revised=project.concat([M("user","v2"),M("assistant",fence("js",v2))]);
+  const keptV2=P.codeToKeep(revised);
+  ok(keptV2.some(b=>b.code.includes("drawRiverV2")) &&
+     !keptV2.some(b=>/drawRiver\(\)/.test(b.code)),
+     "a real new version does replace the old one");
+  ok(keptV2.some(b=>b.lang==="html"),"and the rest of the project still rides along");
+  const multi=[M("assistant",fence("js","function a(){ return 1; }\n".repeat(12))+"\n"+
+                              fence("js","function b(){ return 2; }\n".repeat(12)))];
+  eq(P.codeToKeep(multi).length,2,"a multi-file reply stays together");
+  eq(P.codeToKeep([M("assistant",fence("js","score++;\n"))])[0].code,"score++;",
+     "a tiny-only chat keeps its snippet, as before");
+
+  /* The summarizer sees tool results, sources and context */
+  const tr=P.condenseTranscript([
+    M("user","check the board",{images:["x","y"]}),
+    M("assistant","It says 42.",{model:"gemma-example",searchLabel:"Searched the web",
+      reasoning:"private chain that should not be sent again",
+      sources:[{title:"Board",url:"https://example.com/board"}],
+      toolActivity:[{plugin:"Boards",tool:"score",state:"done",
+        argsSummary:"id: 7",resultText:"SCOREBOARD_RESULT 42 points "+"z".repeat(9000)}]}),
+    M("assistant","",{error:"the server went away"})],
+    60000,"Assistant: Coder\nIts instructions: Write plain JavaScript.\nModel: gemma-example");
+  ok(tr.includes("SCOREBOARD_RESULT 42 points"),"tool results are in the summary transcript");
+  ok(tr.length<6000,"capped, so one plugin wall cannot eat the transcript");
+  ok(tr.includes("https://example.com/board") && tr.includes("Searched the web"),
+     "sources and search labels too");
+  ok(tr.includes("Assistant: Coder") && tr.includes("plain JavaScript"),
+     "and the chat's assistant context");
+  ok(tr.includes("2 photos attached") && tr.includes("the server went away"),
+     "photos are named and failures are not airbrushed out");
+  ok(!tr.includes("private chain"),"reasoning stays out of the request (the archive keeps it)");
+
+  /* Archives on disk, photos protected, undo round-trip */
+  const files=new Map();
+  const backend={
+    read:p=>files.has(p)?files.get(p):null,
+    write:(p,t)=>{ if(files.has(p)) files.set(p+".bak",files.get(p));
+                   files.set(p,String(t)); return true; },
+    del:p=>{ files.delete(p); return true; },
+    list:d=>[...files.keys()].filter(p=>p.startsWith(d+"/")&&!p.slice(d.length+1).includes("/"))
+      .map(p=>p.slice(d.length+1)),
+    readB64:p=>files.has(p)?files.get(p):null,
+    writeB64:(p,t)=>{ files.set(p,String(t)); return true; },
+    size:p=>files.has(p)?files.get(p).length:-1};
+  const photo="data:image/jpeg;base64,"+
+    Buffer.from("jpeg-bytes-".repeat(200)).toString("base64");
+  const olderMsgs=[M("user","look at this",{images:[photo]}),
+    M("assistant","A valley.",{reasoning:"thought about the valley",
+      sources:[{title:"Map",url:"https://example.com/map"}],
+      toolActivity:[{plugin:"Boards",tool:"score",state:"done",
+                     resultText:"SCOREBOARD_RESULT 42"}]})];
+  const archDb=P.migrateDB({connections:[],activeChatId:"chat1",settings:{},
+    chats:[{id:"chat1",title:"Game",connId:null,model:"m",created:1,updated:2,
+      messages:[{role:"summary",content:good,condenseId:"arch1"},
+                {role:"note",content:"Condensed.",condenseId:"arch1"},
+                M("user","keep going"),M("assistant","sure")],
+      condenseArchives:[{id:"arch1",created:5,count:2,media:[],
+                         messages:JSON.parse(JSON.stringify(olderMsgs))}]}]});
+  eq(P.writeDbFiles(backend,archDb,{hashes:{}}).ok,true,"a chat with a new archive saves");
+  const archPath=P.condenseArchivePath("chat1","arch1");
+  ok(files.has(archPath),"the originals are their own file under archives/");
+  eq(archDb.chats[0].condenseArchives[0].messages,undefined,
+     "and not re-serialized inside the chat on every save");
+  const mediaNames=Object.keys(P.referencedMedia(archDb));
+  eq(mediaNames.length,1,"an archived photo is still referenced, never sweepable");
+  ok(files.has("media/"+mediaNames[0]),"and its file is really there");
+  const back=P.readDbFiles(backend).db.chats[0];
+  const archived=P.readCondenseArchive(backend,back,back.condenseArchives[0]);
+  eq(archived.length,2,"the archive reads back");
+  const later=JSON.parse(JSON.stringify(back));
+  later.messages.push(M("user","one more thing"),M("assistant","done"));
+  eq(P.undoCondenseInChat(later,"arch1",archived).ok,true,"undo applies");
+  eq(later.messages.map(m=>m.content),
+     ["look at this","A valley.","keep going","sure","one more thing","done"],
+     "originals back in place, everything said since kept after them");
+  ok(later.messages[0].images[0].startsWith("prizora-media:") &&
+     later.messages[1].toolActivity[0].resultText.includes("SCOREBOARD_RESULT") &&
+     later.messages[1].reasoning.includes("thought") &&
+     later.messages[1].sources[0].url.includes("example.com/map"),
+     "photos, tool cards, reasoning and sources return with them");
+  eq(later.condenseArchives.length,0,"and the archive entry is spent");
+  eq(P.undoCondenseInChat(back,"nope",archived).ok,false,
+     "a summary no longer in the chat is a plain refusal");
+  ok(!P.condenseArchivePath("../evil","../x").includes(".."),
+     "archive paths cannot be talked out of their folder");
+  {
+    /* Two condenses deep: newest first, then the older one is back */
+    const first=[M("user","original one"),M("assistant","original two")];
+    const chat={id:"c",messages:[
+        {role:"summary",content:"second summary",condenseId:"a2"},
+        {role:"note",content:"Condensed.",condenseId:"a2"},
+        M("user","latest")],
+      condenseArchives:[{id:"a1"},{id:"a2"}]};
+    const second=[{role:"summary",content:"first summary",condenseId:"a1"},
+      {role:"note",content:"Condensed.",condenseId:"a1"},
+      M("user","middle"),M("assistant","middle reply")];
+    eq(P.undoCondenseInChat(chat,"a1",first).ok,false,
+       "the older archive cannot jump the queue");
+    eq(P.undoCondenseInChat(chat,"a2",second).ok,true,"the newest undoes");
+    eq(P.undoCondenseInChat(chat,"a1",first).ok,true,"then the older one can");
+    eq(chat.messages.map(m=>m.content),
+       ["original one","original two","middle","middle reply","latest"],
+       "and the whole chat is back, in order");
+  }
+}
+
+console.log("0.5.1 through the UI: refusal, cut-off, cancel, archive, undo, skip");
+{
+  const makeCtx=(seed,responder,failPrefix)=>{
+    const store=new Map([["prizora.v1",JSON.stringify(seed)]]);
+    const files=new Map(); let ctx=null;
+    const backend={
+      read:p=>files.has(p)?files.get(p):null,
+      write:(p,t)=>{ if(failPrefix&&p.startsWith(failPrefix)) return false;
+                     if(files.has(p)) files.set(p+".bak",files.get(p));
+                     files.set(p,String(t)); return true; },
+      del:p=>{ files.delete(p); return true; },
+      list:d=>[...files.keys()].filter(p=>p.startsWith(d+"/")&&!p.slice(d.length+1).includes("/"))
+        .map(p=>p.slice(d.length+1)),
+      size:p=>files.has(p)?files.get(p).length:-1};
+    const savedFiles=[];
+    ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const native={
+      request(id,m,u,h,b,s){
+        const req={id,method:m,url:u,body:b?JSON.parse(b):null,stream:s};
+        const r=responder(req);
+        setTimeout(()=>{ ctx.window.__prizoraEvent(id,"status",
+            b64(JSON.stringify({status:r.status||200,headers:{}})));
+          (r.chunks||[]).forEach(c2=>ctx.window.__prizoraEvent(id,"data",b64(c2)));
+          ctx.window.__prizoraEvent(id,"end",b64("")); },r.delay||5); },
+      cancel(){}, appVersion:()=> "0.5.1", copyText:()=>true,
+      storageRead:backend.read, storageWrite:backend.write,
+      storageDelete:backend.del, storageList:p=>JSON.stringify(backend.list(p)),
+      storageReadBase64:backend.read, storageWriteBase64:backend.write,
+      storageSize:backend.size,
+      storageInfo:()=>JSON.stringify({freeBytes:1000000000,
+        files:[...files.keys()].map(p=>({path:p,bytes:backend.size(p)}))}),
+      saveTextFile:(f,m,t)=>savedFiles.push({f,t}), shareBackupFile(){}};
+    ctx=vm.createContext({console,setTimeout,clearTimeout,setInterval,clearInterval,
+      TextDecoder,TextEncoder,crypto:globalThis.crypto,URL,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store.has(k)?store.get(k):null,
+                    setItem:(k,v)=>store.set(k,String(v)),
+                    removeItem:k=>store.delete(k)},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null});
+    ctx.window=ctx; ctx.window.PrizoraNative=native;
+    ctx.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx,{filename:"index.html"});
+    return {files,backend,savedFiles,
+      app:()=>registry.get("app").innerHTML,
+      ov:()=>registry.get("overlay").innerHTML,
+      toast:()=>registry.get("toast").textContent,
+      chat:()=>JSON.parse(backend.read("chats/chat1.json"))};
+  };
+  const prose=n=>("The player explored the valley, mapped the river crossing, "+
+    "checked the score screen and talked through saving the game. ").repeat(n);
+  const photo="data:image/jpeg;base64,"+
+    Buffer.from("jpeg-bytes-".repeat(200)).toString("base64");
+  const seedChat=extra=>({connections:[{id:"c1",provider:"unsloth",name:"Remote Unsloth",
+      baseUrl:"https://example.ts.net/v1",apiKey:"k"}],
+    chats:[{id:"chat1",title:"Valley game",connId:"c1",model:"gemma-example",
+      thinking:null,fast:false,search:false,created:1,updated:2,
+      messages:[
+        {role:"user",content:"Here is the valley. "+prose(8),images:[photo]},
+        {role:"assistant",content:"Built it. "+prose(8)+
+          "\n```html\n<html><body>"+"<div class=\"row\">valley</div>".repeat(20)+"</body></html>\n```"+
+          "\n```css\n"+".row{color:#7cc4ff;padding:8px}\n".repeat(14)+"```"+
+          "\n```js\n"+"function valley(){ return drawRiver(); }\n".repeat(22)+"```",
+         reasoning:"thought about the river",model:"gemma-example",
+         sources:[{title:"Map",url:"https://example.com/map"}],
+         toolActivity:[{pluginId:"p1",plugin:"Boards",tool:"score",state:"done",
+           argsText:"{}",argsSummary:"id: 7",resultText:"SCOREBOARD_RESULT 42 points"}]},
+        {role:"user",content:"Fix the score. "+prose(8)},
+        {role:"assistant",content:"Tiny fix. "+prose(8)+"\n```js\nscore++;\n```"},
+        {role:"user",content:"What about saving? "+prose(6)},
+        {role:"assistant",content:"Saving is next. "+prose(6)},
+        {role:"user",content:"And the palette?"},
+        {role:"assistant",content:"Blue, decided."}]}],
+    activeChatId:"chat1",skippedSetup:true,
+    settings:Object.assign({thinking:"medium",defaultConnId:"c1",
+      defaultModel:"gemma-example",autoCompact:false,updates:{autoCheck:false}},
+      extra||{})});
+  const summaryText="## State\nA small valley game: map, river crossing and score screen work, saving is the open problem, and the blue palette won. The Boards plugin reported 42 points; the map source is example.com/map. The user prefers plain JavaScript and short answers. Next step is a save button that survives a reload.";
+  let mode="refusal";
+  const U=makeCtx(seedChat(),req=>{
+    if(req.body && req.body.stream===false){
+      if(mode==="slow") return {delay:2500,chunks:[JSON.stringify(
+        {choices:[{message:{content:summaryText},finish_reason:"stop"}]})]};
+      const content=mode==="refusal"
+        ? "I'm sorry, but I can't summarize this conversation."
+        : summaryText;
+      return {chunks:[JSON.stringify({choices:[{message:{content},
+        finish_reason:mode==="cut"?"length":"stop"}]})]};
+    }
+    return {chunks:[sse("Reply landed."),"data: [DONE]\n"]};
+  });
+  const beforeMsgs=JSON.parse(JSON.stringify(U.chat().messages));
+  click({"data-act":"condense"});
+  ok(/Nothing is deleted/.test(U.ov()) && /can be cancelled/.test(U.ov()),
+     "manual condense explains itself before anything runs");
+  click({"data-act":"condense-yes"}); await sleep(90);
+  eq(U.chat().messages,beforeMsgs,"a refused summary leaves the chat exactly as it was");
+  ok(/refused to summarize/.test(U.toast()) && /unchanged/.test(U.toast()),
+     "and says so plainly: "+U.toast());
+  mode="cut";
+  click({"data-act":"condense"}); click({"data-act":"condense-yes"}); await sleep(90);
+  eq(U.chat().messages,beforeMsgs,"a cut-off summary changes nothing either");
+  ok(U.chat().compactNotBefore>Date.now(),"failures set a real backoff");
+  mode="slow";
+  click({"data-act":"condense"}); click({"data-act":"condense-yes"}); await sleep(40);
+  ok(/Condensing this chat/.test(U.app()) && /condense-cancel/.test(U.app()) &&
+     /busystatus/.test(U.app()),
+     "a running condense is visible, timed and cancellable");
+  click({"data-act":"condense-cancel"}); await sleep(900);
+  eq(U.chat().messages,beforeMsgs,"cancelling leaves the chat untouched");
+  ok(/cancelled/.test(U.toast()),"and says it was cancelled");
+  mode="good";
+  click({"data-act":"condense"}); click({"data-act":"condense-yes"}); await sleep(120);
+  {
+    const c=U.chat();
+    eq(c.messages[0].role,"summary","a good summary lands");
+    eq(c.condenseArchives.length,1,"with one archive");
+    eq(c.condenseArchives[0].messages,undefined,"whose messages are a file, not chat bloat");
+    ok([...U.files.keys()].some(p=>p.startsWith("archives/")),
+       "the archive file is really on disk");
+    const note=c.messages.find(m=>m.role==="note");
+    eq(note.codeAttachments.map(b=>b.lang),["html","css","js"],
+       "the whole project is kept in full, not the tiny fix");
+    ok(/Undo condense/.test(U.app()) && /View originals/.test(U.app()) &&
+       /Delete archive/.test(U.app()),
+       "undo, view and delete are right there in the chat");
+    ok((U.app().match(/data-code-save/g)||[]).length>=3,
+       "each kept block is downloadable");
+    click({"data-act":"archive-view","data-id":c.condenseArchives[0].id});
+    ok(/SCOREBOARD_RESULT/.test(U.ov()) && /data:image\/jpeg/.test(U.ov()) &&
+       /thought about the river/.test(U.ov()),
+       "viewing shows the tool result, the photo and the thinking");
+    click({"data-act":"archive-undo","data-id":c.condenseArchives[0].id});
+    await sleep(30);
+  }
+  eq(U.chat().messages,beforeMsgs,
+     "undo really restores the chat, message for message");
+  eq([...U.files.keys()].filter(p=>p.startsWith("archives/")&&p.endsWith(".json")).length,0,
+     "and the spent archive file goes");
+  ok(U.chat().compactNotBefore>Date.now()+3600000,
+     "auto-compact will not redo what the user just undid");
+  click({"data-act":"condense"}); click({"data-act":"condense-yes"}); await sleep(120);
+  click({"data-act":"open-settings","data-id":"storage"});
+  ok(/Condensed originals/.test(U.app()),"storage accounts for archives by name");
+  click({"data-act":"backup-export"}); await sleep(60);
+  ok(U.savedFiles.length===1 && /SCOREBOARD_RESULT/.test(U.savedFiles[0].t),
+     "a backup carries the archived originals, tool results and all");
+  click({"data-act":"back-chat"});
+  {
+    const id=U.chat().condenseArchives[0].id;
+    click({"data-act":"archive-delete","data-id":id});
+    ok(/can no longer be undone/.test(U.ov()),"deleting an archive asks, honestly");
+    click({"data-act":"confirm-yes"}); await sleep(30);
+    eq(U.chat().condenseArchives.length,0,"explicit delete deletes");
+    eq(U.chat().messages[0].role,"summary","and the summary stays");
+  }
+
+  /* Auto-compact holding a send: Skip really sends */
+  const V=makeCtx(seedChat({autoCompact:true,autoCompactPct:75,
+      contextLimits:{"c1|gemma-example":2000}}),req=>{
+    if(req.body && req.body.stream===false)
+      return {delay:4000,chunks:[JSON.stringify(
+        {choices:[{message:{content:summaryText},finish_reason:"stop"}]})]};
+    return {chunks:[sse("Reply landed anyway."),"data: [DONE]\n"]};
+  });
+  registry.get("composer").value="One more question about saving";
+  fire("composer","input");
+  click({"data-act":"send"}); await sleep(60);
+  ok(/Skip — send anyway/.test(V.app()),
+     "an auto-condense before a send offers a way out, in plain words");
+  click({"data-act":"condense-cancel"});
+  await sleep(1100);
+  ok(V.chat().messages.some(m=>/Reply landed anyway/.test(m.content||"")),
+     "skipping sends the message and the reply lands");
+  ok(!V.chat().messages.some(m=>m.role==="summary"),
+     "with no condense applied behind the user's back");
+  ok(V.chat().compactNotBefore>Date.now(),
+     "and auto-compact leaves the chat alone for a while");
+
+  /* No space freed, and no archive on disk, are both a plain no */
+  const codeSeed=seedChat();
+  codeSeed.chats[0].messages=[
+    {role:"user",content:"make the game"},
+    {role:"assistant",content:"Here.\n```js\n"+"function valley(){ return drawRiver(); }\n".repeat(110)+"```"},
+    {role:"user",content:"thanks"},
+    {role:"assistant",content:"any time"},
+    {role:"user",content:"ok"},
+    {role:"assistant",content:"yes"},
+    {role:"user",content:"and saving?"},
+    {role:"assistant",content:"next"}];
+  const W=makeCtx(codeSeed,req=>req.body&&req.body.stream===false
+    ? {chunks:[JSON.stringify({choices:[{message:{content:
+        "A valley game was built in plain JavaScript, with the river drawn on a canvas. Saving is the next step, the user was happy with the first version, and nothing else was decided yet in this short chat about the game."},
+        finish_reason:"stop"}]})]}
+    : {chunks:[sse("ok"),"data: [DONE]\n"]});
+  const wBefore=JSON.parse(JSON.stringify(W.chat().messages));
+  click({"data-act":"condense"}); click({"data-act":"condense-yes"}); await sleep(100);
+  eq(W.chat().messages,wBefore,
+     "a condense that would free no space is refused, not applied");
+  ok(/wouldn't free any space/.test(W.toast()),"and says why: "+W.toast());
+
+  const X=makeCtx(seedChat(),req=>req.body&&req.body.stream===false
+    ? {chunks:[JSON.stringify({choices:[{message:{content:summaryText},
+        finish_reason:"stop"}]})]}
+    : {chunks:[sse("ok"),"data: [DONE]\n"]}, "archives/");
+  const xBefore=JSON.parse(JSON.stringify(X.chat().messages));
+  click({"data-act":"condense"}); click({"data-act":"condense-yes"}); await sleep(120);
+  eq(X.chat().messages,xBefore,
+     "if the archive cannot be written, the condense is rolled back whole");
+  ok(/archived originals couldn't be saved/.test(X.toast()),
+     "no archive, no condense — said plainly");
+}
 
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

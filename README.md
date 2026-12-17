@@ -56,9 +56,17 @@ chats and keys never leave your phone.
   Every searched reply says which search ran.
 - **Make the model list yours.** Fetch what a server offers, keep only
   the models you want, and rename `gemma-3-12b-it` to just "Gemma".
-- **Long chats that don't fall over.** A context meter, one-tap
-  condensing, and auto-compact at a percentage you choose — plus saved
-  memories so you stop repeating yourself.
+- **Long chats that don't fall over.** A context meter, condensing,
+  and auto-compact at a percentage you choose — plus saved memories so
+  you stop repeating yourself. A condense is reversible: the original
+  messages, photos, plugin results, thinking, sources and code are
+  archived on the phone before the summary replaces them, with Undo,
+  View and Delete right in the chat. A summary that looks like a
+  refusal, a cut-off or a repetition loop is thrown away instead, the
+  current project code (HTML+CSS+JS together, not the last snippet) is
+  kept in full, a running condense can be cancelled — or skipped when
+  it is holding up a send — and auto-compact backs off rather than
+  retrying after every reply.
 - **Your own assistants.** A Coder on your coding model, an everyday
   helper on a fast one — saved instructions, model, thinking, Fast and
   web search, in a spectrum colour, started in one tap from the drawer.
@@ -197,7 +205,8 @@ the same data with every photo present, and keeps the old copy
 untouched until you delete it yourself.
 
 **Settings → Storage & backup** shows what is stored and exports one
-backup file you own: chats with photos, connections, assistants,
+backup file you own: chats with photos and condensed originals,
+connections, assistants,
 plugins, memory and settings. Keys are your explicit choice — **left
 out** (the default), **included under a password** (AES-256-GCM,
 PBKDF2; lose the password and nobody can open it), or included in

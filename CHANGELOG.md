@@ -350,3 +350,58 @@ merge, replace, undo, bad imports; the banner through the real UI.
 Not yet verified on a phone: the migration itself, WebCrypto in the
 WebView, and the SAF/share flows — export a backup first thing and
 check your chats survived.
+
+## 0.5.1 (versionCode 17)
+Condense safety. Condense and auto-compact (on by default at 75%) were
+a one-way door: older messages, photos, tool results, reasoning,
+sources and every code block except the newest were permanently
+deleted, any non-empty reply — a refusal, a token-limit cut-off, a
+repetition loop — became the chat, tool results were never shown to
+the summarizer, a tiny snippet could replace a whole project (an
+HTML+CSS+JS chat kept only the JS), a successful condense that left
+the chat over the line re-fired after every reply because success
+cleared the only guard, and a non-streaming request with a three
+minute cap could silently hold a send with no way out.
+
+Originals are now archived per chat before anything is replaced
+(`archives/<chat>/<id>.json` in the 0.5.0 file storage, written and
+read back before the chat that names it; inline where there are no
+native files), with Undo / View originals / Delete archive in the
+chat note and the + sheet, stacked condenses undone newest first,
+archived photos protected from the unused-photo sweep, archives
+carried in backups, accounted in Storage, and removed with their
+chat. No archive on disk, no condense: a failed archive write rolls
+the whole thing back. Summaries are validated — provider refusal
+fields, cut-off finish reasons, refusal wording, too short for the
+chat, longer or barely shorter than it, repetition, garble, echoed
+transcript or instructions — and a condense that would free no space
+is refused; every rejection leaves the chat exactly as it was and
+backs auto-compact off (10m/30m/2h/6h plus required growth). Manual
+condense asks first in plain words. Auto-compact has real hysteresis:
+after a success the chat must grow meaningfully past the size the
+condense left, the older part must be worth condensing, a cut-off or
+stopped reply is never condensed away on any path (before-send and
+manual included), never during live talk, and undoing a condense
+keeps auto-compact away for a while. The summary transcript includes
+capped tool results, sources, search labels, errors and the chat's
+assistant/model context (photos named, not re-sent; reasoning kept in
+the archive, not re-sent). Kept code is the current project: newest
+substantial block per language in the recent stretch, a much bigger
+file beats a snippet, multi-file replies stay together, each block
+downloadable and sent to the model. A running condense shows elapsed
+time and a loading-model hint and can be cancelled; one holding a
+send offers "Skip — send anyway", which really sends. Settings copy
+states the limits: the model writes the summary and can miss things,
+the archive is not what the model sees, pre-0.5.1 summaries have no
+archive.
+
+795 checks (703 before, the manual-condense test updated for the new
+confirmation): validation refusals, cut-off plans, the still-over-
+the-line re-fire probe, multi-block and snippet-vs-file code, tool
+results in the transcript, archive files with photo protection, undo
+round-trips including stacked condenses, and through the real UI a
+refusal, a cut-off, a cancel, archive/view/undo/delete, backup
+inclusion, skip-and-send, no-space-freed and archive-write rollback.
+Same signing key, additive data only. Not yet verified on a phone:
+the archive files on real storage, a slow local model loading during
+a condense, and how the sheets feel.
