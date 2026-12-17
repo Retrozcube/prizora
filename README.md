@@ -150,7 +150,7 @@ updates → Check for updates**. Android always asks you to confirm an
 install, and it only accepts updates signed with the same key as the
 app you already have.
 
-Requires Android 8.0 (API 26) or newer. The whole app is about 350 KB.
+Requires Android 8.0 (API 26) or newer. The whole app is under 500 KB.
 
 ## Bring your own model
 
@@ -180,6 +180,40 @@ Your data stays on your phone.
 - Voice recognition uses Android's speech recognizer; whether audio is
   processed on-device depends on your phone's settings.
 - Cloud backup of app data is disabled, so keys are not backed up either.
+  The only backup is a file you export yourself (below), and Prizora
+  never sees it.
+
+## Storage & backup
+
+Since 0.5.0 your data lives in Prizora's private app storage as one
+file per chat, one file per photo, and one small file for connections,
+assistants, plugins, memory and settings — not in a single browser
+value with a few-megabyte ceiling. Every save is atomic and keeps the
+previous copy of each file, unchanged chats are not rewritten, and if
+a save ever fails (a full phone, say) a banner stays on screen until
+one really lands. Nothing is ever lost quietly. Updating from an older
+version moves your chats automatically, proves the files read back as
+the same data with every photo present, and keeps the old copy
+untouched until you delete it yourself.
+
+**Settings → Storage & backup** shows what is stored and exports one
+backup file you own: chats with photos, connections, assistants,
+plugins, memory and settings. Keys are your explicit choice — **left
+out** (the default), **included under a password** (AES-256-GCM,
+PBKDF2; lose the password and nobody can open it), or included in
+plain text with a strong warning. Save it wherever you like, or share
+it. Importing shows exactly what is in the file first, then lets you
+**merge** (adds what is new, trusts the phone first) or **replace
+everything** (keys already on the phone are kept wherever the backup
+left them blank). A bad file is refused by name and changes nothing,
+and every import takes a safety copy first, so it can be undone. That
+is also the way to a new phone: export, install Prizora, import.
+
+Honest limits: there is no automatic or cloud backup — if the phone is
+gone and you never exported, the chats are gone with it. A very large
+backup is one large JSON file, photos included. And keys in app
+storage are protected by Android's app sandbox, not by a separate
+Prizora password.
 
 Prizora is an independent app. Provider and model names and marks are
 used only to identify the services you connect to; no provider

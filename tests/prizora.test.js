@@ -114,7 +114,7 @@ const sse = (content, extra) => "data: " + JSON.stringify(Object.assign(
   {choices:[{delta:{content}}]}, extra||{})) + "\n";
 
 ctx = vm.createContext({
-  console, setTimeout, clearTimeout, setInterval, clearInterval, TextDecoder, URL,
+  console, setTimeout, clearTimeout, setInterval, clearInterval, TextDecoder, TextEncoder, crypto:globalThis.crypto, URL,
   atob:s=>Buffer.from(s,"base64").toString("binary"),
   module:{exports:{}}, document:documentStub,
   localStorage:{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v))},
@@ -2197,6 +2197,420 @@ console.log("0.4.2 through the UI: search back, Continue, nothing lost");
   ok(D.app().includes("composer") && !D.app().includes("pl-token"),
      "the add finished quietly in the chat, no screen hijack");
   eq(D.db().chats[0].plugins||null,null,"and it switched itself on nowhere");
+}
+
+
+
+console.log("0.5.0 storage files: migration, failure, recovery");
+{
+  /* A Map backend with the shell's semantics: a write keeps the
+     previous copy as .bak, sizes are real bytes, failures are false. */
+  const makeBackend=()=>{
+    const files=new Map(); let writes=0, fail=null;
+    const backend={
+      files, get writes(){return writes;}, setFail:f=>{fail=f;},
+      read:p=>files.has(p)&&files.get(p).text!==undefined?files.get(p).text:null,
+      write:(p,t)=>{ if(fail&&fail(p)) return false; writes++;
+        if(files.has(p)) files.set(p+".bak",files.get(p));
+        files.set(p,{text:String(t)}); return true; },
+      del:p=>{ files.delete(p); return true; },
+      list:d=>[...files.keys()].filter(p=>p.startsWith(d+"/")&&!p.slice(d.length+1).includes("/"))
+        .map(p=>p.slice(d.length+1)),
+      readB64:p=>files.has(p)&&files.get(p).b64!==undefined?files.get(p).b64:null,
+      writeB64:(p,t)=>{ if(fail&&fail(p)) return false; writes++;
+        if(files.has(p)) files.set(p+".bak",files.get(p));
+        files.set(p,{b64:String(t)}); return true; },
+      size:p=>{ if(!files.has(p)) return -1; const f=files.get(p);
+        return f.b64!==undefined?Buffer.from(f.b64,"base64").length
+                                :Buffer.byteLength(f.text); }
+    };
+    return backend;
+  };
+  const photo=n=>"data:image/jpeg;base64,"+
+    Buffer.from(("jpeg-bytes-"+n+"-").repeat(400)).toString("base64");
+  const realistic=()=>{
+    const chats=[];
+    for(let i=0;i<60;i++) chats.push({id:"chat"+i,title:"Chat "+i,connId:"c1",
+      model:"gemma-example",thinking:null,fast:false,search:i%2===0,
+      plugins:i===1?true:null,pinned:i===0,draft:i===0?"half a thought":"",
+      created:1000+i,updated:2000+i,
+      messages:[
+        {role:"user",content:"Question "+i,images:i<12?[photo(i%4)]:undefined},
+        {role:"assistant",content:"Answer "+i+" "+"word ".repeat(120),
+         reasoning:i===2?"thinking ".repeat(12000):"brief thought",
+         model:"gemma-example",
+         toolActivity:i===3?[{pluginId:"p1",plugin:"Context7",tool:"docs",
+           state:"done",argsText:"{}",resultText:"result ".repeat(4000)}]:undefined}]});
+    return P.migrateDB({
+      connections:[{id:"c1",provider:"unsloth",name:"Remote Unsloth",
+        baseUrl:"https://example.ts.net/v1",apiKey:"secret-key-keep-me",
+        knownModels:Array.from({length:700},(_,i)=>"model-"+i),
+        modelsCurated:true,
+        savedModels:[{id:"gemma-example",displayName:"Gemma"},{id:"qwen-example",displayName:"Qwen"}]},
+       {id:"c2",provider:"openrouter",name:"OpenRouter",
+        baseUrl:"https://openrouter.ai/api/v1",apiKey:"sk-or-secret"}],
+      chats, activeChatId:"chat0", skippedSetup:true,
+      memories:[{id:"m1",text:"Prefers short answers",created:1,updated:1}],
+      assistants:[{id:"a1",name:"Coder",instructions:"Write code.",connId:"c1",
+        model:"qwen-example"}],
+      plugins:[{id:"p1",name:"Context7",url:"https://mcp.context7.com/mcp",
+        token:"plugin-secret",headersText:"X-Extra: hush",enabled:true,
+        tools:Array.from({length:40},(_,i)=>({name:"tool"+i,
+          description:"d".repeat(3000),enabled:true,
+          inputSchema:{type:"object",properties:Object.fromEntries(
+            Array.from({length:30},(_,j)=>["arg"+j,
+              {type:"string",description:"x".repeat(900),examples:["y".repeat(500)]}])),
+            required:["arg0"]}}))}],
+      settings:{thinking:"high",defaultConnId:"c1",defaultModel:"gemma-example",
+        updates:{autoCheck:false},
+        searchService:{kind:"tavily",apiKey:"tvly-secret",url:"",
+          keys:{tavily:"tvly-secret",brave:"brave-secret",serper:""}}}});
+  };
+  const be=makeBackend(), db=realistic(), cache={hashes:{}};
+  ok(JSON.stringify(db).length>500000,"the fixture really is a big old blob");
+  eq(db.plugins[0].tools[0].inputSchema.properties.arg0.description.length,400,
+     "stored MCP schemas are the bounded ones the model saw, not the server's wall");
+  ok(!JSON.stringify(db.plugins).includes("examples"),"schema examples are not kept on the phone");
+  eq(P.writeDbFiles(be,db,cache).ok,true,"migration write lands");
+  eq(P.verifyDbFiles(be,db),true,"and reads back as exactly the same data");
+  eq(be.list("chats").filter(n=>n.endsWith(".json")).length,60,"one file per chat");
+  eq(be.list("media").length,4,"twelve photo messages, four photo files (deduplicated)");
+  ok(!be.read("core.json").includes("data:image") && !be.read("chats/chat0.json").includes("data:image"),
+     "no photo pixels in any JSON");
+  ok(db.chats[0].messages[0].images[0].startsWith("prizora-media:"),"messages keep a reference");
+  eq(db.connections[0].apiKey,"secret-key-keep-me","keys survive the move");
+  eq(db.connections[0].savedModels.map(m=>m.displayName),["Gemma","Qwen"],"curated models survive");
+  eq(db.connections[0].knownModels.length,600,"remembered model lists are capped");
+  ok(db.chats[2].messages[1].reasoning.length<66000 &&
+     /trimmed by Prizora/.test(db.chats[2].messages[1].reasoning),
+     "a runaway reasoning stream is capped, with a marker");
+  ok(db.chats[3].messages[1].toolActivity[0].resultText.length<12500,
+     "old tool results are capped too");
+  const back=P.readDbFiles(be);
+  eq([back.db.chats.length,back.db.assistants.length,back.db.memories.length,
+      back.db.plugins[0].token,back.db.settings.searchService.keys.brave,
+      back.db.chats[0].draft,back.db.activeChatId],
+     [60,1,1,"plugin-secret","brave-secret","half a thought","chat0"],
+     "chats, assistants, memory, tokens, search keys, drafts: all back");
+
+  /* Steady state: unchanged files are not rewritten */
+  let w=be.writes; P.writeDbFiles(be,db,cache);
+  eq(be.writes,w,"an unchanged save writes nothing");
+  db.chats[5].messages.push({role:"user",content:"one more"});
+  P.writeDbFiles(be,db,cache);
+  eq(be.writes,w+1,"one changed chat is one file write, not sixty");
+  db.chats=db.chats.filter(c=>c.id!=="chat59");
+  P.writeDbFiles(be,db,cache);
+  eq(be.size("chats/chat59.json"),-1,"a deleted chat's file goes, after core");
+
+  /* Recovery: corrupt chat, missing chat, orphan, corrupt core */
+  be.files.set("chats/chat5.json",{text:"{half a file"});
+  let got=P.readDbFiles(be);
+  ok(got.db.chats.some(c=>c.id==="chat5") && got.recovered.includes("chat"),
+     "a corrupt chat file recovers from its .bak");
+  be.files.delete("chats/chat6.json"); be.files.delete("chats/chat6.json.bak");
+  got=P.readDbFiles(be);
+  eq(got.missingChats,1,"a chat gone entirely is counted, not hidden");
+  eq(got.db.chats.length,58,"and everything else still loads");
+  be.write("chats/orphan1.json",JSON.stringify({id:"orphan1",title:"Crash chat",messages:[]}));
+  got=P.readDbFiles(be);
+  ok(got.db.chats.some(c=>c.id==="orphan1"),
+     "a chat written just before a crash is recovered as an orphan");
+  be.files.set("core.json",{text:"not json"}); be.files.set("core.json.bak",{text:"also not"});
+  eq(P.readDbFiles(be).error,"core","unreadable core is an error, never an empty database");
+  eq(P.readDbFiles(makeBackend()),null,"no files yet is plainly no files yet");
+
+  /* Failure at each stage is reported, and photos stay inline */
+  for(const [stage,pred] of [["media",p=>p.startsWith("media/")],
+                             ["chat",p=>p.startsWith("chats/")],
+                             ["core",p=>p==="core.json"]]){
+    const b2=makeBackend(); b2.setFail(pred);
+    const d2=realistic();
+    eq(P.writeDbFiles(b2,d2,{hashes:{}}),{ok:false,stage},
+       "a full disk at the "+stage+" stage fails the save, by name");
+    if(stage==="media")
+      ok(d2.chats[0].messages[0].images[0].startsWith("data:image"),
+         "and the photo stays in the message for the retry");
+  }
+  const b3=makeBackend(), d3=realistic();
+  P.writeDbFiles(b3,d3,{hashes:{}});
+  b3.files.delete("media/"+P.mediaRefName(d3.chats[0].messages[0].images[0]));
+  eq(P.verifyDbFiles(b3,d3),false,"verification refuses a migration with a missing photo");
+
+  console.log("0.5.0 backups: keys, encryption, merge, bad files");
+  const mediaDataUrl=u=>{ const n=P.mediaRefName(u);
+    const b64=n&&be.readB64("media/"+n);
+    return b64?"data:image/jpeg;base64,"+b64:null; };
+  /* be's core is corrupt by now; the in-memory db and its photos are fine */
+  const keyless=P.makeBackup(db,{includeKeys:false,appVersion:"0.5.0",mediaDataUrl});
+  const keylessText=JSON.stringify(keyless);
+  ok(!/secret-key|sk-or-secret|plugin-secret|tvly-secret|brave-secret|hush/.test(keylessText),
+     "a keyless backup contains no key, token, header or search key anywhere");
+  eq([keyless.data.chats.length,Object.keys(keyless.media).length,keyless.includesKeys],
+     [59,4,false],"but every chat and photo is in it");
+  const withKeys=P.makeBackup(db,{includeKeys:true,appVersion:"0.5.0",mediaDataUrl});
+  eq(withKeys.data.connections[0].apiKey,"secret-key-keep-me","keys only when chosen");
+  const valid=P.validateBackup(JSON.parse(keylessText));
+  eq([valid.ok,valid.backup.counts.chats,valid.backup.counts.photos,
+      valid.backup.counts.connections,valid.backup.missingPhotos],
+     [true,59,4,2,0],"round-trip validates with honest counts");
+  eq(P.validateBackup({hello:1}).ok,false,"someone else's JSON is refused");
+  ok(/newer Prizora/.test(P.validateBackup({format:"prizora-backup",version:99,data:{chats:[],connections:[]}}).error),
+     "a newer backup says to update first");
+  ok(/cut short/.test(P.validateBackup({format:"prizora-backup",version:1,data:{chats:[]}}).error),
+     "a truncated backup is refused by name");
+  eq(P.validateBackup({format:"prizora-backup",version:1,
+      data:{chats:Array.from({length:20001},()=>({})),connections:[]}}).ok,false,
+     "impossible counts are not trusted");
+  eq(P.validateBackup(null).ok,false,"nothing at all is refused, not crashed on");
+  {
+    const dup=P.validateBackup({format:"prizora-backup",version:1,media:{"../evil.jpg":photo(1),"ok.jpg":"not a photo"},
+      data:{connections:[],chats:[{id:"x",messages:[]},{id:"x",messages:[]}]}});
+    eq(dup.ok,true,"a salvageable backup salvages");
+    ok(dup.backup.data.chats[0].id!==dup.backup.data.chats[1].id,
+       "duplicate chat ids never fight over one file");
+    eq(Object.keys(dup.backup.media),[],"traversal names and non-photos are dropped");
+  }
+  {
+    const envelope=await P.encryptBackup(withKeys,"correct horse battery");
+    const envText=JSON.stringify(envelope);
+    ok(envelope.encrypted && !/secret-key|Chat 0|gemma-example/.test(envText),
+       "the encrypted envelope leaks no keys, chats or models");
+    eq([envelope.kdf,envelope.iterations],["PBKDF2-SHA256",310000],"PBKDF2, 310k rounds");
+    const opened=await P.decryptBackup(JSON.parse(envText),"correct horse battery");
+    eq([opened.data.chats.length,opened.data.connections[0].apiKey,
+        Object.keys(opened.media).length],[59,"secret-key-keep-me",4],
+       "the right password gets everything back, photos included");
+    let refused="";
+    try{ await P.decryptBackup(envelope,"wrong password entirely"); }
+    catch(e){ refused=e.message; }
+    ok(/didn't open/.test(refused),"a wrong password opens nothing");
+    const tampered=JSON.parse(envText);
+    tampered.ciphertext=(tampered.ciphertext[0]==="A"?"B":"A")+tampered.ciphertext.slice(1);
+    refused="";
+    try{ await P.decryptBackup(tampered,"correct horse battery"); }
+    catch(e){ refused=e.message; }
+    ok(/didn't open/.test(refused),"a tampered file fails the GCM tag, never half-imports");
+  }
+  {
+    const current=realistic();
+    const incoming=JSON.parse(JSON.stringify(keyless.data));
+    incoming.chats=incoming.chats.filter(c=>c.id!=="chat1");
+    incoming.chats.push({id:"from-backup",title:"Only in backup",messages:[],updated:9999});
+    incoming.chats.find(c=>c.id==="chat0").title="Newer title";
+    incoming.chats.find(c=>c.id==="chat0").updated=99999;
+    incoming.settings.thinking="low";
+    incoming.memories.push({id:"m2",text:"A second memory"});
+    const merged=P.mergeDbs(current,P.migrateDB(incoming));
+    ok(merged.chats.some(c=>c.id==="from-backup") && merged.chats.some(c=>c.id==="chat1"),
+       "merge is a union: backup-only and phone-only chats both stay");
+    eq(merged.chats.find(c=>c.id==="chat0").title,"Newer title",
+       "a chat on both sides keeps the newer copy");
+    eq([merged.settings.thinking,merged.connections[0].apiKey,merged.memories.length],
+       ["high","secret-key-keep-me",2],
+       "settings and keys trust the phone; new memories arrive");
+    const replaced=P.carryOverKeys(current,P.migrateDB(JSON.parse(JSON.stringify(keyless.data))));
+    eq([replaced.connections[0].apiKey,replaced.plugins[0].token,
+        replaced.settings.searchService.keys.tavily],
+       ["secret-key-keep-me","plugin-secret","tvly-secret"],
+       "replacing with a keyless backup can never wipe the phone's keys");
+  }
+
+  console.log("0.5.0 through the UI: real migration, banner, backup flows");
+  const makeNativeCtx=(legacySeed)=>{
+    const store=new Map();
+    if(legacySeed!==null) store.set("prizora.v1",
+      typeof legacySeed==="string"?legacySeed:JSON.stringify(legacySeed));
+    const files=makeBackend(), saved=[];
+    let failWrites=false;
+    files.setFail(()=>failWrites);
+    ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    let ctx=null;
+    const native={
+      request(id,m,u,h,b2,s){ setTimeout(()=>{ ctx.window.__prizoraEvent(id,"status",
+          b64(JSON.stringify({status:200,headers:{}})));
+        ctx.window.__prizoraEvent(id,"data",b64(sse("ok")+"data: [DONE]\n"));
+        ctx.window.__prizoraEvent(id,"end",b64("")); },5); },
+      cancel(){}, appVersion:()=>"0.5.0", copyText:()=>true,
+      storageRead:p=>files.read(p), storageWrite:(p,t)=>files.write(p,t),
+      storageDelete:p=>files.del(p), storageList:p=>JSON.stringify(files.list(p)),
+      storageReadBase64:p=>files.readB64(p),
+      storageWriteBase64:(p,t)=>files.writeB64(p,t),
+      storageSize:p=>files.size(p),
+      storageInfo:()=>JSON.stringify({freeBytes:50*1024*1024*1024,
+        files:[...files.files.keys()].map(p=>({path:p,bytes:files.size(p)}))}),
+      saveTextFile:(filename,mime,text)=>{ saved.push({filename,mime,text});
+        setTimeout(()=>ctx.window.__prizoraNativeEvent("file","saved",b64("{}")),1); },
+      shareBackupFile:text=>saved.push({filename:"shared",text})
+    };
+    ctx=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,TextEncoder,
+      crypto:globalThis.crypto,URL,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store.has(k)?store.get(k):null,
+                    setItem:(k,v)=>store.set(k,String(v)),
+                    removeItem:k=>store.delete(k)},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx.window=ctx; ctx.window.PrizoraNative=native;
+    ctx.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx,{filename:"index.html"});
+    const waitFor=async(fn,what)=>{ for(let i=0;i<400;i++){ if(fn()) return; await sleep(10); }
+      throw new Error("timed out waiting for "+what); };
+    return {ctx,store,files,saved,waitFor,setFail:v=>{failWrites=v;},
+      app:()=>registry.get("app").innerHTML,
+      bar:()=>registry.get("storagebar").innerHTML,
+      ov:()=>registry.get("overlay").innerHTML};
+  };
+  const seedDb=realistic();
+  /* The legacy blob as 0.4.2 wrote it: photos inline, uncapped */
+  const legacySeed=JSON.parse(JSON.stringify(seedDb));
+  const U=makeNativeCtx(legacySeed);
+  ok(U.files.size("core.json")>0,"first open of 0.5.0 moves the blob into files");
+  eq(U.store.get("prizora.v1"),JSON.stringify(legacySeed),
+     "and leaves the old blob exactly as it was, as a fallback");
+  ok(U.app().includes("data:image/jpeg;base64,"),
+     "the active chat's photo still renders, from its file");
+  ok(!U.bar(),"a clean migration shows no banner at all");
+  click({"data-act":"open-settings","data-id":"storage"});
+  ok(/What's stored/.test(U.app()) && /60 chats/.test(U.app()) &&
+     /4 photo files/.test(U.app()) && /free on the phone/.test(U.app()),
+     "the storage screen shows chats, photos and free space");
+  ok(/pre-0\.5\.0 copy/.test(U.app()),"and names the kept old copy");
+
+  /* Export without keys, through the real buttons */
+  click({"data-act":"backup-export"});
+  await U.waitFor(()=>U.saved.length===1,"keyless export");
+  ok(/^prizora-backup-\d{4}-\d{2}-\d{2}\.json$/.test(U.saved[0].filename),
+     "a dated backup file, saved where the user picks");
+  ok(!/secret-key|plugin-secret/.test(U.saved[0].text),
+     "the default export has no keys in it");
+  eq(JSON.parse(U.saved[0].text).data.chats.length,60,"and all sixty chats");
+
+  /* Encrypted export: password fields, mismatch, then the real thing */
+  click({"data-act":"backup-keys","data-v":"encrypted"});
+  registry.get("backup-pw").value="a good password";
+  registry.get("backup-pw2").value="a different one";
+  click({"data-act":"backup-export"});
+  await sleep(20);
+  ok(/don.+t match/.test(U.app()) && U.saved.length===1,
+     "mismatched passwords export nothing");
+  registry.get("backup-pw").value="a good password";
+  registry.get("backup-pw2").value="a good password";
+  click({"data-act":"backup-export"});
+  await U.waitFor(()=>U.saved.length===2,"encrypted export");
+  const env=JSON.parse(U.saved[1].text);
+  ok(env.encrypted && !U.saved[1].text.includes("secret-key"),
+     "the encrypted export is really encrypted");
+  eq((await P.decryptBackup(env,"a good password")).data.connections[0].apiKey,
+     "secret-key-keep-me","with the keys inside, for the password holder");
+
+  /* Bad import: refused, nothing touched */
+  click({"data-act":"backup-keys","data-v":"none"});
+  const chatsBefore=U.files.list("chats").filter(n=>n.endsWith(".json")).length;
+  registry.get("backup-file").files=[{text:async()=>"{\"not\": \"a backup\"}"}];
+  fire("backup-file","change");
+  await U.waitFor(()=>/isn.+t a Prizora backup/.test(U.app()),"bad import refused");
+  eq(U.files.list("chats").filter(n=>n.endsWith(".json")).length,chatsBefore,
+     "a bad import changes not one file");
+  registry.get("backup-file").files=[{text:async()=>"{cut off in the mid"}];
+  fire("backup-file","change");
+  await U.waitFor(()=>/cut short/.test(U.app()),"truncated import refused");
+
+  /* Good import: preview first, merge, safety copy, undo */
+  const other=JSON.parse(U.saved[0].text);
+  other.data.chats.push({id:"imported1",title:"From the old phone",connId:"c1",
+    model:"gemma-example",messages:[{role:"user",content:"hello again"}],
+    created:5,updated:5000});
+  registry.get("backup-file").files=[{text:async()=>JSON.stringify(other)}];
+  fire("backup-file","change");
+  await U.waitFor(()=>/This backup/.test(U.app()),"import preview");
+  ok(/61/.test(U.app()) && /no keys/.test(U.app()) && /Merge/.test(U.app()) &&
+     /Replace everything/.test(U.app()),
+     "the preview shows counts, keys or none, and both choices");
+  eq(U.files.size("chats/imported1.json"),-1,"nothing imports before the tap");
+  click({"data-act":"backup-apply"});
+  await U.waitFor(()=>/Merged in/.test(U.app()),"merge applied");
+  ok(U.files.size("chats/imported1.json")>0,"the new chat is a file of its own");
+  ok(U.files.size("backups/pre-import.json")>0,"a safety copy was taken first");
+  ok(/secret-key-keep-me/.test(U.files.read("core.json")),
+     "merging a keyless backup kept the phone's key");
+  click({"data-act":"storage-undo-import"});
+  ok(/Undo the last import/.test(U.ov()),"undo asks first");
+  click({"data-act":"confirm-yes"});
+  await U.waitFor(()=>/Back to how it was/.test(U.app()),"undo applied");
+  eq(U.files.size("chats/imported1.json"),-1,"undo really puts it back");
+
+  /* Full storage: a banner that stays, on every screen, until saved */
+  U.setFail(true);
+  click({"data-act":"storage-clear-models"});
+  ok(/Not saved/.test(U.bar()) && /only in memory/.test(U.bar()),
+     "a failed save is a banner, not a toast");
+  click({"data-act":"back-chat"});
+  ok(/Not saved/.test(U.bar()),"it follows the user back to the chat");
+  click({"data-act":"storage-retry"});
+  ok(/Not saved/.test(U.bar()),"and a retry that still fails keeps it up");
+  U.setFail(false);
+  click({"data-act":"storage-retry"});
+  eq(U.bar(),"","only a save that lands takes it down");
+
+  /* Corrupt legacy data: kept, named, never overwritten */
+  const V=makeNativeCtx("{definitely not json");
+  ok(/could not be read/.test(V.bar()),"corrupt old data is announced, not swallowed");
+  eq(V.store.get("prizora.v1.corrupt"),"{definitely not json",
+     "and the unreadable copy is kept");
+  click({"data-act":"open-settings","data-id":"storage"});
+  ok(/Recovery copies/.test(V.app()) && /unreadable copy/.test(V.app()),
+     "reachable in Storage & backup, to export or delete");
+
+  /* Migration that cannot land: old storage, untouched, plain words */
+  const W=(()=>{ const s2=JSON.parse(JSON.stringify(legacySeed));
+    return s2; })();
+  {
+    const store=new Map([["prizora.v1",JSON.stringify(W)]]);
+    ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    let ctx=null;
+    const native={request(){},cancel(){},appVersion:()=>"0.5.0",copyText:()=>true,
+      storageRead:()=>null,storageWrite:()=>false,storageDelete:()=>true,
+      storageList:()=>"[]",storageReadBase64:()=>null,storageWriteBase64:()=>false,
+      storageSize:()=>-1,storageInfo:()=>'{"files":[],"freeBytes":0}'};
+    ctx=vm.createContext({console,setTimeout,clearTimeout,setInterval,clearInterval,
+      TextDecoder,TextEncoder,crypto:globalThis.crypto,URL,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store.has(k)?store.get(k):null,
+                    setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch"); },window:null});
+    ctx.window=ctx; ctx.window.PrizoraNative=native;
+    ctx.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx,{filename:"index.html"});
+    ok(/couldn.+t move your chats/.test(registry.get("storagebar").innerHTML),
+       "a migration that cannot land says so plainly");
+    ok(registry.get("app").innerHTML.includes("data:image/jpeg"),
+       "and the chats are right there, on the old storage, photos and all");
+  }
+
+  /* Shell and scripts carry their half */
+  const java=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  ok(/getCanonicalFile/.test(java) && /contains\("\.\."\)/.test(java) &&
+     /getFD\(\)\.sync\(\)/.test(java) && /"\.bak"/.test(java),
+     "the shell validates paths and writes atomically with a .bak");
+  const provider=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/UpdateProvider.java"),"utf8");
+  ok(/BACKUP_URI/.test(provider) && /isBackupUri/.test(provider),
+     "sharing serves one fixed backup file, like the update APK");
+  const buildSh=fs.readFileSync(path.join(__dirname,"../build.sh"),"utf8");
+  ok(/PRIZORA_CREATE_NEW_KEY/.test(buildSh) && /Refusing to build/.test(buildSh),
+     "build.sh refuses to silently invent a signing key");
+  const releaseSh=fs.readFileSync(path.join(__dirname,"../release.sh"),"utf8");
+  ok(/signing-fingerprint\.txt/.test(releaseSh) && /Refusing to release/.test(releaseSh),
+     "release.sh checks the certificate fingerprint");
 }
 
 

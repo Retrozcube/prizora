@@ -285,3 +285,68 @@ after a few seconds of silence, typed and live, "Still waiting — 12s.
 Your computer may be loading the model…", with no false timeout.
 
 620 checks.
+
+## 0.5.0 (versionCode 16)
+Storage and backup, the deep scan's biggest risk. Up to 0.4.2
+everything — chats, photos as data URLs, reasoning, tool results,
+keys, plugins, memory — lived in one localStorage value with a
+few-megabyte WebView ceiling, and once it filled, saves failed behind
+a single toast while the app carried on in memory. There was no
+backup at all.
+
+Now: app-private files through a synchronous native bridge, so load
+and every save keep their old meaning with no async rewrite.
+core.json (connections and keys, assistants, plugins, memory,
+settings, chat order), one JSON per chat, one real file per photo
+(deduplicated, messages keep a reference, read on demand). Writes
+are atomic in the shell (temp, fsync, previous copy as .bak, rename,
+paths validated and canonicalised), photos and chats land before
+core, deleted chat files go only after core no longer names them,
+and a hash cache means a save during streaming touches only the chat
+that changed. A corrupt file recovers from its .bak, a chat written
+just before a crash is recovered as an orphan, a missing chat is
+counted and announced, and unreadable core is never an empty
+database.
+
+Migration from prizora.v1 is automatic, idempotent and verified: the
+files must read back as exactly the same data with every photo
+present before they are used, the old blob is left untouched as a
+fallback (visible and deletable in Settings), and any failure
+removes the new core and carries on with the old storage, saying so
+plainly with a retry in Settings. Same data shape throughout; a
+desktop browser keeps localStorage. Stored data is bounded where it
+was not: MCP schemas are kept exactly as sent to the model (the
+server's unbounded original is gone), runaway reasoning and old tool
+results are capped with a marker, remembered model lists capped.
+
+A failed save is a persistent banner on every screen, with Retry,
+until a save lands — never a toast again. Settings → Storage &
+backup shows chats, photos, core, plugins, recovery copies, total
+and free space, and can delete unused photos and remembered model
+lists. Backup export is one JSON file the user owns (chats with
+photos, connections, assistants, plugins, memory, settings), saved
+through SAF or shared; keys are excluded by default, included under
+a password (WebCrypto PBKDF2-SHA256 310k → AES-256-GCM, envelope
+hides even the chat count), or plain only behind a strong warning
+and a confirm. Import picks a file, unlocks it if needed, previews
+date, version, counts and keys-or-none, then merges (union, phone
+first, newer chat wins) or replaces (phone keys kept wherever the
+backup left them blank). Bad, truncated, newer or impossible files
+are refused by name and change nothing; every import takes a safety
+copy first and can be undone. Unreadable recovery copies are
+reachable in the same screen, to export or delete.
+
+Signing-key guards: build.sh refuses loudly when the keystore is
+missing instead of silently inventing a key that cannot update
+anyone (--create-new-key says it explicitly), and release.sh checks
+the APK's certificate against the public fingerprint in
+signing-fingerprint.txt before anything is pushed.
+
+703 checks: realistic 60-chat migration with photos, plugins,
+assistants, curated models and keys; unchanged saves write nothing;
+failure at each stage; corrupt/missing/orphan recovery; keyless,
+keyed and encrypted round-trips, wrong password and tampering;
+merge, replace, undo, bad imports; the banner through the real UI.
+Not yet verified on a phone: the migration itself, WebCrypto in the
+WebView, and the SAF/share flows — export a backup first thing and
+check your chats survived.

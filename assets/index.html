@@ -531,12 +531,37 @@ select.field{appearance:none;-webkit-appearance:none}
 .permargs{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.55;
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--bg2);
   border:1px solid var(--line);border-radius:14px;padding:13px 14px;max-height:34dvh;overflow-y:auto}
+
+/* ---------- 0.5.0 storage banner + backup ---------- */
+/* Outside #app like the update bar, and above it: a failed save must
+   survive every screen change and never be scrolled away. */
+#storagebar{position:fixed;left:12px;right:12px;top:calc(10px + var(--sat));z-index:40;
+  max-width:640px;margin:0 auto}
+#storagebar:empty{display:none}
+.storagebanner{display:flex;align-items:center;gap:9px;padding:12px 10px 12px 15px;
+  border-radius:18px;background:#33151d;border:1px solid rgba(255,107,107,.65);
+  box-shadow:0 14px 38px rgba(0,0,0,.6)}
+.storagebanner.noticebar{background:#2b2110;border-color:rgba(255,178,36,.6)}
+.storagebanner .grow{flex:1;min-width:0}
+.storagebanner .t{font-weight:740;font-size:15px}
+.storagebanner .d{font-size:12.5px;color:var(--muted);line-height:1.4}
+.storagebanner .view{flex:none;min-height:44px;padding:9px 14px;border-radius:999px;
+  font-weight:700;font-size:14px;background:#e5484d;color:#fff}
+.storagebanner .view.alt{background:var(--surface3);color:var(--text)}
+.storagebanner .x{flex:none;width:42px;height:44px;font-size:22px;color:var(--muted)}
+.usagerow{display:flex;align-items:baseline;gap:10px;padding:9px 2px;
+  border-bottom:1px solid var(--line);font-size:14px}
+.usagerow:last-child{border-bottom:0}
+.usagerow .grow{flex:1;min-width:0}
+.usagerow .d{font-size:12px;color:var(--faint)}
+.usagerow .v{font-weight:700;white-space:nowrap}
 </style>
 </head>
 <body>
 <div id="app"></div>
 <div id="overlay"></div>
 <div id="updatebar"></div>
+<div id="storagebar"></div>
 <div id="toast" role="status"></div>
 <script>
 "use strict";
@@ -2470,8 +2495,12 @@ function normalizePluginTool(t){
   if(!t || typeof t!=="object" || !String(t.name||"").trim()) return null;
   return {name:String(t.name).slice(0,200),
     description:String(t.description||"").slice(0,2000),
-    inputSchema:(t.inputSchema && typeof t.inputSchema==="object" &&
-                 !Array.isArray(t.inputSchema)) ? t.inputSchema : {type:"object",properties:{}},
+    /* Stored exactly as it would be sent (0.5.0): cleanInputSchema
+       already bounded depth, keys and string length for the model,
+       so keeping the server's unbounded original on the phone only
+       bloated storage — a big catalog could be megabytes of schema
+       nobody ever used. Nothing the model saw changes. */
+    inputSchema:cleanInputSchema(t.inputSchema),
     enabled:t.enabled!==false};
 }
 function normalizePlugin(p){
@@ -2930,6 +2959,473 @@ function cameraTransition(s, ev){
   return s;
 }
 
+
+/* ---- storage files, media and backups (0.5.0) -----------------------
+   Up to 0.4.2 everything — chats, photos as data URLs, reasoning,
+   tool results, keys, plugins, memory — lived in ONE localStorage
+   value ("prizora.v1"), which Android WebView caps at a few MB. Once
+   full, every save failed and the app quietly carried on in memory.
+   0.5.0 stores the same data shape in app-private files through the
+   native bridge:
+
+     core.json            everything except chats (connections and
+                          keys, assistants, plugins, memory, settings)
+                          plus chatOrder
+     chats/<id>.json      one chat per file
+     media/<hash>.jpg     one photo per file, real bytes; the message
+                          keeps only "prizora-media:<name>"
+     backups/pre-import.json   the safety copy taken before an import
+
+   Every write is atomic in the shell (temp file, fsync, previous copy
+   kept as <name>.bak, rename), chats and photos land before core, and
+   deleted chat files go only after core no longer names them — so a
+   crash mid-save leaves either the old state, the new state, or a new
+   chat file the loader recovers as an orphan, never a hole. Unchanged
+   files are not rewritten (hash cache), so a save during streaming
+   touches only the chat that changed.
+
+   All of this is pure over an injected backend
+     {read, write, del, list, readB64, writeB64, size}
+   so migration, failure and backup round-trips are tested in node
+   against a Map, not hoped for on a phone. Without the native bridge
+   (desktop page) the app keeps the old localStorage behaviour. */
+var MEDIA_REF = "prizora-media:";
+var STORAGE_SCHEMA = 2;
+var REASONING_STORED_CHARS = 64000;  /* one reply's thinking, as kept */
+var TOOL_TEXT_STORED_CHARS = 12000;  /* backstop; live results keep 8000 */
+/* cyrb53, two seeds: a change detector and a photo name, never a
+   security boundary. Photo names also carry the byte length, and a
+   same-name file of a different size is never reused. */
+function hashText(s){
+  var str = String(s==null?"":s);
+  function cyrb(seed){
+    var h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for(var i=0;i<str.length;i++){
+      var ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1>>>16), 2246822507) ^ Math.imul(h2 ^ (h2>>>13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2>>>16), 2246822507) ^ Math.imul(h1 ^ (h1>>>13), 3266489909);
+    return (h2>>>0).toString(16).padStart(8,"0") + (h1>>>0).toString(16).padStart(8,"0");
+  }
+  return cyrb(0) + cyrb(0x9e3779b9);
+}
+function canonicalJson(v){
+  if(v===null || typeof v!=="object") return JSON.stringify(v===undefined?null:v);
+  if(Array.isArray(v)) return "["+v.map(canonicalJson).join(",")+"]";
+  return "{"+Object.keys(v).sort().filter(function(k){ return v[k]!==undefined; })
+    .map(function(k){ return JSON.stringify(k)+":"+canonicalJson(v[k]); }).join(",")+"}";
+}
+function parseImageDataUrl(u){
+  var m = /^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/
+    .exec(String(u==null?"":u));
+  if(!m) return null;
+  var ext = m[1]==="jpeg" ? "jpg" : m[1];
+  var b64 = m[2].replace(/\s+/g,"");
+  if(!b64) return null;
+  return {mime:"image/"+(ext==="jpg"?"jpeg":ext), ext:ext, b64:b64,
+          bytes:Math.floor(b64.length*3/4) - (b64.slice(-2)==="=="?2:b64.slice(-1)==="="?1:0)};
+}
+function isMediaRef(u){ return typeof u==="string" && u.indexOf(MEDIA_REF)===0; }
+function mediaRefName(u){
+  if(!isMediaRef(u)) return null;
+  var name = u.slice(MEDIA_REF.length);
+  return /^[A-Za-z0-9._-]{1,120}$/.test(name) && name.indexOf("..")<0 ? name : null;
+}
+function mimeForMediaName(name){
+  var ext = String(name||"").split(".").pop().toLowerCase();
+  return ext==="png" ? "image/png" : ext==="webp" ? "image/webp"
+       : ext==="gif" ? "image/gif" : "image/jpeg";
+}
+function eachChatMessage(db, fn){
+  ((db && db.chats)||[]).forEach(function(c){
+    ((c && c.messages)||[]).forEach(function(m){ fn(m, c); });
+  });
+}
+function referencedMedia(db){
+  var out = {};
+  eachChatMessage(db, function(m){
+    (Array.isArray(m.images)?m.images:[]).forEach(function(u){
+      var n = mediaRefName(u); if(n) out[n]=1;
+    });
+  });
+  return out;
+}
+/* Sensible ceilings on what is KEPT, applied only past the limit so
+   ordinary chats are never touched. A runaway reasoning stream or a
+   tool result from before the live caps existed cannot bloat a chat
+   file forever; the marker says plainly that Prizora trimmed it. */
+function capStoredData(db){
+  eachChatMessage(db, function(m){
+    if(typeof m.reasoning==="string" && m.reasoning.length>REASONING_STORED_CHARS)
+      m.reasoning = m.reasoning.slice(0,REASONING_STORED_CHARS)+
+        "\n\n[…thinking trimmed by Prizora: only the first "+
+        REASONING_STORED_CHARS+" characters are kept.]";
+    (Array.isArray(m.toolActivity)?m.toolActivity:[]).forEach(function(a){
+      if(!a) return;
+      /* +300: the truncation marker itself must not retrigger the
+         cap on every save and rewrite the chat forever. */
+      if(typeof a.resultText==="string" && a.resultText.length>TOOL_TEXT_STORED_CHARS+300)
+        a.resultText = truncateToolText(a.resultText, TOOL_TEXT_STORED_CHARS);
+      if(typeof a.argsText==="string" && a.argsText.length>TOOL_TEXT_STORED_CHARS+300)
+        a.argsText = truncateToolText(a.argsText, TOOL_TEXT_STORED_CHARS);
+    });
+  });
+  ((db && db.connections)||[]).forEach(function(c){
+    if(Array.isArray(c.knownModels) && c.knownModels.length>600)
+      c.knownModels = c.knownModels.slice(0,600);
+  });
+  return db;
+}
+function chatFileName(id){
+  var s = String(id==null?"":id);
+  return (/^[A-Za-z0-9_-]{1,80}$/.test(s) ? s : "c"+hashText(s)) + ".json";
+}
+/* Photos out of the JSON, into files. A message is only rewritten to
+   a reference AFTER its photo is safely on disk; on any failure the
+   data URL stays exactly where it was and the caller reports the
+   save as failed, so a retry can still succeed. */
+function extractMedia(backend, db){
+  var written = 0, failed = 0;
+  eachChatMessage(db, function(m){
+    if(!Array.isArray(m.images)) return;
+    m.images = m.images.map(function(u){
+      var p = parseImageDataUrl(u);
+      if(!p) return u;
+      var name = hashText(p.b64)+"-"+p.bytes+"."+p.ext;
+      var size = backend.size("media/"+name);
+      if(size===p.bytes) return MEDIA_REF+name;      /* already stored */
+      if(size>=0) name = hashText(p.b64)+"-"+p.bytes+"-"+uid()+"."+p.ext;
+      if(backend.writeB64("media/"+name, p.b64)){ written++; return MEDIA_REF+name; }
+      failed++; return u;
+    });
+  });
+  return {written:written, failed:failed};
+}
+function writeDbFiles(backend, db, cache){
+  cache = cache || {};
+  cache.hashes = cache.hashes || {};
+  capStoredData(db);
+  var media = extractMedia(backend, db);
+  if(media.failed) return {ok:false, stage:"media"};
+  function writeChanged(path, text){
+    var h = hashText(text);
+    if(cache.hashes[path]===h && backend.size(path)>=0) return true;
+    if(!backend.write(path, text)) return false;
+    cache.hashes[path]=h; return true;
+  }
+  var expected = {};
+  for(var i=0;i<(db.chats||[]).length;i++){
+    var c = db.chats[i], file = chatFileName(c.id);
+    expected[file]=1;
+    if(!writeChanged("chats/"+file, JSON.stringify(c)))
+      return {ok:false, stage:"chat"};
+  }
+  var core = {};
+  Object.keys(db).forEach(function(k){ if(k!=="chats") core[k]=db[k]; });
+  core.storageSchema = STORAGE_SCHEMA;
+  core.chatOrder = (db.chats||[]).map(function(c){ return c.id; });
+  if(!writeChanged("core.json", JSON.stringify(core)))
+    return {ok:false, stage:"core"};
+  /* Only now: chat files core no longer names are really deleted
+     chats. Photos are never garbage-collected here — an edit in
+     flight deliberately saves the previous messages, and its new
+     photo must not look unused. Storage settings offers that sweep
+     explicitly instead. */
+  (backend.list("chats")||[]).forEach(function(name){
+    if(/\.json$/.test(name) && !expected[name]){
+      backend.del("chats/"+name); backend.del("chats/"+name+".bak");
+      delete cache.hashes["chats/"+name];
+    }
+  });
+  return {ok:true, mediaWritten:media.written};
+}
+function readJsonWithBak(backend, path){
+  var text = backend.read(path);
+  if(text!=null){
+    try{ return {value:JSON.parse(text), recovered:false}; }catch(e){}
+  }
+  var bak = backend.read(path+".bak");
+  if(bak!=null){
+    try{ return {value:JSON.parse(bak), recovered:true}; }catch(e){}
+  }
+  return {value:null, missing:text==null && bak==null};
+}
+/* null when there is no file storage yet; {error} when core exists
+   but neither copy can be read (the caller falls back and says so);
+   otherwise the database, with anything recovered named. A chat
+   file core does not name is an orphan from a crash mid-save and is
+   kept — resurrecting a just-deleted chat in that same rare window
+   is the better failure than losing a just-written one. */
+function readDbFiles(backend){
+  if(backend.size("core.json")<0 && backend.size("core.json.bak")<0) return null;
+  var core = readJsonWithBak(backend, "core.json");
+  if(!core.value || typeof core.value!=="object" || Array.isArray(core.value))
+    return {error:"core"};
+  var db = core.value, recovered = [], missingChats = 0;
+  if(core.recovered) recovered.push("core");
+  var order = Array.isArray(db.chatOrder) ? db.chatOrder : [];
+  delete db.chatOrder; delete db.storageSchema;
+  var chats = [], seen = {}, expected = {};
+  order.forEach(function(id){
+    var file = chatFileName(id); expected[file]=1;
+    var got = readJsonWithBak(backend, "chats/"+file);
+    if(got.value && typeof got.value==="object"){
+      if(got.recovered) recovered.push("chat");
+      if(!seen[got.value.id]){ seen[got.value.id]=1; chats.push(got.value); }
+    } else missingChats++;
+  });
+  (backend.list("chats")||[]).forEach(function(name){
+    if(!/\.json$/.test(name) || expected[name]) return;
+    var got = readJsonWithBak(backend, "chats/"+name);
+    if(got.value && typeof got.value==="object" && got.value.id && !seen[got.value.id]){
+      seen[got.value.id]=1; chats.push(got.value); recovered.push("orphan");
+    }
+  });
+  db.chats = chats;
+  return {db:db, recovered:recovered, missingChats:missingChats};
+}
+/* Migration proof, not hope: what was written is read back and must
+   be the same data (key order aside), and every photo a message
+   names must exist. Anything less and the caller removes core.json
+   and stays on the old storage, untouched. */
+function verifyDbFiles(backend, db){
+  var got = readDbFiles(backend);
+  if(!got || got.error || got.missingChats) return false;
+  if(canonicalJson(got.db)!==canonicalJson(db)) return false;
+  var refs = referencedMedia(db);
+  return Object.keys(refs).every(function(n){ return backend.size("media/"+n)>=0; });
+}
+
+/* ---- backup files ----------------------------------------------------
+   One JSON file the user owns: the whole database in its normal
+   shape, photos in a media map (name -> data URL) so the same photo
+   in three chats is stored once. Keys are an explicit choice:
+   left out (the default), or included only inside password
+   encryption, or — with a strong warning in the UI — plain. */
+var BACKUP_FORMAT = "prizora-backup", BACKUP_VERSION = 1;
+function stripSecrets(db){
+  ((db && db.connections)||[]).forEach(function(c){ c.apiKey=""; });
+  ((db && db.plugins)||[]).forEach(function(p){ p.token=""; p.headersText=""; });
+  var svc = db && db.settings && db.settings.searchService;
+  if(svc){ svc.apiKey=""; if(svc.keys) Object.keys(svc.keys).forEach(function(k){ svc.keys[k]=""; }); }
+  return db;
+}
+function makeBackup(db, opts){
+  opts = opts||{};
+  var copy = JSON.parse(JSON.stringify(db));
+  if(!opts.includeKeys) stripSecrets(copy);
+  var media = {}, missing = 0, refs = referencedMedia(copy);
+  Object.keys(refs).forEach(function(name){
+    var dataUrl = opts.mediaDataUrl ? opts.mediaDataUrl(MEDIA_REF+name) : null;
+    if(dataUrl) media[name]=dataUrl; else missing++;
+  });
+  return {format:BACKUP_FORMAT, version:BACKUP_VERSION,
+    appVersion:String(opts.appVersion||""), createdAt:opts.now||Date.now(),
+    includesKeys:!!opts.includeKeys, missingPhotos:missing,
+    data:copy, media:media};
+}
+function backupCounts(backup){
+  var d = (backup && backup.data)||{};
+  var messages = 0;
+  (d.chats||[]).forEach(function(c){ messages += ((c&&c.messages)||[]).length; });
+  var inline = 0;
+  eachChatMessage(d, function(m){
+    (Array.isArray(m.images)?m.images:[]).forEach(function(u){
+      if(parseImageDataUrl(u)) inline++;
+    });
+  });
+  return {chats:(d.chats||[]).length, messages:messages,
+    photos:Object.keys((backup&&backup.media)||{}).length + inline,
+    connections:(d.connections||[]).length,
+    assistants:(d.assistants||[]).length,
+    plugins:(d.plugins||[]).length, memories:(d.memories||[]).length};
+}
+/* Validate before anything is touched. A bad file is a message, not
+   a wipe: wrong format, a newer version than this app understands,
+   missing halves and absurd counts are all refused by name. The
+   database itself then goes through migrateDB, the same salvage
+   every load uses, so an old backup upgrades like old storage. */
+function validateBackup(obj){
+  if(!obj || typeof obj!=="object" || Array.isArray(obj))
+    return {ok:false, error:"That file isn't a Prizora backup."};
+  if(obj.format!==BACKUP_FORMAT)
+    return {ok:false, error:"That file isn't a Prizora backup — it doesn't carry Prizora's backup marker."};
+  if(obj.encrypted) return {ok:false, encrypted:true,
+    error:"That backup is password-protected."};
+  if(+obj.version>BACKUP_VERSION)
+    return {ok:false, error:"That backup was made by a newer Prizora (backup version "+
+      obj.version+"). Update Prizora first, then import it."};
+  if(!obj.data || typeof obj.data!=="object" || Array.isArray(obj.data))
+    return {ok:false, error:"That backup has no data in it — the file may be cut short."};
+  var d = obj.data;
+  if(!Array.isArray(d.chats) || !Array.isArray(d.connections))
+    return {ok:false, error:"That backup is missing its chats or connections — the file may be cut short."};
+  if(d.chats.length>20000 || d.connections.length>1000)
+    return {ok:false, error:"That backup claims an impossible number of chats or connections, so Prizora won't trust it."};
+  var media = {};
+  if(obj.media && typeof obj.media==="object" && !Array.isArray(obj.media)){
+    var names = Object.keys(obj.media);
+    if(names.length>50000)
+      return {ok:false, error:"That backup claims an impossible number of photos, so Prizora won't trust it."};
+    names.forEach(function(n){
+      if(/^[A-Za-z0-9._-]{1,120}$/.test(n) && n.indexOf("..")<0 &&
+         parseImageDataUrl(obj.media[n])) media[n]=obj.media[n];
+    });
+  }
+  var backup = {format:BACKUP_FORMAT, version:+obj.version||1,
+    appVersion:String(obj.appVersion||""), createdAt:+obj.createdAt||0,
+    includesKeys:!!obj.includesKeys, data:migrateDB(d), media:media};
+  /* Duplicate chat ids would fight over one file; later ones get a
+     fresh id rather than silently replacing the first. */
+  var seen = {};
+  backup.data.chats.forEach(function(c){
+    if(seen[c.id]) c.id = uid();
+    seen[c.id]=1;
+  });
+  var refs = referencedMedia(backup.data), missing = 0;
+  Object.keys(refs).forEach(function(n){ if(!media[n]) missing++; });
+  backup.missingPhotos = missing;
+  backup.counts = backupCounts(backup);
+  return {ok:true, backup:backup};
+}
+/* Keys already on the phone survive a keyless backup: matching
+   connections and plugins keep the secret the backup left blank,
+   and search keys too. Replacing your chats must never be a sneaky
+   way to lose every key. */
+function carryOverKeys(current, incoming){
+  var conns = {}, plugs = {};
+  ((current&&current.connections)||[]).forEach(function(c){ conns[c.id]=c; });
+  ((current&&current.plugins)||[]).forEach(function(p){ plugs[p.id]=p; });
+  ((incoming&&incoming.connections)||[]).forEach(function(c){
+    if(!c.apiKey && conns[c.id]) c.apiKey = conns[c.id].apiKey||"";
+  });
+  ((incoming&&incoming.plugins)||[]).forEach(function(p){
+    var old = plugs[p.id]; if(!old) return;
+    if(!p.token) p.token = old.token||"";
+    if(!p.headersText) p.headersText = old.headersText||"";
+  });
+  var a = current&&current.settings&&current.settings.searchService;
+  var b = incoming&&incoming.settings&&incoming.settings.searchService;
+  if(a && b){
+    if(b.keys && a.keys) Object.keys(b.keys).forEach(function(k){
+      if(!b.keys[k] && a.keys[k]) b.keys[k]=a.keys[k];
+    });
+    if(!b.apiKey) b.apiKey = (b.keys && b.keys[b.kind]) || a.apiKey || "";
+  }
+  return incoming;
+}
+/* Merge is a union that trusts the phone first: new chats,
+   connections, assistants, plugins and memories are added; a chat
+   on both sides keeps whichever was updated later; everything else
+   already here (settings included) stays, except blank secrets the
+   backup can fill. */
+function mergeDbs(current, incoming){
+  var db = JSON.parse(JSON.stringify(current));
+  var inc = JSON.parse(JSON.stringify(incoming));
+  function byId(list){ var m={}; (list||[]).forEach(function(x){ if(x&&x.id) m[x.id]=x; }); return m; }
+  var conns = byId(db.connections);
+  (inc.connections||[]).forEach(function(c){
+    if(!conns[c.id]){ db.connections.push(c); conns[c.id]=c; }
+    else if(!conns[c.id].apiKey && c.apiKey) conns[c.id].apiKey=c.apiKey;
+  });
+  var plugs = byId(db.plugins);
+  (inc.plugins||[]).forEach(function(p){
+    if(!plugs[p.id]){ db.plugins.push(p); plugs[p.id]=p; }
+    else { if(!plugs[p.id].token && p.token) plugs[p.id].token=p.token;
+           if(!plugs[p.id].headersText && p.headersText) plugs[p.id].headersText=p.headersText; }
+  });
+  var assts = byId(db.assistants);
+  (inc.assistants||[]).forEach(function(a){
+    if(!assts[a.id]){ db.assistants.push(a); assts[a.id]=a; }
+  });
+  var mems = byId(db.memories), memText = {};
+  (db.memories||[]).forEach(function(m){ memText[m.text]=1; });
+  (inc.memories||[]).forEach(function(m){
+    if(m.id && mems[m.id]) return;
+    if(memText[m.text]) return;
+    if(!m.id) m.id=uid();
+    db.memories.push(m); mems[m.id]=m; memText[m.text]=1;
+  });
+  var chats = byId(db.chats);
+  (inc.chats||[]).forEach(function(c){
+    var old = chats[c.id];
+    if(!old){ db.chats.push(c); chats[c.id]=c; }
+    else if((+c.updated||0) > (+old.updated||0))
+      db.chats[db.chats.indexOf(old)] = c;
+  });
+  return db;
+}
+/* Password encryption: PBKDF2-SHA256 (310k rounds) -> AES-256-GCM,
+   random salt and IV per file, via WebCrypto. The envelope keeps
+   only the date and app version readable; even the chat count is
+   inside. A wrong password fails the GCM tag, never half-decrypts. */
+var BACKUP_KDF_ROUNDS = 310000;
+function bytesToB64(bytes){
+  var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var out = "";
+  for(var i=0;i<bytes.length;i+=3){
+    var a=bytes[i], b=i+1<bytes.length?bytes[i+1]:0, c=i+2<bytes.length?bytes[i+2]:0;
+    out += chars[a>>2] + chars[((a&3)<<4)|(b>>4)] +
+      (i+1<bytes.length ? chars[((b&15)<<2)|(c>>6)] : "=") +
+      (i+2<bytes.length ? chars[c&63] : "=");
+  }
+  return out;
+}
+function b64ToBytes(b64){
+  var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var s = String(b64||"").replace(/[^A-Za-z0-9+/]/g,""), out = [];
+  for(var i=0;i+1<s.length;i+=4){
+    var a=chars.indexOf(s[i]), b=chars.indexOf(s[i+1]);
+    var c=i+2<s.length?chars.indexOf(s[i+2]):-1, d=i+3<s.length?chars.indexOf(s[i+3]):-1;
+    out.push(((a<<2)|(b>>4))&255);
+    if(c>=0) out.push((((b&15)<<4)|(c>>2))&255);
+    if(d>=0) out.push((((c&3)<<6)|d)&255);
+  }
+  return new Uint8Array(out);
+}
+function backupCrypto(){
+  var c = (typeof crypto!=="undefined") ? crypto : null;
+  return (c && c.subtle && c.getRandomValues) ? c : null;
+}
+async function backupKey(c, password, salt, rounds){
+  var base = await c.subtle.importKey("raw",
+    new TextEncoder().encode(String(password)), "PBKDF2", false, ["deriveKey"]);
+  return c.subtle.deriveKey(
+    {name:"PBKDF2", salt:salt, iterations:rounds, hash:"SHA-256"},
+    base, {name:"AES-GCM", length:256}, false, ["encrypt","decrypt"]);
+}
+async function encryptBackup(backup, password){
+  var c = backupCrypto();
+  if(!c) throw new Error("This device's WebView has no WebCrypto, so Prizora can't encrypt here.");
+  var salt = c.getRandomValues(new Uint8Array(16));
+  var iv = c.getRandomValues(new Uint8Array(12));
+  var key = await backupKey(c, password, salt, BACKUP_KDF_ROUNDS);
+  var plain = new TextEncoder().encode(JSON.stringify(backup));
+  var cipher = await c.subtle.encrypt({name:"AES-GCM", iv:iv}, key, plain);
+  return {format:BACKUP_FORMAT, version:BACKUP_VERSION, encrypted:true,
+    appVersion:backup.appVersion||"", createdAt:backup.createdAt||Date.now(),
+    kdf:"PBKDF2-SHA256", iterations:BACKUP_KDF_ROUNDS,
+    salt:bytesToB64(salt), iv:bytesToB64(iv),
+    ciphertext:bytesToB64(new Uint8Array(cipher))};
+}
+async function decryptBackup(envelope, password){
+  var c = backupCrypto();
+  if(!c) throw new Error("This device's WebView has no WebCrypto, so Prizora can't open an encrypted backup here.");
+  var rounds = Math.min(2000000, Math.max(10000, +envelope.iterations||BACKUP_KDF_ROUNDS));
+  var key = await backupKey(c, password, b64ToBytes(envelope.salt), rounds);
+  var plain;
+  try{
+    plain = await c.subtle.decrypt({name:"AES-GCM", iv:b64ToBytes(envelope.iv)},
+      key, b64ToBytes(envelope.ciphertext));
+  }catch(e){
+    throw new Error("That password didn't open the backup. Nothing was changed.");
+  }
+  try{ return JSON.parse(new TextDecoder().decode(plain)); }
+  catch(e){ throw new Error("The backup opened, but what was inside couldn't be read. Nothing was changed."); }
+}
+
 if(typeof module!=="undefined" && module.exports){
   module.exports={escapeHtml:escapeHtml,normalizeBaseUrl:normalizeBaseUrl,parseModels:parseModels,
     detectBrand:detectBrand,prettyModel:prettyModel,extractUrls:extractUrls,
@@ -2997,6 +3493,18 @@ if(typeof module!=="undefined" && module.exports){
     WAITING_HINT_MS:WAITING_HINT_MS, looksLikeModule:looksLikeModule,
     cameraVideoConstraints:cameraVideoConstraints,
     cameraSnapshotSize:cameraSnapshotSize, CAMERA_SNAPSHOT_MAX:CAMERA_SNAPSHOT_MAX,
+    MEDIA_REF:MEDIA_REF, hashText:hashText, canonicalJson:canonicalJson,
+    parseImageDataUrl:parseImageDataUrl, isMediaRef:isMediaRef,
+    mediaRefName:mediaRefName, mimeForMediaName:mimeForMediaName,
+    referencedMedia:referencedMedia, capStoredData:capStoredData,
+    chatFileName:chatFileName, extractMedia:extractMedia,
+    writeDbFiles:writeDbFiles, readDbFiles:readDbFiles,
+    verifyDbFiles:verifyDbFiles, stripSecrets:stripSecrets,
+    makeBackup:makeBackup, backupCounts:backupCounts,
+    validateBackup:validateBackup, carryOverKeys:carryOverKeys,
+    mergeDbs:mergeDbs, encryptBackup:encryptBackup,
+    decryptBackup:decryptBackup, bytesToB64:bytesToB64,
+    b64ToBytes:b64ToBytes, BACKUP_FORMAT:BACKUP_FORMAT,
     UPDATE_RELEASE_URL:UPDATE_RELEASE_URL};
 }
 
@@ -3008,7 +3516,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.4.2";
+var VERSION = "0.5.0";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -3119,37 +3627,188 @@ Object.assign(ICON, {
   blocks:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2.2"/><rect x="13" y="3" width="8" height="8" rx="2.2"/><rect x="3" y="13" width="8" height="8" rx="2.2"/><path d="M17 13v8M13 17h8" stroke-linecap="round"/></svg>'
 });
 
-/* ---------------- state (localStorage only, v1 key) ---------------- */
+/* ---------------- state: app-private files (0.5.0) ----------------
+   The database keeps exactly its old shape in memory; only where it
+   lives changed. In the Android app that is core.json + one file per
+   chat + one file per photo, through the synchronous native storage
+   bridge — synchronous on purpose, so load and every one of the
+   app's save() calls keep their old meaning instead of an async
+   rewrite of the whole UI. In a desktop browser (no bridge) the old
+   localStorage value is still used, plainly labelled in Settings. */
 var LS_KEY = "prizora.v1";
-var DB = load();
-function load(){
-  var d = null, raw = null;
-  try{ raw = localStorage.getItem(LS_KEY); d = JSON.parse(raw||"null"); }
-  catch(e){
-    /* Keep the unreadable original — never silently overwrite it. */
-    try{ if(raw) localStorage.setItem(LS_KEY+".corrupt", raw); }catch(e2){}
-  }
-  return migrateDB(d);
+var storageBackend = null;       /* native files, when the shell has them */
+var storageMode = "local";       /* "native" | "local" */
+var storageCache = {hashes:{}};
+var storageError = null;         /* a save failed: banner until one lands */
+var storageNotice = null;        /* recovery / fallback news, dismissible */
+var storageHealth = {recovered:[], missingChats:0, migrated:false, fallback:""};
+var mediaCache = {};
+var backupUi = {keys:"none", busy:"", error:"", done:"", preview:null,
+                envelope:null, importMode:"merge"};
+function nativeStorageBackend(){
+  if(!nativeHas("storageRead") || !nativeHas("storageWrite")) return null;
+  return {
+    read:function(p){ var v=nativeCall("storageRead",p);
+      return v===undefined||v===null ? null : String(v); },
+    write:function(p,t){ return !!nativeCall("storageWrite",p,t); },
+    del:function(p){ return !!nativeCall("storageDelete",p); },
+    list:function(p){ try{ var v=JSON.parse(nativeCall("storageList",p)||"[]");
+      return Array.isArray(v)?v:[]; }catch(e){ return []; } },
+    readB64:function(p){ var v=nativeCall("storageReadBase64",p);
+      return v===undefined||v===null ? null : String(v); },
+    writeB64:function(p,t){ return !!nativeCall("storageWriteBase64",p,t); },
+    size:function(p){ var v=+nativeCall("storageSize",p);
+      return isNaN(v) ? -1 : v; }
+  };
 }
-var storageWarned = false;
+function legacyRaw(){
+  try{ return localStorage.getItem(LS_KEY); }catch(e){ return null; }
+}
+function load(){
+  var raw = legacyRaw(), legacy = null, legacyCorrupt = false;
+  if(raw){
+    try{ legacy = JSON.parse(raw); }
+    catch(e){
+      legacyCorrupt = true;
+      /* Keep the unreadable original — never silently overwrite it.
+         Settings → Storage & backup can export or delete it. */
+      try{ localStorage.setItem(LS_KEY+".corrupt", raw); }catch(e2){}
+    }
+  }
+  storageBackend = nativeStorageBackend();
+  if(!storageBackend) return migrateDB(legacy);
+  var got = null;
+  try{ got = readDbFiles(storageBackend); }catch(e){ got = {error:"read"}; }
+  if(got && got.db){
+    storageMode = "native";
+    storageHealth.recovered = got.recovered||[];
+    storageHealth.missingChats = got.missingChats||0;
+    if(got.missingChats)
+      storageNotice = got.missingChats+" chat file"+(got.missingChats===1?"":"s")+
+        " could not be read, even from the backup copy. Everything else loaded. "+
+        "If you have a Prizora backup file, Settings → Storage & backup can merge it back in.";
+    else if(got.recovered && got.recovered.length)
+      storageNotice = "Prizora recovered your data from its backup copies after an "+
+        "interrupted save. Everything it could read is here.";
+    return migrateDB(got.db);
+  }
+  if(got && got.error){
+    /* Core exists but neither copy reads. Never start empty over it:
+       use the old localStorage copy if there is one, and keep the
+       unreadable files for the recovery tools in Settings. */
+    if(legacy){
+      storageHealth.fallback = "unreadable";
+      storageNotice = "Prizora's newer storage files could not be read, so it loaded "+
+        "the older copy kept on this phone. Chats since the update may be missing. "+
+        "Settings → Storage & backup has the recovery tools — export a backup first.";
+      return migrateDB(legacy);
+    }
+    try{
+      var bad = storageBackend.read("core.json");
+      if(bad!=null) storageBackend.write("recovery/core-corrupt.json", bad);
+    }catch(e){}
+    storageMode = "native";
+    storageHealth.fallback = "unreadable-empty";
+    storageNotice = "Prizora's storage files could not be read and there was no older "+
+      "copy to fall back to, so it started empty. The unreadable copy is kept in "+
+      "Settings → Storage & backup, and a backup file can be imported there.";
+    return migrateDB(null);
+  }
+  if(legacy){
+    /* First run of 0.5.0: move the single blob into files, prove the
+       files read back as the same data with every photo present, and
+       only then use them. The old blob is left exactly as it was —
+       it stays as a fallback until the user deletes it in Settings.
+       Any failure removes the new core and carries on with the old
+       storage, untouched, saying so plainly. */
+    var db = migrateDB(JSON.parse(raw));
+    var moved = false;
+    try{
+      moved = writeDbFiles(storageBackend, db, storageCache).ok &&
+              verifyDbFiles(storageBackend, db);
+    }catch(e){ moved = false; }
+    if(moved){
+      storageMode = "native";
+      storageHealth.migrated = true;
+      return db;
+    }
+    try{ storageBackend.del("core.json"); storageBackend.del("core.json.bak"); }catch(e){}
+    storageCache = {hashes:{}};
+    storageHealth.fallback = "migration";
+    storageNotice = "Prizora couldn't move your chats into its newer, bigger storage "+
+      "this time, so nothing was changed — you are still on the old storage, which "+
+      "has a small size limit. Freeing some space on the phone and reopening Prizora "+
+      "usually fixes it.";
+    return migrateDB(legacy);
+  }
+  storageMode = "native";
+  if(legacyCorrupt)
+    storageNotice = "Your old Prizora data could not be read, so Prizora started "+
+      "empty. The unreadable copy is kept in Settings → Storage & backup — "+
+      "it was not deleted.";
+  return migrateDB(null);
+}
+var DB = load();
 /* A regenerate/edit in flight (0.4.2): the screen shows the proposed
    chat, but every save writes the PREVIOUS messages until the new
    reply lands successfully. Offline, a timeout, a context rejection
    or the app being killed mid-reply can no longer cost the old reply
    or the history after an edit. */
 var pendingReplacement = null;   /* {chatId, previous} */
+/* A failed save is never a toast again (0.5.0). It is a banner that
+   stays on every screen until a save really lands, because until
+   then the newest changes exist only in memory. */
+function setStorageError(msg){
+  if(storageError!==msg){ storageError = msg; renderStorageBanner(); }
+}
 function save(){
   var guarded = pendingReplacement && chatById(pendingReplacement.chatId);
   var shown = guarded ? guarded.messages : null;
   if(guarded) guarded.messages = pendingReplacement.previous;
-  try{ localStorage.setItem(LS_KEY, JSON.stringify(DB)); storageWarned=false; return true; }
-  catch(e){
-    if(!storageWarned){ storageWarned=true;
-      toast("Prizora's storage on this phone is full — delete some chats with photos."); }
+  try{
+    var ok = false;
+    if(storageMode==="native" && storageBackend)
+      ok = writeDbFiles(storageBackend, DB, storageCache).ok;
+    else { localStorage.setItem(LS_KEY, JSON.stringify(DB)); ok = true; }
+    if(ok){ setStorageError(null); return true; }
+    setStorageError(storageMode==="native"
+      ? "Prizora couldn't save — the phone's storage may be full. Your newest changes are only in memory until a save works."
+      : "Prizora's old storage on this phone is full. Your newest changes are only in memory until a save works.");
+    return false;
+  }catch(e){
+    setStorageError("Prizora couldn't save — storage may be full. Your newest changes "+
+      "are only in memory until a save works. Free some space, then tap Retry.");
     return false;
   } finally {
     if(guarded) guarded.messages = shown;
   }
+}
+function renderStorageBanner(){
+  var bar = document.getElementById("storagebar");
+  if(!bar) return;
+  if(storageError){
+    bar.innerHTML = '<div class="storagebanner" role="alert"><span class="grow">'+
+      '<div class="t">Not saved</div><div class="d">'+esc(storageError)+"</div></span>"+
+      '<button class="view" data-act="storage-retry">Retry</button>'+
+      '<button class="view alt" data-act="storage-open">Storage</button></div>';
+  } else if(storageNotice){
+    bar.innerHTML = '<div class="storagebanner noticebar"><span class="grow">'+
+      '<div class="t">Your Prizora data</div><div class="d">'+esc(storageNotice)+"</div></span>"+
+      '<button class="x" data-act="storage-notice-x" aria-label="Dismiss">×</button></div>';
+  } else bar.innerHTML = "";
+}
+/* One photo, on demand: a data URL stays itself (desktop, or not yet
+   saved), a reference is read from its file once and cached. Missing
+   is null, and the UI says so instead of showing a broken image. */
+function mediaDataUrl(u){
+  if(!isMediaRef(u)) return u||null;
+  var name = mediaRefName(u);
+  if(!name || !storageBackend) return null;
+  if(mediaCache[name]) return mediaCache[name];
+  var b64 = storageBackend.readB64("media/"+name);
+  if(!b64) return null;
+  if(Object.keys(mediaCache).length>48) mediaCache = {};
+  return mediaCache[name] = "data:"+mimeForMediaName(name)+";base64,"+b64;
 }
 function connById(id){ return DB.connections.find(c=>c.id===id) || null; }
 /* A connection's own name plus what it really is, when they differ —
@@ -3688,6 +4347,7 @@ function buildHistory(c, opts){
       text += m.livePhoto
         ? "\n[the live camera showed a snapshot at this point]"
         : "\n[photo attached earlier in this conversation]";
+    images = images.map(mediaDataUrl).filter(Boolean);
     if(images.length)
       out.push({role:m.role, content:[{type:"text", text:text}].concat(
         images.map(u=>({type:"image_url", image_url:{url:u}})))});
@@ -4430,7 +5090,9 @@ function messageHtml(c, m, idx){
       '<div class="body" style="margin-top:10px">'+renderMarkdown(m.content)+"</div></details></div></div>";
   if(m.role==="user"){
     var photos = (m.images && m.images.length)
-      ? '<div class="photos">'+m.images.map(u=>'<img src="'+esc(u)+'" alt="Photo you sent">').join("")+"</div>"
+      ? '<div class="photos">'+m.images.map(u=>{ var d=mediaDataUrl(u);
+          return d ? '<img src="'+esc(d)+'" alt="Photo you sent">'
+                   : '<span class="photonote">Photo file missing</span>'; }).join("")+"</div>"
       : (m.hadPhoto ? '<div class="photonote">Camera photo shown in live talk</div>' : "");
     /* Action rows are NEVER stripped while streaming: removing them
        from every message changed the whole chat's height on send
@@ -4844,7 +5506,7 @@ async function doSend(c, text){
   if(!save() && m.images){
     /* Quota: keep the turn, drop the stored pixels rather than the chat. */
     m.hadPhoto=true; var imgs=m.images; delete m.images; save();
-    toast("Storage is nearly full, so that photo was sent but not kept in the chat.");
+    toast("That photo could not be saved, so it was sent but not kept in the chat.");
     showSentMessage(c); await maybeAutoCompact(c);
     return generate(c, {transientImages:imgs});
   }
@@ -5114,6 +5776,305 @@ function updatesSectionHtml(){
 }
 
 /* ---------------- settings ---------------- */
+
+/* ---------------- storage & backup (0.5.0) ----------------
+   Export is a file the user owns, import is preview-then-choose, and
+   nothing here ever wipes first and asks later: a bad file is refused
+   by name, and every import takes a safety copy of what is on the
+   phone before it changes a thing. */
+function fmtSize(n){ return fmtBytes(n) || "0 B"; }
+function backupFilename(){
+  var d = new Date();
+  function p(x){ return String(x).padStart(2,"0"); }
+  return "prizora-backup-"+d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())+".json";
+}
+function currentBackup(includeKeys){
+  return makeBackup(DB, {includeKeys:includeKeys, appVersion:appVersion(),
+                         mediaDataUrl:mediaDataUrl});
+}
+function storageUsage(){
+  var u = {chats:0, photos:0, core:0, recovery:0, other:0, total:0, free:0,
+           photoFiles:0, chatFiles:0};
+  if(storageBackend && storageMode==="native"){
+    var info = {};
+    try{ info = JSON.parse(nativeCall("storageInfo")||"{}")||{}; }catch(e){}
+    u.free = +info.freeBytes||0;
+    (info.files||[]).forEach(function(f){
+      var b = +f.bytes||0; u.total += b;
+      if(/\.bak$/.test(f.path) || /^(backups|recovery)\//.test(f.path)) u.recovery += b;
+      else if(/^chats\//.test(f.path)){ u.chats += b; u.chatFiles++; }
+      else if(/^media\//.test(f.path)){ u.photos += b; u.photoFiles++; }
+      else if(f.path==="core.json") u.core += b;
+      else u.other += b;
+    });
+  } else {
+    try{ u.total = (legacyRaw()||"").length; }catch(e){}
+    u.chats = u.total;
+  }
+  u.plugins = JSON.stringify(DB.plugins||[]).length;
+  return u;
+}
+function unusedPhotos(){
+  if(!storageBackend || storageMode!=="native") return [];
+  var used = referencedMedia(DB);
+  if(pendingReplacement){
+    var held = {chats:[{messages:pendingReplacement.previous||[]}]};
+    Object.keys(referencedMedia(held)).forEach(function(n){ used[n]=1; });
+  }
+  return (storageBackend.list("media")||[]).filter(function(n){
+    return !used[n] && !/\.bak$/.test(n);
+  });
+}
+async function exportBackup(share){
+  backupUi.error=""; backupUi.done="";
+  var includeKeys = backupUi.keys!=="none";
+  var backup = currentBackup(includeKeys);
+  var out = backup;
+  if(backupUi.keys==="encrypted"){
+    var pw = el("backup-pw") ? el("backup-pw").value : "";
+    var pw2 = el("backup-pw2") ? el("backup-pw2").value : "";
+    if(pw.length<8){ backupUi.error="Use a password of at least 8 characters — it is the only thing protecting your keys in that file."; return renderSettings(); }
+    if(pw!==pw2){ backupUi.error="Those two passwords don't match. Nothing was exported."; return renderSettings(); }
+    backupUi.busy="Encrypting…"; renderSettings();
+    try{ out = await encryptBackup(backup, pw); }
+    catch(e){ backupUi.busy=""; backupUi.error=e.message; return renderSettings(); }
+    backupUi.busy="";
+  }
+  var text = JSON.stringify(out, null, backupUi.keys==="encrypted" ? 2 : 0);
+  var counts = backupCounts(backup);
+  backupUi.done = counts.chats+" chats, "+counts.photos+" photos, "+
+    counts.connections+" connections"+(includeKeys ? ", keys included" : ", no keys")+
+    " · "+fmtSize(text.length)+
+    (backup.missingPhotos ? " · "+backup.missingPhotos+" photo file(s) were already missing and could not be included" : "")+".";
+  if(share && nativeHas("shareBackupFile")) nativeCall("shareBackupFile", text);
+  else saveTextFileUi(backupFilename(), "application/json", text);
+  renderSettings();
+}
+function importError(msg){
+  backupUi.error = msg; backupUi.preview=null; backupUi.envelope=null;
+  renderSettings();
+}
+function offerImport(obj){
+  if(obj && obj.format===BACKUP_FORMAT && obj.encrypted){
+    backupUi.envelope = obj; backupUi.preview=null; backupUi.error="";
+    return renderSettings();
+  }
+  var got = validateBackup(obj);
+  if(!got.ok) return importError(got.error+" Nothing on this phone was changed.");
+  backupUi.preview = got.backup; backupUi.envelope=null; backupUi.error="";
+  backupUi.importMode = "merge";
+  renderSettings();
+}
+function readImportFile(file){
+  if(!file) return;
+  backupUi.busy="Reading that file…"; backupUi.error=""; backupUi.done="";
+  renderSettings();
+  function done(text){
+    backupUi.busy="";
+    var obj;
+    try{ obj = JSON.parse(text); }
+    catch(e){ return importError("That file couldn't be read as a backup — it may be cut short or not JSON at all. Nothing on this phone was changed."); }
+    offerImport(obj);
+  }
+  function fail(){ backupUi.busy=""; importError("That file could not be opened. Nothing on this phone was changed."); }
+  if(file.text) file.text().then(done, fail);
+  else {
+    var r = new FileReader();
+    r.onload = function(){ done(String(r.result||"")); };
+    r.onerror = fail;
+    r.readAsText(file);
+  }
+}
+function safetySnapshot(){
+  var text = JSON.stringify(currentBackup(true));
+  if(storageBackend && storageMode==="native")
+    return storageBackend.write("backups/pre-import.json", text);
+  try{ localStorage.setItem("prizora.preimport", text); return true; }
+  catch(e){ return false; }
+}
+function preImportText(){
+  if(storageBackend && storageMode==="native")
+    return storageBackend.read("backups/pre-import.json");
+  try{ return localStorage.getItem("prizora.preimport"); }catch(e){ return null; }
+}
+/* Apply a validated backup. Photos land first, the database changes
+   only once they are safe, and a photo that is in neither the backup
+   nor the phone becomes a plain "had a photo" note instead of a
+   broken reference. Returns an error string, or "" on success. */
+function applyImport(backup, mode, skipSnapshot){
+  if(!skipSnapshot && !safetySnapshot())
+    return "Prizora couldn't take its safety copy of what's on the phone first, so the import was stopped. Free some space and try again.";
+  var incoming = JSON.parse(JSON.stringify(backup.data));
+  var media = backup.media||{};
+  if(storageBackend && storageMode==="native"){
+    var names = Object.keys(media);
+    for(var i=0;i<names.length;i++){
+      var p = parseImageDataUrl(media[names[i]]);
+      if(p && storageBackend.size("media/"+names[i])!==p.bytes &&
+         !storageBackend.writeB64("media/"+names[i], p.b64))
+        return "A photo from the backup could not be written — the phone's storage may be full. Your chats were not changed.";
+    }
+    eachChatMessage(incoming, function(m){
+      if(!Array.isArray(m.images)) return;
+      m.images = m.images.filter(function(u){
+        var n = mediaRefName(u);
+        if(!n) return true;
+        if(storageBackend.size("media/"+n)>=0) return true;
+        m.hadPhoto = true; return false;
+      });
+      if(!m.images.length) delete m.images;
+    });
+  } else {
+    eachChatMessage(incoming, function(m){
+      if(!Array.isArray(m.images)) return;
+      m.images = m.images.map(function(u){
+        var n = mediaRefName(u);
+        return n ? (media[n] || mediaDataUrl(u)) : u;
+      }).filter(Boolean);
+      if(!m.images.length){ delete m.images; m.hadPhoto = true; }
+    });
+  }
+  DB = migrateDB(mode==="merge" ? mergeDbs(DB, incoming)
+                                : carryOverKeys(DB, incoming));
+  if(!chatById(DB.activeChatId))
+    DB.activeChatId = DB.chats[0] ? DB.chats[0].id : null;
+  storageCache = {hashes:{}}; mediaCache = {};
+  if(!save())
+    return "The backup is loaded, but saving it failed — see the banner at the top. Free some space and tap Retry before closing Prizora.";
+  return "";
+}
+function storageSectionHtml(){
+  var u = storageUsage(), b = backupUi;
+  function row(t, d, v){
+    return '<div class="usagerow"><span class="grow">'+esc(t)+
+      (d ? '<div class="d">'+esc(d)+"</div>" : "")+'</span><span class="v">'+esc(v)+"</span></div>";
+  }
+  var h = "";
+  if(storageMode!=="native")
+    h += '<div class="notice info">'+(storageBackend
+      ? "Prizora is still on its older, smaller storage on this phone. Your data is intact, but that storage has a size limit of a few megabytes — export a backup below, then try the move again."
+      : "This copy is running in a browser, so chats live in the browser's local storage with its small size limit. The Android app stores one file per chat and per photo.")+"</div>"+
+      (storageBackend ? '<button class="btn" data-act="storage-rebuild" style="margin:10px 0 4px">Try the bigger storage again</button>' : "");
+  h += "<h2>What's stored</h2>"+
+    '<div class="card" style="padding:6px 16px">'+
+    row("Chats", DB.chats.length+" chats", fmtSize(u.chats))+
+    row("Photos", storageMode==="native" ? u.photoFiles+" photo files" : "inside the chats, in browser storage", fmtSize(u.photos))+
+    row("Connections, assistants, memory, settings", DB.connections.length+" connections · "+DB.assistants.length+" assistants · "+DB.memories.length+" memories", fmtSize(u.core))+
+    row("Plugins & MCP tools", (DB.plugins||[]).length+" plugins, tool lists included", "~"+fmtSize(u.plugins))+
+    (storageMode==="native" ? row("Backup & recovery copies", "previous save of each file, pre-import safety copy", fmtSize(u.recovery)) : "")+
+    row("Total", u.free ? fmtSize(u.free)+" free on the phone" : "", fmtSize(u.total))+
+    "</div>"+
+    '<p class="hint">One file per chat and per photo, in Prizora\'s private storage. No account, no cloud, no size limit but the phone itself. Deleting the app deletes all of it — a backup file is the way out.</p>';
+  if(b.error) h += '<div class="notice err">'+esc(b.error)+"</div>";
+  if(b.done) h += '<div class="notice ok">'+esc(b.done)+"</div>";
+  if(b.busy) h += '<div class="notice info">'+esc(b.busy)+"</div>";
+
+  h += "<h2>Export a backup</h2>"+
+    '<p class="sub">Chats with their photos, connections, assistants, plugins, memory and settings, in one file you own.</p>'+
+    '<div class="stack">'+
+    [["none","Without keys","The safe default. Connections come along, their API keys and plugin tokens don't — you paste those again after importing."],
+     ["encrypted","With keys, password-protected","Everything, encrypted with a password only you know (AES-256). Lose the password and nobody can open it, Prizora included."],
+     ["plain","With keys, unencrypted","Anyone who gets the file gets your API keys and tokens, in plain text. Only for a file that never leaves your hands."]]
+    .map(function(o){
+      return '<button class="row" data-act="backup-keys" data-v="'+o[0]+'"><span class="grow">'+
+        '<div class="t">'+o[1]+'</div><div class="d" style="white-space:normal">'+o[2]+"</div></span>"+
+        (b.keys===o[0] ? '<span class="check">&#10003;</span>' : "")+"</button>";
+    }).join("")+"</div>"+
+    (b.keys==="encrypted"
+      ? '<label class="fl" for="backup-pw">BACKUP PASSWORD</label>'+
+        '<input class="field" id="backup-pw" type="password" autocomplete="new-password" placeholder="At least 8 characters">'+
+        '<label class="fl" for="backup-pw2">SAME PASSWORD AGAIN</label>'+
+        '<input class="field" id="backup-pw2" type="password" autocomplete="new-password" placeholder="Type it again">'
+      : b.keys==="plain"
+      ? '<div class="notice err">This file will contain your API keys and plugin tokens in plain text. Treat it like the keys themselves: no email, no cloud drive you don\'t trust, no sharing.</div>'
+      : "")+
+    '<div class="btnrow" style="margin-top:16px">'+
+    '<button class="btn primary" data-act="backup-export">Save backup file</button>'+
+    (nativeHas("shareBackupFile") ? '<button class="btn" data-act="backup-share">Share…</button>' : "")+
+    "</div>";
+
+  h += "<h2>Import a backup</h2>";
+  if(b.envelope){
+    h += '<div class="card"><p style="margin:0 0 6px"><b>Password-protected backup</b></p>'+
+      '<p class="small faint" style="margin:0">Made '+
+      esc(b.envelope.createdAt ? new Date(b.envelope.createdAt).toLocaleString() : "on an unknown date")+
+      (b.envelope.appVersion ? " by Prizora "+esc(b.envelope.appVersion) : "")+
+      '. Even its chat count stays hidden until it is unlocked.</p>'+
+      '<label class="fl" for="import-pw">BACKUP PASSWORD</label>'+
+      '<input class="field" id="import-pw" type="password" autocomplete="current-password" placeholder="The password it was exported with">'+
+      '<div class="btnrow" style="margin-top:14px">'+
+      '<button class="btn" data-act="backup-cancel-import">Cancel</button>'+
+      '<button class="btn primary" data-act="backup-unlock">Unlock</button></div></div>';
+  } else if(b.preview){
+    var p = b.preview, c = p.counts;
+    h += '<div class="card"><p style="margin:0 0 6px"><b>This backup</b></p>'+
+      '<p class="small" style="margin:0 0 10px">Made '+
+      esc(p.createdAt ? new Date(p.createdAt).toLocaleString() : "on an unknown date")+
+      (p.appVersion ? " by Prizora "+esc(p.appVersion) : "")+" · "+
+      (p.includesKeys ? "keys included" : "no keys")+".</p>"+
+      '<div style="padding:0 2px">'+
+      row("Chats", c.messages+" messages", String(c.chats))+
+      row("Photos", p.missingPhotos ? p.missingPhotos+" named in chats but not in the file" : "", String(c.photos))+
+      row("Connections", "", String(c.connections))+
+      row("Assistants · plugins · memories", "", c.assistants+" · "+c.plugins+" · "+c.memories)+
+      "</div>"+
+      '<div class="choices" style="margin-top:14px">'+
+      '<button class="choice'+(b.importMode==="merge"?" on":"")+'" data-act="backup-import-mode" data-v="merge">Merge</button>'+
+      '<button class="choice'+(b.importMode==="replace"?" on":"")+'" data-act="backup-import-mode" data-v="replace">Replace everything</button></div>'+
+      '<p class="hint">'+(b.importMode==="merge"
+        ? "Merge adds what's new and trusts this phone first: a chat on both sides keeps the newer copy, settings stay as they are, and blank keys here can be filled from the backup."
+        : "Replace makes this phone match the backup — chats, settings, all of it. Keys already on the phone are kept wherever the backup left them blank, so a keyless backup can't wipe your keys.")+
+      " Either way, Prizora takes a safety copy of what's here first, and you can undo the import below.</p>"+
+      '<div class="btnrow" style="margin-top:14px">'+
+      '<button class="btn" data-act="backup-cancel-import">Cancel</button>'+
+      '<button class="btn primary" data-act="backup-apply">'+
+      (b.importMode==="merge" ? "Merge this backup in" : "Replace with this backup")+
+      "</button></div></div>";
+  } else {
+    h += '<p class="sub">Pick a Prizora backup file. You will see exactly what is in it, and choose merge or replace, before anything changes.</p>'+
+      '<button class="btn" data-act="backup-choose">Choose backup file…</button>'+
+      '<input type="file" id="backup-file" style="display:none">';
+  }
+  if(storageBackend && storageMode==="native"
+       ? storageBackend.size("backups/pre-import.json")>=0 : preImportText())
+    h += '<button class="btn" data-act="storage-undo-import" style="margin-top:12px">Undo the last import</button>'+
+      '<p class="hint">Puts back the safety copy taken just before the last import.</p>';
+
+  var unused = unusedPhotos();
+  h += "<h2>Housekeeping</h2>"+
+    '<div class="btnstack">'+
+    (unused.length ? '<button class="btn" data-act="storage-clear-photos">Delete '+unused.length+' unused photo'+(unused.length===1?"":"s")+"</button>" : "")+
+    '<button class="btn" data-act="storage-clear-models">Forget remembered model lists</button>'+
+    "</div>"+
+    '<p class="hint">Unused photos are files no chat names any more. Model lists are refetched from your providers whenever you ask; your curated models and names are not touched.</p>';
+
+  var old = storageMode==="native" ? legacyRaw() : null;
+  var corrupt = null;
+  try{ corrupt = localStorage.getItem(LS_KEY+".corrupt"); }catch(e){}
+  var coreCorrupt = storageBackend && storageBackend.size("recovery/core-corrupt.json")>=0;
+  if(old || corrupt || coreCorrupt){
+    h += "<h2>Recovery copies</h2>";
+    if(old)
+      h += '<div class="card small">The pre-0.5.0 copy of your data ('+fmtSize(old.length)+
+        ') is still kept, untouched, from before the move to file storage. Once your chats look right and you have a backup file, it can go.</div>'+
+        '<div class="btnrow" style="margin:10px 0 14px">'+
+        '<button class="btn" data-act="storage-export-old">Save it as a file</button>'+
+        '<button class="btn danger" data-act="storage-delete-old">Delete it</button></div>';
+    if(corrupt || coreCorrupt)
+      h += '<div class="card small">An unreadable copy of Prizora data was kept instead of being overwritten. It can be saved as a file for a closer look, or deleted.</div>'+
+        '<div class="btnrow" style="margin-top:10px">'+
+        '<button class="btn" data-act="storage-export-corrupt">Save it as a file</button>'+
+        '<button class="btn danger" data-act="storage-delete-corrupt">Delete it</button></div>';
+  }
+  return h;
+}
+function attachBackupFileInput(){
+  var f = el("backup-file");
+  if(f) f.addEventListener("change", function(){
+    readImportFile(f.files && f.files[0]);
+  });
+}
+
 function settingsSections(){
   var c=ensureChat(), ctx=chatContext(c), s=DB.settings;
   var svc = searchServiceConfigured(s.searchService)
@@ -5154,6 +6115,11 @@ function settingsSections(){
     {id:"notifications", t:"Notifications", icon:ICON.bell,
      d:"A ping when a reply finishes in the background",
      v:notificationsOn()?"On":"Off", k:"notify alert ping"},
+    {id:"storage", t:"Storage & backup",
+     icon:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="1.9"><ellipse cx="12" cy="5.5" rx="8" ry="2.8"/><path d="M4 5.5v13c0 1.5 3.6 2.8 8 2.8s8-1.3 8-2.8v-13M4 12c0 1.5 3.6 2.8 8 2.8s8-1.3 8-2.8"/></svg>',
+     d:"What's stored, export and import a backup",
+     v:DB.chats.length+" chats",
+     k:"backup export import restore storage space photos file save transfer new phone recovery"},
     {id:"updates", t:"App updates", icon:ICON.download,
      d:"New versions from GitHub, installed in place",
      v:pendingUpdate() ? pendingUpdate().version+" available" : "v"+appVersion(),
@@ -5353,6 +6319,11 @@ function renderSettingsSection(id){
                              : "Notifications need the Prizora Android app.",
         notificationsOn(), "toggle-notify", !nativeHas("notify")));
   }
+  if(id==="storage"){
+    sectionPage("Storage & backup", storageSectionHtml());
+    attachBackupFileInput();
+    return;
+  }
   if(id==="updates"){
     /* Looking at it counts as having been told. */
     var pend = pendingUpdate();
@@ -5365,7 +6336,7 @@ function renderSettingsSection(id){
   /* privacy */
   sectionPage("Privacy & about",
     '<div class="card"><p style="margin:0 0 10px"><b>Your keys and chats stay on this device.</b></p>'+
-    '<p class="small" style="margin:0 0 10px">Prizora has no account and no server of its own. A message goes directly from this phone to the provider you chose, with the key you saved for that provider — and nowhere else. Memory, drafts and photos in chats are stored only here. Deleting the app deletes everything in it.</p>'+
+    '<p class="small" style="margin:0 0 10px">Prizora has no account and no server of its own. A message goes directly from this phone to the provider you chose, with the key you saved for that provider — and nowhere else. Memory, drafts and photos in chats are stored only here. Deleting the app deletes everything in it, unless you exported a backup in Storage &amp; backup — that file is yours, and Prizora never sees it.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Voice:</b> your speech goes to Android\'s speech recognizer. Whether that happens on this phone or through Google depends on your phone\'s speech settings — Prizora doesn\'t choose, and never records or keeps audio. The words it hears go to your chosen model, like a typed message.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Camera:</b> only while you have it switched on in a call, and only one still photo is sent with each thing you say — to your model, not to us. Camera photos are not kept in the chat.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Updates:</b> Prizora asks GitHub for its latest release — once a day on open if you leave that on, or when you tap Check. The check sends nothing about you: no account, no device, no telemetry.</p>'+
@@ -7331,6 +8302,138 @@ document.addEventListener("click", function(e){
       delete s.contextLimits[c.connId+"|"+c.model]; save(); renderSettings(); break;
     case "toggle-compact": s.autoCompact=!s.autoCompact; save(); renderSettings(); break;
     case "toggle-fastvoice": s.voice.fastVoice=!(s.voice.fastVoice!==false); save(); renderSettings(); break;
+    /* storage & backup (0.5.0) */
+    case "storage-retry":
+      if(save()) toast("Saved — everything is on the phone again");
+      else renderStorageBanner();
+      if(screen==="settings" && settingsSection==="storage") renderSettings();
+      break;
+    case "storage-open":
+      overlay=null; screen="settings"; settingsSection="storage"; render(); break;
+    case "storage-notice-x":
+      storageNotice=null; renderStorageBanner(); break;
+    case "storage-rebuild": {
+      if(!storageBackend || stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
+      /* Keep an unreadable core before it becomes the .bak. */
+      var badCore = storageBackend.read("core.json");
+      if(badCore!=null && storageBackend.size("recovery/core-corrupt.json")<0){
+        try{ JSON.parse(badCore); }
+        catch(e){ storageBackend.write("recovery/core-corrupt.json", badCore); }
+      }
+      var cache2 = {hashes:{}};
+      if(writeDbFiles(storageBackend, DB, cache2).ok && verifyDbFiles(storageBackend, DB)){
+        storageMode="native"; storageCache=cache2; storageNotice=null;
+        setStorageError(null); renderStorageBanner();
+        backupUi.done="Your chats now live in the bigger file storage, verified by reading them back. The old copy is kept below until you delete it.";
+        backupUi.error="";
+      } else {
+        storageBackend.del("core.json"); storageBackend.del("core.json.bak");
+        backupUi.error="The move still couldn't be verified, so nothing was changed. Free some space on the phone and try again.";
+      }
+      renderSettings(); break; }
+    case "backup-keys":
+      backupUi.keys=t.getAttribute("data-v"); backupUi.error=""; renderSettings(); break;
+    case "backup-export": case "backup-share": {
+      var shareIt = act==="backup-share";
+      if(backupUi.keys==="plain"){
+        overlay={kind:"confirm", title:"Keys in plain text?", yes:"Export with keys",
+          msg:"This file will contain your API keys and plugin tokens unencrypted. Anyone who gets it can spend your keys. The password-protected option exists for exactly this — are you sure?",
+          run:function(){ renderOverlay(); exportBackup(shareIt); }};
+        renderOverlay();
+      } else exportBackup(shareIt);
+      break; }
+    case "backup-choose":
+      { var bf=el("backup-file"); if(bf) bf.click(); } break;
+    case "backup-import-mode":
+      backupUi.importMode=t.getAttribute("data-v"); renderSettings(); break;
+    case "backup-cancel-import":
+      backupUi.preview=null; backupUi.envelope=null; backupUi.error=""; renderSettings(); break;
+    case "backup-unlock": {
+      var env = backupUi.envelope, pw = el("import-pw") ? el("import-pw").value : "";
+      if(!env) break;
+      if(!pw){ backupUi.error="Type the password that backup was exported with."; renderSettings(); break; }
+      backupUi.busy="Unlocking…"; backupUi.error=""; renderSettings();
+      decryptBackup(env, pw).then(function(obj){
+        backupUi.busy=""; offerImport(obj);
+      }, function(e){
+        backupUi.busy=""; backupUi.error=e.message; renderSettings();
+      });
+      break; }
+    case "backup-apply": {
+      if(stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
+      var pv = backupUi.preview;
+      if(!pv) break;
+      var doApply = function(){
+        var err = applyImport(pv, backupUi.importMode, false);
+        backupUi.preview=null;
+        if(err) backupUi.error=err;
+        else { backupUi.error="";
+          backupUi.done=(backupUi.importMode==="merge" ? "Merged in. " : "Replaced. ")+
+            "You now have "+DB.chats.length+" chats and "+DB.connections.length+
+            " connections. Undo is below if that wasn't what you wanted."; }
+        renderSettings();
+      };
+      if(backupUi.importMode==="replace"){
+        overlay={kind:"confirm", title:"Replace everything?", yes:"Replace",
+          msg:"This phone will match the backup: chats, settings, assistants, plugins and memory. Keys already here are kept where the backup left them blank, and a safety copy of what's here is taken first so you can undo.",
+          run:function(){ renderOverlay(); doApply(); }};
+        renderOverlay();
+      } else doApply();
+      break; }
+    case "storage-undo-import": {
+      if(stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
+      var snap = preImportText(), parsed = null;
+      try{ parsed = JSON.parse(snap||"null"); }catch(e){}
+      var valid = parsed && validateBackup(parsed);
+      if(!valid || !valid.ok){ backupUi.error="The safety copy couldn't be read, so nothing was changed."; renderSettings(); break; }
+      overlay={kind:"confirm", title:"Undo the last import?", yes:"Put it back",
+        msg:"Prizora will go back to the safety copy taken just before the last import. Changes made since the import will be lost.",
+        run:function(){
+          renderOverlay();
+          var err = applyImport(valid.backup, "replace", true);
+          backupUi.error = err||"";
+          backupUi.done = err ? "" : "Back to how it was before the import — "+DB.chats.length+" chats.";
+          renderSettings();
+        }};
+      renderOverlay(); break; }
+    case "storage-clear-photos": {
+      var unused = unusedPhotos();
+      unused.forEach(function(n){ storageBackend.del("media/"+n); storageBackend.del("media/"+n+".bak"); });
+      backupUi.done="Deleted "+unused.length+" unused photo"+(unused.length===1?"":"s")+". Photos in chats were not touched.";
+      backupUi.error=""; renderSettings(); break; }
+    case "storage-clear-models":
+      DB.connections.forEach(function(x){ x.knownModels=[]; });
+      DB.settings.modelContexts={}; modelCache={};
+      if(save()){ backupUi.done="Remembered model lists forgotten. Your curated models, names and context limits you set yourself are untouched."; backupUi.error=""; }
+      renderSettings(); break;
+    case "storage-export-old": {
+      var oldRaw = legacyRaw();
+      if(oldRaw) saveTextFileUi("prizora-old-storage.json", "application/json", oldRaw);
+      break; }
+    case "storage-delete-old":
+      overlay={kind:"confirm", title:"Delete the old copy?", yes:"Delete",
+        msg:"The pre-0.5.0 copy kept from the move will be deleted. Your current chats and any backup files are not touched — but export a backup first if you haven't.",
+        run:function(){
+          try{ localStorage.removeItem(LS_KEY); }catch(e){}
+          renderOverlay(); backupUi.done="Old copy deleted."; renderSettings();
+        }};
+      renderOverlay(); break;
+    case "storage-export-corrupt": {
+      var bad = null;
+      try{ bad = localStorage.getItem(LS_KEY+".corrupt"); }catch(e){}
+      if(!bad && storageBackend) bad = storageBackend.read("recovery/core-corrupt.json");
+      if(bad) saveTextFileUi("prizora-unreadable-copy.json", "application/json", bad);
+      break; }
+    case "storage-delete-corrupt":
+      overlay={kind:"confirm", title:"Delete the unreadable copy?", yes:"Delete",
+        msg:"The copy Prizora couldn't read will be deleted for good. Everything that works stays exactly as it is.",
+        run:function(){
+          try{ localStorage.removeItem(LS_KEY+".corrupt"); }catch(e){}
+          if(storageBackend) storageBackend.del("recovery/core-corrupt.json");
+          renderOverlay(); backupUi.done="Unreadable copy deleted."; renderSettings();
+        }};
+      renderOverlay(); break;
+
     case "toggle-notify":
       if(s.notifications){ s.notifications=false; save(); renderSettings(); }
       else ensurePermission("notifications").then(granted=>{
@@ -7809,6 +8912,7 @@ if(window.visualViewport){
   window.visualViewport.addEventListener("resize", fit); fit();
 }
 initTTS();
+renderStorageBanner();
 screen = (!DB.connections.length && !DB.skippedSetup) ? "welcome" : "chat";
 render();
 /* After the chat is up, never in its way. Silent unless a newer version

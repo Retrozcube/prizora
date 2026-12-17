@@ -53,7 +53,21 @@ echo "== package + zipalign =="
 "$BT/zipalign" -f -p 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
 
 if [ ! -f "$KEYSTORE" ]; then
-  echo "== generating debug keystore (sideload only, not a Play key) =="
+  # A missing keystore used to be silently replaced with a brand-new
+  # key -- and an APK signed with a different key cannot update an
+  # installed Prizora, so every user's chats would be stranded behind
+  # an uninstall. Refuse, loudly, unless a new key is really meant.
+  if [ "${PRIZORA_CREATE_NEW_KEY:-}" != "1" ] && [ "${1:-}" != "--create-new-key" ]; then
+    echo "Refusing to build: $KEYSTORE is missing." >&2
+    echo "Prizora updates only install over the top when signed with the" >&2
+    echo "SAME key. Restore the original debug.keystore (and its backup)" >&2
+    echo "before building. If you are starting a genuinely new app that" >&2
+    echo "will never update an existing install, say so explicitly:" >&2
+    echo "  ./build.sh --create-new-key" >&2
+    exit 1
+  fi
+  echo "== generating a NEW keystore, as explicitly asked (sideload only) =="
+  echo "WARNING: APKs signed with this key cannot update existing installs." >&2
   keytool -J"$HEAP" -genkeypair -v \
     -keystore "$KEYSTORE" -alias prizora-debug \
     -keyalg RSA -keysize 2048 -validity 10000 \

@@ -38,6 +38,25 @@ gh auth status >/dev/null
 node tests/prizora.test.js
 ./build.sh
 
+# The APK must be signed with the one key every installed Prizora
+# trusts. The certificate fingerprint is public (it is in every APK),
+# so it lives in the repo; the key itself never does. A mismatch here
+# means the wrong or a regenerated keystore, and releasing it would
+# strand every user behind an uninstall.
+EXPECTED="$(tr -d '[:space:]:' < signing-fingerprint.txt | tr 'A-F' 'a-f')"
+ACTUAL="$(export JAVA_HOME="$ROOT/toolchain/jdk" PATH="$ROOT/toolchain/jdk/bin:$PATH"; \
+  "$ROOT/toolchain/sdk/build-tools/34.0.0/apksigner" verify --print-certs build/Prizora.apk \
+  | sed -n 's/.*certificate SHA-256 digest: *//p' | head -1 | tr -d '[:space:]:' | tr 'A-F' 'a-f')"
+if [ -z "$EXPECTED" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
+  echo "Refusing to release: signing certificate does not match signing-fingerprint.txt." >&2
+  echo "  expected: $EXPECTED" >&2
+  echo "  actual:   ${ACTUAL:-<none>}" >&2
+  echo "An APK signed with a different key cannot update installed Prizora." >&2
+  echo "Restore the original debug.keystore and build again." >&2
+  exit 1
+fi
+echo "Signing certificate matches signing-fingerprint.txt."
+
 if [ -n "$(git status --porcelain)" ]; then
   git add -A
   git commit -m "Prizora $VERSION"

@@ -105,6 +105,11 @@ import javax.net.ssl.SSLException;
  *   ttsInit() / ttsSpeak(id, text, rate, voiceName) / ttsStop()
  *   keepAwake(boolean) / shareText(title, text)
  *   saveTextFile(filename, mime, text) / copyText(text) -> boolean
+ *   storageRead/Write/Delete/List/Size/ReadBase64/WriteBase64/Info
+ *            (0.5.0) app-private files under prizora-data/, atomic
+ *            writes with a .bak of the previous copy; paths validated
+ *            here, never trusted. shareBackupFile(text) shares one
+ *            fixed backup file through the system chooser
  *   notify(title, body) / appVersion() -> String
  *   previewHtml(html) -> boolean  model-generated HTML in PreviewActivity,
  *            a separate WebView with no bridge attached (a bridge on this
@@ -1897,6 +1902,188 @@ public class MainActivity extends Activity {
         thread.start();
     }
 
+    // ------------------------------------------------------------------
+    // App-private file storage (0.5.0)
+    //
+    // JS owns the layout (core.json, chats/<id>.json, media/<hash>.jpg,
+    // backups/, recovery/); the shell owns the safety. Every path is a
+    // short relative name under one private directory -- no absolute
+    // paths, no "..", no separators JS did not ask for, and the
+    // canonical result is checked to still be inside. Writes are
+    // atomic: a temp file in the same directory, flushed and synced,
+    // the previous copy kept as <name>.bak, then a rename. A crash or
+    // a full disk therefore leaves the old file, the new file, or a
+    // missing primary with a good .bak -- never half a JSON document.
+    // Calls are synchronous on the bridge thread, which is what lets
+    // the web app keep its old load/save meaning; files are one chat
+    // or one photo each, so no single call is huge.
+
+    private File storageRoot() {
+        return new File(getFilesDir(), "prizora-data");
+    }
+
+    private File storageFile(String relative) {
+        if (relative == null || relative.length() == 0 || relative.length() > 200
+                || relative.startsWith("/") || relative.contains("..")
+                || !relative.matches("[A-Za-z0-9._/-]+")) {
+            return null;
+        }
+        try {
+            File root = storageRoot().getCanonicalFile();
+            File file = new File(root, relative).getCanonicalFile();
+            return file.getPath().startsWith(root.getPath() + File.separator)
+                    ? file : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private boolean storageWriteBytes(String relative, byte[] bytes) {
+        File target = storageFile(relative);
+        if (target == null || bytes == null) {
+            return false;
+        }
+        File dir = target.getParentFile();
+        if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) {
+            return false;
+        }
+        File temp = new File(dir, target.getName() + ".tmp");
+        File bak = new File(dir, target.getName() + ".bak");
+        try {
+            FileOutputStream out = new FileOutputStream(temp);
+            try {
+                out.write(bytes);
+                out.flush();
+                out.getFD().sync();
+            } finally {
+                out.close();
+            }
+            if (target.isFile()) {
+                if (bak.exists() && !bak.delete()) {
+                    temp.delete();
+                    return false;
+                }
+                if (!target.renameTo(bak)) {
+                    temp.delete();
+                    return false;
+                }
+            }
+            if (!temp.renameTo(target)) {
+                // Put the old copy back rather than leave a hole.
+                if (!target.exists() && bak.isFile()) {
+                    bak.renameTo(target);
+                }
+                temp.delete();
+                return false;
+            }
+            return true;
+        } catch (Exception e) {
+            // Full disk included: JS gets a plain false and keeps the
+            // "not saved" banner up. The old file was not touched
+            // unless the rename dance above already preserved it.
+            try { temp.delete(); } catch (Exception ignored) { }
+            return false;
+        }
+    }
+
+    private byte[] storageReadBytes(String relative) {
+        File file = storageFile(relative);
+        if (file == null || !file.isFile() || file.length() > 256L * 1024 * 1024) {
+            return null;
+        }
+        InputStream in = null;
+        try {
+            in = new java.io.FileInputStream(file);
+            java.io.ByteArrayOutputStream out =
+                    new java.io.ByteArrayOutputStream((int) Math.min(file.length(), 1 << 20));
+            byte[] buffer = new byte[16384];
+            int n;
+            while ((n = in.read(buffer)) > 0) {
+                out.write(buffer, 0, n);
+            }
+            return out.toByteArray();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    private String storageListNative(String relative) {
+        JSONArray names = new JSONArray();
+        File dir = (relative == null || relative.length() == 0)
+                ? storageRoot() : storageFile(relative);
+        String[] list = dir == null ? null : dir.list();
+        if (list != null) {
+            for (String name : list) {
+                if (!name.endsWith(".tmp")) {
+                    names.put(name);
+                }
+            }
+        }
+        return names.toString();
+    }
+
+    private void storageWalk(File dir, String prefix, JSONArray files) {
+        File[] children = dir.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            String path = prefix.length() == 0 ? child.getName()
+                    : prefix + "/" + child.getName();
+            if (child.isDirectory()) {
+                storageWalk(child, path, files);
+            } else if (!child.getName().endsWith(".tmp")) {
+                files.put(put(put(new JSONObject(), "path", path),
+                        "bytes", child.length()));
+            }
+        }
+    }
+
+    private String storageInfoNative() {
+        JSONArray files = new JSONArray();
+        File root = storageRoot();
+        storageWalk(root, "", files);
+        long free = 0;
+        try {
+            free = getFilesDir().getUsableSpace();
+        } catch (Exception ignored) { }
+        return put(put(new JSONObject(), "files", files), "freeBytes", free).toString();
+    }
+
+    /** UI thread. One fixed share file, served by UpdateProvider only
+     *  to the app the user picks in the system chooser. */
+    private boolean shareBackupNative(String text) {
+        try {
+            File file = UpdateProvider.backupFile(this);
+            File dir = file.getParentFile();
+            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
+                return false;
+            }
+            FileOutputStream out = new FileOutputStream(file);
+            try {
+                out.write(orEmpty(text).getBytes(Charset.forName("UTF-8")));
+                out.flush();
+            } finally {
+                out.close();
+            }
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("application/json");
+            intent.putExtra(Intent.EXTRA_SUBJECT, "Prizora backup");
+            intent.putExtra(Intent.EXTRA_STREAM, UpdateProvider.BACKUP_URI);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(intent, "Share Prizora backup");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(chooser);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** window.PrizoraNative */
     public class HttpBridge {
         private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -2100,6 +2287,74 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String installUpdate() {
             return installUpdateNative();
+        }
+
+
+        // ---- File storage (0.5.0). Synchronous on the bridge thread;
+        // the shell validates every path and writes atomically.
+
+        @JavascriptInterface
+        public String storageRead(String relative) {
+            byte[] bytes = storageReadBytes(relative);
+            return bytes == null ? null : new String(bytes, Charset.forName("UTF-8"));
+        }
+
+        @JavascriptInterface
+        public boolean storageWrite(String relative, String text) {
+            return text != null && storageWriteBytes(relative,
+                    text.getBytes(Charset.forName("UTF-8")));
+        }
+
+        @JavascriptInterface
+        public String storageReadBase64(String relative) {
+            byte[] bytes = storageReadBytes(relative);
+            return bytes == null ? null : Base64.encodeToString(bytes, Base64.NO_WRAP);
+        }
+
+        @JavascriptInterface
+        public boolean storageWriteBase64(String relative, String base64) {
+            if (base64 == null) {
+                return false;
+            }
+            try {
+                return storageWriteBytes(relative, Base64.decode(base64, Base64.NO_WRAP));
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean storageDelete(String relative) {
+            File file = storageFile(relative);
+            return file != null && (!file.exists() || file.delete());
+        }
+
+        @JavascriptInterface
+        public long storageSize(String relative) {
+            File file = storageFile(relative);
+            return file != null && file.isFile() ? file.length() : -1;
+        }
+
+        @JavascriptInterface
+        public String storageList(String relative) {
+            return storageListNative(relative);
+        }
+
+        @JavascriptInterface
+        public String storageInfo() {
+            return storageInfoNative();
+        }
+
+        @JavascriptInterface
+        public void shareBackupFile(final String text) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (!shareBackupNative(text)) {
+                        emitNative("file", "error", put(new JSONObject(), "message",
+                                "That backup could not be shared. Saving it to a file still works."));
+                    }
+                }
+            });
         }
 
         void shutdown() {
