@@ -1794,15 +1794,19 @@ console.log("0.4.1 no app zoom, camera pinch zoom, smooth flip");
   click({"data-act":"live"}); await sleep(40);
   click({"data-act":"live-camera"}); await sleep(60);
   const wrap=registry.get("camwrap"), vid=registry.get("camvideo"), frz=registry.get("camfreeze");
-  const touch=(type,pts)=>wrap.handlers[type].forEach(f=>f({
-    touches:pts.map(p=>({clientX:p[0],clientY:p[1]})), preventDefault(){}}));
+  wrap.clientWidth=360; wrap.clientHeight=640;
+  const touch=(type,pts,changed)=>wrap.handlers[type].forEach(f=>f({
+    touches:pts.map(p=>({clientX:p[0],clientY:p[1]})),
+    changedTouches:(changed||[]).map(p=>({clientX:p[0],clientY:p[1]})),
+    preventDefault(){}}));
+  const tapAt=(x,y)=>{ touch("touchstart",[[x,y]]); touch("touchend",[],[[x,y]]); };
   const pinchTo=(from,to)=>{ touch("touchstart",[[0,0],[from,0]]);
     touch("touchmove",[[0,0],[to,0]]); touch("touchend",[]); };
   pinchTo(100,200);
   ok(/scale\(2\.000\)/.test(vid.style.transform||""),"pinch zooms the camera preview digitally");
   eq(registry.get("camzoom").textContent,"2.0×","zoom pill says 2.0x");
   await sleep(400);                       /* lifting fingers is not a tap */
-  touch("touchend",[]); touch("touchend",[]);
+  tapAt(180,320); tapAt(180,320);
   ok(!/scale\(2/.test(vid.style.transform||""),"double-tap the preview resets to 1x");
   pinchTo(100,300);
   ok(/scale\(3\.000\)/.test(vid.style.transform||""),"pinched to 3x before the flip");
@@ -3806,6 +3810,181 @@ console.log("0.6.0 through the UI: overflow, live silence, picker, updater, mode
     eq(E.db().connections[0].savedModels,[],"and only then clears");
   }
 }
+
+console.log("0.6.1 tap to focus: mapping, capabilities, gestures, reticle");
+{
+  /* Cover crop first: 640x480 in a 360x640 box shows x 185..455 */
+  const near=(a,b,name)=>ok(Math.abs(a-b)<1e-9,name+" ("+a+" vs "+b+")");
+  let pt=P.cameraFocusPoint(180,320,360,640,640,480,1,false);
+  near(pt.x,.5,"centre tap is the sensor centre"); near(pt.y,.5,"centre y too");
+  pt=P.cameraFocusPoint(0,0,360,640,640,480,1,false);
+  near(pt.x,185/640,"left edge is the cover crop edge, not the sensor edge");
+  near(pt.y,0,"top stays top");
+  pt=P.cameraFocusPoint(270,160,360,640,640,480,1,false);
+  near(pt.x,(185+.75*270)/640,"right-of-centre tap maps through the cover crop");
+  near(pt.y,.25,"and its height");
+  const mir=P.cameraFocusPoint(270,160,360,640,640,480,1,true);
+  near(mir.x,(185+.25*270)/640,"mirrored front preview flips x back for the sensor");
+  near(mir.y,.25,"mirroring never touches y");
+  /* Zoom, digital or track: the visible centred crop shrinks */
+  pt=P.cameraFocusPoint(360,640,360,640,640,480,2,false);
+  near(pt.x,(252.5+135)/640,"2x bottom-right is the zoomed crop corner");
+  near(pt.y,(120+240)/480,"2x y compressed toward the centre");
+  pt=P.cameraFocusPoint(360,640,360,640,640,480,5,true);
+  ok(pt.x<.5 && pt.x>.4,"5x mirrored edge still near the sensor centre");
+  eq(P.cameraFocusPoint(10,10,0,640,640,480,1,false),null,"no box, no invented point");
+  eq(P.cameraFocusPoint(9999,-50,360,640,640,480,1,false).y,0,"wild taps clamp");
+
+  const full={focusMode:["continuous","single-shot","manual"],
+              exposureMode:["continuous","single-shot"],zoom:{min:1,max:10}};
+  eq(P.cameraFocusPlan(full),
+     {kind:"point",focusMode:"single-shot",exposureMode:"single-shot",
+      restoreFocus:"continuous",restoreExposure:"continuous"},
+     "single-shot focus and exposure on the point, continuous after");
+  eq(P.cameraFocusPlan(full,true).kind,"refocus","a refused point falls back to refocus");
+  eq(P.cameraFocusPlan(full,true).exposureMode,null,"no point, no exposure lock");
+  eq(P.cameraFocusPlan({focusMode:["continuous"]}).focusMode,"continuous",
+     "continuous-only tracks still get the point");
+  eq(P.cameraFocusPlan({focusMode:["manual"]}).kind,"none",
+     "manual-only is not stranded blurry");
+  eq(P.cameraFocusPlan(null).kind,"none","no capabilities, no pretend focus");
+  eq(P.cameraFocusPlan({zoom:{min:1,max:10}}).kind,"none",
+     "zoom alone is not focus control");
+  eq(P.cameraFocusConstraints(P.cameraFocusPlan(full),{x:.25,y:.75},2.5),
+     {advanced:[{focusMode:"single-shot",pointsOfInterest:[{x:.25,y:.75}],
+                  exposureMode:"single-shot",zoom:2.5}]},
+     "point constraint carries the current track zoom");
+  eq(P.cameraFocusRestoreConstraints(P.cameraFocusPlan(full),2.5),
+     {advanced:[{focusMode:"continuous",exposureMode:"continuous",zoom:2.5}]},
+     "restore is continuous, point released, zoom kept");
+  eq(P.cameraFocusConstraints(P.cameraFocusPlan(null),{x:.5,y:.5},1),null,
+     "unsupported sends nothing");
+  ok(P.CAMERA_FOCUS_LOCK_MS>=2000 && P.CAMERA_FOCUS_LOCK_MS<=6000,
+     "focus locks for a phone-camera moment, not the whole call");
+
+  ok(P.isCameraTap({x:100,y:100,t:1000},106,104,1150),"short still touch is a tap");
+  ok(!P.isCameraTap({x:100,y:100,t:1000},180,100,1150),"a drag is not a focus tap");
+  ok(!P.isCameraTap({x:100,y:100,t:1000},100,100,2000),"a long press is not a tap");
+  ok(!P.isCameraTap(null,100,100,1000),"no start, no tap");
+  ok(P.isCameraDoubleTap({x:100,y:100,t:1000},120,110,1250),"nearby second tap is a double");
+  ok(!P.isCameraDoubleTap({x:100,y:100,t:1000},300,100,1250),
+     "two far-apart focus taps are two focuses, not a zoom reset");
+  ok(!P.isCameraDoubleTap({x:100,y:100,t:1000},100,100,1400),"slow taps stay single");
+  ok(/\.camfocus\.on\{animation:camFocusReticle/.test(html) &&
+     /\.camfocus\.auto\{border-style:dashed\}/.test(html),
+     "reticle shrinks in, dashed when focus is automatic");
+  ok(html.includes("Tap the preview</b> to focus there"),
+     "live tips say tap to focus, honestly");
+
+  /* The real UI: supported, point-refusing, then unsupported cameras */
+  let gum=null;
+  const store7=new Map([["prizora.v1",JSON.stringify({
+    connections:[{id:"c1",provider:"unsloth",name:"Remote Unsloth",
+      baseUrl:"https://example.ts.net/v1",apiKey:"k"}],
+    chats:[{id:"chat1",title:"Focus chat",connId:"c1",model:"gemma-3-example",
+      messages:[],thinking:null,fast:false,search:false,created:1,updated:2}],
+    activeChatId:"chat1",skippedSetup:true,
+    settings:{thinking:"medium",defaultConnId:"c1",defaultModel:"gemma-3-example",
+              updates:{autoCheck:false}}})]]);
+  ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
+    const e=new El("div"); e.id=id; registry.set(id,e); });
+  const ctx7=vm.createContext({
+    console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,URL,
+    atob:s=>Buffer.from(s,"base64").toString("binary"),
+    module:{exports:{}},document:documentStub,
+    localStorage:{getItem:k=>store7.has(k)?store7.get(k):null,
+                  setItem:(k,v)=>store7.set(k,String(v))},
+    navigator:{mediaDevices:{getUserMedia:c=>gum(c)}},
+    Image:class{},Blob:class{},
+    fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+  });
+  ctx7.window=ctx7; ctx7.window.PrizoraNative=PrizoraNative;
+  ctx7.window.matchMedia=()=>({matches:false});
+  const calls=[];
+  const supported={stop(){},
+    getCapabilities:()=>({focusMode:["continuous","single-shot"],
+      exposureMode:["continuous","single-shot"],zoom:{min:1,max:10}}),
+    applyConstraints:async c=>{ calls.push(JSON.parse(JSON.stringify(c))); }};
+  gum=async()=>({getTracks:()=>[supported]});
+  vm.runInContext(script,ctx7,{filename:"index.html"});
+  click({"data-act":"live"}); await sleep(40);
+  click({"data-act":"live-camera"}); await sleep(80);
+  const wrap=registry.get("camwrap"), vid=registry.get("camvideo"),
+        ret=registry.get("camfocus");
+  wrap.clientWidth=360; wrap.clientHeight=640; vid.videoWidth=640; vid.videoHeight=480;
+  const touch=(type,pts,changed)=>wrap.handlers[type].forEach(f=>f({
+    touches:pts.map(p=>({clientX:p[0],clientY:p[1]})),
+    changedTouches:(changed||[]).map(p=>({clientX:p[0],clientY:p[1]})),
+    preventDefault(){}}));
+  const tapAt=(x,y)=>{ touch("touchstart",[[x,y]]); touch("touchend",[],[[x,y]]); };
+  const focusCalls=()=>calls.filter(c=>c.advanced[0].focusMode);
+  calls.length=0;
+  tapAt(270,160); await sleep(30);
+  ok(ret.classList.contains("on") && ret.style.left==="270px" && ret.style.top==="160px",
+     "reticle lands exactly where the finger did");
+  eq(focusCalls().length,1,"one tap focuses at once, no double-tap wait");
+  eq(focusCalls()[0].advanced[0].focusMode,"single-shot","real single-shot asked for");
+  near(focusCalls()[0].advanced[0].pointsOfInterest[0].x,(185+.25*270)/640,
+     "front camera point un-mirrored on its way to the sensor");
+  eq(focusCalls()[0].advanced[0].exposureMode,"single-shot",
+     "exposure meters on the same point");
+  await sleep(1050);
+  ok(!ret.classList.contains("on"),"reticle fades away by itself");
+
+  /* Drags do nothing; pinch still zooms; focus carries that zoom */
+  touch("touchstart",[[60,100]]); touch("touchend",[],[[240,100]]); await sleep(20);
+  eq(focusCalls().length,1,"a drag across the preview never focuses");
+  touch("touchstart",[[0,0],[100,0]]); touch("touchmove",[[0,0],[200,0]]);
+  touch("touchend",[]); await sleep(420);
+  ok(calls.some(c=>c.advanced[0].zoom===2 && !c.advanced[0].focusMode),
+     "pinch still zooms the track, untouched by focus");
+  tapAt(360,640); await sleep(30);
+  eq(focusCalls()[focusCalls().length-1].advanced[0].zoom,2,
+     "focusing zoomed keeps the zoom");
+  ok(focusCalls()[focusCalls().length-1].advanced[0].pointsOfInterest[0].x<.5,
+     "zoomed mirrored corner compresses toward the centre");
+
+  /* Double-tap: zoom resets and the spot still focuses */
+  await sleep(400);
+  const beforeDouble=focusCalls().length;
+  tapAt(180,320); tapAt(180,320); await sleep(50);
+  ok(calls.some(c=>c.advanced[0].zoom===1),"double-tap still resets to 1x");
+  ok(focusCalls().length>beforeDouble,"and the taps focused without lag");
+
+  /* Mid-flip taps are ignored; a point-refusing camera refocuses */
+  let openNew=null; const calls2=[];
+  const refusing={stop(){},
+    getCapabilities:()=>({focusMode:["continuous","single-shot"]}),
+    applyConstraints:async c=>{ calls2.push(JSON.parse(JSON.stringify(c)));
+      if(c.advanced[0].pointsOfInterest) throw new Error("no points here"); }};
+  gum=()=>new Promise(r=>{ openNew=()=>r({getTracks:()=>[refusing]}); });
+  click({"data-act":"live-flip"}); await sleep(60);
+  tapAt(180,320); await sleep(20);
+  eq(calls2.length,0,"a tap mid-flip is gracefully ignored");
+  ok(!ret.classList.contains("on"),"and no reticle floats over the freeze-frame");
+  openNew(); await sleep(600);
+  tapAt(90,160); await sleep(40);
+  ok(calls2.length>=2 && !calls2[calls2.length-1].advanced[0].pointsOfInterest &&
+     calls2[calls2.length-1].advanced[0].focusMode==="single-shot",
+     "a refused point falls back to a real refocus");
+
+  /* Unsupported: dashed reticle, one plain note, no fake claim */
+  gum=async()=>({getTracks:()=>[{stop(){}}]});
+  click({"data-act":"live-flip"}); await sleep(700);
+  registry.get("toast").textContent="";
+  tapAt(180,320); await sleep(30);
+  ok(ret.classList.contains("on") && ret.classList.contains("auto"),
+     "unsupported phone gets the dashed automatic reticle");
+  ok(/keeps camera focus automatic/.test(registry.get("toast").textContent),
+     "and is told plainly, once");
+  registry.get("toast").textContent="";
+  await sleep(400); tapAt(120,200); await sleep(30);
+  eq(registry.get("toast").textContent,"","the note does not nag every tap");
+  click({"data-act":"live-camera"}); await sleep(30);
+  ok(!ret.classList.contains("on"),"camera off clears the reticle and focus state");
+  click({"data-act":"live-end"}); await sleep(30);
+}
+
 
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

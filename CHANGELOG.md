@@ -578,3 +578,35 @@ Not yet verified on a physical phone: real recognizer silence and Done timing,
 the TTS watchdog against a genuinely stuck voice engine, extra-large text
 layout, cached picker feel, typed document-photo readability, and updating
 from 0.5.2 with chats and keys intact.
+
+
+## 0.6.1 (versionCode 20)
+Tap to focus in the live camera, a small update asked for in device
+testing. Tapping the preview puts a prism-accent reticle exactly where
+the finger landed -- it shrinks in and fades like a phone camera --
+and focuses at once, never after waiting to see whether a second tap
+is coming. The point is mapped properly: preview pixels through the
+object-fit:cover crop and the zoom multiplier (digital and real track
+zoom land on the same sensor point, because every crop is centred),
+with the mirrored front preview flipped back before the sensor hears
+about it. Where the track offers an automatic focus mode, Prizora asks
+for single-shot focus (and exposure on the same point where offered)
+via pointsOfInterest, carrying the current track zoom so the framing
+cannot jump; after four seconds focus returns to continuous with the
+point released. A track that refuses the point falls back to a plain
+refocus for that camera. A phone that exposes no focus control gets a
+dashed reticle and one plain note that focus stays automatic, never a
+pretend success. Gestures stay separate: pinch zooms, a nearby
+double-tap still resets to 1x and then focuses, far-apart taps are two
+focuses, drags and long presses do nothing, controls and the prism
+keep their own taps, and taps mid-flip are ignored. Flip, camera off
+and call end clear focus state. No exposure slider: exposure only
+meters on the tapped point where the track really offers it.
+
+986 checks (934 before, 52 new: mapping through cover/zoom/mirror,
+capabilities supported/refused/unsupported, gesture distinction,
+reticle lifecycle, and the real UI against supported, point-refusing
+and unsupported simulated cameras). Same signing key, no data change.
+Not yet verified on a physical phone: whether a given Samsung WebView
+exposes focusMode/pointsOfInterest for its front and back cameras, and
+how fast the lens answers.
