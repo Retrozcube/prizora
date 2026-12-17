@@ -3838,9 +3838,9 @@ console.log("0.6.1 tap to focus: mapping, capabilities, gestures, reticle");
   const full={focusMode:["continuous","single-shot","manual"],
               exposureMode:["continuous","single-shot"],zoom:{min:1,max:10}};
   eq(P.cameraFocusPlan(full),
-     {kind:"point",focusMode:"single-shot",exposureMode:"single-shot",
+     {kind:"point",focusMode:"continuous",exposureMode:"continuous",
       restoreFocus:"continuous",restoreExposure:"continuous"},
-     "single-shot focus and exposure on the point, continuous after");
+     "continuous focus and exposure on the point (0.6.2: single-shot is ignored in preview)");
   eq(P.cameraFocusPlan(full,true).kind,"refocus","a refused point falls back to refocus");
   eq(P.cameraFocusPlan(full,true).exposureMode,null,"no point, no exposure lock");
   eq(P.cameraFocusPlan({focusMode:["continuous"]}).focusMode,"continuous",
@@ -3851,8 +3851,8 @@ console.log("0.6.1 tap to focus: mapping, capabilities, gestures, reticle");
   eq(P.cameraFocusPlan({zoom:{min:1,max:10}}).kind,"none",
      "zoom alone is not focus control");
   eq(P.cameraFocusConstraints(P.cameraFocusPlan(full),{x:.25,y:.75},2.5),
-     {advanced:[{focusMode:"single-shot",pointsOfInterest:[{x:.25,y:.75}],
-                  exposureMode:"single-shot",zoom:2.5}]},
+     {advanced:[{focusMode:"continuous",pointsOfInterest:[{x:.25,y:.75}],
+                  exposureMode:"continuous",zoom:2.5}]},
      "point constraint carries the current track zoom");
   eq(P.cameraFocusRestoreConstraints(P.cameraFocusPlan(full),2.5),
      {advanced:[{focusMode:"continuous",exposureMode:"continuous",zoom:2.5}]},
@@ -3923,10 +3923,10 @@ console.log("0.6.1 tap to focus: mapping, capabilities, gestures, reticle");
   ok(ret.classList.contains("on") && ret.style.left==="270px" && ret.style.top==="160px",
      "reticle lands exactly where the finger did");
   eq(focusCalls().length,1,"one tap focuses at once, no double-tap wait");
-  eq(focusCalls()[0].advanced[0].focusMode,"single-shot","real single-shot asked for");
+  eq(focusCalls()[0].advanced[0].focusMode,"continuous","real continuous focus asked for");
   near(focusCalls()[0].advanced[0].pointsOfInterest[0].x,(185+.25*270)/640,
      "front camera point un-mirrored on its way to the sensor");
-  eq(focusCalls()[0].advanced[0].exposureMode,"single-shot",
+  eq(focusCalls()[0].advanced[0].exposureMode,"continuous",
      "exposure meters on the same point");
   await sleep(1050);
   ok(!ret.classList.contains("on"),"reticle fades away by itself");
@@ -3965,7 +3965,7 @@ console.log("0.6.1 tap to focus: mapping, capabilities, gestures, reticle");
   openNew(); await sleep(600);
   tapAt(90,160); await sleep(40);
   ok(calls2.length>=2 && !calls2[calls2.length-1].advanced[0].pointsOfInterest &&
-     calls2[calls2.length-1].advanced[0].focusMode==="single-shot",
+     calls2[calls2.length-1].advanced[0].focusMode==="continuous",
      "a refused point falls back to a real refocus");
 
   /* Unsupported: dashed reticle, one plain note, no fake claim */
@@ -3982,6 +3982,157 @@ console.log("0.6.1 tap to focus: mapping, capabilities, gestures, reticle");
   eq(registry.get("toast").textContent,"","the note does not nag every tap");
   click({"data-act":"live-camera"}); await sleep(30);
   ok(!ret.classList.contains("on"),"camera off clears the reticle and focus state");
+  click({"data-act":"live-end"}); await sleep(30);
+}
+
+
+console.log("0.6.2 tap to focus fix: late capabilities, continuous, verification, diagnostics");
+{
+  const empty={}, rich={focusMode:["continuous","single-shot","manual"],
+    exposureMode:["continuous"],zoom:{min:1,max:10},torch:true};
+  eq(P.pickCameraCapabilities(empty,rich),rich,"late rich capabilities replace the empty shell");
+  eq(P.pickCameraCapabilities(rich,empty),rich,"a poorer later answer never downgrades");
+  eq(P.pickCameraCapabilities(rich,null),rich,"null later answer keeps what we know");
+  ok(P.cameraCapabilitiesScore(rich)>P.cameraCapabilitiesScore(empty),"score knows rich from empty");
+  eq(P.cameraFocusPlan({focusMode:["single-shot"]}).focusMode,"single-shot",
+     "single-shot only when continuous is not offered");
+  const plan=P.cameraFocusPlan(rich);
+  eq(P.cameraFocusApplied(plan,{x:.25,y:.75},{focusMode:"continuous",pointsOfInterest:[{x:.26,y:.74}]}),true,
+     "settings witness a really applied point");
+  eq(P.cameraFocusApplied(plan,{x:.25,y:.75},{focusMode:"continuous",pointsOfInterest:[]}),false,
+     "silently ignored point is caught");
+  eq(P.cameraFocusApplied(plan,{x:.25,y:.75},{focusMode:"manual"}),false,
+     "silently ignored focus mode is caught");
+  eq(P.cameraFocusApplied(plan,{x:.25,y:.75},{}),null,"a quiet settings object is unknown, not failure");
+  eq(P.cameraFocusApplied(plan,{x:.25,y:.75},null),null,"no settings, no punishment");
+  const diag=P.cameraDetailsText({on:true,label:"camera 0, facing back",
+    deviceId:"abcdef0123456789xyz",facing:"environment",width:1920,height:1080,frameRate:30,
+    capsOpen:{},capsLate:rich,settings:{focusMode:"continuous",zoom:1,pointsOfInterest:[]},
+    focusKind:"point",devices:[{label:"camera 0, facing back",deviceId:"abcdef0123456789xyz"},
+      {label:"camera 1, facing front",deviceId:"front123456789"}]});
+  ok(/At open: focus none reported/.test(diag) && /Streaming: focus continuous/.test(diag),
+     "diagnostics show the empty open answer and the real streaming one");
+  ok(/1920×1080/.test(diag) && /Cameras this phone offers \(2\)/.test(diag) &&
+     !diag.includes("abcdef0123456789xyz"),
+     "diagnostics list cameras, ids shortened, nothing personal");
+  ok(/Camera: off/.test(P.cameraDetailsText({on:false,devices:[]})),"camera off diagnostics say so plainly");
+
+  /* Real UI: early-empty caps, tap re-read, ignored point, ignored all */
+  let gum=null;
+  const store8=new Map([[ "prizora.v1",JSON.stringify({
+    connections:[{id:"c1",provider:"unsloth",name:"Remote Unsloth",
+      baseUrl:"https://example.ts.net/v1",apiKey:"k"}],
+    chats:[{id:"chat1",title:"Focus chat",connId:"c1",model:"gemma-3-example",
+      messages:[],thinking:null,fast:false,search:false,created:1,updated:2}],
+    activeChatId:"chat1",skippedSetup:true,
+    settings:{thinking:"medium",defaultConnId:"c1",defaultModel:"gemma-3-example",
+              updates:{autoCheck:false}}})]]);
+  ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
+    const e=new El("div"); e.id=id; registry.set(id,e); });
+  const ctx8=vm.createContext({
+    console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,URL,
+    atob:s=>Buffer.from(s,"base64").toString("binary"),
+    module:{exports:{}},document:documentStub,
+    localStorage:{getItem:k=>store8.has(k)?store8.get(k):null,
+                  setItem:(k,v)=>store8.set(k,String(v))},
+    navigator:{mediaDevices:{getUserMedia:c=>gum(c),
+      enumerateDevices:async()=>[
+        {kind:"videoinput",label:"camera 0, facing back",deviceId:"backdevice0123456789"},
+        {kind:"videoinput",label:"camera 1, facing front",deviceId:"frontdevice012345"},
+        {kind:"audioinput",label:"mic",deviceId:"mic1"}]}},
+    Image:class{},Blob:class{},
+    fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+  });
+  ctx8.window=ctx8; ctx8.window.PrizoraNative=PrizoraNative;
+  ctx8.window.matchMedia=()=>({matches:false});
+
+  /* A: empty at open, rich once streaming -- the reported bug */
+  let capsCalls=0; const callsA=[];
+  const lateCam={stop(){},label:"camera 0, facing back",
+    getCapabilities:()=>(++capsCalls===1 ? {} :
+      {focusMode:["continuous","single-shot"],exposureMode:["continuous"],zoom:{min:1,max:10}}),
+    getSettings:()=>({focusMode:"continuous",deviceId:"backdevice0123456789",
+      facingMode:"environment",width:1920,height:1080,zoom:1}),
+    applyConstraints:async c=>{ callsA.push(JSON.parse(JSON.stringify(c))); }};
+  gum=async()=>({getTracks:()=>[lateCam]});
+  vm.runInContext(script,ctx8,{filename:"index.html"});
+  click({"data-act":"live"}); await sleep(40);
+  click({"data-act":"live-camera"}); await sleep(120);
+  const wrap=registry.get("camwrap"), vid=registry.get("camvideo"), ret=registry.get("camfocus");
+  wrap.clientWidth=360; wrap.clientHeight=640; vid.videoWidth=640; vid.videoHeight=480;
+  const touch=(type,pts,changed)=>wrap.handlers[type].forEach(f=>f({
+    touches:pts.map(p=>({clientX:p[0],clientY:p[1]})),
+    changedTouches:(changed||[]).map(p=>({clientX:p[0],clientY:p[1]})),
+    preventDefault(){}}));
+  const tapAt=(x,y)=>{ touch("touchstart",[[x,y]]); touch("touchend",[],[[x,y]]); };
+  callsA.length=0; tapAt(180,320); await sleep(40);
+  ok(ret.classList.contains("on") && !ret.classList.contains("auto"),
+     "empty at open, rich streaming: solid reticle, not dashed all session");
+  ok(callsA.some(c=>c.advanced[0].focusMode==="continuous" && c.advanced[0].pointsOfInterest),
+     "continuous point focus really sent after late capabilities");
+
+  /* B: caps stay empty past the timers; digital zoom, then tap re-reads */
+  let ready=false; const callsB=[];
+  const slowCam={stop(){},label:"camera 0, facing back",
+    getCapabilities:()=>ready ? {focusMode:["continuous","single-shot"],
+      exposureMode:["continuous"],zoom:{min:1,max:10}} : {},
+    getSettings:()=>({focusMode:"continuous",deviceId:"backdevice0123456789",
+      facingMode:"environment",width:1920,height:1080}),
+    applyConstraints:async c=>{ callsB.push(JSON.parse(JSON.stringify(c))); }};
+  gum=async()=>({getTracks:()=>[slowCam]});
+  click({"data-act":"live-flip"}); await sleep(900);   /* timers come and go, still empty */
+  vid.videoWidth=640; vid.videoHeight=480;
+  touch("touchstart",[[0,0],[100,0]]); touch("touchmove",[[0,0],[200,0]]);
+  touch("touchend",[]); await sleep(420);              /* 2x digital */
+  ready=true; callsB.length=0;
+  tapAt(180,320); await sleep(40);
+  ok(ret.classList.contains("on") && !ret.classList.contains("auto"),
+     "tap re-reads capabilities before giving up");
+  ok(callsB.some(c=>c.advanced[0].pointsOfInterest) &&
+     !callsB.some(c=>c.advanced[0].zoom!=null),
+     "late track zoom does not jump a digital framing mid-zoom");
+  await sleep(400); tapAt(180,320); tapAt(180,320); await sleep(60);
+  ok(callsB.some(c=>c.advanced[0].zoom===1),
+     "pending track zoom takes over at the 1x reset");
+
+  /* C: point silently ignored -> plain refocus, still solid */
+  const callsC=[];
+  const ignoring={stop(){},label:"camera 0",
+    getCapabilities:()=>({focusMode:["continuous","single-shot"]}),
+    getSettings:()=>({focusMode:"continuous",pointsOfInterest:[]}),
+    applyConstraints:async c=>{ callsC.push(JSON.parse(JSON.stringify(c))); }};
+  gum=async()=>({getTracks:()=>[ignoring]});
+  click({"data-act":"live-flip"}); await sleep(800);
+  vid.videoWidth=640; vid.videoHeight=480; callsC.length=0;
+  tapAt(90,160); await sleep(50);
+  ok(callsC.length>=2 && callsC[0].advanced[0].pointsOfInterest &&
+     !callsC[callsC.length-1].advanced[0].pointsOfInterest,
+     "a silently ignored point falls back to refocus");
+  ok(!ret.classList.contains("auto"),"refocus is real control, reticle stays solid");
+
+  /* D: everything ignored -> honest dashed; diagnostics explain it */
+  const dead={stop(){},label:"camera 0, facing back",
+    getCapabilities:()=>({focusMode:["continuous","single-shot"],zoom:{min:1,max:10}}),
+    getSettings:()=>({focusMode:"manual",deviceId:"backdevice0123456789",
+      facingMode:"environment",width:1920,height:1080,pointsOfInterest:[]}),
+    applyConstraints:async()=>{}};
+  gum=async()=>({getTracks:()=>[dead]});
+  click({"data-act":"live-flip"}); await sleep(800);
+  vid.videoWidth=640; vid.videoHeight=480;
+  registry.get("toast").textContent="";
+  tapAt(180,320); await sleep(50);
+  ok(ret.classList.contains("auto"),"focus ignored entirely gets the honest dashed reticle");
+  ok(/keeps camera focus automatic/.test(registry.get("toast").textContent),
+     "and the plain note, per camera");
+  click({"data-act":"live-hints"}); await sleep(20);
+  ok(/Camera details/.test(registry.get("overlay").innerHTML),
+     "camera details tucked into live tips");
+  click({"data-act":"camera-details"}); await sleep(40);
+  const ov=registry.get("overlay").innerHTML;
+  ok(/camera 0, facing back/.test(ov) && /At open:/.test(ov) && /Streaming:/.test(ov) &&
+     /Cameras this phone offers \(2\)/.test(ov) && /Copy/.test(ov),
+     "diagnostics render label, caps timing, device list and Copy");
+  click({"data-act":"close-overlay"});
   click({"data-act":"live-end"}); await sleep(30);
 }
 

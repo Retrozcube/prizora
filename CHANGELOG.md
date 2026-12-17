@@ -610,3 +610,27 @@ and unsupported simulated cameras). Same signing key, no data change.
 Not yet verified on a physical phone: whether a given Samsung WebView
 exposes focusMode/pointsOfInterest for its front and back cameras, and
 how fast the lens answers.
+
+## 0.6.2 (versionCode 21)
+Tap-to-focus fix from device testing: the front camera focused, the
+back camera got the dashed "automatic" reticle. Two causes, both ours.
+Capabilities were read synchronously right after getUserMedia resolved,
+before the camera was really streaming -- a documented Chromium trap
+(crbug 711524) where photo capabilities arrive late -- and the empty
+answer was cached for the whole session, so a fast flip to the back
+camera lost focus control (and quietly used digital zoom). Capabilities
+are now re-read after the first frame, again 500ms later, and on any
+tap that would otherwise give up; a poorer answer never replaces a
+richer one, and track zoom arriving late is adopted at 1x or held until
+the next reset so framing never jumps. Focus also asks for continuous
+first: Chromium's Android preview sends no AF trigger for single-shot,
+so a camera offering both could ignore every tap. Because optional
+advanced constraint sets can be silently ignored instead of rejecting,
+applied focus is verified through getSettings() where the phone reports
+it -- an ignored point falls back to a plain refocus, ignored focus
+altogether gets the honest dashed reticle, and the automatic-focus note
+is per camera. New tucked-away Camera details in live talk tips: current
+camera label, facing, resolution, capabilities at open vs streaming,
+settings now, and the cameras the phone offers, copyable -- so a still-
+dashed camera can be diagnosed from one screenshot. Diagnostics first;
+no risky lens re-selection. 1010 checks. Same signing key, no data change.
