@@ -389,29 +389,16 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
   display:none;pointer-events:none;will-change:opacity}
 .camwrap .camfreeze.on{display:block}
 .camwrap .shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(5,5,10,.55),transparent 26%,transparent 52%,rgba(5,5,10,.82))}
+/* Zoom pill (tappable since 0.6.3): stays up while the camera is
+   zoomed, because double-tap flips the camera now and this is the
+   way back to 1x. Hidden = untappable, so it never eats a touch. */
 .camzoom{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(118px + var(--sab));
-  z-index:4;padding:5px 14px;border-radius:999px;background:rgba(10,10,18,.72);
-  border:1px solid rgba(255,255,255,.22);color:#fff;font-size:13.5px;font-weight:720;
-  font-variant-numeric:tabular-nums;pointer-events:none;opacity:0;transition:opacity .25s}
-.camzoom.on{opacity:1}
-/* Tap-to-focus reticle (0.6.1): where the finger landed, never the
-   centre by default. White so it reads on any scene, violet prism glow,
-   amber centre dot. Dashed means this phone exposed no focus control
-   to the app, so the camera is keeping focus automatic. */
-.camfocus{position:absolute;z-index:3;width:76px;height:76px;margin:-38px 0 0 -38px;
-  border:2px solid rgba(255,255,255,.97);border-radius:20px;pointer-events:none;opacity:0;
-  box-shadow:0 0 0 1.5px rgba(124,92,255,.92),0 2px 16px rgba(0,0,0,.42),
-    inset 0 0 0 1px rgba(0,0,0,.18);will-change:transform,opacity}
-.camfocus i{position:absolute;left:50%;top:50%;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;
-  border-radius:50%;background:#ffb224;box-shadow:0 0 0 1.5px rgba(0,0,0,.28),0 0 10px rgba(255,178,36,.85)}
-.camfocus.auto{border-style:dashed}
-.camfocus.on{animation:camFocusReticle .95s cubic-bezier(.2,.8,.25,1) forwards}
-@keyframes camFocusReticle{
-  0%{transform:scale(1.38);opacity:0}
-  16%{opacity:1}
-  38%{transform:scale(1);opacity:1}
-  72%{transform:scale(1);opacity:1}
-  100%{transform:scale(.96);opacity:0}}
+  z-index:4;min-height:42px;min-width:72px;padding:8px 18px;border-radius:999px;
+  background:rgba(10,10,18,.72);border:1px solid rgba(255,255,255,.22);color:#fff;
+  font-size:13.5px;font-weight:720;font-variant-numeric:tabular-nums;
+  pointer-events:none;opacity:0;transition:opacity .25s}
+.camzoom.on{opacity:1;pointer-events:auto}
+.camzoom:active{background:rgba(124,92,255,.82)}
 .live.cam-on .stage{justify-content:flex-end;z-index:2;
   /* the stage floats over the preview; let pinches fall through to the
      camera except on the things that are really tappable/scrollable */
@@ -3758,95 +3745,21 @@ function visibleCameraCrop(videoW, videoH, boxW, boxH, zoom){
   w/=z; h/=z;
   return {x:(videoW-w)/2, y:(videoH-h)/2, w:w, h:h};
 }
-/* ---- tap to focus (0.6.1) ------------------------------------------
-   A tap is in preview pixels; pointsOfInterest is normalised sensor
-   space (0,0 top-left, 1,1 bottom-right). The same centred crop that
-   frames the snapshot frames the tap: object-fit:cover first, then
-   the zoom multiplier. Digital zoom crops the frame we hold; real
-   track zoom has already centre-cropped the sensor into that frame,
-   and dividing the cover crop by the same multiplier lands on the
-   same sensor point either way, because every crop here is centred.
-   The front preview is mirrored like a mirror, so its x flips back
-   before the sensor ever hears about it. */
-function clampUnit(v){ v=+v; return isFinite(v) ? Math.min(1, Math.max(0, v)) : .5; }
-function cameraFocusPoint(tapX, tapY, boxW, boxH, videoW, videoH, zoom, mirrored){
-  if(!(boxW>0) || !(boxH>0) || !(videoW>0) || !(videoH>0)) return null;
-  var crop=visibleCameraCrop(videoW, videoH, boxW, boxH, zoom);
-  if(!crop) return null;
-  var u=clampUnit((+tapX||0)/boxW), v=clampUnit((+tapY||0)/boxH);
-  if(mirrored) u=1-u;
-  return {x:clampUnit((crop.x+u*crop.w)/videoW),
-          y:clampUnit((crop.y+v*crop.h)/videoH)};
-}
-/* What this track will actually let an app do. getCapabilities()
-   lists focus/exposure modes but has no pointsOfInterest entry of its
-   own in Chromium -- a track that offers an automatic focus mode is
-   the signal to try a point, and a refusal falls back to a plain
-   refocus. Manual-only is no use here: without a distance it would
-   strand the picture blurry. No automatic mode at all = the phone
-   keeps focus to itself, and the UI says so instead of faking it. */
-function cameraFocusPlan(cap, pointRejected){
-  var modes=(cap && Array.isArray(cap.focusMode)) ? cap.focusMode : [];
-  var exp=(cap && Array.isArray(cap.exposureMode)) ? cap.exposureMode : [];
-  /* Continuous FIRST (0.6.2): Chromium's Android preview sets no AF
-     mode and sends no AF trigger for single-shot -- that is for a
-     photo capture, not a live preview -- so a back camera offering
-     both could silently ignore every tap, while a continuous-only
-     front camera worked. Continuous + point is the phone-camera ask;
-     single-shot only when continuous is not offered. */
-  var focus=modes.includes("continuous") ? "continuous"
-    : modes.includes("single-shot") ? "single-shot" : null;
-  if(!focus) return {kind:"none", focusMode:null, exposureMode:null,
-                     restoreFocus:null, restoreExposure:null};
-  var kind=pointRejected ? "refocus" : "point";
-  /* Exposure meters on the same point, phone-camera style, only when
-     a point is really being sent and the track offers a mode. */
-  var exposure=kind!=="point" ? null
-    : exp.includes("continuous") ? "continuous"
-    : exp.includes(focus) ? focus
-    : exp.includes("single-shot") ? "single-shot" : null;
-  return {kind:kind, focusMode:focus, exposureMode:exposure,
-    restoreFocus:modes.includes("continuous") ? "continuous" : null,
-    restoreExposure:exposure && exp.includes("continuous") ? "continuous" : null};
-}
-function cameraFocusConstraints(plan, point, zoomValue){
-  if(!plan || plan.kind==="none" || !plan.focusMode) return null;
-  var a={focusMode:plan.focusMode};
-  if(plan.kind==="point" && point)
-    a.pointsOfInterest=[{x:clampUnit(point.x), y:clampUnit(point.y)}];
-  if(plan.exposureMode) a.exposureMode=plan.exposureMode;
-  /* Carry the current track zoom: applyConstraints must never be a
-     chance for the framing to jump back to 1x mid-focus. */
-  if(zoomValue!=null) a.zoom=zoomValue;
-  return {advanced:[a]};
-}
-/* A few seconds of locked focus, then back to continuous with no
-   point -- how a phone camera behaves, rather than staying locked
-   on one spot for the rest of the call. */
-function cameraFocusRestoreConstraints(plan, zoomValue){
-  if(!plan || !plan.restoreFocus) return null;
-  var a={focusMode:plan.restoreFocus};
-  if(plan.restoreExposure) a.exposureMode=plan.restoreExposure;
-  if(zoomValue!=null) a.zoom=zoomValue;
-  return {advanced:[a]};
-}
-var CAMERA_FOCUS_LOCK_MS = 4000;
-
 /* ---- late capabilities + diagnostics (0.6.2) -----------------------
    getCapabilities() right after getUserMedia resolves can return an
    empty shell: Chromium only fills in the photo capabilities once the
    camera is actually streaming (crbug 711524). A cold front-camera
    open is slow enough to look fine; a fast flip to the back camera
-   read an empty list, cached it for the whole session, and every tap
-   got the dashed "automatic" reticle -- and back zoom was quietly
-   digital. So capabilities are re-read after the first frame, again
-   a beat later, and on a tap that would otherwise give up. A poorer
-   later answer never replaces a richer one. */
+   read an empty list and cached it for the whole session, so back
+   zoom was quietly digital even where the phone offers real track
+   zoom. So capabilities are re-read after the first frame and again
+   a beat later. A poorer later answer never replaces a richer one.
+   (Tap to focus, which found this trap, was removed in 0.6.3 at the
+   user's request -- it never worked on his back camera -- but the
+   late re-read stays, because real zoom depends on it.) */
 function cameraCapabilitiesScore(cap){
   if(!cap || typeof cap!=="object") return 0;
   var n=0;
-  if(Array.isArray(cap.focusMode)) n+=cap.focusMode.length*4;
-  if(Array.isArray(cap.exposureMode)) n+=cap.exposureMode.length;
   if(cap.zoom && (+cap.zoom.max||0)>(+cap.zoom.min||0)) n+=6;
   if(cap.torch) n+=1;
   if(cap.width) n+=1; if(cap.height) n+=1;
@@ -3858,28 +3771,6 @@ function pickCameraCapabilities(oldCap, fresh){
   if(!oldCap) return fresh;
   return cameraCapabilitiesScore(fresh)>=cameraCapabilitiesScore(oldCap) ? fresh : oldCap;
 }
-/* advanced constraint sets are OPTIONAL in the spec: an unsatisfiable
-   set can be silently ignored instead of rejecting, so resolution of
-   applyConstraints proves nothing. getSettings() is the witness --
-   when it reports a focus mode / point at all. true = really applied,
-   false = really ignored, null = the phone won't say (don't punish
-   a working camera for a quiet settings object). */
-function cameraFocusApplied(plan, point, settings){
-  if(!plan || plan.kind==="none" || !settings || typeof settings!=="object") return null;
-  var saw=false;
-  if(settings.focusMode!=null){
-    saw=true;
-    if(settings.focusMode!==plan.focusMode) return false;
-  }
-  if(plan.kind==="point" && point && settings.pointsOfInterest!=null){
-    saw=true;
-    var pts=Array.isArray(settings.pointsOfInterest) ? settings.pointsOfInterest : [];
-    if(!pts.length) return false;
-    var q=pts[0]||{};
-    if(Math.abs((+q.x||0)-point.x)>.12 || Math.abs((+q.y||0)-point.y)>.12) return false;
-  }
-  return saw ? true : null;
-}
 function shortDeviceId(id){
   id=String(id||""); if(!id) return "(none reported)";
   return id.length>14 ? id.slice(0,8)+"…"+id.slice(-4) : id;
@@ -3887,18 +3778,14 @@ function shortDeviceId(id){
 function cameraCapabilitiesSummary(cap){
   if(!cap || typeof cap!=="object") return "nothing reported";
   var bits=[];
-  bits.push("focus "+(Array.isArray(cap.focusMode)&&cap.focusMode.length
-    ? cap.focusMode.join(", ") : "none reported"));
-  if(Array.isArray(cap.exposureMode)&&cap.exposureMode.length)
-    bits.push("exposure "+cap.exposureMode.join(", "));
   bits.push(cap.zoom && (+cap.zoom.max||0)>(+cap.zoom.min||0)
     ? "zoom "+(+cap.zoom.min)+"–"+(+cap.zoom.max) : "no track zoom");
   if(cap.torch) bits.push("torch");
   return bits.join(" · ");
 }
-/* One copyable readout, so "still dashed" becomes one screenshot that
-   says whether it was timing, the wrong lens, or a phone that really
-   keeps focus to itself. No keys, no chats, nothing personal: camera
+/* One copyable readout, so a strange camera becomes one screenshot
+   that says which lens the phone handed over and whether its real
+   zoom arrived late. No keys, no chats, nothing personal: camera
    labels and modes only, device ids shortened. */
 function cameraDetailsText(info){
   info=info||{};
@@ -3913,17 +3800,7 @@ function cameraDetailsText(info){
     lines.push("At open: "+cameraCapabilitiesSummary(info.capsOpen));
     lines.push("Streaming: "+cameraCapabilitiesSummary(info.capsLate||info.capabilities));
     var st=info.settings||{};
-    lines.push("Settings now: focus "+(st.focusMode||"not reported")+
-      (st.exposureMode ? " · exposure "+st.exposureMode : "")+
-      (st.zoom!=null ? " · zoom "+st.zoom : "")+
-      (Array.isArray(st.pointsOfInterest)
-        ? " · point "+(st.pointsOfInterest.length
-            ? st.pointsOfInterest.map(function(q){
-                return (+q.x||0).toFixed(2)+","+(+q.y||0).toFixed(2); }).join(" ")
-            : "none") : ""));
-    lines.push("Tap to focus: "+(info.focusKind==="point" ? "point focus offered"
-      : info.focusKind==="refocus" ? "refocus only (point refused or ignored)"
-      : "no focus control reported"));
+    lines.push("Settings now: "+(st.zoom!=null ? "zoom "+st.zoom : "zoom not reported"));
   }
   var devs=Array.isArray(info.devices) ? info.devices : [];
   lines.push("");
@@ -3934,17 +3811,17 @@ function cameraDetailsText(info){
   });
   return lines.join("\n");
 }
-/* Gesture rules, kept pure: a tap is one short, nearly-still touch.
-   Focus fires on that tap at once -- waiting to see whether a second
-   tap is coming would make every focus feel laggy -- and a second
-   nearby tap inside the window still resets zoom, then focuses. */
+/* Gesture rules, kept pure: a tap is one short, nearly-still touch,
+   and a second nearby tap inside the window is a double-tap -- which
+   flips the camera (0.6.3). A single tap does nothing, so nothing
+   ever waits on a timer. */
 function isCameraTap(start, x, y, now){
   if(!start) return false;
   var dx=(+x||0)-start.x, dy=(+y||0)-start.y;
   return now-start.t>=0 && now-start.t<=600 && dx*dx+dy*dy<=14*14;
 }
 function isCameraDoubleTap(last, x, y, now){
-  if(!last || now-last.t<0 || now-last.t>=330) return false;
+  if(!last || now-last.t<0 || now-last.t>=400) return false;
   var dx=(+x||0)-last.x, dy=(+y||0)-last.y;
   return dx*dx+dy*dy<=56*56;
 }
@@ -4674,14 +4551,9 @@ if(typeof module!=="undefined" && module.exports){
     joinedContinuation:joinedContinuation, waitingHint:waitingHint,
     WAITING_HINT_MS:WAITING_HINT_MS, looksLikeModule:looksLikeModule,
     cameraVideoConstraints:cameraVideoConstraints,
-    cameraFocusPoint:cameraFocusPoint, cameraFocusPlan:cameraFocusPlan,
-    cameraFocusConstraints:cameraFocusConstraints,
-    cameraFocusRestoreConstraints:cameraFocusRestoreConstraints,
     isCameraTap:isCameraTap, isCameraDoubleTap:isCameraDoubleTap,
-    CAMERA_FOCUS_LOCK_MS:CAMERA_FOCUS_LOCK_MS,
     cameraCapabilitiesScore:cameraCapabilitiesScore,
     pickCameraCapabilities:pickCameraCapabilities,
-    cameraFocusApplied:cameraFocusApplied,
     cameraCapabilitiesSummary:cameraCapabilitiesSummary,
     cameraDetailsText:cameraDetailsText, shortDeviceId:shortDeviceId,
     cameraSnapshotSize:cameraSnapshotSize, CAMERA_SNAPSHOT_MAX:CAMERA_SNAPSHOT_MAX,
@@ -9311,7 +9183,7 @@ function renderOverlay(){
       ["Just talk — Prizora notices when you finish. <b>Done</b> sends it sooner.",
        "Tap the prism, or <b>Interrupt</b>, to cut the model off mid-sentence.",
        "Say <b>“search the web for…”</b> to search once, or leave the globe on.",
-       "<b>Camera</b> shows the model one photo with each thing you say. It starts off every call. <b>Tap the preview</b> to focus there, where your phone lets apps control focus. <b>Pinch</b> to zoom the camera — double-tap it for 1× again.",
+       "<b>Camera</b> shows the model one photo with each thing you say. It starts off every call. <b>Double-tap the preview</b> to flip front/back — the button up top right does it too. <b>Pinch</b> to zoom, and tap the zoom pill to go back to 1×.",
        "Everything lands in this chat, so you can read it, copy code, or carry on typing afterwards.",
        "Voice is your phone's own — change it in Settings → AI voice."]
       .map(t=>'<div class="menuitem"><span class="brand">'+prismSvg("")+
@@ -9321,7 +9193,7 @@ function renderOverlay(){
   }
   if(k==="cameraDetails"){
     $ov.innerHTML = sheet("Camera details",
-      '<p class="small" style="margin:0 4px 10px">What this phone tells Prizora about the camera — useful if tap to focus stays dashed. Camera labels and modes only, nothing personal.</p>'+
+      '<p class="small" style="margin:0 4px 10px">What this phone tells Prizora about the camera — useful if zoom or a lens behaves strangely. Camera labels and modes only, nothing personal.</p>'+
       '<div class="permargs" style="max-height:56dvh">'+esc(overlay.text||"")+"</div>"+
       '<div class="btnrow" style="margin-top:14px"><button class="btn" data-act="camera-details-copy">Copy</button>'+
       '<button class="btn primary" data-act="close-overlay">Done</button></div>');
@@ -9609,7 +9481,7 @@ function startCall(){
        restartTimer:null, doneTimer:null, donePressed:false, pendingDone:null,
        facing:"user", videoStream:null, cameraNote:"", cameraOp:0,
        camZoom:1, camRange:cameraZoomRange(null), camTrans:initialCameraTransition(),
-       camCapabilities:null, camFocus:null};
+       camCapabilities:null};
   screen="live"; overlay=null;
   buildLiveDom();
   nativeCall("keepAwake", true);
@@ -9629,9 +9501,8 @@ function buildLiveDom(){
   $app.innerHTML =
   '<div class="spectrum"></div><div class="live" id="live" data-phase="listening">'+
     '<div class="camwrap" id="camwrap"><video id="camvideo" autoplay playsinline muted></video>'+
-      '<img class="camfreeze" id="camfreeze" alt=""><div class="shade"></div>'+
-      '<div class="camfocus" id="camfocus"><i></i></div></div>'+
-    '<div class="camzoom" id="camzoom">1.0×</div>'+
+      '<img class="camfreeze" id="camfreeze" alt=""><div class="shade"></div></div>'+
+    '<button class="camzoom" id="camzoom" aria-label="Reset camera zoom to 1x">1.0×</button>'+
     '<div class="ltop">'+(chatAssistant(c) ? assistantAvatar(chatAssistant(c)) : brandChip(c.model))+
       '<div class="names"><div class="mname">'+esc(chatAssistant(c) ? chatAssistant(c).name : modelDisplayName(conn,c.model))+"</div>"+
       '<div class="cname">'+esc([chatAssistant(c)?modelDisplayName(conn,c.model):null, conn?conn.name:null].filter(Boolean).join(" · "))+" · live talk</div></div>"+
@@ -9998,6 +9869,10 @@ function showCameraZoom(){
   pill.textContent=L.camZoom.toFixed(1)+"×";
   pill.classList.add("on");
   clearTimeout(L._zoomPillTimer);
+  /* While zoomed the pill STAYS: double-tap flips the camera now
+     (0.6.3), so this pill is the way back to 1x and a 900ms target
+     would be a game of whack-a-mole. Back at 1x it fades away. */
+  if(L.camZoom>1.001) return;
   var call=L;
   L._zoomPillTimer=setTimeout(function(){
     if(L===call){ var p2=el("camzoom"); if(p2) p2.classList.remove("on"); }
@@ -10034,6 +9909,14 @@ function applyCameraZoom(show){
     }
   }
   if(show) showCameraZoom();
+  else {
+    /* A silent 1x (a flip opening the other camera, camera off) must
+       take the pill with it, or a pill that now stays while zoomed
+       would sit over the new camera claiming the old zoom. */
+    var pill=el("camzoom");
+    if(pill && L.camZoom<=1.001) pill.classList.remove("on");
+    else if(pill) pill.textContent=L.camZoom.toFixed(1)+"×";
+  }
 }
 function resetCameraZoom(show){
   if(!L) return;
@@ -10043,36 +9926,6 @@ function resetCameraZoom(show){
   L.camZoom=1; applyCameraZoom(show);
   if(!show){ var pill=el("camzoom"); if(pill) pill.classList.remove("on"); }
 }
-/* ---- tap to focus (0.6.1) ----
-   Reticle first, at the finger, so it never feels laggy; then the
-   real track, best effort. A point the track refuses falls back to
-   a plain refocus for this camera; no focus control at all gets a
-   dashed reticle and one plain note, never a pretend success.
-   Locked focus returns to continuous after a few seconds, and any
-   flip, camera-off or call end clears the whole thing. */
-function showCameraFocusReticle(x, y, automatic){
-  var r=el("camfocus"); if(!r || !L) return;
-  clearTimeout(L._focusReticleTimer);
-  r.classList.remove("on");
-  r.classList.toggle("auto", !!automatic);
-  r.style.left=x+"px"; r.style.top=y+"px";
-  void r.offsetWidth;                 /* restart the shrink every tap */
-  r.classList.add("on");
-  var call=L;
-  L._focusReticleTimer=setTimeout(function(){
-    if(L===call){ var r2=el("camfocus"); if(r2) r2.classList.remove("on"); }
-  }, 980);
-}
-function resetCameraFocus(){
-  if(L){
-    clearTimeout(L._focusReticleTimer); clearTimeout(L._focusRestoreTimer);
-    L.camFocus=null; L._focusPointRejected=false; L._focusNoteShown=false;
-    L._focusSeq=(L._focusSeq||0)+1; clearTimeout(L._camCapsTimer);
-  }
-  var r=el("camfocus");
-  if(r){ r.classList.remove("on"); r.classList.remove("auto"); }
-}
-
 /* Ask the camera again, now that it is really streaming (0.6.2).
    The answer at open can be an empty shell; a richer later answer
    wins, a poorer one never replaces what we already know. Track zoom
@@ -10118,77 +9971,31 @@ async function openCameraDetails(){
     info.capsLate=L._camCapsLate || L.camCapabilities;
     info.capabilities=L.camCapabilities;
     info.settings=st;
-    info.focusKind=cameraFocusPlan(L.camCapabilities, L._focusPointRejected).kind;
   }
   overlay={kind:"cameraDetails", text:cameraDetailsText(info)};
   renderOverlay();
 }
-function cameraFocusUnavailable(){
-  if(!L || L._focusNoteShown) return;
-  L._focusNoteShown=true;
-  toast("This phone keeps camera focus automatic — it doesn't expose tap-to-focus here.");
-}
-async function focusCameraAt(tapX, tapY, boxW, boxH){
-  if(!L || !L.state.camera || !L.videoStream || L.cameraBusy ||
-     L.camTrans.phase!=="idle") return;      /* mid-flip: gracefully nothing */
-  var v=el("camvideo"); if(!v || !v.videoWidth) return;
-  var call=L, stream=L.videoStream, track=stream.getTracks()[0];
-  var point=cameraFocusPoint(tapX, tapY, boxW, boxH,
-    v.videoWidth, v.videoHeight, L.camZoom, L.facing==="user");
-  if(!track || !point) return;
-  var plan=cameraFocusPlan(L.camCapabilities, L._focusPointRejected);
-  if(plan.kind==="none"){
-    /* Last chance before dashed: the open-time answer may have been
-       the empty shell. Synchronous, so the reticle still lands at once. */
-    refreshCameraCapabilities();
-    plan=cameraFocusPlan(L.camCapabilities, L._focusPointRejected);
-  }
-  showCameraFocusReticle(tapX, tapY, plan.kind==="none");
-  if(plan.kind==="none" || !track.applyConstraints){ cameraFocusUnavailable(); return; }
-  var seq=++L._focusSeq || (L._focusSeq=1);
-  clearTimeout(L._focusRestoreTimer);
-  function zoomNow(){ return trackZoomValue(call.camZoom, call.camRange); }
-  function stale(){ return L!==call || L.videoStream!==stream || seq!==L._focusSeq; }
-  async function tryPlan(pl){
-    try{ await track.applyConstraints(cameraFocusConstraints(pl, point, zoomNow())); }
-    catch(e){ return false; }
-    /* Resolved is not applied: optional advanced sets can be silently
-       ignored. getSettings() is the witness where it reports at all. */
-    var st=null;
-    try{ st=track.getSettings ? track.getSettings() : null; }catch(e){}
-    return cameraFocusApplied(pl, point, st)!==false;
-  }
-  function giveUp(){
-    var r=el("camfocus"); if(r) r.classList.add("auto");  /* honest dashed */
-    cameraFocusUnavailable();
-  }
-  if(!await tryPlan(plan)){
-    if(stale()) return;
-    if(plan.kind!=="point"){ giveUp(); return; }
-    /* Modes were offered, the point was refused or ignored: refocus
-       plainly from here for this camera, rather than per tap. */
-    L._focusPointRejected=true;
-    plan=cameraFocusPlan(L.camCapabilities, true);
-    if(plan.kind==="none" || !await tryPlan(plan)){ if(!stale()) giveUp(); return; }
-  }
-  if(L!==call || L.videoStream!==stream || seq!==L._focusSeq) return;
-  L.camFocus={point:point, kind:plan.kind, facing:L.facing};
-  var restore=cameraFocusRestoreConstraints(plan, null);
-  if(!restore) return;
-  L._focusRestoreTimer=setTimeout(function(){
-    if(L!==call || L.videoStream!==stream || seq!==L._focusSeq) return;
-    L.camFocus=null;
-    var c=cameraFocusRestoreConstraints(plan, zoomNow());
-    if(c && track.applyConstraints) track.applyConstraints(c).catch(function(){});
-  }, CAMERA_FOCUS_LOCK_MS);
+/* The one flip path (0.6.3): the top-right button and a double-tap
+   on the preview both land here, so both get the same freeze-frame
+   crossfade and the same serialization -- a flip asked for while one
+   is already opening is ignored, never queued, so rapid taps can
+   neither wedge the camera nor flip it back by surprise. */
+function flipCamera(){
+  if(!L || L.cameraBusy || !L.state.camera) return false;
+  L.facing = L.facing==="user" ? "environment" : "user";
+  startCamera();
+  return true;
 }
 function wireCameraPinch(){
   var wrap=el("camwrap"); if(!wrap) return;
   var pinch=null, lastTap=null, pinchedAt=0, touchStart=null;
   /* Only touches that land on the preview reach this handler: the
-     orb and captions take their own, and the flip button and call
-     controls live outside the wrap, so a control tap can never be
-     mistaken for a focus tap. */
+     orb and captions take their own, and the flip button, zoom pill
+     and call controls live outside the wrap, so double-tapping a
+     control can never flip the camera. Pinch zooms; a double-tap
+     flips front/back (0.6.3, replacing tap to focus, which the
+     user's back camera never honoured); a single tap does nothing,
+     so no UI ever waits to see whether a second tap is coming. */
   wrap.addEventListener("touchstart", function(e){
     if(!L || !L.state.camera) return;
     if(e.touches.length===2){
@@ -10210,21 +10017,28 @@ function wireCameraPinch(){
     if(pinch && e.touches.length<2){ pinch=null; touchStart=null; pinchedAt=Date.now(); return; }
     if(!L || !L.state.camera || e.touches.length) return;
     var start=touchStart; touchStart=null;
+    /* Mid-flip taps are forgotten entirely, not remembered: a tap on
+       the freeze-frame must not pair with one after the new camera
+       lands and flip straight back. */
+    if(L.cameraBusy){ lastTap=null; return; }
     if(Date.now()-pinchedAt<350) return;   /* fingers lifting is not a tap */
     var t=(e.changedTouches && e.changedTouches[0]) || null;
     if(!t || !isCameraTap(start, t.clientX, t.clientY, Date.now())) return;
     var now=Date.now();
-    var rect=wrap.getBoundingClientRect ? wrap.getBoundingClientRect() : null;
-    var boxW=(rect && rect.width) || wrap.clientWidth || 0;
-    var boxH=(rect && rect.height) || wrap.clientHeight || 0;
-    var x=t.clientX-((rect && rect.left) || 0), y=t.clientY-((rect && rect.top) || 0);
     if(isCameraDoubleTap(lastTap, t.clientX, t.clientY, now)){
-      lastTap=null; resetCameraZoom(true);   /* double-tap: 1x, then focus there */
+      lastTap=null; flipCamera();          /* double-tap: other camera */
     } else lastTap={x:t.clientX, y:t.clientY, t:now};
-    focusCameraAt(x, y, boxW, boxH);         /* at once, never after a wait */
   }
   wrap.addEventListener("touchend", endTouch);
   wrap.addEventListener("touchcancel", function(){ pinch=null; touchStart=null; });
+  /* The zoom pill is the way back to 1x now that double-tap flips.
+     It lives outside the preview wrap, so tapping it can never be
+     half of a flip, and it is only tappable while visible. */
+  var pill=el("camzoom");
+  if(pill) pill.addEventListener("click", function(){
+    if(!L || !L.state.camera || L.cameraBusy || L.camZoom<=1.001) return;
+    lastTap=null; resetCameraZoom(true);
+  });
 }
 /* What the model gets is what is on screen: the cover crop, divided
    by the digital zoom. Track zoom is already in the frame. The front
@@ -10309,7 +10123,7 @@ function waitForCameraFrame(v){
   });
 }
 function stopCamera(){
-  resetCameraFocus();              /* flip, off and call end all land here */
+  if(L) clearTimeout(L._camCapsTimer);   /* flip, off and call end all land here */
   if(L && L.videoStream){ L.videoStream.getTracks().forEach(t=>t.stop()); L.videoStream=null; }
   var v=el("camvideo"); if(v) v.srcObject=null;
 }
@@ -10364,7 +10178,7 @@ async function startCamera(){
     L.camZoom=1;
     ms.getTracks().forEach(t=>{ t.onended=function(){
       if(L===call && L.videoStream===ms){
-        L.videoStream=null; resetCameraFocus(); clearCameraFreeze(); resetCameraZoom(false);
+        L.videoStream=null; clearTimeout(L._camCapsTimer); clearCameraFreeze(); resetCameraZoom(false);
         L.state=callTransition(L.state,{type:"camera", on:false});
         L.cameraNote="The camera stopped — another app may have taken it. Tap Camera to try again.";
         updateLive();
@@ -11224,9 +11038,7 @@ document.addEventListener("click", function(e){
       } else startCamera();
       break;
     case "live-flip":
-      if(!L || L.cameraBusy) break;
-      L.facing = L.facing==="user" ? "environment" : "user";
-      startCamera(); break;
+      flipCamera(); break;       /* same path as double-tapping the preview */
   }
 });
 

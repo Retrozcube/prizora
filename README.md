@@ -49,8 +49,8 @@ chats and keys never leave your phone.
   the logo and colors follow the model.
 - **Talk to it out loud.** Real live voice conversation with a prism
   call screen — interrupt it mid-sentence, flip the camera on so a
-  vision model can see what you're holding, tap the preview to focus
-  there, pinch to zoom the camera, or ask it to search the web.
+  vision model can see what you're holding, double-tap the preview to
+  flip front/back, pinch to zoom the camera, or ask it to search the web.
 - **Get answers with sources.** Web search uses your provider's own
   search where it exists, or your own search key or SearXNG instance.
   Every searched reply says which search ran.
@@ -298,10 +298,12 @@ own search — nobody gets a server bill.
 With a vision model, yes: each time you speak in live talk, a fresh
 snapshot goes with your words — a 1080p-ideal camera, cropped to
 exactly the framing on screen, zoom included, at up to 1024px so text
-you hold up can actually be read. Tap the preview to focus on that spot
-where your phone exposes focus control to apps; where it doesn't, the
-camera stays automatic and Prizora says so once instead of pretending.
-A text-only model will say so plainly.
+you hold up can actually be read. Double-tap the preview (or use the
+button up top right) to flip between front and back cameras, pinch to
+zoom, and tap the zoom pill to go back to 1x. Focus stays automatic:
+tap to focus was tried and removed, because the phone it was tested on
+never honoured it on the back camera. A text-only model will say so
+plainly.
 
 **Can the AI do things behind my back with plugins?**
 No. Every tool call stops at a permission sheet showing what would be

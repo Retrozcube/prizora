@@ -634,3 +634,26 @@ camera label, facing, resolution, capabilities at open vs streaming,
 settings now, and the cameras the phone offers, copyable -- so a still-
 dashed camera can be diagnosed from one screenshot. Diagnostics first;
 no risky lens re-selection. 1010 checks. Same signing key, no data change.
+
+## 0.6.3 (versionCode 22)
+Tap to focus removed, double-tap to flip instead -- the user's call from
+device testing, where tap to focus never worked on the back camera even
+after the 0.6.2 timing and continuous-focus fixes. Gone whole, not
+hidden: no reticle, no focus constraints, no focus notes, no dead code;
+focus stays automatic. Double-tapping the live camera preview now flips
+front/back through exactly the same path as the top-right flip button,
+which stays where it was -- same freeze-frame crossfade, same
+serialization, so double-taps and button taps mid-flip are ignored
+rather than queued and rapid taps can neither wedge the camera nor flip
+it back by surprise. A single tap does nothing, so no UI waits on a
+timer; drags, long presses, far-apart and slow taps never flip; the
+prism, captions, pill and call controls live outside the preview
+handler and keep their own taps. Double-tap used to reset zoom, so the
+zoom pill is now a real button: it stays up while the camera is zoomed
+(not a 900ms target), tapping it returns to 1x, it fades at 1x, and a
+flip never leaves a stale pill claiming the old zoom. Pinch zoom is
+untouched, and the 0.6.2 late-capabilities re-read stays because real
+track zoom depends on it. Camera details stay tucked into live tips,
+minus the focus verdict. 984 checks (focus tests replaced, not just
+deleted). Same signing key, no data change. Not yet verified on a
+physical phone: double-tap feel in a real WebView.
