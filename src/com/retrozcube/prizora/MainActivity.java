@@ -134,7 +134,7 @@ import javax.net.ssl.SSLException;
  *   appVersion() -> String   the installed versionName, from the package
  *   canInstallUpdates() -> boolean   "install unknown apps" allowed?
  *   openInstallSettings() -> boolean that system setting, for this app
- *   downloadUpdate(url, expectedSize) / cancelUpdateDownload()
+ *   downloadUpdate(url, expectedSize, expectedVersion) / cancelUpdateDownload()
  *   installUpdate() -> "ok" | "permission" | "missing" | "error"
  *   "update" "progress" {"percent":int (-1 unknown),"downloaded":n,"total":n}
  *            "done" {"size":n} | "error" {"message":...,"cancelled":bool}
@@ -203,6 +203,9 @@ public class MainActivity extends Activity {
     private final AtomicBoolean updateDownloading = new AtomicBoolean(false);
     private final AtomicBoolean updateCancelRequested = new AtomicBoolean(false);
     private volatile HttpURLConnection updateConnection;
+    // The release version JS asked for, so the APK that arrives can be
+    // cross-checked against the tag that promised it (0.6.0).
+    private volatile String updateExpectedVersion;
 
     private static class PendingSpeech {
         final String id;
@@ -1607,6 +1610,17 @@ public class MainActivity extends Activity {
      * refuses a mismatch, which no check of ours could improve on.
      */
     private String updateFileProblem(File file) {
+        return updateFileProblem(file, null);
+    }
+
+    private static String normalizedVersion(String v) {
+        if (v == null) return "";
+        String s = v.trim();
+        if (s.startsWith("v") || s.startsWith("V")) s = s.substring(1);
+        return s.matches("\\d+(\\.\\d+){0,3}") ? s : "";
+    }
+
+    private String updateFileProblem(File file, String expectedVersion) {
         PackageInfo info;
         try {
             info = getPackageManager().getPackageArchiveInfo(file.getAbsolutePath(), 0);
@@ -1621,6 +1635,26 @@ public class MainActivity extends Activity {
             return "That download turned out not to be newer than the Prizora "
                     + "you already have, so nothing was installed.";
         }
+        // Tag versus APK (0.6.0): a release labelled one version whose
+        // APK is another -- a mislabelled upload, a swapped asset --
+        // is refused by name instead of installed on trust. Trailing
+        // zero parts are the same version.
+        String expected = normalizedVersion(expectedVersion);
+        if (expected.length() > 0) {
+            String actual = normalizedVersion(info.versionName);
+            String[] e = expected.split("\\."), a = actual.split("\\.");
+            boolean same = actual.length() > 0;
+            for (int i = 0; same && i < Math.max(e.length, a.length); i++) {
+                int ev = i < e.length ? Integer.parseInt(e[i]) : 0;
+                int av = i < a.length ? Integer.parseInt(a[i]) : 0;
+                if (ev != av) same = false;
+            }
+            if (!same) {
+                return "That release said Prizora " + expected + " but the app inside "
+                        + "says " + (actual.length() > 0 ? actual : "something unreadable")
+                        + ", so it was thrown away. Nothing was installed.";
+            }
+        }
         return null;
     }
 
@@ -1629,11 +1663,13 @@ public class MainActivity extends Activity {
                 put(put(new JSONObject(), "message", message), "cancelled", cancelled));
     }
 
-    private void downloadUpdateNative(final String url, final String expectedSizeText) {
+    private void downloadUpdateNative(final String url, final String expectedSizeText,
+                                      final String expectedVersion) {
         if (!updateDownloading.compareAndSet(false, true)) {
             return; // one at a time; JS already shows its progress
         }
         updateCancelRequested.set(false);
+        updateExpectedVersion = normalizedVersion(expectedVersion);
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -1678,6 +1714,17 @@ public class MainActivity extends Activity {
             emitUpdateError("That download address isn't a Prizora release on "
                     + "GitHub, so nothing was downloaded.", false);
             return;
+        }
+        // The tag in the address must be the version that was offered.
+        String want = updateExpectedVersion;
+        if (want != null && want.length() > 0) {
+            String path = url.getPath() == null ? "" : url.getPath();
+            if (!path.contains("/download/v" + want + "/")
+                    && !path.contains("/download/" + want + "/")) {
+                emitUpdateError("That download address is not the Prizora " + want
+                        + " release that was offered, so nothing was downloaded.", false);
+                return;
+            }
         }
 
         File target = UpdateProvider.updateFile(this);
@@ -1801,7 +1848,7 @@ public class MainActivity extends Activity {
                         false);
                 return;
             }
-            String problem = updateFileProblem(part);
+            String problem = updateFileProblem(part, updateExpectedVersion);
             if (problem != null) {
                 part.delete();
                 emitUpdateError(problem, false);
@@ -1849,7 +1896,7 @@ public class MainActivity extends Activity {
      */
     private String installUpdateNative() {
         File file = UpdateProvider.updateFile(this);
-        if (!file.isFile() || updateFileProblem(file) != null) {
+        if (!file.isFile() || updateFileProblem(file, updateExpectedVersion) != null) {
             return "missing";
         }
         if (!canInstallUpdatesNative()) {
@@ -2275,8 +2322,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void downloadUpdate(String url, String expectedSize) {
-            downloadUpdateNative(url, expectedSize);
+        public void downloadUpdate(String url, String expectedSize, String expectedVersion) {
+            downloadUpdateNative(url, expectedSize, expectedVersion);
         }
 
         @JavascriptInterface

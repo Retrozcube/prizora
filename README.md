@@ -56,7 +56,11 @@ chats and keys never leave your phone.
   Every searched reply says which search ran.
 - **Make the model list yours.** Fetch what a server offers, keep only
   the models you want, and rename `gemma-3-12b-it` to just "Gemma".
-- **Long chats that don't fall over.** A context meter, condensing,
+- **Long chats that don't fall over.** A context meter that prefers the
+  server's actual served limit over training or headline figures, labels
+  its count as an estimate, and includes messages, system text, memory,
+  assistant instructions, enabled plugin tool definitions and an allowance
+  for search results; condensing,
   and auto-compact at a percentage you choose — plus saved memories so
   you stop repeating yourself. A condense is reversible: the original
   messages, photos, plugin results, thinking, sources and code are
@@ -76,9 +80,10 @@ chats and keys never leave your phone.
   clear Code | Preview tabs on anything a browser can run — HTML even
   when the model forgot to label it, HTML+CSS+JS replies combined into
   one page, JS with its console output, CSS, SVG and markdown. The
-  preview is sealed (no bridge, no keys, no local network, and
-  WebSockets/WebRTC off, since Android's request filter never sees
-  them), shows console errors, and can drop an error back into the chat for the
+  preview is sealed from Prizora, not from the public internet (no bridge,
+  no keys or app storage, no local network, and WebSockets/WebRTC off;
+  public scripts, images and fetch can still load, so preview code can talk
+  to public servers), shows console errors, and can drop an error back into the chat for the
   model to fix — for you to review and send, never auto-sent.
 - **Plugins & MCP tools, with your permission.** Give the AI live
   documentation (Context7, Cloudflare, Astro), any public GitHub repo
@@ -90,8 +95,22 @@ chats and keys never leave your phone.
   effort, Fast answer, edit and regenerate that never give up the old
   reply until the new one lands, a Continue button on replies cut off
   at a token limit, photo attachments,
-  dictation, tokens/sec, chat search, pinning, export, and in-app
-  updates from GitHub Releases.
+  dictation, tokens/sec, chat search, pinning, export, an in-app text-size
+  setting, and in-app updates from GitHub Releases. The model picker opens
+  from cached and curated lists without contacting every connection;
+  fetching or refreshing a server list is an explicit tap.
+
+Context counts are still estimates: only the model has its exact tokenizer,
+search results cannot be counted before a search runs, and room needed for
+the next reply varies. If a provider nevertheless refuses a chat as too
+long, Prizora stops instead of retrying the same request, explains it in
+plain words, and offers condense or a new chat; live talk says the same once
+rather than resending a full chat every turn. Silence in live talk is treated
+as silence, not recognizer failure, **Done talking** can queue through a
+recognizer restart, and a text-to-speech watchdog returns the call to listening
+if the voice engine stops reporting. Reply notifications and background replies
+only work while Android keeps Prizora running; swiping it away or aggressive
+battery saving can stop both.
 
 ## Supported connections
 
@@ -180,9 +199,12 @@ screen.
 3. Add your first connection, fetch your models, and start chatting.
 
 After that, updates come through the app itself: **Settings → App
-updates → Check for updates**. Android always asks you to confirm an
-install, and it only accepts updates signed with the same key as the
-app you already have.
+updates → Check for updates**. Prizora can also look again when you return
+to the app, throttled to once a day, and it will not start or open an
+install under a streaming reply, condense or live call. The release tag,
+download address and APK version are cross-checked before installation.
+Android always asks you to confirm an install, and it only accepts updates
+signed with the same key as the app you already have.
 
 Requires Android 8.0 (API 26) or newer. The whole app is under 500 KB.
 

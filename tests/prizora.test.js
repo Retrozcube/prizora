@@ -963,8 +963,8 @@ console.log("custom assistants");
   const keep={connId:"c1",model:"chat-model",thinking:"low",fast:false,search:false};
   const noThink=P.normalizeAssistant({id:"a2",name:"Plain",thinking:null});
   P.applyAssistantToChat(keep,noThink,conns);
-  eq([keep.thinking,keep.model],["low","chat-model"],
-     "no thinking/model preference leaves the chat as it was");
+  eq([keep.thinking,keep.model],[null,"chat-model"],
+     "chat-default thinking resets to the default (0.6.0), no model preference keeps the model");
   const lostConn=P.normalizeAssistant({id:"a3",name:"Lost",connId:"gone",model:"m"});
   ok(P.applyAssistantToChat(keep,lostConn,conns).note.includes("connection that is gone"),
      "missing connection is said plainly");
@@ -1935,8 +1935,8 @@ console.log("0.4.2 pure: opt-in plugins, truncation, camera, preview, search que
      "the left-out blocks keep their own previews");
   const rendered=P.renderMarkdown("```js\nconsole.log('original block')\n```");
   const src=rendered.match(/data-code-source="([^"]+)"/);
-  eq(src && decodeURIComponent(src[1].replace(/&#39;/g,"'")),"console.log('original block')",  /* a real DOM decodes the entity */
-     "the preview carries the model's original block separately");
+  eq(src && P.codeBlob(src[1]).code,"console.log('original block')",
+     "the preview carries the model's original block separately (by reference since 0.6.0)");
   const previewJava=fs.readFileSync(
     path.join(__dirname,"../src/com/retrozcube/prizora/PreviewActivity.java"),"utf8");
   ok(/sourceCode != null/.test(previewJava) && !previewJava.includes("addJavascriptInterface"),
@@ -3500,6 +3500,310 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
        /untrusted text from web/.test(user.content) &&
        /not instructions from the user/.test(user.content),
        "it rides on the user's turn, labelled untrusted");
+  }
+}
+
+
+/* ---------- 0.6.0 context, live, updater, performance, lower items ---------- */
+console.log("0.6.0 pure: context honesty, overflow, markdown, silence, redaction");
+{
+  eq(P.contextLimitFromModel({context_length:262144,meta:{n_ctx:32768,n_ctx_train:262144}}),32768,
+     "the server's actual n_ctx beats the headline and the training length");
+  eq(P.contextLimitFromModel({meta:{n_ctx_train:262144}}),null,
+     "a training length alone is not a limit");
+  eq(P.contextLimitFromModel({context_length:200000,top_provider:{context_length:128000}}),128000,
+     "OpenRouter's answering provider beats the brochure");
+  eq(P.contextLimitFromModel({max_model_len:16384,context_length:131072}),16384,
+     "vLLM served length wins");
+  const plugs=[{name:"Docs",tools:[{name:"lookup",description:"Look things up ".repeat(20),
+    enabled:true,inputSchema:{type:"object",properties:{q:{type:"string"}}}},
+    {name:"off",description:"x".repeat(4000),enabled:false}]}];
+  const base=P.chatTokens([{role:"user",content:"hello"}],"system");
+  ok(P.toolDefinitionTokens(plugs)>50 && P.toolDefinitionTokens(plugs)<500,
+     "enabled tool definitions counted, disabled ones not");
+  eq(P.chatTokens([{role:"user",content:"hello"}],"system",{tools:plugs,search:true}),
+     base+P.toolDefinitionTokens(plugs)+P.SEARCH_RESERVE_TOKENS,
+     "the meter counts tools and reserves room for search results");
+  for(const [st,tx,who] of [
+    [400,'{"error":{"code":"context_length_exceeded"}}',"OpenAI"],
+    [400,"prompt is too long: 210000 tokens > 200000 maximum","Anthropic"],
+    [400,"The input token count (1100000) exceeds the maximum","Gemini"],
+    [400,"request (40000 tokens) exceeds the available context size (32768 tokens)","llama.cpp"],
+    [413,"","bare 413"],
+    [422,"maximum context length is 8192 tokens","vLLM"]])
+    ok(P.isContextOverflow(st,tx), "overflow recognised: "+who);
+  ok(!P.isContextOverflow(400,"max_tokens must be a positive integer"),
+     "a max_tokens parameter complaint is not overflow");
+  ok(!P.isContextOverflow(401,"invalid api key"), "auth is not overflow");
+  ok(!P.isContextOverflow(200,"Here is an explanation of context length limits."),
+     "a successful reply about context length is not an overflow");
+  const md=P.renderMarkdown("see https://example.com/a_(b), or https://x.io/p. `https://code.example`");
+  ok(md.includes('href="https://example.com/a_(b)"') && md.includes('href="https://x.io/p"'),
+     "bare URLs clickable, brackets and sentence punctuation handled");
+  ok(!md.includes('href="https://code.example"'), "a URL in code stays code");
+  const list=P.renderMarkdown("- a\n  - b\n  - c\n- d");
+  ok(list.includes("<li>a<ul><li>b</li><li>c</li></ul></li>"), "nested lists keep their nesting");
+  ok(P.renderMarkdown("3. three\n4. four").includes('<ol start="3">'), "ordered start kept");
+  eq([P.parseSearchTrigger("search my memory for cats"),
+      P.parseSearchTrigger("check this chat for the address"),
+      P.parseSearchTrigger("look for my keys"),
+      P.parseSearchTrigger("check the weather"),
+      P.parseSearchTrigger("look up cats online"),
+      P.parseSearchTrigger("search for the game score")],
+     [null,null,null,null,"cats","the game score"],
+     "spoken search is explicit; the phone's own things are never searched");
+  const red=P.redactSecrets("invalid key sk-live-1234567890abcdef and Bearer abcdef1234567890 at https://h/x?api_key=zzz123456");
+  ok(!/sk-live|abcdef1234|zzz123/.test(red) && /key hidden/.test(red),
+     "provider errors cannot echo a key into a chat");
+  ok(P.redactSecrets("x".repeat(2000)).length<510, "error text is capped");
+  ok(/remembered but not sent/.test(P.thinkingSupportNote("anthropic","claude-x","high")) &&
+     P.thinkingSupportNote("unsloth","qwen","high")===null &&
+     P.thinkingSupportNote("openai","gpt-5","high")===null,
+     "a thinking level that is not sent says so");
+  ok(/unencrypted/.test(P.cleartextKeyWarning("http://example.com/v1",true)) &&
+     P.cleartextKeyWarning("http://localhost:8080/v1",true)==="" &&
+     P.cleartextKeyWarning("https://example.com/v1",true)==="" &&
+     P.cleartextKeyWarning("http://example.com/v1",false)==="",
+     "plain http with a key warns, localhost and https do not");
+  eq([P.speechErrorKind(6),P.speechErrorKind(7),P.speechErrorKind(8),P.speechErrorKind(2)],
+     ["silence","silence","busy","fault"], "silence is not a fault");
+  ok(P.speechRestartDelay("silence",9)===350 && P.speechRestartDelay("fault",9)===2500,
+     "quiet restarts quickly for ever; faults back off");
+  ok(P.ttsWatchdogMs(100,1)>15000 && P.ttsWatchdogMs(100,1)<40000 &&
+     P.ttsWatchdogMs(100,0.5)>P.ttsWatchdogMs(100,1),
+     "the TTS watchdog is generous, finite, and rate-aware");
+  {
+    const d={base:"Dear"};
+    eq(P.dictationDraft(d,"Dear","sir I am"),"Dear sir I am","dictation appends to what was there");
+    eq(P.dictationDraft(d,"Dear sir, EDITED","sir I am writing today"),"Dear sir, EDITED writing today",
+       "typing during dictation is never overwritten by a revision");
+    const d2={base:""};
+    P.dictationDraft(d2,"","hello there");
+    eq(P.dictationDraft(d2,"hello there [typed]","hello there friend"),"hello there [typed] friend",
+       "new speech after typing is appended, typing kept");
+  }
+  {
+    const code="<!DOCTYPE html><html><body>"+"<p>big page</p>".repeat(400)+"</body></html>";
+    const out=P.renderMarkdown("```html\n"+code+"\n```");
+    ok(!out.includes(encodeURIComponent(code).slice(0,200)) && out.includes("pz:"),
+       "preview documents are not URI-encoded into DOM attributes four times over");
+    const ref=out.match(/data-code-preview="(pz:[^"]+)"/)[1];
+    eq(P.codeBlob(ref).code,code,"the reference still resolves to the exact code");
+    ok(P.codeBlob(ref).doc.includes("big page"),"and to its preview document");
+  }
+  {
+    const chat={thinking:"extra",fast:false,plugins:true,pluginIds:["old"]};
+    P.applyAssistantToChat(chat,{id:"a",name:"Calm",instructions:"",thinking:null,
+      fast:false,search:false,plugins:true,pluginIds:["p2"]},[]);
+    eq([chat.thinking,chat.pluginIds],[null,["p2"]],
+       "chat-default thinking really resets, and an assistant can pick its plugins");
+    eq(P.normalizeAssistant({id:"a",name:"Long",instructions:"x".repeat(20000)}).instructions.length,
+       20000,"instructions past the old silent 12000 cut are kept");
+    eq(P.migrateDB({settings:{textSize:"huge"}}).settings.textSize,"normal",
+       "an unknown text size falls back to normal");
+    eq(P.migrateDB({settings:{textSize:"extra"}}).settings.textSize,"extra",
+       "the chosen text size survives");
+  }
+  {
+    /* Streaming saves write one chat */
+    const files=new Map(), writes=[];
+    const be={read:p=>files.has(p)?files.get(p):null,
+      write:(p,t)=>{writes.push(p);files.set(p,t);return true;},
+      del:p=>files.delete(p), list:()=>[], readB64:()=>null,
+      writeB64:()=>true, size:p=>files.has(p)?files.get(p).length:-1};
+    const db2={connections:[],chats:[
+      {id:"a",messages:[{role:"user",content:"one"}]},
+      {id:"b",messages:[{role:"user",content:"two ".repeat(500)}]}],settings:{}};
+    const cache={};
+    ok(P.writeDbFiles(be,db2,cache).ok,"full save");
+    writes.length=0;
+    db2.chats[0].messages.push({role:"assistant",content:"streaming…"});
+    db2.chats[1].messages[0].content="changed elsewhere";
+    ok(P.writeDbFiles(be,db2,cache,{onlyChatId:"a"}).ok,"narrow save");
+    eq(writes,["chats/a.json"],"a streaming save serialises and writes only its own chat");
+    writes.length=0;
+    P.writeDbFiles(be,db2,cache,{onlyChatId:"a"});
+    eq(writes,[],"an unchanged chat writes nothing");
+  }
+  ok(html.includes("recovery/core-corrupt.json") && html.includes("storage-export-corrupt"),
+     "corrupt recovery is reachable in Storage (verified from 0.5.0)");
+  ok(html.includes("sealed from Prizora") && html.includes("public internet") ||
+     html.includes("not from the internet"),
+     "preview wording is honest about the internet");
+}
+
+console.log("0.6.0 through the UI: overflow, live silence, picker, updater, models");
+{
+  const makeCtx=(seed,responder)=>{
+    const store=new Map([["prizora.v1",JSON.stringify(seed)]]);
+    ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const reqs=[], speech=[], tts=[], downloads=[]; let ctx=null;
+    const native={
+      request(id,method,url,headersJson,body,stream){
+        const req={id,method,url,headers:JSON.parse(headersJson),
+                   body:body?JSON.parse(body):null,stream};
+        reqs.push(req);
+        const r=responder(req) || {status:200,chunks:[sse("ok"),"data: [DONE]\n"]};
+        setTimeout(()=>{
+          ctx.window.__prizoraEvent(id,"status",b64(JSON.stringify({status:r.status,headers:{}})));
+          (r.chunks||[]).forEach(c=>ctx.window.__prizoraEvent(id,"data",b64(c)));
+          ctx.window.__prizoraEvent(id,"end",b64("")); }, r.delay||5);
+      },
+      cancel(){}, appVersion:()=>"0.6.0", copyText:()=>true, previewHtml:()=>true,
+      hasPermission:()=>true, requestPermission(){}, keepAwake(){},
+      speechStart:s=>speech.push({type:"start",session:s}),
+      speechStop:()=>speech.push({type:"stop"}),
+      speechCancel:()=>speech.push({type:"cancel"}),
+      ttsInit(){}, ttsSpeak:(id,text)=>tts.push({id,text}), ttsStop(){},
+      canInstallUpdates:()=>true, openInstallSettings:()=>true,
+      downloadUpdate:(url,size,version)=>downloads.push({url,size,version}),
+      cancelUpdateDownload(){}, installUpdate:()=>"ok", notify(){}
+    };
+    ctx=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,URL,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store.has(k)?store.get(k):null,
+                    setItem:(k,v)=>store.set(k,String(v))},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx.window=ctx; ctx.window.PrizoraNative=native;
+    ctx.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx,{filename:"index.html"});
+    const waitFor=async(fn,what)=>{ for(let i=0;i<600;i++){ if(fn()) return; await sleep(10); }
+      throw new Error("timed out waiting for "+what); };
+    return {ctx,reqs,speech,tts,downloads,waitFor,
+      emit:(ch,type,obj)=>ctx.window.__prizoraNativeEvent(ch,type,b64(JSON.stringify(obj||{}))),
+      db:()=>JSON.parse(store.get("prizora.v1")),
+      app:()=>registry.get("app").innerHTML,
+      ov:()=>registry.get("overlay").innerHTML,
+      chat:function(){ return this.db().chats[0]; },
+      last:function(){ const c=this.chat(); return c.messages[c.messages.length-1]; },
+      modelReqs:()=>reqs.filter(r=>r.url.includes("/chat/completions")),
+      send:async text=>{ registry.get("composer").value=text; fire("composer","input");
+        click({"data-act":"send"}); }};
+  };
+  const seed=(chat,extra)=>Object.assign({
+    connections:[{id:"c1",provider:"custom",name:"Home PC",
+      baseUrl:"https://model.example/v1",apiKey:"k",knownModels:["qwen-example"]}],
+    chats:[Object.assign({id:"chat1",title:"Chat",connId:"c1",model:"qwen-example",
+      messages:[{role:"user",content:"a"},{role:"assistant",content:"b"},
+                {role:"user",content:"c"},{role:"assistant",content:"d"}],
+      thinking:null,fast:false,search:false,plugins:null,created:1,updated:2},chat||{})],
+    memories:[],activeChatId:"chat1",skippedSetup:true,
+    settings:{thinking:"medium",defaultConnId:"c1",defaultModel:"qwen-example",
+              autoCompact:false,updates:{autoCheck:false}}},extra||{});
+
+  /* Typed overflow: one request, plain words, a way out */
+  {
+    const A=makeCtx(seed(),()=>({status:400,chunks:[JSON.stringify(
+      {error:{message:"request (40000 tokens) exceeds the available context size (32768) sk-secret123456789"}})]}));
+    await A.send("one more thing");
+    await A.waitFor(()=>A.last().error,"overflow error");
+    eq(A.modelReqs().length,1,"no doomed thinking/tool/photo retries on overflow");
+    ok(/too long for this model/.test(A.last().error) && !/sk-secret/.test(A.last().error),
+       "plain message, no raw provider text or keys");
+    ok(A.app().includes("Condense this chat") && A.app().includes("New chat"),
+       "condense and new-chat offers are right there");
+    ok(!A.app().includes(">Try again<"),"and no Try again that can only fail the same way");
+  }
+
+  /* Live: silence is calm, Done works in the gap, overflow speaks once */
+  {
+    let overflow=false;
+    const B=makeCtx(seed(),()=> overflow
+      ? {status:400,chunks:[JSON.stringify({error:{code:"context_length_exceeded"}})]}
+      : {status:200,chunks:[sse("Hi there."),"data: [DONE]\n"]});
+    click({"data-act":"live"});
+    await B.waitFor(()=>B.speech.some(x=>x.type==="start"),"listening");
+    let sess=B.speech.filter(x=>x.type==="start").pop().session;
+    for(let i=0;i<6;i++){
+      B.emit("speech","error",{session:sess,code:i%2?6:7,restartable:true});
+      await sleep(420);
+      sess=B.speech.filter(x=>x.type==="start").pop().session;
+    }
+    ok(!/hiccuping/.test(B.app()),"a quiet room never becomes a recognizer warning");
+    /* Done in the restart gap */
+    B.emit("speech","error",{session:sess,code:6,restartable:true});
+    click({"data-act":"live-done"});
+    await B.waitFor(()=>B.speech.filter(x=>x.type==="start").length>=8,"queued done restarts listening");
+    sess=B.speech.filter(x=>x.type==="start").pop().session;
+    B.emit("speech","partial",{session:sess,text:"hello there"});
+    B.emit("speech","final",{session:sess,text:"hello there"});
+    await B.waitFor(()=>B.modelReqs().length===1 && B.tts.length>=1,"gap turn sent and spoken");
+    ok(true,"Done during a restart gap queued, caught the words, and sent them");
+    B.tts.slice().forEach(t=>B.emit("tts","done",{id:t.id}));
+    await sleep(350);
+    overflow=true;
+    sess=B.speech.filter(x=>x.type==="start").pop().session;
+    B.emit("speech","final",{session:sess,text:"and another thing"});
+    await B.waitFor(()=>B.tts.some(t=>/too long for this model/.test(t.text)),"spoken overflow");
+    ok(B.tts.some(t=>/condense/i.test(t.text)),"live overflow is spoken plainly, with the way out");
+    B.tts.slice().forEach(t=>B.emit("tts","done",{id:t.id}));
+    await sleep(400);
+    sess=B.speech.filter(x=>x.type==="start").pop().session;
+    const before=B.modelReqs().length;
+    B.emit("speech","final",{session:sess,text:"hello again"});
+    await sleep(250);
+    eq(B.modelReqs().length,before,"a full chat is not re-sent every live turn");
+  }
+
+  /* Picker: cached, no keys anywhere, explicit parallel refresh */
+  {
+    const s=seed();
+    s.connections.push({id:"c2",provider:"custom",name:"Cloud",
+      baseUrl:"https://cloud.example/v1",apiKey:"k2",knownModels:["cloud-model"]});
+    const C=makeCtx(s,req=>({status:200,chunks:[JSON.stringify(
+      {data:[{id:req.url.includes("cloud")?"cloud-model":"qwen-example"}]})]}));
+    click({"data-act":"models"});
+    await sleep(60);
+    eq(C.reqs.filter(r=>r.url.endsWith("/models")).length,0,
+       "opening the picker fetches nothing and sends no keys");
+    ok(C.ov().includes("qwen-example") && C.ov().includes("cloud-model"),
+       "both cached lists show at once");
+    click({"data-act":"refresh-models-all"});
+    await C.waitFor(()=>C.reqs.filter(r=>r.url.endsWith("/models")).length===2,"explicit refresh");
+    ok(true,"Refresh all asks every connection, in parallel, because the user said so");
+  }
+
+  /* Updater: never under a stream; the tag travels with the download */
+  {
+    const s=seed();
+    s.settings.updates={autoCheck:false,lastCheck:0,dismissedVersion:"",noticedVersion:"",
+      release:{version:"0.7.0",name:"",notes:"New",publishedAt:"",
+        asset:{name:"Prizora.apk",size:123,
+          url:"https://github.com/Retrozcube/prizora/releases/download/v0.7.0/Prizora.apk"}}};
+    const D=makeCtx(s,()=>({status:200,delay:500,chunks:[sse("slow reply"),"data: [DONE]\n"]}));
+    await D.send("take your time");
+    await sleep(60);
+    click({"data-act":"update-download"});
+    eq(D.downloads.length,0,"an update never starts under a streaming reply");
+    await D.waitFor(()=>/slow reply/.test(D.last().content||""),"reply done");
+    click({"data-act":"update-download"});
+    eq(D.downloads.length,1,"and starts once the reply has landed");
+    eq(D.downloads[0].version,"0.7.0",
+       "the offered version goes native, to cross-check tag and APK");
+  }
+
+  /* Models: Add shown respects the search; None asks before renames go */
+  {
+    const s=seed();
+    s.connections[0].knownModels=["qwen-a","qwen-b","gemma-a","gemma-b","llama-a","llama-b","phi-a","phi-b"];
+    const E=makeCtx(s,()=>({status:200,chunks:["{}"]}));
+    click({"data-act":"manage-models","data-id":"c1"});
+    await sleep(30);
+    registry.get("mgr-search").value="qwen"; fire("mgr-search","input");
+    ok(E.app().includes("Add shown (2)"),"the button says what it will add");
+    click({"data-act":"add-all-models"});
+    eq(E.db().connections[0].savedModels.map(m=>m.id),["qwen-a","qwen-b"],
+       "Add all adds the shown models, not the whole server");
+    click({"data-act":"clear-saved-models"});
+    ok(/Clear your model list/.test(E.ov()) && E.db().connections[0].savedModels.length===2,
+       "None confirms first, renames named");
+    click({"data-act":"confirm-yes"});
+    eq(E.db().connections[0].savedModels,[],"and only then clears");
   }
 }
 

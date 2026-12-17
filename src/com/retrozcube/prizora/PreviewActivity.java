@@ -316,7 +316,7 @@ public class PreviewActivity extends Activity {
         titleRow.setPadding(dp(16), dp(6), dp(8), 0);
 
         TextView title = new TextView(this);
-        title.setText("Preview \u2014 sealed, no access to your keys");
+        title.setText("Preview \u2014 sealed from Prizora, public internet can load");
         title.setTextColor(TEXT);
         title.setTextSize(14);
         title.setSingleLine(true);

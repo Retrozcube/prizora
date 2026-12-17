@@ -478,3 +478,103 @@ native redirect policy against simulated MCP/provider servers in
 tests/java). Same signing key, additive data only. Not yet verified
 on a phone: a real MCP server that redirects /mcp to /mcp/, a server
 restart mid-chat, and how the fuller permission sheet feels.
+
+
+## 0.6.0 (versionCode 19)
+Context, live talk, updater, performance and the remaining confirmed
+annoyances.
+
+The context meter no longer confidently uses a training length or a
+headline model limit when the server reports what it actually serves:
+actual fields such as llama.cpp `n_ctx`, vLLM `max_model_len` and an
+OpenRouter answering provider's limit win, the smallest sane actual figure
+is used when several are present, and a manual limit still wins over all.
+The count is labelled an estimate and now includes messages, system text,
+memory, assistant instructions, the plugin system note and enabled tool
+definitions, plus a 1,500-token allowance when search may add results.
+Past search results are not counted because they are not resent. The model
+and context screen says what is included and what cannot be known in
+advance: the exact tokenizer, actual search results and reply length.
+
+Context overflow is recognised across OpenAI-style, Anthropic, Gemini,
+llama.cpp, vLLM and generic HTTP 413 errors, without mistaking a successful
+reply about context length or a `max_tokens` parameter complaint for one.
+It bypasses thinking, tool and photo retries that could only fail again.
+Typed chat gets a plain message with **Condense this chat** and **New chat**
+instead of raw provider text or a doomed Try again. A condense transcript
+that itself overflows is rebuilt once, smaller, then stops plainly if it
+still does not fit. Live talk speaks the problem and the way out once and
+does not resend the full chat on later turns in that call.
+
+Live talk treats Android speech timeout and no-match as silence: no error
+count, no "recognizer keeps hiccuping" warning and a quick restart instead
+of growing deaf windows. Real faults still back off. **Done talking** during
+a recognizer restart sends heard words immediately or queues a short grace
+window for words that arrive as listening resumes. Text-to-speech has a
+generous, clause-length and rate-aware watchdog; if the voice engine stops
+reporting, Prizora stops it, keeps the reply on screen and in the chat, and
+returns to listening instead of sticking on Speaking.
+
+The updater looks again when returning to the app, not only at page load,
+while keeping the once-a-day limit and an in-memory hourly throttle. It
+refuses to start under a streaming reply, condense or live call, and if work
+starts during a download it waits for an explicit Install tap. Native code
+cross-checks the offered release version against the GitHub download tag and
+the APK's own version name, alongside the existing project URL, redirect,
+size, package, newer-version and Android signing checks.
+
+Safe performance work without a rewrite: streaming saves serialize and write
+only the streaming chat rather than every chat and core; unchanged files use
+exact text comparison instead of repeated hashing; drawer search has a
+per-chat index and debounce; finished assistant markdown is cached by exact
+message content; scroll restoration anchors to the exact message first;
+photos decode lazily; and code and preview documents are held in a bounded
+in-memory registry instead of being URI-encoded repeatedly into DOM
+attributes. Full chat virtualisation was deliberately not attempted, so a
+chat with very many messages still creates DOM for them.
+
+There is an in-app text-size setting (Small, Normal, Large, Extra large),
+saved with the other settings and applied across chat, composer, lists,
+forms, code, tables and live captions. The sealed code preview is a separate
+screen and is unaffected.
+
+Lower confirmed items: bare HTTP/HTTPS URLs are clickable with sentence
+punctuation and balanced brackets handled, nested and mixed markdown lists
+keep their structure, spoken search no longer treats "search my memory",
+"check this chat" or similar local requests as web searches, and thinking
+settings say when a chosen level is remembered but not actually sent to the
+current provider/model. Connection, search and backup password fields gained
+Show buttons where missing. Dictation preserves typing made while speaking
+and appends genuinely new speech. Provider, SSE and MCP errors are capped and
+key-shaped strings, bearer tokens, secret query values and JWT-like tokens
+are redacted. Plain HTTP with a key or token warns outside localhost, while
+allowing that a private home or Tailscale network may be intentional.
+Streaming content, reasoning and raw response size are bounded without
+throwing away what arrived. Typed photos in native storage can use 1280px
+(1024px if still very large), so document text is more readable. Preview
+wording now says sealed from Prizora, not from the public internet: public
+scripts, images and fetch can load, while app data, keys, the bridge and
+private networks remain blocked. Background notification wording says the
+reply itself depends on Android keeping Prizora running. Corrupt-data
+recovery was verified already reachable in Storage & backup rather than
+rebuilt.
+
+Assistants and models: "Chat default" thinking really resets prior thinking;
+curated-removed models no longer reappear in the assistant picker;
+instructions rise from a silent 12,000-character cut to 48,000, show a count
+and refuse over-limit saves plainly; and an assistant can select a subset of
+enabled plugins instead of all-or-nothing. Models **None** confirms before
+renames are destroyed, **Add shown** respects the current search, and the
+model picker opens from curated/cached lists with no requests and no keys sent
+to every server. Fetch and Refresh are explicit, Refresh all runs in parallel
+with a shorter timeout, old lists stay visible on failure, and search focus
+and scroll are preserved. A brand-new untested connection may therefore need
+one explicit Fetch tap unless saving it just fetched that one connection.
+
+934 checks (873 before, with two old expectations updated for intentional
+0.6.0 behaviour: chat-default thinking resets, and code preview carries its
+original block by bounded reference). Same signing key and additive data only.
+Not yet verified on a physical phone: real recognizer silence and Done timing,
+the TTS watchdog against a genuinely stuck voice engine, extra-large text
+layout, cached picker feel, typed document-photo readability, and updating
+from 0.5.2 with chats and keys intact.

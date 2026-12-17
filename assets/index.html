@@ -561,6 +561,28 @@ select.field{appearance:none;-webkit-appearance:none}
 .usagerow .grow{flex:1;min-width:0}
 .usagerow .d{font-size:12px;color:var(--faint)}
 .usagerow .v{font-weight:700;white-space:nowrap}
+/* ---------- 0.6.0 in-app text size ----------
+   Prizora's zoom lock stops a pinch magnifying the whole UI, but that
+   must not cost readability. This scale is the user's own setting and
+   covers the words that matter -- chat, composer, lists, forms and
+   live captions -- while touch targets keep their size. The sealed
+   preview is a separate WebView with its own zoom, untouched. */
+:root{--ts:1}
+body{font-size:calc(16px * var(--ts))}
+.body,.bubble,.menuitem .t,.row .t,.card,.sub{font-size:calc(16px * var(--ts))}
+.composer textarea{font-size:calc(16.5px * var(--ts))}
+input,textarea,select,.field{font-size:calc(16px * var(--ts))}
+.small,.menuitem .d,.hint,.notice,.chatrow .d,.modelrow .d{font-size:calc(13px * var(--ts))}
+.chatrow .t,.modelbtn .mname,.btn{font-size:calc(15.5px * var(--ts))}
+.body code{font-size:calc(13.5px * var(--ts))}
+.codewrap pre code{font-size:calc(13px * var(--ts))}
+.body table{font-size:calc(14px * var(--ts))}
+.body h1{font-size:calc(22px * var(--ts))}.body h2{font-size:calc(19px * var(--ts))}
+.body h3{font-size:calc(17px * var(--ts))}.body h4{font-size:calc(16px * var(--ts))}
+.meta-note,.statline,.sources a,details.think .tin,.toolcard .tin{font-size:calc(12.5px * var(--ts))}
+.captions .ai{font-size:calc(18.5px * var(--ts))}
+.captions .you{font-size:calc(16px * var(--ts))}
+h1{font-size:calc(28px * var(--ts))}h2{font-size:calc(19px * var(--ts))}
 </style>
 </head>
 <body>
@@ -855,6 +877,22 @@ function renderInline(s){
       links.push('<a href="'+u.replace(/"/g,"&quot;")+'" target="_blank" rel="noopener noreferrer">'+emphasis(t)+"</a>");
       return "\u0001"+(links.length-1)+"\u0001";
     });
+  /* Bare URLs too (0.6.0): models paste them constantly and they were
+     dead text. Trailing sentence punctuation is not part of the
+     address, and a closing bracket only stays when the URL opened
+     one. Already escaped, so & in a query is &amp; -- correct in an
+     href. Code spans and markdown links are placeholders by now. */
+  s = s.replace(/https?:\/\/[^\s<>]+/g, function(u){
+    var tail = "";
+    while(u && /[.,;:!?]$/.test(u) && !/&(?:amp|quot|lt|gt|#39);$/.test(u)){
+      tail = u.slice(-1)+tail; u = u.slice(0,-1); }
+    while(u.slice(-1)===")" &&
+          (u.split(")").length-1) > (u.split("(").length-1)){
+      tail = ")"+tail; u = u.slice(0,-1); }
+    if(!/^https?:\/\/[^\s\/]+/i.test(u)) return u+tail;
+    links.push('<a href="'+u.replace(/"/g,"&quot;")+'" target="_blank" rel="noopener noreferrer">'+u+"</a>");
+    return "\u0001"+(links.length-1)+"\u0001"+tail;
+  });
   s = emphasis(s);
   s = s.replace(/\u0001(\d+)\u0001/g, function(_,i){ return links[+i]; });
   s = s.replace(/\u0000(\d+)\u0000/g, function(_,i){
@@ -909,19 +947,44 @@ function renderMarkdown(src, opts){
       while(i<lines.length && /^\s*>\s?/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/,""));
       html += "<blockquote>"+q.map(renderInline).join("<br>")+"</blockquote>"; continue;
     }
-    if(/^\s*[-*+]\s+/.test(line)){
-      flushPara(); html+="<ul>";
-      while(i<lines.length && /^\s*[-*+]\s+/.test(lines[i]))
-        html += "<li>"+renderInline(lines[i++].replace(/^\s*[-*+]\s+/,""))+"</li>";
-      html+="</ul>"; continue;
-    }
-    if(/^\s*\d+[.)]\s+/.test(line)){
+    if(/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)){
       flushPara();
-      var startN = parseInt(line,10);
-      html += startN>1 ? '<ol start="'+startN+'">' : "<ol>";
-      while(i<lines.length && /^\s*\d+[.)]\s+/.test(lines[i]))
-        html += "<li>"+renderInline(lines[i++].replace(/^\s*\d+[.)]\s+/,""))+"</li>";
-      html+="</ol>"; continue;
+      /* One list block, nesting kept (0.6.0): indentation used to be
+         thrown away, so a plan with sub-steps came out flat. Two
+         spaces (or a tab) a level; a level that changes kind starts
+         its own list; ordered starts are kept. */
+      var items=[];
+      while(i<lines.length){
+        var lm = lines[i].match(/^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$/);
+        if(!lm) break;
+        var indent = lm[1].replace(/\t/g,"  ").length;
+        items.push({level:Math.min(5, Math.floor(indent/2)),
+                    ordered:!!lm[3], start:lm[3]?parseInt(lm[3],10):1,
+                    text:lm[4]});
+        i++;
+      }
+      html += (function renderList(list, level){
+        var out="", k=0;
+        while(k<list.length){
+          if(list[k].level<level) break;
+          if(list[k].level>level){   /* stray deep item: nest it anyway */
+            var deep=[];
+            while(k<list.length && list[k].level>level) deep.push(list[k++]);
+            out += renderList(deep, level+1); continue;
+          }
+          var ordered=list[k].ordered, start=list[k].start;
+          out += ordered ? (start>1 ? '<ol start="'+start+'">' : "<ol>") : "<ul>";
+          while(k<list.length && list[k].level===level && list[k].ordered===ordered){
+            var item=list[k++], kids=[];
+            while(k<list.length && list[k].level>level) kids.push(list[k++]);
+            out += "<li>"+renderInline(item.text)+
+                   (kids.length ? renderList(kids, level+1) : "")+"</li>";
+          }
+          out += ordered ? "</ol>" : "</ul>";
+        }
+        return out;
+      })(items, items.length ? items[0].level : 0);
+      continue;
     }
     para.push(line); i++;
   }
@@ -963,6 +1026,66 @@ function thinkingFields(provider, model, level, searchOn){
           /(^|[\/\-_:])(o[134]|gpt-5)/i.test(String(model||""))) f.reasoning_effort = eff;
   return f;
 }
+/* Provider error text is shown to the user and kept in chats, so it is
+   capped and anything key-shaped is masked first (0.6.0). Providers
+   do echo keys back ("invalid api key sk-..."), and a chat export
+   must not carry one because a server was careless. */
+function redactSecrets(text, max){
+  var s = String(text==null?"":text);
+  s = s.replace(/\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx)[-_A-Za-z0-9]{6,}\b/g,"[key hidden]")
+       .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi,"Bearer [key hidden]")
+       .replace(/([?&](?:api[_-]?key|key|token|access[_-]?token|secret|password)=)[^&\s"']+/gi,"$1[key hidden]")
+       .replace(/\b(?:api[_-]?key|access[_-]?token|secret|password)(\s*[:=]\s*)["']?[^\s"',;]{6,}/gi,
+                function(m,sep){ return m.slice(0,m.indexOf(sep))+sep+"[key hidden]"; })
+       .replace(/\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,"[token hidden]");
+  var limit = max>0 ? max : 500;
+  return s.length>limit ? s.slice(0,limit).trim()+"…" : s;
+}
+/* A thinking level some providers never receive should say so where it
+   is chosen, not silently do nothing (0.6.0). Null when the level
+   really is sent. */
+function thinkingSupportNote(provider, model, level){
+  level = level || "medium";
+  var fields = thinkingFields(provider, model, level, false);
+  if(fields.reasoning_effort!==undefined || fields.enable_thinking!==undefined)
+    return null;
+  if(provider==="openai")
+    return "This OpenAI model does not take a thinking level from Prizora, so the choice above is remembered but not sent. o-series and GPT-5 models do take one.";
+  if(provider==="deepseek")
+    return "DeepSeek only takes Low, High or Extra from Prizora — this level is remembered but not sent.";
+  return "This connection's API does not take a thinking level Prizora can rely on, so the choice is remembered but not sent. The model still thinks however it was set up.";
+}
+/* Plain http with a key: fine on a private network the user controls,
+   a real leak anywhere else. Said once, where the key is typed. */
+function cleartextKeyWarning(url, hasKey){
+  var u = String(url||"").trim();
+  if(!hasKey || !/^http:\/\//i.test(u)) return "";
+  var h = hostPortOf(u.replace(/^http:\/\//i,"").split("/")[0]).host;
+  if(h==="localhost" || h==="[::1]" || /^127\./.test(h)) return "";
+  return "This address is plain http and has a key: the key and your chats travel unencrypted unless this is a private network you control, like Tailscale or your home network. Prefer https anywhere else.";
+}
+/* Context overflow, across providers (0.6.0). The same failure wears
+   many coats: OpenAI's context_length_exceeded, Anthropic's "prompt
+   is too long", Gemini's input token count, llama.cpp's "exceeds the
+   available context size", a bare 413. Recognising it matters because
+   the generic 400 path retried it three doomed times (no thinking
+   fields, no tools, no photos) and then showed the raw error.
+   A complaint about max_tokens as a parameter alone is NOT overflow:
+   dropping the optional fields really can fix that one. */
+function isContextOverflow(status, text){
+  var s = String(text||"");
+  if(status===413) return true;
+  /* A successful reply ABOUT context length is not an overflow. */
+  if(status && status<400) return false;
+  if(!s) return false;
+  if(/context[_ ]?length[_ ]?exceeded|context[_ ]?window|maximum context|context (?:length|size|limit)|available context|n_ctx|kv cache|prompt is too long|input is too long|input token count|too many tokens|tokens? (?:in|for) (?:the )?(?:prompt|input|request)|request \(?\d+ tokens?\)? exceeds|exceeds? (?:the )?(?:model'?s )?(?:maximum|available|allowed)[^.]{0,60}tokens|longer than the (?:model|maximum)|reduce (?:the )?(?:length|size) of (?:the )?(?:messages|prompt|input)|input length|sequence length|token limit exceeded|exceeded[^.]{0,40}token/i.test(s))
+    return true;
+  return false;
+}
+var CONTEXT_OVERFLOW_MESSAGE =
+  "This chat is too long for this model — the server refused it rather than answering. "+
+  "Nothing was lost. Condense the chat (the originals are archived first, so it can be undone), "+
+  "start a new chat, or pick a model with more context. Sending the same thing again will get the same refusal.";
 function friendlyHttpError(status, bodyText, ctx){
   var detail = "";
   try{
@@ -970,6 +1093,7 @@ function friendlyHttpError(status, bodyText, ctx){
     detail = (j.error && (j.error.message||j.error.code)) || j.message || j.detail || "";
     if(typeof detail!=="string") detail = JSON.stringify(detail);
   }catch(e){ detail = String(bodyText||"").slice(0,300).trim(); }
+  detail = redactSecrets(detail, 500);
   var lead;
   if(ctx==="search"){
     if([301,302,303,307,308].indexOf(status)>=0) lead="The search address redirected to a different server, so Prizora sent nothing there. Check the search service address.";
@@ -1195,6 +1319,7 @@ function defaultSettings(){
     searchService:{kind:"tavily", apiKey:"", url:"", keys:{tavily:"",brave:"",serper:""}},
     voice:{name:"", rate:1, fastVoice:true},
     notifications:false,
+    textSize:"normal",   /* 0.6.0: small|normal|large|extra */
     /* 0.4.0 additive: "ask" = before every plugin tool call (the
        default, always), "chat" = once per tool per chat. There is
        deliberately no silent always-allow. */
@@ -1230,6 +1355,8 @@ function migrateDB(d){
   if(!d.settings.contextLimits || typeof d.settings.contextLimits!=="object") d.settings.contextLimits={};
   if(!d.settings.modelContexts || typeof d.settings.modelContexts!=="object") d.settings.modelContexts={};
   d.settings.autoCompactPct = Math.min(90, Math.max(50, +d.settings.autoCompactPct || 75));
+  if(["small","normal","large","extra"].indexOf(d.settings.textSize)<0)
+    d.settings.textSize="normal";
   d.settings.voice.rate = Math.min(2, Math.max(0.5, +d.settings.voice.rate || 1));
   var upd = d.settings.updates;
   upd.autoCheck = upd.autoCheck!==false;
@@ -1316,6 +1443,9 @@ function migrateDB(d){
        user chose is kept exactly. searchPluginPriority only matters
        when Unsloth search and plugins are both on in one chat. */
     if(typeof c.plugins!=="boolean") c.plugins=null;
+    c.pluginIds = Array.isArray(c.pluginIds)
+      ? c.pluginIds.filter(function(x){ return typeof x==="string" && x; }).slice(0,100)
+      : null;   /* null = every plugin that is on (0.6.0) */
     if(["search","plugins"].indexOf(c.searchPluginPriority)<0)
       c.searchPluginPriority="search";
     c.pluginGrants = (Array.isArray(c.pluginGrants)?c.pluginGrants:[])
@@ -1356,8 +1486,36 @@ function messageTokens(m, countImages){
   }
   return t;
 }
-function chatTokens(messages, systemText){
-  var t = estimateTokens(systemText||""), list=messages||[], latestUser=-1;
+/* What the NEXT request really carries, not just the transcript
+   (0.6.0). The meter used to count messages and the system prompt
+   while a plugin chat also sent every tool definition on every round
+   and a search chat got pages of snippets folded in -- confidently
+   wrong in exactly the chats most likely to overflow. Tool
+   definitions are counted as sent; search results cannot be known
+   before the search runs, so a search that will run reserves a
+   realistic allowance (six capped snippets, titles and links, or a
+   provider's own results). Past searches are not re-sent and are not
+   counted. It is still an estimate, and the UI says so. */
+var SEARCH_RESERVE_TOKENS = 1500;
+function toolDefinitionTokens(plugins){
+  var t = 0;
+  (plugins||[]).forEach(function(p){
+    (p.tools||[]).forEach(function(tool){
+      if(!tool || tool.enabled===false) return;
+      t += 12 + estimateTokens(JSON.stringify({
+        name:String(p.name||"")+"__"+String(tool.name||""),
+        description:tool.description||"",
+        parameters:tool.inputSchema||{}}));
+    });
+  });
+  return t;
+}
+function chatTokens(messages, systemText, extra){
+  extra = extra||{};
+  var t = estimateTokens(systemText||"") +
+          (extra.tools ? toolDefinitionTokens(extra.tools) : 0) +
+          (extra.search ? SEARCH_RESERVE_TOKENS : 0) +
+          (+extra.tokens||0), list=messages||[], latestUser=-1;
   list.forEach(function(m,i){ if(m && m.role==="user") latestUser=i; });
   list.forEach(function(m,i){
     if(!m) return;
@@ -1382,17 +1540,29 @@ function fmtTokens(n){
    Returns a sane positive integer or null (never a guess). */
 function contextLimitFromModel(m){
   if(!m || typeof m!=="object") return null;
-  var cands = [m.context_length, m.context_window, m.max_context_length,
-    m.max_model_len, m.contextLength, m.max_input_tokens, m.inputTokenLimit,
-    m.meta && (m.meta.n_ctx || m.meta.context_length || m.meta.n_ctx_train),
-    m.top_provider && m.top_provider.context_length,
-    m.architecture && m.architecture.context_length,
-    m.details && m.details.context_length];
-  for(var i=0;i<cands.length;i++){
-    var v = +cands[i];
-    if(v>=1024 && v<=100000000) return Math.round(v);
+  function sane(list){
+    return list.map(function(x){ return +x; })
+      .filter(function(v){ return v>=1024 && v<=100000000; })
+      .map(function(v){ return Math.round(v); });
   }
-  return null;
+  /* The server's actual window beats the model's brochure (0.6.0).
+     llama.cpp reports n_ctx (what it was started with) beside
+     n_ctx_train (what the model once trained at, often 4x more);
+     vLLM's max_model_len is the served length; OpenRouter's
+     top_provider is the provider really answering, which may serve
+     less than the headline context_length. When several actual
+     figures exist the smallest is the one a request must fit.
+     n_ctx_train alone is not a limit at all, so it is ignored. */
+  var actual = sane([m.meta && m.meta.n_ctx, m.n_ctx,
+    m.top_provider && m.top_provider.context_length,
+    m.max_model_len, m.served_context_length, m.effective_context_length]);
+  if(actual.length) return Math.min.apply(null, actual);
+  var general = sane([m.context_length, m.context_window, m.max_context_length,
+    m.contextLength, m.max_input_tokens, m.inputTokenLimit,
+    m.meta && m.meta.context_length,
+    m.architecture && m.architecture.context_length,
+    m.details && m.details.context_length]);
+  return general.length ? general[0] : null;
 }
 function parseModelMeta(json){
   var arr=[];
@@ -1731,17 +1901,31 @@ function searchContextText(query, results, label){
       return (i+1)+". "+r.title+"\n   "+r.url+(r.snippet?"\n   "+r.snippet:"");
     }).join("\n\n");
 }
-/* Spoken trigger: "search the web for X", "look up X online", … */
+/* Spoken trigger: "search the web for X", "look up X online", …
+   Explicit only (0.6.0). "Search my memory", "check this chat" and
+   "look for my keys" are not web searches, and sending them to a
+   search service would be wrong twice over. A bare "look up X" or
+   "search for X" still counts -- that is how people ask -- unless it
+   plainly points at something on the phone. */
 function parseSearchTrigger(text){
-  var s = String(text||"").trim();
-  var m = s.match(/^(?:please\s+)?(?:search|check|look)(?:\s+the\s+web|\s+online|\s+the\s+internet|\s+up)?\s+(?:the\s+web\s+|online\s+)?(?:for\s+)?(.+)$/i);
-  if(m && /\b(web|online|internet|search|look up)\b/i.test(s)){
-    var q = m[1].replace(/\s+(online|on the web|on the internet)\s*[.?!]*$/i,"").trim();
-    if(q && q.length>2) return q;
+  var s = String(text||"").trim().replace(/^(?:please|hey|okay|ok)[,\s]+/i,"");
+  if(/\b(?:my|the|this|our|your)\s+(?:memory|memories|chat|chats|notes?|files?|phone|messages?|history|conversation|photos?|pictures?|keys?|pockets?)\b/i.test(s))
+    return null;
+  var m = s.match(/^(?:search|check|look|google)(?:\s+the\s+web|\s+online|\s+the\s+internet|\s+up)?\s+(?:the\s+web\s+|online\s+)?(?:for\s+)?(.+)$/i);
+  var explicit = /\b(?:the web|online|the internet)\b/i.test(s) &&
+                 /^(?:search|check|look|google)\b/i.test(s);
+  if(!explicit){
+    m = s.match(/^(?:look\s+up|search\s+for|google)\s+(.+)$/i);
+    if(!m) return null;
+  } else if(!m){
+    m = s.match(/^(?:search|check|look\s+up|google)\s+(?:for\s+)?(.+?)\s+(?:online|on the web|on the internet)[.?!]*$/i);
+    if(!m) return null;
   }
-  return null;
+  var q = String(m[1]||"")
+    .replace(/\s+(?:online|on the web|on the internet)\s*[.?!]*$/i,"")
+    .replace(/^(?:the web|online|the internet)\s+(?:for\s+)?/i,"").trim();
+  return q && q.length>2 ? q : null;
 }
-
 /* ---- speech: strip + clause splitting ------------------------------- */
 function stripForSpeech(text){
   var s = String(text==null?"":text);
@@ -1822,6 +2006,57 @@ function createSpeechStreamer(onClause){
    Phases: idle listening thinking searching speaking denied ended.
    Muted/camera/search are flags, not phases — you can mute mid-listen
    without losing where the turn is. */
+/* Silence is not a failure (0.6.0). Android's recognizer ends a quiet
+   room with SPEECH_TIMEOUT (6) or NO_MATCH (7) every few seconds;
+   counting those as errors made Prizora announce "the recognizer
+   keeps hiccuping" at someone who was simply thinking, and back off
+   into longer deaf windows. Quiet restarts calmly and quickly, for
+   ever; only real faults (network, audio, server, busy) count. */
+function speechErrorKind(code){
+  code = +code;
+  if(code===6 || code===7) return "silence";
+  if(code===8 || code===10) return "busy";
+  return "fault";
+}
+function speechRestartDelay(kind, errors){
+  if(kind==="silence") return 350;
+  if(kind==="busy") return 900;
+  return (+errors||0)>=5 ? 2500 : 300 + Math.min(+errors||0,4)*220;
+}
+/* How long one spoken clause may reasonably take before the voice is
+   presumed stuck (0.6.0). Generous -- slow voices and a phone busy
+   loading a model are real -- but finite, so live talk can never sit
+   on "Speaking" until the user gives up and taps End. */
+function ttsWatchdogMs(chars, rate){
+  var r = Math.min(2, Math.max(0.5, +rate || 1));
+  return Math.round(12000 + Math.max(0,+chars||0)*115/r);
+}
+/* Dictation must never eat typing (0.6.0). Partials revise the whole
+   utterance, so the naive "base + spoken" overwrote anything typed
+   while the mic was on. Once the draft diverges from what dictation
+   last wrote, the user's text is frozen as-is and only speech beyond
+   what had been heard at that moment is appended. */
+function dictationDraft(state, current, spoken){
+  state = state||{}; current = String(current||""); spoken = String(spoken||"").trim();
+  function join(a,b){ return [String(a||"").trim(), String(b||"").trim()].filter(Boolean).join(" "); }
+  if(state.frozen===undefined || state.frozen===null){
+    var expected = state.wrote===undefined ? null : state.wrote;
+    if(expected!==null && current!==expected){
+      state.frozen = current; state.heardAtFreeze = state.lastSpoken||"";
+    } else {
+      state.lastSpoken = spoken;
+      return state.wrote = join(state.base, spoken);
+    }
+  }
+  var extra = "";
+  if(state.heardAtFreeze && spoken.indexOf(state.heardAtFreeze)===0)
+    extra = spoken.slice(state.heardAtFreeze.length).trim();
+  else if(!state.heardAtFreeze) extra = spoken;
+  /* A revised utterance that no longer starts as it did cannot be
+     diffed safely; keeping the user's typing wins over guessing. */
+  state.lastSpoken = spoken;
+  return state.wrote = join(state.frozen, extra);
+}
 function initialCallState(){
   return {phase:"idle", muted:false, camera:false, search:false, errors:0, turns:0};
 }
@@ -1887,6 +2122,7 @@ var ASSISTANT_COLORS = [
   {id:"pink",   hex:"#f472b6", label:"Pink"}
 ];
 var ASSISTANT_ICONS = ["initial","code","chat","pen","bulb","book"];
+var ASSISTANT_INSTRUCTIONS_MAX = 48000;
 function assistantColor(id){
   for(var i=0;i<ASSISTANT_COLORS.length;i++)
     if(ASSISTANT_COLORS[i].id===id) return ASSISTANT_COLORS[i].hex;
@@ -1899,7 +2135,7 @@ function normalizeAssistantSnapshot(a){
   return {name:name,
     color:ASSISTANT_COLORS.some(function(c){ return c.id===a.color; }) ? a.color : "violet",
     icon:ASSISTANT_ICONS.indexOf(a.icon)>=0 ? a.icon : "initial",
-    instructions:String(a.instructions||"").slice(0,12000)};
+    instructions:String(a.instructions||"").slice(0,48000)};
 }
 function normalizeAssistant(a){
   if(!a || typeof a!=="object" || !a.id) return null;
@@ -1912,6 +2148,10 @@ function normalizeAssistant(a){
     modelTyped:!!a.modelTyped,
     thinking:["none","low","medium","high","extra"].indexOf(a.thinking)>=0 ? a.thinking : null,
     fast:!!a.fast, search:!!a.search, plugins:a.plugins===true,
+    /* 0.6.0: null = every plugin that is on, a list = just those. */
+    pluginIds:Array.isArray(a.pluginIds)
+      ? a.pluginIds.filter(function(x){ return typeof x==="string" && x; }).slice(0,100)
+      : null,
     created:+a.created||0, updated:+a.updated||0};
 }
 function normalizeAssistants(list){
@@ -1952,10 +2192,13 @@ function applyAssistantToChat(chat, a, connections){
   if(!chat || !a) return {note:""};
   chat.assistantId = a.id;
   chat.assistantSnapshot = assistantSnapshotOf(a);
-  if(a.thinking) chat.thinking = a.thinking;
+  /* "Chat default" means the default, not whatever the last
+     assistant left behind (0.6.0). */
+  chat.thinking = a.thinking || null;
   chat.fast = !!a.fast;
   chat.search = !!a.search;
   chat.plugins = a.plugins===true;   /* opt-in: an assistant only brings plugins if set */
+  chat.pluginIds = Array.isArray(a.pluginIds) ? a.pluginIds.slice() : null;
   var note = "";
   if(a.connId){
     var conn = (connections||[]).filter(function(c){ return c && c.id===a.connId; })[0];
@@ -2443,25 +2686,46 @@ function detectPreviewKind(lang, code){
   if(/^[^{}<>]+\{[^{}]*:[^{}]*\}/m.test(s) && !/function|=>|console\./.test(s)) return "css";
   return null;
 }
+/* Code blocks by reference, not by value (0.6.0). A previewable block
+   used to ride in the DOM four times over -- preview document, source,
+   Save and Copy, each URI-encoded -- so a chat of web pages was
+   megabytes of attributes the WebView parsed on every render. The
+   text lives once here, keyed by its hash; buttons carry the key.
+   Bounded, oldest out first; a key that fell out is rebuilt by the
+   next render of its message. */
+var codeBlobs = {}, codeBlobOrder = [];
+function codeBlobId(code, doc, lang){
+  var id = hashText(String(code)+"\u0000"+String(doc||"")).slice(0,24);
+  if(!codeBlobs[id]){
+    codeBlobs[id] = {code:String(code), doc:doc||null, lang:lang||"code"};
+    codeBlobOrder.push(id);
+    while(codeBlobOrder.length>240) delete codeBlobs[codeBlobOrder.shift()];
+  }
+  return "pz:"+id;
+}
+function codeBlob(ref){
+  var r = String(ref||"");
+  return r.indexOf("pz:")===0 ? codeBlobs[r.slice(3)] || null : null;
+}
 function codeWrapHtml(lang, code, opts){
   opts = opts||{};
   var l = String(lang||"code").toLowerCase();
-  var enc = escapeHtml(encodeURIComponent(code));
   if(opts.plain)
     return '<div class="codewrap"><div class="codebar"><span class="clang">'+escapeHtml(l)+'</span></div>'+
       '<pre><code>'+escapeHtml(code)+"</code></pre></div>";
   var doc = ("previewDoc" in opts) ? opts.previewDoc
     : (detectPreviewKind(l, code) ? previewDocument(l, code) : null);
+  var ref = codeBlobId(code, doc, l);
   var left = doc
     ? '<span class="codetabs"><button class="codetab on" aria-current="true">Code</button>'+
-      '<button class="codetab previewtab" data-code-preview="'+
-      escapeHtml(encodeURIComponent(doc))+'" data-code-source="'+enc+'">&#9654; Preview</button></span>'+
+      '<button class="codetab previewtab" data-code-preview="'+ref+
+      '" data-code-source="'+ref+'">&#9654; Preview</button></span>'+
       '<span class="clang">'+escapeHtml(l)+'</span>'
     : '<span class="clang">'+escapeHtml(l)+'</span>';
   return '<div class="codewrap"><div class="codebar">'+left+
     '<span class="cacts" style="margin-left:auto">'+
-    '<button class="copycode" data-code-save="'+enc+'" data-lang="'+escapeHtml(l)+'">Save</button>'+
-    '<button class="copycode" data-copy="'+enc+'">Copy</button></span></div>'+
+    '<button class="copycode" data-code-save="'+ref+'" data-lang="'+escapeHtml(l)+'">Save</button>'+
+    '<button class="copycode" data-copy="'+ref+'">Copy</button></span></div>'+
     '<pre><code>'+escapeHtml(code)+"</code></pre></div>";
 }
 /* Errors report themselves through console.error, which the sealed
@@ -2940,7 +3204,7 @@ function parseMcpResponse(text, id){
 function mcpRpcErrorText(err){
   if(!err) return "";
   var m = (typeof err==="object") ? (err.message||err.code||"") : err;
-  return String(m||"").slice(0,400);
+  return redactSecrets(String(m||""), 400);
 }
 /* Plain words for an MCP HTTP failure. 401 is the common one: the
    server wants a token, or a browser sign-in Prizora cannot do yet. */
@@ -3778,19 +4042,36 @@ function extractMedia(backend, db){
   });
   return {written:written, failed:failed};
 }
-function writeDbFiles(backend, db, cache){
+function writeDbFiles(backend, db, cache, opts){
+  opts = opts||{};
   cache = cache || {};
   cache.hashes = cache.hashes || {};
-  capStoredData(db);
-  var media = extractMedia(backend, db);
+  cache.texts = cache.texts || {};
+  /* A streaming save knows exactly what changed (0.6.0): one chat.
+     Serialising and hashing every chat every 1.5 seconds of a long
+     reply was the app's worst habit. The narrow path caps, extracts
+     and writes that chat only; core and deletions belong to full
+     saves, which every structural change still does. */
+  var only = opts.onlyChatId
+    ? (db.chats||[]).filter(function(c){ return c.id===opts.onlyChatId; }) : null;
+  var scope = only ? {chats:only, connections:[]} : db;
+  capStoredData(scope);
+  var media = extractMedia(backend, scope);
   if(media.failed) return {ok:false, stage:"media"};
-  var arch = extractCondenseArchives(backend, db);
+  var arch = extractCondenseArchives(backend, scope);
   if(arch.failed) return {ok:false, stage:"archive"};
   function writeChanged(path, text){
-    var h = hashText(text);
-    if(cache.hashes[path]===h && backend.size(path)>=0) return true;
+    /* The last text itself, not a double hash of it: string equality
+       is the engine's fast path, and unchanged chats cost one
+       serialise, not a serialise plus two hashing passes. */
+    if(cache.texts[path]===text && backend.size(path)>=0) return true;
     if(!backend.write(path, text)) return false;
-    cache.hashes[path]=h; return true;
+    cache.texts[path]=text; return true;
+  }
+  if(only){
+    if(!only.length) return {ok:true, mediaWritten:0};
+    return writeChanged("chats/"+chatFileName(only[0].id), JSON.stringify(only[0]))
+      ? {ok:true, mediaWritten:media.written} : {ok:false, stage:"chat"};
   }
   var expected = {};
   for(var i=0;i<(db.chats||[]).length;i++){
@@ -3813,7 +4094,7 @@ function writeDbFiles(backend, db, cache){
   (backend.list("chats")||[]).forEach(function(name){
     if(/\.json$/.test(name) && !expected[name]){
       backend.del("chats/"+name); backend.del("chats/"+name+".bak");
-      delete cache.hashes["chats/"+name];
+      delete cache.hashes["chats/"+name]; if(cache.texts) delete cache.texts["chats/"+name];
     }
   });
   return {ok:true, mediaWritten:media.written};
@@ -4198,6 +4479,16 @@ if(typeof module!=="undefined" && module.exports){
     mergeDbs:mergeDbs, encryptBackup:encryptBackup,
     decryptBackup:decryptBackup, bytesToB64:bytesToB64,
     b64ToBytes:b64ToBytes, BACKUP_FORMAT:BACKUP_FORMAT,
+    redactSecrets:redactSecrets, thinkingSupportNote:thinkingSupportNote,
+    cleartextKeyWarning:cleartextKeyWarning,
+    isContextOverflow:isContextOverflow,
+    CONTEXT_OVERFLOW_MESSAGE:CONTEXT_OVERFLOW_MESSAGE,
+    toolDefinitionTokens:toolDefinitionTokens,
+    SEARCH_RESERVE_TOKENS:SEARCH_RESERVE_TOKENS,
+    speechErrorKind:speechErrorKind, speechRestartDelay:speechRestartDelay,
+    ttsWatchdogMs:ttsWatchdogMs, dictationDraft:dictationDraft,
+    codeBlob:codeBlob, codeBlobId:codeBlobId,
+    ASSISTANT_INSTRUCTIONS_MAX:ASSISTANT_INSTRUCTIONS_MAX,
     UPDATE_RELEASE_URL:UPDATE_RELEASE_URL};
 }
 
@@ -4209,7 +4500,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.5.2";
+var VERSION = "0.6.0";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -4454,14 +4745,14 @@ var pendingReplacement = null;   /* {chatId, previous} */
 function setStorageError(msg){
   if(storageError!==msg){ storageError = msg; renderStorageBanner(); }
 }
-function save(){
+function save(opts){
   var guarded = pendingReplacement && chatById(pendingReplacement.chatId);
   var shown = guarded ? guarded.messages : null;
   if(guarded) guarded.messages = pendingReplacement.previous;
   try{
     var ok = false;
     if(storageMode==="native" && storageBackend)
-      ok = writeDbFiles(storageBackend, DB, storageCache).ok;
+      ok = writeDbFiles(storageBackend, DB, storageCache, opts).ok;
     else { localStorage.setItem(LS_KEY, JSON.stringify(DB)); ok = true; }
     if(ok){ setStorageError(null); return true; }
     setStorageError(storageMode==="native"
@@ -4541,8 +4832,14 @@ function contextLimitFor(c){
 }
 function chatContext(c){
   var lim = contextLimitFor(c);
-  return {tokens: chatTokens(c.messages, buildSystemPrompt({memories:DB.memories, assistant:chatAssistant(c)})),
-          limit: lim.limit, source: lim.source};
+  var tools = c.plugins===true ? pluginsForChat(c) : [];
+  return {tokens: chatTokens(c.messages,
+            buildSystemPrompt({memories:DB.memories, assistant:chatAssistant(c),
+                               extra:tools.length ? PLUGIN_SYSTEM_NOTE : ""}),
+            {tools:tools, search:!!c.search}),
+          limit: lim.limit, source: lim.source,
+          toolTokens:toolDefinitionTokens(tools),
+          searchReserve:c.search ? SEARCH_RESERVE_TOKENS : 0};
 }
 
 /* ---------------- native bridge ----------------
@@ -4761,9 +5058,10 @@ function authHeaders(conn, extra){
   if(extra) for(var k in extra) h[k]=extra[k];
   return h;
 }
-function fetchModels(conn){
+function fetchModels(conn, timeoutMs){
   var req = httpRequest({method:"GET", url:conn.baseUrl+"/models",
-                         headers:authHeaders(conn), stream:false, timeoutMs:30000});
+                         headers:authHeaders(conn), stream:false,
+                         timeoutMs:timeoutMs||30000});
   return req.promise.then(function(r){
     if(r.cancelled) throw new Error("The server took too long to list its models. If this is your own computer, check it is on and the server is running, then try again.");
     if(r.status<200 || r.status>=300) throw new Error(friendlyHttpError(r.status, r.text, "models"));
@@ -4804,6 +5102,7 @@ function pluginById(id){ return (DB.plugins||[]).find(p=>p.id===id) || null; }
 function pluginsForChat(c){
   if(!c || c.plugins!==true) return [];   /* opt-in only (0.4.2) */
   return (DB.plugins||[]).filter(p=>p.enabled!==false &&
+    (!Array.isArray(c.pluginIds) || c.pluginIds.indexOf(p.id)>=0) &&
     (p.tools||[]).some(t=>t.enabled!==false));
 }
 function mcpStateFor(plugin){
@@ -5068,7 +5367,14 @@ window.__prizoraBack = function(){
   if(screen==="settings"){ screen="chat"; renderChat(true); renderOverlay(); return true; }
   return false;
 };
+function applyTextSize(){
+  var scale={small:0.92,normal:1,large:1.15,extra:1.3}[DB.settings.textSize]||1;
+  if(document.documentElement && document.documentElement.style &&
+     document.documentElement.style.setProperty)
+    document.documentElement.style.setProperty("--ts", String(scale));
+}
 function render(){
+  applyTextSize();
   captureChatScroll();      /* before any screen replaces the chat DOM */
   if(screen==="welcome") renderWelcome();
   else if(screen==="settings") renderSettings();
@@ -5358,6 +5664,11 @@ async function generate(c, opts){
     var headers = authHeaders(conn,
       (withOptional && route.kind==="unsloth") ? {"X-Unsloth-Events":"1"} : null);
     var parser = createSSEParser(), status=0, sawDelta=false, sseError=null, sawTool=false;
+    var streamCapped=false;
+    /* A reply is bounded (0.6.0): a server looping for ever used to
+       grow the chat, the DOM and every save without limit. These are
+       far past any honest reply -- about 100k tokens of text. */
+    var CONTENT_MAX=400000, REASONING_MAX=200000;
     var sawSearch=false, finishReason=null;
     var firstAt=null, usage=null, timings=null, callState={};
     function apply(events){
@@ -5365,9 +5676,19 @@ async function generate(c, opts){
         if(ev.type==="delta"){
           sawDelta=true; stopWaiting();
           if(!firstAt) firstAt=Date.now();
-          if(ev.reasoning) msg.reasoning += ev.reasoning;
-          if(ev.content){ msg.content += ev.content; if(stream) stream.statusText=""; }
-          if(Date.now()-lastStreamSave>1500){ lastStreamSave=Date.now(); save(); }
+          if(ev.reasoning && (msg.reasoning||"").length<REASONING_MAX)
+            msg.reasoning = (msg.reasoning||"")+ev.reasoning.slice(0, REASONING_MAX-(msg.reasoning||"").length);
+          if(ev.content){
+            if(msg.content.length<CONTENT_MAX)
+              msg.content += ev.content.slice(0, CONTENT_MAX-msg.content.length);
+            if(stream) stream.statusText="";
+          }
+          if((msg.content.length>=CONTENT_MAX || (msg.reasoning||"").length>=REASONING_MAX) &&
+             !streamCapped){
+            streamCapped=true;
+            if(currentReq) currentReq.cancel();   /* keep what arrived, stop the flood */
+          }
+          if(Date.now()-lastStreamSave>1500){ lastStreamSave=Date.now(); save({onlyChatId:c.id}); }
           if(opts.onDelta) opts.onDelta(msg);
         } else if(ev.type==="finish"){ finishReason=ev.reason;
         } else if(ev.type==="tool"){
@@ -5385,13 +5706,13 @@ async function generate(c, opts){
               msg.sources.push(ev.titles && ev.titles[u] ? {title:ev.titles[u], url:u} : u);
           });
         } else if(ev.type==="usage"){ usage=ev.usage||usage; timings=ev.timings||timings; }
-        else if(ev.type==="error") sseError = ev.message;
+        else if(ev.type==="error") sseError = redactSecrets(ev.message, 500);
       });
       if(events.length && !opts.voice) refreshLive();
     }
     startWaiting();
     var req = httpRequest({method:"POST", url:conn.baseUrl+"/chat/completions",
-      headers:headers, body:JSON.stringify(body), stream:true,
+      headers:headers, body:JSON.stringify(body), stream:true, maxChars:12000000,
       onStatus:s=>{ status=s; },
       onData:chunk=>{ if(status>=200 && status<300) apply(parser.push(chunk)); }});
     currentReq = req;
@@ -5426,12 +5747,14 @@ async function generate(c, opts){
           }catch(e){}
         }
       }
-      return {status:r.status, text:r.text, cancelled:!!r.cancelled||stopRequested,
+      return {status:r.status, text:r.text,
+              cancelled:!(streamCapped||r.tooLarge) && (!!r.cancelled||stopRequested),
               sawDelta:sawDelta, sawTool:sawTool, sawSearch:sawSearch,
               finishReason:finishReason, sseError:sseError, firstAt:firstAt, usage:usage,
               timings:timings, hadOptional:Object.keys(optional).length>0,
               toolCalls:o.tools ? finalizedToolCalls(callState) : [],
               roundText:msg.content.slice(contentAtStart),
+              capped:streamCapped || !!r.tooLarge,
               roundReasoning:(msg.reasoning||"").slice(reasoningAtStart)};
     });
   }
@@ -5713,7 +6036,8 @@ async function generate(c, opts){
     /* Never auto-compact a cut-off reply away from its Continue. */
     if(!opts.voice && !r.cancelled && !msg.error && !msg.truncated)
       setTimeout(()=>maybeAutoCompact(c), 350);
-    return {msg:msg, cancelled:!!r.cancelled, error:msg.error||null, stream:wasStream, networkDrop:!!r.networkDrop};
+    return {msg:msg, cancelled:!!r.cancelled, error:msg.error||null, stream:wasStream, networkDrop:!!r.networkDrop,
+            contextOverflow:!!(r.contextOverflow || msg.contextOverflow)};
   }
 
   /* One reply, possibly several rounds: the model, then any plugin
@@ -5737,7 +6061,15 @@ async function generate(c, opts){
       r = await attempt({withOptional:withOptional, noImages:noImages,
                          tools:toolsOn ? toolset : null, extra:extra,
                          preserve:extra.length>0 || steps>0});
+      if(r.capped && msg.content) break;   /* our own cap, not a Stop */
       if(r.cancelled || stopRequested){ r.cancelled=true; break; }
+      /* Overflow is final (0.6.0): no thinking-field, tool or photo
+         retry can make the same transcript fit, and each doomed
+         retry cost the user a slow local-model round trip. */
+      if(isContextOverflow(r.status, r.text) ||
+         (r.sseError && isContextOverflow(400, r.sseError))){
+        r.contextOverflow = true; break;
+      }
       if((r.status===400||r.status===422) && !r.roundText){
         if((toolsOn || extra.some(m=>m.role==="tool")) && toolsRejected(r.status, r.text)){
           /* One bad tool is one bad tool (0.5.2), before plugins are
@@ -5864,7 +6196,13 @@ async function generate(c, opts){
       notes.push("The provider stopped this reply early with its content filter.");
     }
   }
-  if(!r.cancelled){
+  if(r.capped && msg.content && !r.cancelled)
+    notes.push("Prizora stopped this reply at its size limit (about 400,000 characters of text), so a looping server cannot fill the phone. What arrived is kept above.");
+  if(r.contextOverflow){
+    msg.contextOverflow = true;
+    if(!msg.content) msg.error = CONTEXT_OVERFLOW_MESSAGE;
+    else notes.push(CONTEXT_OVERFLOW_MESSAGE);
+  } else if(!r.cancelled){
     if(r.status<200 || r.status>=300) msg.error = friendlyHttpError(r.status, r.text, "chat");
     else if(r.sseError && msg.content)
       notes.push("The provider stopped the reply partway: " + r.sseError);
@@ -5994,7 +6332,19 @@ async function condenseChat(c, o){
     var r = await ask(true);
     if(task.cancelled) throw new Error("cancelled");
     if(r.cancelled) throw new Error("condensing took too long");
-    if(r.status===400 || r.status===422) r = await ask(false);
+    if(isContextOverflow(r.status, r.text)){
+      /* The transcript itself did not fit -- the one condense failure
+         a smaller ask really can fix. Half the transcript (the
+         middle trimmed harder, and the summary is told so by the
+         marker), once, never a loop. */
+      messages[1] = {role:"user", content:condenseTranscript(
+        older, Math.max(8000, Math.floor(maxChars/2)), condenseContextText(c))};
+      transcript = messages[1].content;
+      r = await ask(false);
+      if(isContextOverflow(r.status, r.text))
+        throw new Error("even a trimmed transcript is too long for this model — try a model with more context, or start a new chat");
+    }
+    else if(r.status===400 || r.status===422) r = await ask(false);
     if(task.cancelled) throw new Error("cancelled");
     if(r.cancelled) throw new Error("condensing took too long");
     if(r.status<200 || r.status>=300) throw new Error(friendlyHttpError(r.status, r.text, "chat"));
@@ -6214,6 +6564,20 @@ function renderWelcome(){
 }
 
 /* ---------------- chat screen ---------------- */
+/* Rendered markdown, kept per message (0.6.0). A full chat render --
+   switch, settings return, condense -- re-parsed every reply, code
+   fence and preview document in the chat. A message whose content
+   string is the same object it was renders from here; streaming
+   messages are never cached, and any edit is a new string. */
+var bodyCache = (typeof WeakMap!=="undefined") ? new WeakMap() : null;
+function cachedMarkdown(m){
+  if(!bodyCache || !m) return renderMarkdown(m && m.content);
+  var hit = bodyCache.get(m);
+  if(hit && hit.content===m.content) return hit.html;
+  var html = renderMarkdown(m.content);
+  bodyCache.set(m, {content:m.content, html:html});
+  return html;
+}
 function sourcesHtml(m){
   if(!m.sources || !m.sources.length) return "";
   return '<div class="sources"><div class="st">SOURCES</div>'+
@@ -6238,11 +6602,11 @@ function messageHtml(c, m, idx){
   if(m.role==="summary")
     return '<div class="msg note-msg summary-msg" data-msg="'+idx+'"><div class="notecard"><details>'+
       "<summary>Earlier conversation, condensed — tap to read</summary>"+
-      '<div class="body" style="margin-top:10px">'+renderMarkdown(m.content)+"</div></details></div></div>";
+      '<div class="body" style="margin-top:10px">'+cachedMarkdown(m)+"</div></details></div></div>";
   if(m.role==="user"){
     var photos = (m.images && m.images.length)
       ? '<div class="photos">'+m.images.map(u=>{ var d=mediaDataUrl(u);
-          return d ? '<img src="'+esc(d)+'" alt="Photo you sent">'
+          return d ? '<img loading="lazy" decoding="async" src="'+esc(d)+'" alt="Photo you sent">'
                    : '<span class="photonote">Photo file missing</span>'; }).join("")+"</div>"
       : (m.hadPhoto ? '<div class="photonote">Camera photo shown in live talk</div>' : "");
     /* Action rows are NEVER stripped while streaming: removing them
@@ -6265,7 +6629,7 @@ function messageHtml(c, m, idx){
   if(live && stream.statusText && (!m.content || /^Still waiting/.test(stream.statusText)))
     h += '<div class="statusline"><span class="dots"><i></i><i></i><i></i><i></i></span>'+esc(stream.statusText)+"</div>";
   if(m.content)
-    h += '<div class="body">'+renderMarkdown(m.content)+(live?'<span class="cursor"></span>':"")+"</div>";
+    h += '<div class="body">'+(live?renderMarkdown(m.content):cachedMarkdown(m))+(live?'<span class="cursor"></span>':"")+"</div>";
   else if(!live && !m.error && !m.interrupted)
     h += '<div class="body faint">(No reply text came back.)</div>';
   if(m.error) h += '<div class="notice err" style="margin:4px 0 0">'+esc(m.error)+"</div>";
@@ -6283,7 +6647,10 @@ function messageHtml(c, m, idx){
     if(m.content) h += '<button data-act="copy-msg" data-i="'+idx+'">'+ICON.copy+"Copy</button>";
     if(isLast && m.truncated && m.content)
       h += '<button data-act="continue-reply"'+dis+'>'+ICON.send+"Continue</button>";
-    if(isLast) h += '<button data-act="regenerate"'+dis+'>'+ICON.redo+
+    if(isLast && m.contextOverflow)
+      h += '<button data-act="condense"'+dis+'>'+ICON.compress.replace("<svg",'<svg width="16" height="16"')+"Condense this chat</button>"+
+           '<button data-act="new-chat"'+dis+'>'+ICON.edit+"New chat</button>";
+    else if(isLast) h += '<button data-act="regenerate"'+dis+'>'+ICON.redo+
       (m.error||m.interrupted ? "Try again" : "Regenerate")+"</button>";
     if(isLast && m.interrupted && m.content)
       h += '<button data-act="keep-partial"'+dis+'>'+ICON.check.replace("<svg",'<svg width="16" height="16"')+"Keep this</button>";
@@ -6302,7 +6669,7 @@ function meterHtml(c){
     ? '<span class="tick" style="left:'+DB.settings.autoCompactPct+'%"></span>' : "";
   return '<button class="meter" data-act="open-settings" data-id="context" aria-label="Context used">'+
     '<span class="track"><span class="fill'+(pct>=85?" hot":"")+'" style="width:'+pct+'%;display:block"></span>'+tick+"</span>"+
-    '<span class="mlabel">~'+fmtTokens(ctx.tokens)+" / "+fmtTokens(ctx.limit)+"</span></button>";
+    '<span class="mlabel">~'+fmtTokens(ctx.tokens)+" / "+fmtTokens(ctx.limit)+" est.</span></button>";
 }
 
 /* ---- chat scroll state + in-place chat updates ----
@@ -6339,7 +6706,9 @@ function restoreChatAnchor(c, st){
   for(var i=0;i<msgs.children.length;i++)
     if(msgs.children[i].hasAttribute && msgs.children[i].hasAttribute("data-msg")) nodes.push(msgs.children[i]);
   if(!nodes.length) return false;
-  var node = nodes[Math.min(Math.max(st.anchor.idx,0), nodes.length-1)];
+  var node = null;
+  nodes.forEach(function(n){ if(+n.getAttribute("data-msg")===st.anchor.idx) node=n; });
+  if(!node) node = nodes[Math.min(Math.max(st.anchor.idx,0), nodes.length-1)];
   /* Anchor by MESSAGE, not pixels: heights may have changed (stats
      arrived, keyboard resized), but what he was reading has not. */
   sc.scrollTop += (node.getBoundingClientRect().top - sc.getBoundingClientRect().top) - st.anchor.delta;
@@ -6684,8 +7053,13 @@ function addPhotoFiles(files){
     var url=URL.createObjectURL(f), img=new Image();
     img.onload=()=>{
       URL.revokeObjectURL(url);
-      var data = shrinkImage(img, 768, 0.82);
-      if(data && data.length>420000) data = shrinkImage(img, 512, 0.72);  /* localStorage is small */
+      /* Typed photos keep readable text (0.6.0): 768px turned a
+         screenshot or a document into mush. File storage can hold
+         1280px easily; the old small storage keeps the old size. */
+      var big = storageMode==="native";
+      var data = shrinkImage(img, big?1280:768, big?0.85:0.82);
+      if(data && data.length>(big?1100000:420000))
+        data = shrinkImage(img, big?1024:512, big?0.8:0.72);
       if(data && pendingPhotos.length<3){ pendingPhotos.push(data); pendingChatId=c.id; renderChat(true); }
     };
     img.onerror=()=>{ URL.revokeObjectURL(url);
@@ -6785,7 +7159,7 @@ function beginUpdateDownload(r){
   updateUi.total = r.asset.size||0;
   updateUi.error = ""; updateUi.note = ""; updateUi.needsPermission = false;
   refreshUpdateUi();
-  nativeCall("downloadUpdate", r.asset.url, String(r.asset.size||0));
+  nativeCall("downloadUpdate", r.asset.url, String(r.asset.size||0), r.version);
 }
 function installDownloadedUpdate(){
   var result = nativeCall("installUpdate");
@@ -6801,9 +7175,20 @@ function installDownloadedUpdate(){
   }
   refreshUpdateUi();
 }
+function updateBusy(){
+  return !!(stream || busyTask || L);
+}
 function startUpdateInstall(){
   var r = pendingUpdate();
   if(!r || updateUi.downloading || !updatesSupported()) return;
+  if(updateBusy()){
+    /* Installing kills the process (0.6.0): never under a streaming
+       reply, a condense or a live call. The update keeps. */
+    updateUi.error = "";
+    updateUi.note = L ? "A live call is going — finish it first, then install. The update will keep."
+      : "A reply or condense is still running — let it finish (or stop it) first, then install. The update will keep.";
+    refreshUpdateUi(); return;
+  }
   updateUi.error = ""; updateUi.note = "";
   if(!nativeCall("canInstallUpdates")){
     /* Ask before downloading, so nobody waits for a file Android will
@@ -6840,6 +7225,10 @@ function handleUpdateEvent(type, p){
   } else if(type==="done"){
     updateUi.downloading = false; updateUi.percent = 100;
     updateUi.downloadedVersion = updateUi.downloadingVersion;
+    if(updateBusy()){
+      updateUi.note = "Downloaded and checked. Something is running now, so Prizora did not open the installer under it — tap Install when it finishes.";
+      refreshUpdateUi(); return;
+    }
     refreshUpdateUi();
     installDownloadedUpdate();   /* they tapped "Download & install" */
   } else if(type==="error"){
@@ -6914,7 +7303,7 @@ function updatesSectionHtml(){
     (u.checking ? "Checking GitHub…" : "Check for updates")+"</button>"+
     '<div style="margin-top:10px">'+
     switchRow("Check on open",
-      "Once a day at most, when you open Prizora. A new version is mentioned once, then it just waits here.",
+      "Once a day at most, when you open or come back to Prizora. A new version is mentioned once, then it just waits here.",
       s.updates.autoCheck!==false, "toggle-auto-update")+"</div>"+
     '<p class="hint" style="margin-top:14px">A check asks GitHub for the latest '+
     "Prizora release and sends nothing about you — no account, no device, no "+
@@ -7165,7 +7554,8 @@ function storageSectionHtml(){
     }).join("")+"</div>"+
     (b.keys==="encrypted"
       ? '<label class="fl" for="backup-pw">BACKUP PASSWORD</label>'+
-        '<input class="field" id="backup-pw" type="password" autocomplete="new-password" placeholder="At least 8 characters">'+
+        '<div class="keyrow"><input class="field" id="backup-pw" type="password" autocomplete="new-password" placeholder="At least 8 characters">'+
+        '<button class="btn" data-act="show-field" data-id="backup-pw" style="padding:0 13px">Show</button></div>'+
         '<label class="fl" for="backup-pw2">SAME PASSWORD AGAIN</label>'+
         '<input class="field" id="backup-pw2" type="password" autocomplete="new-password" placeholder="Type it again">'
       : b.keys==="plain"
@@ -7184,7 +7574,8 @@ function storageSectionHtml(){
       (b.envelope.appVersion ? " by Prizora "+esc(b.envelope.appVersion) : "")+
       '. Even its chat count stays hidden until it is unlocked.</p>'+
       '<label class="fl" for="import-pw">BACKUP PASSWORD</label>'+
-      '<input class="field" id="import-pw" type="password" autocomplete="current-password" placeholder="The password it was exported with">'+
+      '<div class="keyrow"><input class="field" id="import-pw" type="password" autocomplete="current-password" placeholder="The password it was exported with">'+
+      '<button class="btn" data-act="show-field" data-id="import-pw" style="padding:0 13px">Show</button></div>'+
       '<div class="btnrow" style="margin-top:14px">'+
       '<button class="btn" data-act="backup-cancel-import">Cancel</button>'+
       '<button class="btn primary" data-act="backup-unlock">Unlock</button></div></div>';
@@ -7295,6 +7686,10 @@ function settingsSections(){
      d:"The voice live talk speaks with",
      v:(s.voice.name ? "Chosen voice" : "Phone default")+" · "+(+s.voice.rate).toFixed(2).replace(/0$/,"")+"×",
      k:"speech tts speak talk speed rate"},
+    {id:"textsize", t:"Text size", icon:ICON.help.replace("<svg",'<svg width="20" height="20"'),
+     d:"Bigger words, without zooming the whole app",
+     v:{small:"Small",normal:"Normal",large:"Large",extra:"Extra large"}[s.textSize||"normal"],
+     k:"text size font bigger large readability accessibility zoom"},
     {id:"notifications", t:"Notifications", icon:ICON.bell,
      d:"A ping when a reply finishes in the background",
      v:notificationsOn()?"On":"Off", k:"notify alert ping"},
@@ -7394,7 +7789,12 @@ function renderSettingsSection(id){
       '<input class="field" id="ctx-limit" inputmode="numeric" placeholder="For example 32768 or 128000" value="'+
         esc(s.contextLimits[key]||"")+'">'+
       '<p class="hint">For a local model this is the context size your server was started with, '+
-      "which is often smaller than the model's maximum. Token counts are a close estimate, not the model's own tokenizer.</p>"+
+      "which is often smaller than the model's maximum — Prizora prefers the server's actual figure over the model's headline one when both are reported. "+
+      "The count is an estimate, not the model's own tokenizer: messages, system prompt, memory and assistant instructions, plugin tool definitions"+
+      (ctx.toolTokens ? " (about "+fmtTokens(ctx.toolTokens)+" tokens here)" : "")+
+      ", and an allowance for search results when search is on"+
+      (ctx.searchReserve ? " (about "+fmtTokens(ctx.searchReserve)+" tokens)" : "")+
+      ". A reply also needs room to be written, which no meter can know in advance.</p>"+
       '<div class="btnrow" style="margin-top:16px">'+
       '<button class="btn" data-act="ctx-clear">Use provider\'s</button>'+
       '<button class="btn primary" data-act="ctx-save">Save limit</button></div>');
@@ -7453,6 +7853,7 @@ function renderSettingsSection(id){
         : '<label class="fl" for="svc-key">'+SEARCH_SERVICE_NAMES[svc.kind].toUpperCase()+' API KEY</label>'+
           '<div class="keyrow"><input class="field" id="svc-key" type="password" value="'+esc(searchKey(svc))+
           '" placeholder="Paste it here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
+          '<button class="btn" data-act="show-field" data-id="svc-key" style="padding:0 13px">Show</button>'+
           '<button class="btn" data-act="copy-field" data-id="svc-key">Copy</button></div>'+
           '<p class="hint">Stored only on this device, sent only to '+SEARCH_SERVICE_NAMES[svc.kind]+".</p>")+
       (searchTest ? (searchTest.busy
@@ -7496,10 +7897,23 @@ function renderSettingsSection(id){
     rr.addEventListener("change", ()=>{ s.voice.rate=+rr.value; save(); });
     return;
   }
+  if(id==="textsize"){
+    var sizes=[["small","Small","A little more on screen"],
+      ["normal","Normal","How Prizora starts"],
+      ["large","Large","Easier to read"],
+      ["extra","Extra large","The biggest words Prizora offers"]];
+    return sectionPage("Text size",
+      '<p class="sub">Prizora locks pinch-zoom so the app never magnifies itself into a mess — this is the readable way instead. Chat, composer, lists, forms and live captions follow it. Code previews keep their own zoom, untouched.</p>'+
+      '<div class="stack">'+sizes.map(function(o){
+        return '<button class="row" data-act="set-textsize" data-v="'+o[0]+'"><span class="grow">'+
+        '<div class="t">'+o[1]+'</div><div class="d">'+o[2]+"</div></span>"+
+        ((s.textSize||"normal")===o[0]?'<span class="check">&#10003;</span>':"")+"</button>"; }).join("")+"</div>"+
+      '<div class="card" style="margin-top:16px"><div class="body"><p>The quick brown fox jumps over the lazy dog. This is chat text at the size you chose.</p></div></div>');
+  }
   if(id==="notifications"){
     return sectionPage("Notifications",
       switchRow("Reply finished",
-        nativeHas("notify") ? "If you leave Prizora while a model is answering, a notification tells you when it's done. Nothing is sent anywhere — the phone does it."
+        nativeHas("notify") ? "If you switch away while a model is answering, a notification tells you when it's done — as long as Android keeps Prizora running in the background. Swiping Prizora away, or aggressive battery saving, can stop the reply itself, and then there is nothing to notify about. Nothing is sent anywhere; the phone does it."
                              : "Notifications need the Prizora Android app.",
         notificationsOn(), "toggle-notify", !nativeHas("notify")));
   }
@@ -7588,8 +8002,11 @@ function renderConnForm(){
     '<label class="fl" for="f-key">'+esc(p.key.toUpperCase())+"</label>"+
     '<div class="keyrow"><input class="field" id="f-key" type="password" value="'+esc(form.apiKey)+
       '" placeholder="Paste it here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
+      '<button class="btn" data-act="show-field" data-id="f-key" style="padding:0 13px">Show</button>'+
       '<button class="btn" data-act="copy-field" data-id="f-key">Copy</button></div>'+
     '<p class="hint">Stored only on this device, and sent only to this provider.</p>'+
+    (cleartextKeyWarning(form.baseUrl, !!String(form.apiKey||"").trim())
+      ? '<div class="notice err">'+esc(cleartextKeyWarning(form.baseUrl, true))+"</div>" : "")+
     result+
     modelsFormSection()+
     '<div class="btnstack" style="margin-top:24px">'+
@@ -7671,6 +8088,8 @@ function saveConn(){
     if(c.messages.length && c.connId!==conn.id) c=newChat();
     c.connId=conn.id; c.model=null; save();
     screen="chat"; render(); openModels(conn.id);
+    if(!(conn.knownModels||[]).length && !conn.modelsCurated)
+      refreshModelLists([conn]);   /* the one just added, never every server */
     toast(conn.name+" added");
   } else { screen=formReturn==="settings"?"settings":"chat"; render(); toast("Saved"); }
 }
@@ -7782,7 +8201,8 @@ function renderModelManage(){
       (fetched.length>6 ? '<input class="field" id="mgr-search" placeholder="Search fetched models…" value="'+esc(q)+
         '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="margin-bottom:10px">' : "")+
       '<div class="btnrow" style="margin-bottom:12px">'+
-        '<button class="btn" data-act="add-all-models" style="min-height:48px">Add all</button>'+
+        '<button class="btn" data-act="add-all-models" style="min-height:48px">'+
+        (q ? "Add shown ("+shown.length+")" : "Add all")+"</button>"+
         '<button class="btn" data-act="clear-saved-models" style="min-height:48px">None</button></div>'+
       (shown.length ? '<div class="stack">'+shown.slice(0,300).map(id=>{
           var on=!!savedModelOf(t,id);
@@ -7873,7 +8293,7 @@ function applyAssistantHere(a){
 function blankAssistant(){
   return {id:null, name:"", color:"violet", icon:"initial", instructions:"",
           connId:null, model:null, modelTyped:false, thinking:null,
-          fast:false, search:false, plugins:false, manualModel:"", fetching:false, fetchNote:"",
+          fast:false, search:false, plugins:false, pluginIds:null, manualModel:"", fetching:false, fetchNote:"",
           pickConns:false, pickModels:false};
 }
 function openAssistantForm(draft){
@@ -7903,9 +8323,14 @@ function modelsForAssistant(conn){
   var out=[], seen={};
   function add(m){ if(m && !seen[m]){ seen[m]=1; out.push(m); } }
   normalizeSavedModels(conn.savedModels).forEach(m=>add(m.id));
-  ((modelCache[conn.id]||{}).models||[]).forEach(add);
-  (conn.knownModels||[]).forEach(add);
-  DB.chats.forEach(c=>{ if(c.connId===conn.id) add(c.model); });
+  if(!conn.modelsCurated){
+    /* A curated list is the user's (0.6.0): models they removed must
+       not reappear here from a stale cache or an old chat. The
+       assistant's own saved model is added below either way. */
+    ((modelCache[conn.id]||{}).models||[]).forEach(add);
+    (conn.knownModels||[]).forEach(add);
+    DB.chats.forEach(c=>{ if(c.connId===conn.id) add(c.model); });
+  }
   if(assistantForm && assistantForm.connId===conn.id) add(assistantForm.model);
   return out;
 }
@@ -7983,7 +8408,10 @@ function renderAssistantForm(){
       'placeholder="How should this assistant behave? What should it always do, and never do?">'+
       esc(f.instructions)+"</textarea>"+
     '<p class="hint">Sent with every message in its chats, typed and live talk, alongside your memory. '+
-      "Editing them updates its chats too; model and settings below apply when a chat is started or switched.</p>"+
+      "Editing them updates its chats too; model and settings below apply when a chat is started or switched. "+
+      String(f.instructions||"").length+" of "+ASSISTANT_INSTRUCTIONS_MAX+" characters"+
+      (String(f.instructions||"").length>ASSISTANT_INSTRUCTIONS_MAX
+        ? " — too long to save as-is; Prizora will not quietly cut it off, so trim it first." : ".")+"</p>"+
     connPart+
     modelPart+
     '<label class="fl">Thinking effort</label><div class="choices">'+
@@ -7992,7 +8420,18 @@ function renderAssistantForm(){
         '" data-act="asst-thinking" data-v="'+t.id+'">'+t.label+"</button>").join("")+"</div>"+
     switchRow("Fast answer","Skip thinking and reply straight away", !!f.fast, "asst-toggle-fast")+
     switchRow("Web search","Start its chats with web search on", !!f.search, "asst-toggle-search")+
-    switchRow("Plugins","Switch your MCP plugins on in its chats — Prizora still asks before every call", f.plugins===true, "asst-toggle-plugins")+
+    switchRow("Plugins","Switch MCP plugins on in its chats — Prizora still asks before every call", f.plugins===true, "asst-toggle-plugins")+
+    (f.plugins===true && (DB.plugins||[]).length
+      ? '<div style="margin:4px 2px 8px"><p class="hint" style="margin:0 0 8px">'+
+        (Array.isArray(f.pluginIds)
+          ? "Only the plugins ticked here are offered in its chats."
+          : "Every plugin that is on is offered. Untick one to make this assistant pickier.")+"</p>"+
+        '<div class="choices" style="padding:0">'+(DB.plugins||[]).map(function(pl){
+          var on=!Array.isArray(f.pluginIds) || f.pluginIds.indexOf(pl.id)>=0;
+          return '<button class="choice'+(on?" on":"")+'" data-act="asst-plugin" data-id="'+esc(pl.id)+'">'+
+            esc(pl.name)+(pl.enabled===false?" (off)":"")+"</button>";
+        }).join("")+"</div></div>"
+      : "")+
     '<div class="btnstack" style="margin-top:20px">'+
       '<button class="btn primary" data-act="asst-save">'+(f.id?"Save changes":"Create assistant")+"</button>"+
       (f.id ? '<button class="btn danger" data-act="asst-delete" data-id="'+f.id+'">Delete assistant</button>' : "")+
@@ -8006,6 +8445,11 @@ function saveAssistantForm(){
   readAssistantForm();
   var f=assistantForm;
   if(!String(f.name||"").trim()){ toast("Give the assistant a name first"); return; }
+  if(String(f.instructions||"").length>ASSISTANT_INSTRUCTIONS_MAX){
+    toast("Those instructions are "+String(f.instructions).length+" characters — over the "+
+      ASSISTANT_INSTRUCTIONS_MAX+" Prizora keeps. Nothing was cut off or saved; trim them and save again.");
+    renderAssistantForm(); return;
+  }
   var now=Date.now();
   var a=normalizeAssistant(Object.assign({}, f,
     {id:f.id||uid(), created:f.created||now, updated:now}));
@@ -8196,6 +8640,8 @@ function renderPluginForm(){
       '<button class="btn" data-act="plugin-show-token" style="padding:0 13px">'+(f.showToken?"Hide":"Show")+"</button>"+
       '<button class="btn" data-act="copy-field" data-id="pl-token" style="padding:0 13px">Copy</button></div>'+
     '<p class="hint">Stored only on this phone, and sent only to this server — never to the model, never to another plugin.</p>'+
+    (cleartextKeyWarning(f.url, !!String(f.token||"").trim() || !!String(f.headersText||"").trim())
+      ? '<div class="notice err">'+esc(cleartextKeyWarning(f.url, true))+"</div>" : "")+
     '<details class="think" style="margin-top:16px"'+(f.headersText?" open":"")+'><summary>Advanced: extra headers</summary>'+
       '<div class="tin"><textarea class="field" id="pl-headers" rows="3" style="resize:vertical" '+
       'placeholder="X-Api-Key: …&#10;One Name: value per line" autocomplete="off" autocapitalize="off" spellcheck="false">'+
@@ -8409,12 +8855,30 @@ function sheet(title, body){
     '<button class="iconbtn" data-act="close-overlay" aria-label="Close">'+ICON.close+"</button></div>"+
     '<div class="sbody">'+body+"</div></div>";
 }
+/* Drawer search without re-reading every chat per keystroke (0.6.0):
+   one lowercase text per chat, rebuilt only when its shape changes,
+   and the input debounced below. */
+var chatIndexCache = (typeof WeakMap!=="undefined") ? new WeakMap() : null;
+function chatMatchesIndexed(c, query){
+  var q=String(query||"").trim().toLowerCase();
+  if(!q) return true;
+  var last=c.messages && c.messages[c.messages.length-1];
+  var sig=[c.updated||0,(c.messages||[]).length,c.title||"",c.model||"",
+           last?String(last.content||"").length:0].join("|");
+  var hit=chatIndexCache && chatIndexCache.get(c);
+  if(!hit || hit.sig!==sig){
+    hit={sig:sig, text:([c.title||"",c.model||""].concat(
+      (c.messages||[]).map(function(m){ return m.content||""; }))).join("\n").toLowerCase()};
+    if(chatIndexCache) chatIndexCache.set(c,hit);
+  }
+  return hit.text.indexOf(q)>=0;
+}
 function renderOverlay(){
   if(!overlay){ $ov.innerHTML=""; return; }
   var k=overlay.kind;
   if(k==="drawer"){
     var q=overlay.query||"";
-    var chats=sortChats(DB.chats).filter(c=>chatMatches(c,q));
+    var chats=sortChats(DB.chats).filter(c=>chatMatchesIndexed(c,q));
     var noAnim = overlay._shown ? ' style="animation:none"' : ""; overlay._shown=true;
     $ov.innerHTML = '<div class="scrim" data-act="close-overlay"'+noAnim+'></div><div class="drawer"'+noAnim+'>'+
       '<div class="dhead"><span class="wordmark">'+prismSvg("")+"Prizora</span>"+
@@ -8445,8 +8909,13 @@ function renderOverlay(){
       "</div>";
     var f=el("chat-search");
     f.addEventListener("input", ()=>{
-      overlay.query=f.value; var pos=f.selectionStart; renderOverlay();
-      var n=el("chat-search"); n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){}
+      var pos=f.selectionStart, mine=overlay;
+      clearTimeout(f._pzT);
+      f._pzT=setTimeout(function(){
+        if(overlay!==mine) return;
+        overlay.query=f.value; renderOverlay();
+        var n=el("chat-search"); if(n){ n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){} }
+      }, 140);
     });
     return;
   }
@@ -8514,7 +8983,12 @@ function renderOverlay(){
         : "")+
       '<button class="menuitem" data-act="export-chat" data-id="'+c.id+'"><span class="brand">'+ICON.copy.replace("<svg",'<svg width="20" height="20"')+
         '</span><span class="grow"><div class="t">Export chat</div><div class="d">Share or save it as markdown</div></span></button>'+
-      '<p class="hint" style="margin-top:12px">Some providers ignore thinking levels — Prizora only sends them where they are understood, and quietly retries without them if a provider objects.</p>');
+      (function(){
+        var tn = conn && !c.fast
+          ? thinkingSupportNote(detectProvider(conn,c.model), c.model, level) : null;
+        return '<p class="hint" style="margin-top:12px">'+
+          esc(tn || "Prizora only sends thinking levels where they are understood, and quietly retries without them if a provider objects.")+"</p>";
+      })());
     return;
   }
   if(k==="assistantPicker"){
@@ -8607,7 +9081,7 @@ function renderOverlay(){
   }
   if(k==="preview"){
     $ov.innerHTML = sheet("Preview",
-      '<p class="small" style="margin:0 4px 10px">Running in a sandboxed browser frame — this code can\'t reach your keys, chats or storage. In the Android app previews open in a separate bridge-free screen.</p>'+
+      '<p class="small" style="margin:0 4px 10px">Sealed from Prizora — this code can\'t reach your keys, chats or storage — but not from the internet: public scripts, images and fetch can still load, so code you preview can talk to public servers. In the Android app previews open in a separate bridge-free screen, and your phone, home network and Tailscale stay blocked.</p>'+
       '<iframe class="previewframe" id="preview-frame" sandbox="allow-scripts" title="Code preview"></iframe>'+
       '<div class="btnrow" style="margin-top:14px"><button class="btn" data-act="preview-reload">Run again</button>'+
       '<button class="btn" data-act="close-overlay">Close</button></div>');
@@ -8746,31 +9220,50 @@ function renderOverlay(){
 /* ---------------- model picker ---------------- */
 function openModels(focusConnId){
   overlay={kind:"models", query:"", focus:focusConnId||null, manual:{}};
+  /* Cached first, network only when asked (0.6.0). Opening the picker
+     used to fetch EVERY connection -- every key sent to every server,
+     and a 30-second spinner when one was offline -- to show a list
+     the phone already knew. Known and curated lists show at once;
+     Refresh is explicit, parallel, and short. */
   DB.connections.forEach(conn=>{
+    if(!modelCache[conn.id] && (conn.knownModels||[]).length)
+      modelCache[conn.id]={state:"cached", models:conn.knownModels.slice(), error:null, at:0};
+  });
+  renderOverlay();
+}
+function refreshModelLists(conns){
+  (conns||[]).forEach(conn=>{          /* parallel, never one by one */
     var cur=modelCache[conn.id];
     if(cur && (cur.state==="loading" || cur.refreshing)) return;
-    if(cur && cur.state==="ok" && Date.now()-(cur.at||0)<60000) return;
-    if(cur && cur.state==="ok") cur.refreshing=true;   /* keep the list up while refreshing */
+    if(cur && (cur.models||[]).length) cur.refreshing=true;
     else modelCache[conn.id]={state:"loading", models:[], error:null};
-    fetchModels(conn).then(models=>{
+    fetchModels(conn, 8000).then(models=>{
       modelCache[conn.id]={state:"ok", models:models, error:null, at:Date.now()};
       if(overlay && overlay.kind==="models") renderModels();
     }, e=>{
-      if(cur && cur.state==="ok"){ cur.refreshing=false; cur.at=Date.now(); }
+      var kept=modelCache[conn.id];
+      if(kept && (kept.models||[]).length)
+        modelCache[conn.id]={state:"cached", models:kept.models, error:e.message, at:Date.now()};
       else modelCache[conn.id]={state:"error", models:[], error:e.message, at:Date.now()};
       if(overlay && overlay.kind==="models") renderModels();
     });
   });
-  renderOverlay();
+  if(overlay && overlay.kind==="models") renderModels();
 }
 function renderModels(){
+  /* A refresh landing must not steal the scroll or the keyboard
+     (0.6.0): remember both, restore both, focus only if it was ours. */
+  var oldBody = ($ov.querySelector && $ov.querySelector(".sbody")) || null;
+  var oldScroll = oldBody ? oldBody.scrollTop : 0;
+  var hadSearchFocus = !!(document.activeElement && document.activeElement.id==="model-search");
+  var searchPos = hadSearchFocus ? document.activeElement.selectionStart : null;
   var c=ensureChat(), q=(overlay.query||"").toLowerCase();
   overlay.manualText = overlay.manualText||{};
   DB.connections.forEach(x=>{ var f=el("manual-"+x.id); if(f) overlay.manualText[x.id]=f.value; });
   var conns = DB.connections.slice();
   if(overlay.focus) conns.sort((a,b)=>(a.id===overlay.focus?-1:0)-(b.id===overlay.focus?-1:0));
   var groups = conns.map(conn=>{
-    var st = modelCache[conn.id]||{state:"loading",models:[]};
+    var st = modelCache[conn.id]||{state:"idle",models:[]};
     var h = '<div class="groupt">'+esc(conn.name)+" · "+esc(providerOf(detectProvider(conn)).name)+"</div>";
     /* A curated list is the user's, on this phone: it shows right
        away even while the server is being asked, or unreachable.
@@ -8804,9 +9297,12 @@ function renderModels(){
       if(st.state==="error")
         h += '<p class="small faint" style="margin:6px 4px">Couldn\'t reach the server just now — your list is still here.</p>';
     }
-    else if(st.state==="loading")
+    else if(st.state==="loading" && !(st.models||[]).length)
       h += '<div class="menuitem"><span class="spinner"></span><span class="grow small">Asking '+esc(conn.name)+" what models it has…</span></div>";
-    else if(st.state==="error")
+    else if(st.state==="idle")
+      h += '<p class="small faint" style="margin:6px 4px">No model list on this phone yet.</p>'+
+           '<button class="btn ghost" data-act="retry-models" data-id="'+conn.id+'" style="min-height:46px">Fetch models from '+esc(conn.name)+"</button>";
+    else if(st.state==="error" && !(st.models||[]).length)
       h += '<div class="notice err" style="margin:6px 0">'+esc(st.error)+"</div>"+
            '<button class="btn ghost" data-act="retry-models" data-id="'+conn.id+'" style="min-height:46px">Try again</button>';
     else {
@@ -8815,7 +9311,15 @@ function renderModels(){
       else if(!models.length) h += '<p class="small faint" style="margin:6px 4px">No models match your search.</p>';
       h += rows(models);
     }
+    if(st.refreshing) h += '<p class="small faint" style="margin:6px 4px">Refreshing…</p>';
+    else if(st.error && (st.models||[]).length)
+      h += '<p class="small faint" style="margin:6px 4px">Couldn\'t reach it just now — showing the last list this phone saw.</p>';
+    else if(st.state==="cached")
+      h += '<p class="small faint" style="margin:6px 4px">Last list this phone saw. Refresh to ask the server again.</p>';
     h += '<div class="btnstack" style="margin-top:12px">'+
+      (st.state!=="idle" && st.state!=="loading"
+        ? '<button class="btn ghost" data-act="retry-models" data-id="'+conn.id+
+          '" style="min-height:46px;font-size:14px;color:var(--muted)">Refresh this list</button>' : "")+
       '<button class="btn ghost" data-act="manage-models" data-id="'+conn.id+
       '" style="min-height:46px;font-size:14px;color:var(--muted)">Fetch, add or rename models</button>';
     if(overlay.manual[conn.id] || st.state==="error" || (st.state==="ok" && !st.models.length && !conn.modelsCurated)){
@@ -8823,7 +9327,7 @@ function renderModels(){
         '<input class="field" id="manual-'+conn.id+'" value="'+esc(overlay.manualText[conn.id]||"")+'" placeholder="Model name, exactly as the provider calls it" '+
         'autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="flex:1;min-width:0">'+
         '<button class="btn primary" data-act="manual-model" data-id="'+conn.id+'" style="width:auto;flex:none;padding:0 20px">Use</button></div>';
-    } else if(st.state==="ok" || conn.modelsCurated){
+    } else if(st.state==="ok" || st.state==="cached" || conn.modelsCurated){
       h += '<button class="btn ghost" data-act="show-manual" data-id="'+conn.id+'" style="min-height:44px;font-size:14px;color:var(--muted)">Type a model name instead</button>';
     }
     h += "</div>";
@@ -8832,6 +9336,8 @@ function renderModels(){
   $ov.innerHTML = sheet("Choose a model",
     '<input class="field" id="model-search" placeholder="Search models…" value="'+esc(overlay.query||"")+
       '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
+    (DB.connections.length>1
+      ? '<button class="btn ghost" data-act="refresh-models-all" style="min-height:46px;margin-top:10px;font-size:14px;color:var(--muted)">Refresh all lists</button>' : "")+
     groups+
     '<button class="btn" data-act="add-conn" data-from="chat" style="margin-top:18px">+ Add another connection</button>');
   var s=el("model-search");
@@ -8839,6 +9345,10 @@ function renderModels(){
     overlay.query=s.value; var pos=s.selectionStart; renderModels();
     var n=el("model-search"); n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){}
   });
+  var newBody = ($ov.querySelector && $ov.querySelector(".sbody")) || null;
+  if(newBody && oldScroll) newBody.scrollTop = oldScroll;
+  if(hadSearchFocus && s){ s.focus();
+    try{ s.setSelectionRange(searchPos, searchPos); }catch(e){} }
 }
 function pickModel(connId, model){
   if(stream || busyTask){ toast(stream ? "Wait for this reply, or stop it first" : "This chat is condensing — one moment"); return; }
@@ -8977,9 +9487,12 @@ function scheduleLiveUpdate(){
   L._updTimer=setTimeout(function(){ call._updTimer=null; if(L===call) updateLive(); }, 80);
 }
 function startListening(){
-  if(!L || L.state.phase!=="listening" || L.state.muted || L.pendingDone || L.turnInProgress) return;
+  if(!L || L.state.phase!=="listening" || L.state.muted || L.turnInProgress) return;
+  if(L.pendingDone && !L.pendingDone.queued) return;
   clearTimeout(L.restartTimer);
-  L.session=uid(); L.partial=""; L.donePressed=false;
+  L.session=uid(); L.partial="";
+  if(!(L.pendingDone && L.pendingDone.queued)) L.donePressed=false;
+  else L.pendingDone.session=L.session;
   speechHandler=liveSpeechEvent;
   nativeCall("speechStart", L.session);
   updateLive();
@@ -8997,13 +9510,36 @@ function restartListening(delay){
 function clearPendingDone(){ clearTimeout(L.doneTimer); L.doneTimer=null; L.pendingDone=null; L.donePressed=false; }
 function finishHeardTurn(text, manual){
   text=String(text||"").trim();
-  clearPendingDone(); clearTimeout(L.restartTimer); L.partial=""; L.session=null;
+  clearPendingDone(); clearTimeout(L.restartTimer); L.partial=""; L.heard=""; L.session=null;
   if(text){ if(L.state.phase==="listening" && !L.turnInProgress) handleLiveTurn(text); return; }
   if(manual){ L.note="I didn't catch that — go ahead and try again."; updateLive(); }
   if(L.state.phase==="listening" && !L.turnInProgress) restartListening(300);
 }
 function pressDoneTalking(){
-  if(!L || !L.session || L.state.phase!=="listening" || L.state.muted || L.pendingDone) return;
+  if(!L || L.state.phase!=="listening" || L.state.muted || L.pendingDone || L.turnInProgress) return;
+  if(!L.session){
+    /* Done during a recognizer restart gap (0.6.0): it used to be a
+       dead button. Words already heard go now; otherwise the tap is
+       queued, listening restarts at once for a short grace window to
+       catch the tail, and an empty window says so plainly instead of
+       ignoring the tap. */
+    var heard=(L.partial||"").trim() || (L.heard||"").trim();
+    if(heard) return finishHeardTurn(heard, true);
+    clearTimeout(L.restartTimer);
+    L.donePressed=true;
+    L.pendingDone={session:null, partial:"", queued:true};
+    L.note="One moment — catching the end of that.";
+    startListening(); updateLive();
+    var call=L;
+    clearTimeout(L.doneTimer);
+    L.doneTimer=setTimeout(function(){
+      if(L!==call || !L.pendingDone || !L.pendingDone.queued) return;
+      var text=(L.partial||"").trim() || L.pendingDone.partial || "";
+      nativeCall("speechCancel");
+      finishHeardTurn(text, true);
+    }, 1400);
+    return;
+  }
   clearTimeout(L.restartTimer);
   L.donePressed=true;
   L.pendingDone={session:L.session, partial:(L.partial||"").trim()};
@@ -9021,7 +9557,7 @@ function liveSpeechEvent(type, p){
   if(p.session && p.session!==L.session) return;     /* ready carries no session */
   if(L.state.phase!=="listening" || L.state.muted) return;   /* stale session, turn already moving */
   if(type==="partial"){
-    if(p.text) L.partial=p.text; if(L.pendingDone && L.partial.trim()) L.pendingDone.partial=L.partial.trim(); L.state.errors=0;
+    if(p.text){ L.partial=p.text; L.heard=p.text; } if(L.pendingDone && L.partial.trim()) L.pendingDone.partial=L.partial.trim(); L.state.errors=0;
     if(/^The speech recognizer keeps/.test(L.note||"")) L.note="";
     scheduleLiveUpdate();
   } else if(type==="level"){
@@ -9062,12 +9598,20 @@ function liveSpeechEvent(type, p){
            "Speech recognition isn't available on this phone right now, so live talk can't hear you. Typed chat still works.");
       return updateLive();
     }
+    var kind=speechErrorKind(p.code);
+    if(kind==="silence"){
+      /* A quiet room, not a fault: no count, no warning, no growing
+         deaf window. Just listen again. */
+      L.heard="";
+      if(L.state.phase==="listening") restartListening(speechRestartDelay(kind, 0));
+      return updateLive();
+    }
     L.state=callTransition(L.state,{type:"speechError"});
     if(L.state.errors>=5)
       L.note="The speech recognizer keeps hiccuping — Prizora is still trying, a bit more slowly. "+
              "If it stays quiet, tap End and check the phone's speech service.";
     if(L.state.phase==="listening")
-      restartListening(L.state.errors>=5 ? 2500 : undefined);   /* silence/no-match/busy: keep listening */
+      restartListening(speechRestartDelay(kind, L.state.errors));
   }
 }
 function liveContextNote(c){
@@ -9079,6 +9623,13 @@ function liveContextNote(c){
 }
 async function handleLiveTurn(text){
   var c=chatById(L.chatId); if(!c) return;
+  if(L.contextFull){
+    /* Already refused once this call (0.6.0): every further turn
+       would re-send the same too-long chat for the same refusal. */
+    L.you=text; L.reply="";
+    L.note="This chat is still too long for this model. Tap End, then Condense this chat in the chat (originals are archived), or start a new chat.";
+    updateLive(); restartListening(400); return;
+  }
   var conn=connById(c.connId);
   var trigger=parseSearchTrigger(text);
   var searchOn=L.state.search || !!trigger;
@@ -9100,7 +9651,11 @@ async function handleLiveTurn(text){
   var streamer=createSpeechStreamer(clause=>queueClause(clause, turn));
   ttsHandler=(type,p)=>{
     if(!L || turn!==L.turnId) return;
-    if((type==="done"||type==="error") && L.ttsPending.delete(p.id)) maybeFinishTurn(turn);
+    L.ttsLastEvent=Date.now();
+    if((type==="done"||type==="error") && L.ttsPending.delete(p.id)){
+      if(L.ttsChars) delete L.ttsChars[p.id];
+      maybeFinishTurn(turn);
+    }
   };
   var result=await generate(c, {voice:true, searchOn:searchOn,
     searchQuery:trigger||text, transientImage:snapshot, liveCamera:!!snapshot,
@@ -9130,6 +9685,10 @@ async function handleLiveTurn(text){
       L.note=msg.error||L.note;
       queueClause("Sorry — the connection dropped mid-reply.", turn);
     }
+  } else if(result && result.contextOverflow){
+    L.contextFull=true; L.reply="";
+    L.note="This chat is too long for this model, so the server refused it. Tap End, then condense the chat — the originals are archived first — or start a new chat. I will not keep re-sending it.";
+    queueClause("This chat has got too long for this model. Tap End, then condense it in the chat, or start a new one. Nothing is lost.", turn);
   } else {
     L.reply="";
     L.note=(msg && msg.error) || "No reply came back that time.";
@@ -9145,9 +9704,37 @@ function queueClause(clause, turn){
   if(!L || turn!==L.turnId || !String(clause||"").trim()) return;
   var id=uid();
   L.ttsPending.add(id);
+  (L.ttsChars = L.ttsChars||{})[id]=String(clause).length;
+  L.ttsLastEvent=Date.now();
   L.state=callTransition(L.state,{type:"clause"});
-  if(!speakText(id, clause)) L.ttsPending.delete(id);
+  if(!speakText(id, clause)){ L.ttsPending.delete(id); delete L.ttsChars[id]; }
+  scheduleTtsWatchdog(turn);
   updateLive();
+}
+/* The voice may never say done (0.6.0): an engine that dies, a network
+   voice that stalls, a callback Android drops. Speaking used to be
+   for ever. If no TTS event arrives for far longer than the longest
+   waiting clause could take, the voice is stopped, the reply (already
+   in the chat and on screen) stands, and listening resumes. */
+function scheduleTtsWatchdog(turn){
+  if(!L || L.ttsWatchdog) return;
+  var call=L;
+  L.ttsWatchdog=setInterval(function(){
+    if(L!==call || turn!==call.turnId || !call.ttsPending.size){
+      clearInterval(call.ttsWatchdog); call.ttsWatchdog=null; return;
+    }
+    var longest=0;
+    Object.keys(call.ttsChars||{}).forEach(function(k){
+      longest=Math.max(longest, call.ttsChars[k]||0); });
+    if(Date.now()-(call.ttsLastEvent||0) < ttsWatchdogMs(longest, DB.settings.voice.rate))
+      return;
+    clearInterval(call.ttsWatchdog); call.ttsWatchdog=null;
+    nativeCall("ttsStop");
+    call.ttsPending=new Set(); call.ttsChars={};
+    call.note="The phone's voice stopped answering, so Prizora stopped waiting for it. "+
+      "The reply is on screen and in the chat — go ahead and talk, or check the voice in Settings.";
+    updateLive(); maybeFinishTurn(turn);
+  }, 1000);
 }
 function maybeFinishTurn(turn){
   if(!L || turn!==L.turnId || !L.streamDone || L.ttsPending.size) return;
@@ -9160,6 +9747,7 @@ function interruptCall(){
   if(!L) return;
   L.turnId++;                                  /* stale deltas/TTS are ignored */
   nativeCall("ttsStop");                       /* flushes silently — don't wait for done */
+  clearInterval(L.ttsWatchdog); L.ttsWatchdog=null; L.ttsChars={};
   L.ttsPending=new Set(); L.streamDone=false; L.turnInProgress=false;
   if(stream && stream.voice) stream.cancel();
   L.state=callTransition(L.state,{type:"interrupt"});
@@ -9431,7 +10019,16 @@ document.addEventListener("visibilitychange", ()=>{
   if(document.hidden && L) endCall({keepStream:true});
   if(document.hidden && dictation) stopDictation(true);
   if(document.hidden) save();          /* drafts, always */
-  else resumeUpdateAfterSettings();    /* back from Android's install setting */
+  else {
+    resumeUpdateAfterSettings();        /* back from Android's install setting */
+    /* A process can live for days (0.6.0): checking only at page load
+       meant never checking. Returning to the app asks again, still
+       at most once a day, and never more than hourly even to look. */
+    if(Date.now()-(window._pzUpdateLook||0) > 3600000){
+      window._pzUpdateLook = Date.now();
+      setTimeout(maybeAutoCheckUpdates, 600);
+    }
+  }
 });
 
 /* ---------------- dictation ---------------- */
@@ -9456,7 +10053,7 @@ async function toggleDictation(){
     if(!dictation || (p.session && p.session!==dictation.session)) return;
     var chat=chatById(dictation.chatId); if(!chat) return;
     function apply(text){
-      chat.draft=[dictation.base, String(text||"").trim()].filter(Boolean).join(" ");
+      chat.draft=dictationDraft(dictation, chat.draft||"", text||"");
       var ta=el("composer");
       if(ta && activeChat()===chat){ ta.value=chat.draft; autoGrow(ta); syncComposer(); }
     }
@@ -9489,19 +10086,35 @@ function exportFilename(c){
 }
 document.addEventListener("click", function(e){
   var closest = sel => e.target.closest ? e.target.closest(sel) : null;
+  function blobText(ref, field){
+    var b=codeBlob(ref);
+    if(b) return b[field||"code"] || "";
+    if(String(ref||"").indexOf("pz:")===0){
+      /* Evicted from the bounded store: drop rendered caches and
+         rebuild this chat, which re-registers its blocks. */
+      bodyCache = (typeof WeakMap!=="undefined") ? new WeakMap() : null;
+      if(screen==="chat") renderChat(true);
+      toast("That code block was rebuilt — tap it again");
+      return "";
+    }
+    try{ return decodeURIComponent(ref||""); }catch(e){ return ""; }
+  }
   var copyBtn=closest("[data-copy]");
-  if(copyBtn){ copyText(decodeURIComponent(copyBtn.getAttribute("data-copy")), ()=>toast("Code copied")); return; }
+  if(copyBtn){ var ct=blobText(copyBtn.getAttribute("data-copy")); if(ct) copyText(ct, ()=>toast("Code copied")); return; }
   var saveBtn=closest("[data-code-save]");
   if(saveBtn){
-    var code=decodeURIComponent(saveBtn.getAttribute("data-code-save"));
+    var code=blobText(saveBtn.getAttribute("data-code-save"));
     var name=codeFilename(saveBtn.getAttribute("data-lang"), code);
     saveTextFileUi(name, codeMime(name), code); return;
   }
   var prevBtn=closest("[data-code-preview]");
   if(prevBtn){
-    var pdoc=decodeURIComponent(prevBtn.getAttribute("data-code-preview"));
-    var psource=prevBtn.getAttribute("data-code-source")
-      ? decodeURIComponent(prevBtn.getAttribute("data-code-source")) : "";
+    var pblob=codeBlob(prevBtn.getAttribute("data-code-preview"));
+    var pdoc=pblob ? (pblob.doc||"") : blobText(prevBtn.getAttribute("data-code-preview"));
+    var psource=pblob ? pblob.code
+      : prevBtn.getAttribute("data-code-source")
+      ? blobText(prevBtn.getAttribute("data-code-source")) : "";
+    if(!pdoc) return;
     if(nativeHas("previewHtml")){
       /* Separate bridge-free WebView. Never an iframe in the app:
          Android injects the JS bridge into iframes, so previewed
@@ -9549,6 +10162,13 @@ document.addEventListener("click", function(e){
         }};
       renderOverlay(); break;
     case "set-thinking": s.thinking=t.getAttribute("data-v"); save(); renderSettings(); break;
+    case "set-textsize":
+      s.textSize=t.getAttribute("data-v"); save(); applyTextSize(); renderSettings(); break;
+    case "show-field": {
+      var sf=el(id);
+      if(sf){ sf.type = sf.type==="password" ? "text" : "password";
+        t.textContent = sf.type==="password" ? "Show" : "Hide"; }
+      break; }
 
     /* settings sections */
     case "memory-add": {
@@ -9805,7 +10425,8 @@ document.addEventListener("click", function(e){
 
     /* models + options */
     case "models": if(DB.connections.length) openModels(c.connId); break;
-    case "retry-models": delete modelCache[id]; openModels(id); break;
+    case "retry-models": { var rc=connById(id); if(rc) refreshModelLists([rc]); break; }
+    case "refresh-models-all": refreshModelLists(DB.connections.slice()); break;
     case "show-manual": overlay.manual[id]=true; renderModels();
       setTimeout(()=>{ var f2=el("manual-"+id); if(f2) f2.focus(); },60); break;
     case "manual-model": {
@@ -9840,14 +10461,25 @@ document.addEventListener("click", function(e){
       break; }
     case "add-all-models": {
       var mt3=manageTarget(); if(!mt3) break;
-      (modelMgr.fetched||[]).forEach(x=>addSavedModel(mt3,x));
+      (modelMgr.fetched||[]).filter(x=>modelMatchesQuery(mt3,x,modelMgr.query||""))
+        .forEach(x=>addSavedModel(mt3,x));   /* the search is the scope (0.6.0) */
       persistManage(); renderModelManage(); break; }
     case "clear-saved-models": {
       var mt4=manageTarget(); if(!mt4) break;
-      var gone=normalizeSavedModels(mt4.savedModels).map(x=>x.id);
-      mt4.savedModels=[]; mt4.modelsCurated=true;
-      gone.forEach(x=>afterSavedModelRemoved(mt4,x));
-      persistManage(); renderModelManage(); break; }
+      var saved4=normalizeSavedModels(mt4.savedModels);
+      if(!saved4.length){ mt4.modelsCurated=true; persistManage(); renderModelManage(); break; }
+      var renamed=saved4.filter(x=>x.displayName).length;
+      overlay={kind:"confirm", title:"Clear your model list?", yes:"Clear list",
+        msg:"This removes "+saved4.length+" model"+(saved4.length===1?"":"s")+" from your list for this connection"+
+          (renamed ? ", including "+renamed+" rename"+(renamed===1?"":"s")+" you gave them — the names go too" : "")+
+          ". Chats keep the model they are on, and models can be added again, but renames would have to be typed again.",
+        run:function(){
+          var gone=saved4.map(x=>x.id);
+          mt4.savedModels=[]; mt4.modelsCurated=true;
+          gone.forEach(x=>afterSavedModelRemoved(mt4,x));
+          persistManage(); overlay=null; renderModelManage(); renderOverlay();
+        }};
+      renderOverlay(); break; }
     case "uncurate-models": {
       var mt5=manageTarget(); if(!mt5) break;
       mt5.modelsCurated=false;   /* names kept; picker shows the server list again */
@@ -10060,6 +10692,13 @@ document.addEventListener("click", function(e){
     case "asst-toggle-fast": readAssistantForm(); assistantForm.fast=!assistantForm.fast; renderAssistantForm(); break;
     case "asst-toggle-search": readAssistantForm(); assistantForm.search=!assistantForm.search; renderAssistantForm(); break;
     case "asst-toggle-plugins": readAssistantForm(); assistantForm.plugins=assistantForm.plugins!==true; renderAssistantForm(); break;
+    case "asst-plugin": {
+      readAssistantForm();
+      var all=(DB.plugins||[]).map(x=>x.id);
+      var cur=Array.isArray(assistantForm.pluginIds) ? assistantForm.pluginIds.slice() : all.slice();
+      cur = cur.indexOf(id)>=0 ? cur.filter(x=>x!==id) : cur.concat([id]);
+      assistantForm.pluginIds = cur.length===all.length ? null : cur;
+      renderAssistantForm(); break; }
     case "asst-toggle-conns":
       readAssistantForm(); assistantForm.pickConns=!assistantForm.pickConns;
       assistantForm.pickModels=false; renderAssistantForm(); break;
