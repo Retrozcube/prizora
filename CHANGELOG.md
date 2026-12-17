@@ -98,3 +98,12 @@ progress, is size- and package-checked, and opens Android's install
 prompt (same signing key required by Android). Plain messages when no
 release exists yet, offline, or rate-limited; a new version is announced
 once, never nagged. 291 checks.
+
+## 0.2.8 (versionCode 10)
+Button spacing polish, and the first release delivered through the
+in-app updater. One shared .btnstack gap (11px) for stacked buttons,
+plus a sibling safety rule so a button placed straight after another
+can never touch it again (the model picker's Fetch / Type a model name
+buttons did); gapped containers opt out so nothing double-spaces.
+Model picker section gap tightened, and the context label in model
+subtitles no longer breaks mid-word.

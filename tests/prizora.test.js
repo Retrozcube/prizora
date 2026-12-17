@@ -898,5 +898,21 @@ console.log("in-app updates: versions and releases");
      "the update is still waiting in Settings");
 }
 
+/* ---------- button spacing (0.2.8) ---------- */
+{
+  ok(/\.btnstack\{display:flex;flex-direction:column;gap:11px\}/.test(html),
+     "one shared 11px gap for stacked buttons");
+  ok(/\.btn\+\.btn,\.btnrow\+\.btn\{margin-top:11px\}/.test(html),
+     "a button straight after another can never touch it");
+  ok(/\.btnrow \.btn\+\.btn.*margin-top:0/.test(html),
+     "gapped containers turn the margin off (no double spacing)");
+  ok(!/style=\"[^"]*flex-direction:column/.test(html),
+     "no one-off inline button columns left");
+  ok(html.includes('white-space:nowrap">') && html.includes('" context"'),
+     "model context label never breaks mid-word");
+  ok(!html.includes('style="word-break:break-all">\'+esc(notes'),
+     "picker subtitle is not break-all");
+}
+
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

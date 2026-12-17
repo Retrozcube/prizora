@@ -70,6 +70,15 @@ h2{font-size:19px;margin:26px 0 10px;letter-spacing:-.2px}
 .btn.danger{color:#ff8a8a;border-color:rgba(255,90,90,.35);background:rgba(255,90,90,.07)}
 .btn[disabled]{opacity:.45;pointer-events:none}
 .btnrow{display:flex;gap:10px}.btnrow .btn{flex:1}
+/* One gap for stacked buttons, everywhere (0.2.8). Use .btnstack for a
+   deliberate column of buttons; the sibling rule is the safety net so a
+   button dropped straight after another can never touch it again — the
+   model picker's "Fetch, add or rename" / "Type a model name instead"
+   did exactly that. Containers that already space their children with
+   gap turn the margin back off, so nothing gets double spacing. */
+.btnstack{display:flex;flex-direction:column;gap:11px}
+.btn+.btn,.btnrow+.btn{margin-top:11px}
+.btnrow .btn+.btn,.stack .btn+.btn,.btnstack .btn+.btn,.keyrow .btn+.btn,.drawer .dfoot .btn+.btn{margin-top:0}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px}
 .row{display:flex;align-items:center;gap:13px;width:100%;text-align:left;padding:14px 14px;
   border-radius:16px;min-height:64px;background:var(--surface);border:1px solid var(--line)}
@@ -1716,7 +1725,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.2.7";
+var VERSION = "0.2.8";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -2537,7 +2546,7 @@ function renderWelcome(){
       '<div class="point"><span class="dot" style="background:#ffb224"></span><div><b>Your keys stay here</b><span>Keys and chats live only on this device. Requests go directly to the provider you choose — never through us.</span></div></div>'+
       '<div class="point"><span class="dot" style="background:#34d399"></span><div><b>Talk to them, too</b><span>Live voice conversations with camera, photos, memory and web search — on whichever model you pick.</span></div></div>'+
     "</div>"+
-    '<div style="margin-top:auto;display:flex;flex-direction:column;gap:10px">'+
+    '<div class="btnstack" style="margin-top:auto">'+
       '<button class="btn primary" data-act="add-conn" data-from="welcome">Add your first connection</button>'+
       '<button class="btn ghost" data-act="skip-setup">Look around first</button>'+
     "</div></div></main>";
@@ -3186,7 +3195,7 @@ function updatesSectionHtml(){
         "<b>Allow from this source</b>, then come back — Prizora carries on "+
         "where it left off.</div>"+
         '<button class="btn primary" data-act="update-install-settings">Open Android setting</button>'+
-        '<button class="btn ghost" data-act="update-download" style="margin-top:9px">I\'ve switched it on — continue</button>';
+        '<button class="btn ghost" data-act="update-download" >I\'ve switched it on — continue</button>';
     } else if(u.downloadedVersion===r.version){
       html += '<p class="small" style="margin:12px 0 10px">Downloaded and checked. '+
         "Android will ask you to confirm.</p>"+
@@ -3534,7 +3543,7 @@ function renderConnForm(){
     '<p class="hint">Stored only on this device, and sent only to this provider.</p>'+
     result+
     modelsFormSection()+
-    '<div style="display:flex;flex-direction:column;gap:10px;margin-top:24px">'+
+    '<div class="btnstack" style="margin-top:24px">'+
       '<button class="btn" data-act="test-conn"'+(form.testing?" disabled":"")+">"+
         (form.testing ? '<span class="spinner"></span> Testing…' : "Test connection")+"</button>"+
       '<button class="btn primary" data-act="save-conn">'+(form.id?"Save changes":"Save and choose a model")+"</button>"+
@@ -3747,7 +3756,7 @@ function renderModelManage(){
       ? '<p class="hint">Showing the list from the last fetch. Fetch again to see what the server has now.</p>' : "")+
     '<div class="groupt">Your models'+(saved.length?" · "+saved.length:"")+"</div>"+yours+
     (t.modelsCurated
-      ? '<button class="btn ghost" data-act="uncurate-models" style="min-height:48px;margin-top:8px;font-size:14.5px;color:var(--muted)">Show all server models in the picker again</button>'
+      ? '<button class="btn ghost" data-act="uncurate-models" style="min-height:48px;margin-top:11px;font-size:14.5px;color:var(--muted)">Show all server models in the picker again</button>'
       : (saved.length?'<p class="hint">The picker is showing all server models right now; your names above still apply.</p>':""))+
     '<div class="groupt">From the server'+(fetched.length?" · "+fetched.length:"")+"</div>"+server+
     '<div class="groupt">Add by name</div>'+
@@ -3860,7 +3869,7 @@ function renderOverlay(){
   if(k==="searchPrompt"){
     $ov.innerHTML = sheet("Web search isn't set up",
       '<p class="sub">'+esc(overlay.reason)+"</p>"+
-      '<div style="display:flex;flex-direction:column;gap:10px">'+
+      '<div class="btnstack">'+
       '<button class="btn primary" data-act="open-settings" data-id="search">Set up web search</button>'+
       (overlay.sending ? '<button class="btn" data-act="send-without-search">Send without search</button>' : "")+
       '<button class="btn ghost" data-act="close-overlay">Not now</button></div>');
@@ -3870,7 +3879,7 @@ function renderOverlay(){
     var ch=chatById(overlay.id); if(!ch) return closeOverlay();
     $ov.innerHTML = sheet("Export chat",
       '<p class="small" style="margin:2px 4px 14px">Markdown, with sources. Photos are mentioned but not included.</p>'+
-      '<div style="display:flex;flex-direction:column;gap:10px">'+
+      '<div class="btnstack">'+
       '<button class="btn primary" data-act="export-share" data-id="'+ch.id+'">Share…</button>'+
       '<button class="btn" data-act="export-save" data-id="'+ch.id+'">Save as a file</button>'+
       '<button class="btn" data-act="export-copy" data-id="'+ch.id+'">Copy</button></div>');
@@ -3907,7 +3916,7 @@ function renderOverlay(){
       '<div class="btnrow" style="margin-top:16px"><button class="btn" data-act="close-overlay">Cancel</button>'+
       '<button class="btn primary" data-act="save-model-name" data-model="'+esc(re2.id)+'">Save name</button></div>'+
       (re2.displayName ? '<button class="btn ghost" data-act="reset-model-name" data-model="'+esc(re2.id)+
-        '" style="min-height:48px;margin-top:8px;font-size:14.5px;color:var(--muted)">Reset to original name</button>' : ""));
+        '" style="min-height:48px;font-size:14.5px;color:var(--muted)">Reset to original name</button>' : ""));
     setTimeout(()=>{ var f=el("model-name-field"); if(f){f.focus();f.select();} },60);
     return;
   }
@@ -4003,13 +4012,16 @@ function renderModels(){
         var on = c.connId===conn.id && c.model===m;
         var lim = DB.settings.modelContexts[conn.id+"|"+m];
         var name = modelDisplayName(conn,m);
-        var notes = [name!==m?m:null, lim?fmtTokens(lim)+" context":null,
-          (conn.modelsCurated && on && !savedModelOf(conn,m)) ? "current model — not in your list" : null,
+        /* Only the raw model id may break anywhere; "131k context" must
+           never split mid-word ("cont / ext") the way break-all did. */
+        var notes = [name!==m?'<span style="word-break:break-all">'+esc(m)+"</span>":null,
+          lim?'<span style="white-space:nowrap">'+esc(fmtTokens(lim)+" context")+"</span>":null,
+          (conn.modelsCurated && on && !savedModelOf(conn,m)) ? esc("current model — not in your list") : null,
           (conn.modelsCurated && st.state==="ok" && (st.models||[]).indexOf(m)<0)
-            ? "not listed by the server right now" : null].filter(Boolean);
+            ? esc("not listed by the server right now") : null].filter(Boolean);
         return '<button class="menuitem" data-act="pick-model" data-conn="'+conn.id+'" data-model="'+esc(m)+'">'+
           brandChip(m)+'<span class="grow"><div class="t" style="word-break:break-word">'+esc(name)+"</div>"+
-          (notes.length ? '<div class="d" style="word-break:break-all">'+esc(notes.join(" · "))+"</div>" : "")+"</span>"+
+          (notes.length ? '<div class="d">'+notes.join(" · ")+"</div>" : "")+"</span>"+
           (on?'<span class="check">&#10003;</span>':"")+"</button>";
       }).join("")+
       (list.length>200 ? '<p class="small faint" style="margin:8px 4px">Showing the first 200 — search to narrow it down.</p>' : "");
@@ -4033,23 +4045,25 @@ function renderModels(){
       else if(!models.length) h += '<p class="small faint" style="margin:6px 4px">No models match your search.</p>';
       h += rows(models);
     }
-    h += '<button class="btn ghost" data-act="manage-models" data-id="'+conn.id+
+    h += '<div class="btnstack" style="margin-top:12px">'+
+      '<button class="btn ghost" data-act="manage-models" data-id="'+conn.id+
       '" style="min-height:46px;font-size:14px;color:var(--muted)">Fetch, add or rename models</button>';
     if(overlay.manual[conn.id] || st.state==="error" || (st.state==="ok" && !st.models.length && !conn.modelsCurated)){
-      h += '<div style="display:flex;gap:8px;margin:10px 0 4px">'+
+      h += '<div style="display:flex;gap:8px">'+
         '<input class="field" id="manual-'+conn.id+'" value="'+esc(overlay.manualText[conn.id]||"")+'" placeholder="Model name, exactly as the provider calls it" '+
         'autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="flex:1;min-width:0">'+
         '<button class="btn primary" data-act="manual-model" data-id="'+conn.id+'" style="width:auto;flex:none;padding:0 20px">Use</button></div>';
     } else if(st.state==="ok" || conn.modelsCurated){
       h += '<button class="btn ghost" data-act="show-manual" data-id="'+conn.id+'" style="min-height:44px;font-size:14px;color:var(--muted)">Type a model name instead</button>';
     }
+    h += "</div>";
     return h;
   }).join("");
   $ov.innerHTML = sheet("Choose a model",
     '<input class="field" id="model-search" placeholder="Search models…" value="'+esc(overlay.query||"")+
       '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
     groups+
-    '<button class="btn" data-act="add-conn" data-from="chat" style="margin-top:22px">+ Add another connection</button>');
+    '<button class="btn" data-act="add-conn" data-from="chat" style="margin-top:18px">+ Add another connection</button>');
   var s=el("model-search");
   s.addEventListener("input", ()=>{
     overlay.query=s.value; var pos=s.selectionStart; renderModels();
