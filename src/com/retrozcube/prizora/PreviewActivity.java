@@ -50,7 +50,12 @@ import java.util.Locale;
  * subresources still load, so a preview can use a CDN script, font or
  * image -- but requests to this phone, the local network, link-local and
  * Tailscale addresses are blocked, so preview code cannot probe the
- * user's own servers either. What it has is exactly the HTML it was given.
+ * user's own servers either. Android never hands ws/wss or WebRTC to
+ * shouldInterceptRequest, so since 0.5.2 the preview document itself
+ * carries a CSP that allows connect-src over http/https only (where
+ * this filter judges every address) and removes the WebRTC
+ * constructors; sockets in a preview say plainly why they are off.
+ * What it has is exactly the HTML it was given.
  *
  * 0.3.0: reload / copy / save, and a console error strip. Errors are
  * heard natively in onConsoleMessage (the page's own error hook reports

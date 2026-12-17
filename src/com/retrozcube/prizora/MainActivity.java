@@ -2392,18 +2392,8 @@ public class MainActivity extends Activity {
             try {
                 String verb = (method == null || method.length() == 0)
                         ? "GET" : method.toUpperCase();
-                conn = (HttpURLConnection) new URL(url).openConnection();
-                active.put(id, conn);
-                if (isCancelled(id)) {
-                    return;
-                }
-
-                conn.setRequestMethod(verb);
-                conn.setConnectTimeout(20000);
-                conn.setReadTimeout(stream ? 300000 : 180000);
-                conn.setInstanceFollowRedirects(true);
-                conn.setUseCaches(false);
-
+                Map<String, String> requestHeaders =
+                        new LinkedHashMap<String, String>();
                 boolean hasContentType = false;
                 boolean hasAcceptEncoding = false;
                 if (headersJson != null && headersJson.trim().length() > 0) {
@@ -2420,39 +2410,46 @@ public class MainActivity extends Activity {
                         }
                         if (lower.equals("content-type")) hasContentType = true;
                         if (lower.equals("accept-encoding")) hasAcceptEncoding = true;
-                        conn.setRequestProperty(name, value);
+                        requestHeaders.put(name, value);
                     }
                 }
                 if (stream && !hasAcceptEncoding) {
                     // Avoid gzip buffering so tokens arrive as they are sent.
-                    conn.setRequestProperty("Accept-Encoding", "identity");
+                    requestHeaders.put("Accept-Encoding", "identity");
                 }
-
                 boolean hasBody = body != null && body.length() > 0
                         && !verb.equals("GET") && !verb.equals("HEAD");
-                if (hasBody) {
-                    if (!hasContentType) {
-                        conn.setRequestProperty("Content-Type",
-                                "application/json; charset=utf-8");
-                    }
-                    byte[] bytes = body.getBytes(Charset.forName("UTF-8"));
-                    conn.setDoOutput(true);
-                    conn.setFixedLengthStreamingMode(bytes.length);
-                    OutputStream out = conn.getOutputStream();
-                    try {
-                        out.write(bytes);
-                        out.flush();
-                    } finally {
-                        out.close();
-                    }
+                if (hasBody && !hasContentType) {
+                    requestHeaders.put("Content-Type",
+                            "application/json; charset=utf-8");
+                }
+                // Redirects are followed by hand in HttpRedirects (0.5.2):
+                // the platform's own following kept custom auth headers
+                // on the way to a different host and mangled MCP POSTs.
+                // Same origin keeps everything; a different server gets
+                // a bodyless GET with public headers only, or nothing.
+                final String requestId = id;
+                conn = HttpRedirects.execute(verb, url, requestHeaders,
+                        hasBody ? body.getBytes(Charset.forName("UTF-8")) : null,
+                        20000, stream ? 300000 : 180000,
+                        new HttpRedirects.Listener() {
+                            @Override public boolean cancelled() {
+                                return isCancelled(requestId);
+                            }
+                            @Override public void opened(HttpURLConnection c) {
+                                active.put(requestId, c);
+                            }
+                        });
+                if (isCancelled(id)) {
+                    return;
                 }
 
                 int status = conn.getResponseCode();
                 // 0.4.0: a few response headers ride along, lowercased.
                 // MCP needs Mcp-Session-Id (and content type, to tell a
-                // JSON answer from an SSE stream); location lets JS
-                // follow a POST redirect on the same origin only, so a
-                // token is never carried to a different server. A
+                // JSON answer from an SSE stream); location lets JS say
+                // plainly where a refused redirect wanted to go, after
+                // HttpRedirects declined to carry anything there. A
                 // whitelist, not everything: cookies and the rest of a
                 // server's headers are none of the page's business.
                 JSONObject statusJson = new JSONObject();

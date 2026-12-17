@@ -76,8 +76,9 @@ chats and keys never leave your phone.
   clear Code | Preview tabs on anything a browser can run — HTML even
   when the model forgot to label it, HTML+CSS+JS replies combined into
   one page, JS with its console output, CSS, SVG and markdown. The
-  preview is sealed (no bridge, no keys, no local network), shows
-  console errors, and can drop an error back into the chat for the
+  preview is sealed (no bridge, no keys, no local network, and
+  WebSockets/WebRTC off, since Android's request filter never sees
+  them), shows console errors, and can drop an error back into the chat for the
   model to fix — for you to review and send, never auto-sent.
 - **Plugins & MCP tools, with your permission.** Give the AI live
   documentation (Context7, Cloudflare, Astro), any public GitHub repo
@@ -123,13 +124,32 @@ with a switch for the server and one for each tool it offers.
 
 **Permission comes first, every time.** By default Prizora asks before
 every tool call, harmless-looking ones included, showing the plugin, the
-tool and exactly what would be sent. You can allow once, allow that one
-tool for that one chat, or deny — the model is told plainly and answers
-without it. A setting can soften this to once per tool per chat. There
-is no silent always-allow, plugin results are treated as untrusted data
-rather than instructions, and one reply gets at most six plugin steps.
-Tokens stay on the phone and go only to their own server — never to the
-model, never to another plugin.
+tool, the full address, what the server says about the tool (destructive,
+read-only, open-world — its word, not a guarantee), where the result
+would go, and the arguments whole, however long. You can allow once,
+allow that one tool for that one chat, or deny — the model is told
+plainly, answers without it, and the identical call is never sheeted
+twice in one reply. A setting can soften this to once per tool per chat.
+
+An allowance is tied to what was actually allowed: that server address
+and credentials, that tool as last discovered, and the model, connection
+and assistant the results go to. Edit the address to a different server,
+swap in a broader token, let the server redefine the tool, or switch the
+chat from a model at home to a cloud one, and Prizora asks again, saying
+what changed. There is no silent always-allow, plugin results and web
+search snippets are treated as untrusted data rather than instructions
+(snippets ride on your turn, never in the system prompt), and one reply
+gets at most six plugin rounds, 16 calls and about 96,000 characters of
+results. Tokens stay on the phone and go only to their own server —
+never to the model, never to another plugin, and never through a
+redirect: the native bridge follows redirects by hand, so `/mcp` to
+`/mcp/` just works, a different server gets no key, session or
+arguments (a bodyless GET keeps only public headers), and a move is
+reported for you to make yourself. A restarted MCP server is
+re-initialized instead of poisoning the plugin, one bad tool definition
+does not kill the others, tool-only turns stay in history so a write is
+not cheerfully repeated, switching plugins off mid-reply stops the loop,
+and Stop asks the server to cancel too.
 
 Honest limits: plugins work in **typed chat only** (a permission sheet
 mid-sentence would wreck live talk); services that need a browser
@@ -143,7 +163,13 @@ refuses tools Prizora says so and answers without them. Plugins are
 that already exists. With Unsloth, its own built-in web search and
 plugin tools cannot run in one request — your own search service in
 Auto mode runs alongside plugins, and otherwise the chat's + menu asks
-which one you want, with web search the default.
+which one you want, with web search the default. Stop cannot take back
+a call that already finished at the server, a server can change what a
+tool *does* without changing its description between discoveries (the
+token you gave it is still the real boundary), annotations are the
+server's claim rather than something Prizora can verify, and a preview
+that needs a live WebSocket or WebRTC will not connect in the sealed
+screen.
 
 ## Install
 

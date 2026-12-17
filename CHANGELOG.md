@@ -405,3 +405,76 @@ inclusion, skip-and-send, no-space-freed and archive-write rollback.
 Same signing key, additive data only. Not yet verified on a phone:
 the archive files on real storage, a slow local model loading during
 a condense, and how the sheets feel.
+
+## 0.5.2 (versionCode 18)
+MCP trust. A deep scan of plugins found the permission sheet was the
+strongest part and almost everything around it leaked around it.
+
+Redirects are followed by hand in the native bridge (HttpRedirects,
+no Android imports, driven by tests against simulated servers).
+HttpURLConnection's own following ran first: it kept custom auth
+headers -- Anthropic's x-api-key, Brave's subscription token, Serper's
+key, a plugin's extra headers and MCP session -- on the way to
+whatever host the first server named, and its POST behaviour could
+fail an MCP /mcp to /mcp/ move cryptically. Now at most five hops,
+http/https only, no embedded credentials; same origin (or an
+http-to-https upgrade of the same host) resends the whole request,
+301/302/307/308 keeping method and body because this bridge talks to
+APIs, not forms, and 303 alone becoming a GET; a different server
+gets a bodyless GET with public headers only (a keep-list, so a header
+nobody thought of cannot leak) or, for anything with a body, nothing
+at all -- the move is reported plainly for the user to make.
+
+"Allow for this chat" is bound to what was allowed: server address,
+a random plugin identity regenerated when address, token or headers
+change (never a hash of the token), the tool as last discovered
+(name, description, schema, annotations), and the connection, model
+and assistant results go to. Several allowances per tool live side by
+side, so switching models asks once each and switching back is
+remembered; anything else asks again with the reason on the sheet.
+Pre-0.5.2 allowances name none of this, so the first call after
+updating asks once more. The sheet shows the full address (secret
+query values masked), the server's destructive/read-only/open-world
+annotations as its word, where the result goes, and the arguments
+whole and expandable instead of 4,000 characters and silence;
+arguments past 256k are refused as unreviewable.
+
+The loop is bounded whole: six rounds, eight calls at once, 16 calls
+and about 96,000 characters of results per reply, with a plain note
+and a final tool-free answer. A denial is remembered for the reply
+(the identical call is never sheeted twice; a tool refused twice is
+done), tool_call ids are unique across rounds so a local server's
+call_loop cannot get a strict provider to refuse a reply after the
+tools ran, toggling plugins off mid-reply stops the loop, and a
+tool-only turn stays in history, tokens and regenerate included, so
+a write that happened is not repeated for having no reply text. Stop
+and timeouts send MCP notifications/cancelled where the server allows
+it, and the card says honestly that the call may already have
+finished there. A restarted server's session refusal (404, a 400/410
+naming the session, an initialize-first error) re-initializes once --
+only a refusal before the call ran is ever retried -- and any other
+failure clears the session so no plugin is poisoned until the app is
+killed. MCP answers are capped at 4 MB and scanned once as events
+close, not re-parsed whole on every chunk. Tool schemas are rebuilt
+per tool from the subset providers agree on ($ref, anyOf, patterns,
+type lists and friends cannot kill a request), a tool a provider
+names is left out while the rest retry, then plain argument shapes,
+and only then no tools. Web search snippets moved out of the system
+prompt onto the user's turn, labelled untrusted.
+
+Preview: Android never hands ws/wss or WebRTC to the request filter
+that keeps model code off the phone, LAN and Tailscale, so the sealed
+document carries a CSP allowing connect-src over http/https only
+(where the filter judges every address), WebSockets refuse in plain
+words in the error strip, and the WebRTC constructors are removed.
+Public scripts, images and fetch still work; a demo needing a live
+socket will not connect there. Remaining, stated rather than hidden:
+a public hostname that resolves to a private address is still judged
+by name, not by DNS, and annotations and tool behaviour between
+discoveries are the server's word -- the token is the real boundary.
+
+873 checks (795 before, all still passing; 78 new, including the
+native redirect policy against simulated MCP/provider servers in
+tests/java). Same signing key, additive data only. Not yet verified
+on a phone: a real MCP server that redirects /mcp to /mcp/, a server
+restart mid-chat, and how the fuller permission sheet feels.
