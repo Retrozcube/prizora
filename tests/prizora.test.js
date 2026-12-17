@@ -26,6 +26,13 @@ class El {
       const vm2=this._html.slice(m.index).match(/value="([^"]*)"/);
       if (vm2 && this._html.slice(m.index, m.index+300).includes("value=")) e.value=vm2[1];
       registry.set(m[1], e);
+    }
+    /* A real textarea's value is its content; without this the stub
+       wipes typed text on every re-render and masks/hides form bugs. */
+    for (const m of this._html.matchAll(/<textarea[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
+      const e=registry.get(m[1]); if(e) e.value=m[2]
+        .replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,"<")
+        .replace(/&gt;/g,">").replace(/&amp;/g,"&");
     } }
   get innerHTML(){ return this._html; }
   get firstChild(){ return new El("div"); }
@@ -960,9 +967,9 @@ console.log("custom assistants");
      "missing connection is said plainly");
   eq(keep.model,"chat-model","and the chat keeps its model");
   const lostModel=P.normalizeAssistant({id:"a4",name:"Lost model",connId:"c1",model:"retired-model"});
-  ok(P.applyAssistantToChat(keep,lostModel,conns).note.includes("no longer lists"),
-     "a model the server no longer lists falls back with a note");
-  eq(keep.model,"chat-model","missing model never breaks the chat");
+  eq(P.applyAssistantToChat(keep,lostModel,conns).note,"",
+     "an explicit model is trusted over a stale server list");
+  eq(keep.model,"retired-model","the assistant provider choice is never silently dropped");
   const typed=P.normalizeAssistant({id:"a5",name:"Typed",connId:"c1",
     model:"my-manual-model",modelTyped:true});
   eq(P.applyAssistantToChat(keep,typed,conns).note,"","a hand-typed model is trusted");
@@ -1203,6 +1210,95 @@ console.log("assistants through the UI");
      registry.get("app").innerHTML.includes("instructions kept"),
      "the Coder chat still works after Coder is deleted");
   eq(db3().connections[0].apiKey,"keep-me","key still exactly there");
+}
+
+/* ---------- assistant provider kept (0.3.1) ---------- */
+console.log("assistant provider kept");
+{
+  const store4=new Map([["prizora.v1",JSON.stringify({
+    connections:[
+      {id:"c1",provider:"custom",name:"Add your own provider",
+       baseUrl:"https://example.test/v1",apiKey:"keep-me",
+       knownModels:["unsloth/gemma-example","unsloth/qwen-example"],
+       savedModels:[{id:"unsloth/gemma-example",displayName:"Gemma"},
+                    {id:"unsloth/qwen-example",displayName:"Qwen 4"}]},
+      {id:"c2",provider:"openrouter",name:"OpenRouter",
+       baseUrl:"https://openrouter.ai/api/v1",apiKey:"cloud-key",
+       knownModels:["cloud-model"]}],
+    chats:[{id:"chat1",title:"Chat",connId:"c1",model:"unsloth/gemma-example",
+      messages:[{role:"user",content:"hi"}],thinking:null,fast:false,search:false,
+      created:1,updated:2}],
+    assistants:[],memories:[],activeChatId:"chat1",skippedSetup:true,
+    settings:{thinking:"medium",defaultConnId:"c1",defaultModel:"unsloth/gemma-example",
+              updates:{autoCheck:false}}})]]);
+  ["app","overlay","toast","updatebar"].forEach(id=>{
+    const e=new El("div"); e.id=id; registry.set(id,e); });
+  const ctx4=vm.createContext({
+    console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,URL,
+    atob:s=>Buffer.from(s,"base64").toString("binary"),
+    module:{exports:{}},document:documentStub,
+    localStorage:{getItem:k=>store4.has(k)?store4.get(k):null,
+                  setItem:(k,v)=>store4.set(k,String(v))},
+    navigator:{},Image:class{},Blob:class{},
+    fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+  });
+  ctx4.window=ctx4;
+  ctx4.window.PrizoraNative={appVersion:()=>"0.3.1",copyText:()=>true,cancel(){}};
+  ctx4.window.matchMedia=()=>({matches:false});
+  vm.runInContext(script,ctx4,{filename:"index.html"});
+  const db4=()=>JSON.parse(store4.get("prizora.v1"));
+  const app4=()=>registry.get("app").innerHTML;
+
+  click({"data-act":"open-settings","data-id":"assistants"});
+  click({"data-act":"asst-template","data-i":"1"});
+  ok(app4().includes("Add your own provider · Remote Unsloth"),
+     "a new assistant starts on the current provider, detected type shown");
+  ok(app4().includes("Gemma") && !app4().includes('<select class="field" id="asst-conn">'),
+     "current model is prefilled and no native select can lose it");
+  registry.get("asst-name").value="My helper";
+  registry.get("asst-instructions").value="Typed instructions must survive.";
+  click({"data-act":"asst-toggle-models"});
+  ok(app4().includes("Qwen 4"),"model picker lists the connection's models");
+  click({"data-act":"asst-pick-model","data-model":"unsloth/qwen-example"});
+  click({"data-act":"asst-thinking","data-v":"high"});
+  click({"data-act":"asst-toggle-search"});
+  click({"data-act":"asst-color","data-v":"red"});
+  ok(app4().includes("My helper") && app4().includes("Typed instructions must survive.") &&
+     app4().includes("Qwen 4"),
+     "typed text and model survive pills, toggles and colour changes");
+  click({"data-act":"asst-save"});
+  let a4=db4().assistants[0];
+  eq([a4.name,a4.connId,a4.model,a4.instructions,a4.thinking,a4.search],
+     ["My helper","c1","unsloth/qwen-example","Typed instructions must survive.","high",true],
+     "create persists provider, model and typed text");
+
+  click({"data-act":"asst-edit","data-id":a4.id});
+  ok(app4().includes("Add your own provider · Remote Unsloth") && app4().includes("Qwen 4"),
+     "edit shows the saved provider and model");
+  registry.get("asst-name").value="My helper";
+  registry.get("asst-instructions").value="Typed instructions must survive.";
+  click({"data-act":"asst-toggle-conns"});
+  click({"data-act":"asst-pick-conn","data-id":"c2"});
+  ok(app4().includes("Typed instructions must survive.") && app4().includes("OpenRouter"),
+     "changing provider never wipes typed text");
+  click({"data-act":"asst-toggle-models"});
+  click({"data-act":"asst-pick-model","data-model":"cloud-model"});
+  click({"data-act":"asst-save"});
+  a4=db4().assistants[0];
+  eq([a4.connId,a4.model],["c2","cloud-model"],"edit persists a changed provider and model");
+  click({"data-act":"asst-start","data-id":a4.id});
+  const active4=db4().chats.find(c=>c.id===db4().activeChatId);
+  eq([active4.assistantId,active4.connId,active4.model],[a4.id,"c2","cloud-model"],
+     "starting a chat actually applies the assistant provider and model");
+
+  /* An explicit model choice is trusted even if a server's last list
+     only showed the model it happened to have loaded. */
+  const chat4={connId:"c2",model:"cloud-model",messages:[]};
+  eq(P.applyAssistantToChat(chat4,
+       {id:"x",name:"Coder",connId:"c1",model:"unsloth/not-listed-right-now"},
+       db4().connections).note,"","a model missing from a stale list is still applied");
+  eq([chat4.connId,chat4.model],["c1","unsloth/not-listed-right-now"],
+     "explicit assistant model wins over a stale server list");
 }
 
 console.log(`\n${n} checks passed`);

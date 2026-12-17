@@ -444,6 +444,16 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .codebar .clang{color:var(--faint)}
 .codebar .copycode{min-height:42px;font-size:13px}
 select.field{appearance:none;-webkit-appearance:none}
+.pickfield{display:flex;align-items:center;gap:11px;width:100%;text-align:left;
+  min-height:58px;padding:10px 14px;border-radius:15px;background:var(--surface);
+  border:1px solid var(--line)}
+.pickfield .grow{flex:1;min-width:0}
+.pickfield .t{font-weight:660;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pickfield .d{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.picklist{margin-top:9px;padding:6px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+.picklist .menuitem{border-radius:12px}
+.pickcheck{width:22px;height:22px;flex:none;color:var(--violet2)}
+.pickcheck svg{width:22px;height:22px}
 </style>
 </head>
 <body>
@@ -1620,9 +1630,9 @@ function assistantSystemBlock(a){
 /* Write an assistant onto a chat's own fields. Returns {note} — a plain
    sentence when the preferred connection or model is gone and the chat
    kept what it had, so the UI can say so instead of failing quietly.
-   A model only counts as gone when a fetch has listed the connection's
-   models and it is in neither that list nor the user's saved list; a
-   model the user typed by hand is always trusted. */
+   An explicitly chosen model is always trusted: a local server's last
+   list may only show the model it happened to have loaded, and that
+   must never silently throw the assistant's provider choice away. */
 function applyAssistantToChat(chat, a, connections){
   if(!chat || !a) return {note:""};
   chat.assistantId = a.id;
@@ -1638,14 +1648,7 @@ function applyAssistantToChat(chat, a, connections){
     } else if(!a.model){
       if(chat.connId!==conn.id){ chat.connId=conn.id; chat.model=null;
         note = "Choose a model on "+(conn.name||"that connection")+" for this chat."; }
-    } else {
-      var known = Array.isArray(conn.knownModels) ? conn.knownModels : [];
-      var saved = normalizeSavedModels(conn.savedModels).map(function(m){ return m.id; });
-      if(!a.modelTyped && known.length && known.indexOf(a.model)<0 && saved.indexOf(a.model)<0){
-        note = "\""+a.name+"\" preferred a model "+(conn.name||"that connection")+
-          " no longer lists, so this chat kept its current model.";
-      } else { chat.connId = conn.id; chat.model = a.model; }
-    }
+    } else { chat.connId = conn.id; chat.model = a.model; }
   }
   return {note:note};
 }
@@ -2119,7 +2122,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.3.0";
+var VERSION = "0.3.1";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -2251,6 +2254,14 @@ function save(){
   }
 }
 function connById(id){ return DB.connections.find(c=>c.id===id) || null; }
+/* A connection's own name plus what it really is, when they differ —
+   "Add your own provider · Remote Unsloth" is recognisable; either
+   half alone may not be. */
+function connectionLabel(c){
+  if(!c) return "";
+  var type = providerOf(detectProvider(c)).name;
+  return type && type!==c.name ? c.name+" · "+type : c.name;
+}
 function chatById(id){ return DB.chats.find(c=>c.id===id) || null; }
 function activeChat(){ return chatById(DB.activeChatId); }
 function newChat(){
@@ -4229,7 +4240,8 @@ function assistantById(id){ return DB.assistants.find(a=>a.id===id) || null; }
 function assistantBlurb(a){
   var bits=[];
   var conn=connById(a.connId);
-  if(a.connId) bits.push(conn ? (a.model ? modelDisplayName(conn,a.model) : conn.name)
+  if(a.connId) bits.push(conn ? (a.model ? modelDisplayName(conn,a.model)+" · "+connectionLabel(conn)
+                                          : connectionLabel(conn))
                               : "connection gone");
   if(a.fast) bits.push("Fast");
   else if(a.thinking) bits.push("Thinking "+thinkingLabel(a.thinking).toLowerCase());
@@ -4256,11 +4268,30 @@ function applyAssistantHere(a){
 function blankAssistant(){
   return {id:null, name:"", color:"violet", icon:"initial", instructions:"",
           connId:null, model:null, modelTyped:false, thinking:null,
-          fast:false, search:false, manualModel:"", fetching:false, fetchNote:""};
+          fast:false, search:false, manualModel:"", fetching:false, fetchNote:"",
+          pickConns:false, pickModels:false};
 }
 function openAssistantForm(draft){
   assistantForm=Object.assign(blankAssistant(), draft||{});
   assistantForm.manualModel=""; assistantForm.fetching=false; assistantForm.fetchNote="";
+  assistantForm.pickConns=false; assistantForm.pickModels=false;
+  /* A NEW assistant (blank or template) starts where the user already
+     is: the current chat's provider and model, falling back to the
+     default, then to a lone connection. 0.3.0 started every assistant
+     at "No preference", so it looked — rightly — as if creating one
+     threw the provider information away. Editing keeps exactly what
+     was saved, including an explicit No preference. */
+  if(!assistantForm.id && !assistantForm.connId){
+    var cur=activeChat();
+    var conn=(cur && connById(cur.connId)) || connById(DB.settings.defaultConnId) ||
+             (DB.connections.length===1 ? DB.connections[0] : null);
+    if(conn){
+      assistantForm.connId=conn.id;
+      assistantForm.model=(cur && cur.connId===conn.id && cur.model) ? cur.model
+        : (DB.settings.defaultConnId===conn.id ? DB.settings.defaultModel||null : null);
+      assistantForm.modelTyped=false;
+    }
+  }
   overlay=null; screen="assistantForm"; render();
 }
 function modelsForAssistant(conn){
@@ -4274,30 +4305,49 @@ function modelsForAssistant(conn){
   return out;
 }
 function readAssistantForm(){
+  /* Provider and model live in assistantForm itself, set by the in-app
+     pickers below — never read back out of a native <select>, whose
+     WebView dropdown + re-render dance could lose the choice. This
+     only gathers the typed fields, so no tap can wipe them. */
   var f=assistantForm; if(!f) return;
   if(el("asst-name")) f.name=el("asst-name").value;
   if(el("asst-instructions")) f.instructions=el("asst-instructions").value;
   if(el("asst-manual")) f.manualModel=el("asst-manual").value.trim();
-  if(el("asst-conn")) f.connId=el("asst-conn").value || null;
-  if(!f.connId){ f.model=null; f.modelTyped=false; return; }
+  if(!f.connId){ f.model=null; f.modelTyped=false; f.manualModel=""; return; }
   if(f.manualModel){ f.model=f.manualModel; f.modelTyped=true; }
-  else if(el("asst-model")){
-    var sel=el("asst-model").value || null;
-    if(sel!==f.model){ f.model=sel; f.modelTyped=false; }
-  }
 }
 function renderAssistantForm(){
   var f=assistantForm; if(!f){ screen="settings"; settingsSection="assistants"; return render(); }
+  var oldScroll=el("asst-scroll") ? el("asst-scroll").scrollTop : 0;
   var conn=connById(f.connId);
+  function pickRow(act, attrs, title, sub, on){
+    return '<button class="menuitem" data-act="'+act+'" '+attrs+'>'+
+      '<span class="grow"><div class="t">'+esc(title)+"</div>"+
+      (sub ? '<div class="d">'+esc(sub)+"</div>" : "")+"</span>"+
+      (on ? '<span class="pickcheck">'+ICON.check+"</span>" : "")+"</button>";
+  }
+  var connPart =
+    '<label class="fl">Preferred connection</label>'+
+    '<button class="pickfield" data-act="asst-toggle-conns"><span class="grow">'+
+      '<div class="t">'+esc(conn ? connectionLabel(conn) : "No preference")+"</div>"+
+      '<div class="d">'+esc(conn ? conn.baseUrl : "Keep the chat's model")+"</div></span>"+ICON.chev+"</button>"+
+    (f.pickConns ? '<div class="picklist">'+
+      pickRow("asst-pick-conn",'data-id=""',"No preference","Keep the chat's model",!f.connId)+
+      DB.connections.map(c=>pickRow("asst-pick-conn",'data-id="'+esc(c.id)+'"',
+        connectionLabel(c), c.baseUrl, f.connId===c.id)).join("")+"</div>" : "");
   var modelPart="";
   if(conn){
     var models=modelsForAssistant(conn);
     modelPart =
-      '<label class="fl" for="asst-model">Preferred model</label>'+
-      '<select class="field" id="asst-model">'+
-        '<option value="">No preference — choose in the chat</option>'+
-        models.map(m=>'<option value="'+esc(m)+'"'+(f.model===m?" selected":"")+'>'+
-          esc(modelDisplayName(conn,m))+"</option>").join("")+"</select>"+
+      '<label class="fl">Preferred model</label>'+
+      '<button class="pickfield" data-act="asst-toggle-models">'+
+        (f.model ? brandChip(f.model) : "")+'<span class="grow">'+
+        '<div class="t">'+esc(f.model ? modelDisplayName(conn,f.model) : "No preference")+"</div>"+
+        '<div class="d">'+esc(f.model ? f.model : "Choose in the chat")+"</div></span>"+ICON.chev+"</button>"+
+      (f.pickModels ? '<div class="picklist">'+
+        pickRow("asst-pick-model",'data-model=""',"No preference","Choose in the chat",!f.model)+
+        models.map(m=>pickRow("asst-pick-model",'data-model="'+esc(m)+'"',
+          modelDisplayName(conn,m), m, f.model===m)).join("")+"</div>" : "")+
       (models.length ? "" : '<p class="hint">No models listed for this connection yet — fetch them, or type one below.</p>')+
       '<div class="btnrow" style="margin-top:10px">'+
         '<button class="btn" data-act="asst-fetch-models" '+(f.fetching?"disabled":"")+' style="min-height:48px">'+
@@ -4308,7 +4358,7 @@ function renderAssistantForm(){
         '" placeholder="Exactly as the provider calls it" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">';
   }
   $app.innerHTML = topbar(f.id ? "Edit assistant" : "New assistant", "back-assistants")+
-  '<main><div class="pad rise">'+
+  '<main id="asst-scroll"><div class="pad rise">'+
     '<div style="display:flex;gap:13px;align-items:center;margin:2px 2px 4px">'+
       assistantAvatar({name:f.name||"Assistant", color:f.color, icon:f.icon})+
       '<p class="small" style="margin:0">A saved way of chatting: instructions, a model it likes, and chat settings. One tap starts a chat with it.</p></div>'+
@@ -4329,10 +4379,7 @@ function renderAssistantForm(){
       esc(f.instructions)+"</textarea>"+
     '<p class="hint">Sent with every message in its chats, typed and live talk, alongside your memory. '+
       "Editing them updates its chats too; model and settings below apply when a chat is started or switched.</p>"+
-    '<label class="fl" for="asst-conn">Preferred connection</label>'+
-    '<select class="field" id="asst-conn"><option value="">No preference — keep the chat\'s model</option>'+
-      DB.connections.map(c=>'<option value="'+c.id+'"'+(f.connId===c.id?" selected":"")+'>'+
-        esc(c.name)+"</option>").join("")+"</select>"+
+    connPart+
     modelPart+
     '<label class="fl">Thinking effort</label><div class="choices">'+
       '<button class="choice'+(!f.thinking?" on":"")+'" data-act="asst-thinking" data-v="">Chat default</button>'+
@@ -4345,12 +4392,9 @@ function renderAssistantForm(){
       (f.id ? '<button class="btn danger" data-act="asst-delete" data-id="'+f.id+'">Delete assistant</button>' : "")+
       '<button class="btn ghost" data-act="back-assistants">Cancel</button></div>'+
   "</div></main>";
-  var cs=el("asst-conn");
-  if(cs) cs.addEventListener("change", ()=>{
-    var before=f.connId; readAssistantForm();
-    if(f.connId!==before){ f.model=null; f.modelTyped=false; f.manualModel=""; f.fetchNote=""; }
-    renderAssistantForm();
-  });
+  /* Re-renders (picker, colour, toggle) must not throw the user back
+     to the top of a long form. */
+  if(el("asst-scroll")) el("asst-scroll").scrollTop=oldScroll;
 }
 function saveAssistantForm(){
   readAssistantForm();
@@ -5500,6 +5544,30 @@ document.addEventListener("click", function(e){
       assistantForm.thinking=t.getAttribute("data-v")||null; renderAssistantForm(); break;
     case "asst-toggle-fast": readAssistantForm(); assistantForm.fast=!assistantForm.fast; renderAssistantForm(); break;
     case "asst-toggle-search": readAssistantForm(); assistantForm.search=!assistantForm.search; renderAssistantForm(); break;
+    case "asst-toggle-conns":
+      readAssistantForm(); assistantForm.pickConns=!assistantForm.pickConns;
+      assistantForm.pickModels=false; renderAssistantForm(); break;
+    case "asst-pick-conn": {
+      readAssistantForm();
+      var chosenConn=id || null;
+      if(chosenConn!==assistantForm.connId){
+        assistantForm.connId=chosenConn; assistantForm.model=null;
+        assistantForm.modelTyped=false; assistantForm.manualModel=""; assistantForm.fetchNote="";
+        /* Same provider the chat/default uses? Bring its model along. */
+        var curChat=activeChat();
+        if(chosenConn && curChat && curChat.connId===chosenConn) assistantForm.model=curChat.model||null;
+        else if(chosenConn && DB.settings.defaultConnId===chosenConn)
+          assistantForm.model=DB.settings.defaultModel||null;
+      }
+      assistantForm.pickConns=false; renderAssistantForm(); break; }
+    case "asst-toggle-models":
+      readAssistantForm(); assistantForm.pickModels=!assistantForm.pickModels;
+      assistantForm.pickConns=false; renderAssistantForm(); break;
+    case "asst-pick-model":
+      readAssistantForm();
+      assistantForm.model=t.getAttribute("data-model") || null;
+      assistantForm.modelTyped=false; assistantForm.manualModel="";
+      assistantForm.pickModels=false; renderAssistantForm(); break;
     case "asst-fetch-models": {
       readAssistantForm();
       var fc2=connById(assistantForm.connId); if(!fc2) break;

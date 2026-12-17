@@ -146,3 +146,17 @@ console error strip heard natively in onConsoleMessage, and "Ask model
 to fix", which puts the error in the chat composer for you to review —
 never auto-sent. Additive schema only (assistants, chat assistantId and
 snapshot); same prizora.v1 storage and signing key. 398 checks.
+
+## 0.3.1 (versionCode 12)
+Assistant provider fix, reported from device testing. A new assistant
+(blank or template) started at "No preference" in 0.3.0, throwing away
+the provider and model the user was already chatting with; it now starts
+on the current chat's connection and model (then the default, then a lone
+connection), while editing keeps exactly what was saved. Native
+<select> dropdowns for connection and model are replaced with in-app
+pickers that set form state directly, show the detected provider type
+("Add your own provider · Remote Unsloth"), keep typed name/instructions
+through every tap, and keep the form's scroll position. An explicitly
+chosen model is always applied when a chat starts, even if a local
+server's last list only showed the model it had loaded. 409 checks.
+Same storage and signing key.
