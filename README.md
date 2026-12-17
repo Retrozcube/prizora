@@ -1,38 +1,113 @@
-# Prizora
+<p align="center">
+  <img src="icon-512.png" width="128" alt="Prizora prism icon">
+</p>
 
-**One app, every AI model.** Prizora is a bring-your-own-model AI chat app
-for Android: connect the AI servers and providers you already use — local
-or cloud — and chat with all of them from one clean, phone-first app.
+<h1 align="center">Prizora</h1>
+
+<p align="center">
+  <strong>One app, every AI model.</strong><br>
+  Bring your own connections — local or cloud — and chat with all of them
+  from one clean, phone-first Android app.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Retrozcube/prizora/releases/latest"><strong>⬇ Download the latest APK</strong></a>
+  · Android 8.0+ · No account · No tracking
+</p>
 
 One beam in, every color out: one app, every model in its own brand color.
+Your home computer running a local model, a cloud API key, or both at
+once — Prizora puts them side by side in the same model picker, and your
+chats and keys never leave your phone.
 
-## Features
+## See it
 
-- **Multiple connections** — OpenAI, Anthropic, Google Gemini, OpenRouter,
-  DeepSeek, Remote Unsloth, llama.cpp, Ollama, plus any OpenAI-compatible
-  provider you add yourself. Connections are detected sensibly, so an
-  Unsloth server added as a custom provider still gets its built-in search.
-- **Fetch, add, and rename models** — fetch what a server offers, keep only
-  the models you want in your picker, and give them friendly names.
-- **Streaming chat** — saved chats, markdown and code with copy/save and a
-  sealed in-app preview, edit and regenerate, thinking effort, Fast answer,
-  context meter, tokens/sec, chat search, pinning, and export.
-- **Live talk** — real voice conversation with a prism call screen, camera
-  snapshots for vision models, interrupt, dictation, and your phone's voices.
-- **Web search, your way** — a provider's own search where it exists
-  (Unsloth, OpenRouter), or your own Tavily / Brave / Serper key, or a
-  no-key SearXNG instance. Every searched reply says which search ran.
-- **Memory, condense, and auto-compact** — saved memories, one-tap chat
-  condensing, and automatic compaction at a context percentage you choose.
-- **Photo attachments**, brand marks by model, dark modern design, and
-  **in-app updates** from GitHub Releases.
+<p align="center">
+  <img src="docs/screenshots/chat.png" width="260" alt="Chat with code, markdown and tokens per second">
+  <img src="docs/screenshots/models.png" width="260" alt="Model picker with local and cloud models side by side">
+  <img src="docs/screenshots/live.png" width="260" alt="Live talk prism call screen">
+</p>
+<p align="center">
+  <em>Streaming chat with code · every model in one picker · live voice talk</em>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/search.png" width="260" alt="Web search answer with sources">
+  <img src="docs/screenshots/connections.png" width="260" alt="Saved connections: home PC, OpenRouter, Ollama">
+  <img src="docs/screenshots/settings.png" width="260" alt="Settings: memory, context, thinking, auto-compact, search, voice">
+</p>
+<p align="center">
+  <em>Search with sources · your connections · settings that stay out of the way</em>
+</p>
+
+<sub>Screenshots use demo data.</sub>
+
+## What you can do with it
+
+- **Chat with any model you already have.** A local server at home, a
+  cloud provider, or several of each. Switch models mid-conversation;
+  the logo and colors follow the model.
+- **Talk to it out loud.** Real live voice conversation with a prism
+  call screen — interrupt it mid-sentence, flip the camera on so a
+  vision model can see what you're holding, or ask it to search the web.
+- **Get answers with sources.** Web search uses your provider's own
+  search where it exists, or your own search key or SearXNG instance.
+  Every searched reply says which search ran.
+- **Make the model list yours.** Fetch what a server offers, keep only
+  the models you want, and rename `gemma-3-12b-it` to just "Gemma".
+- **Long chats that don't fall over.** A context meter, one-tap
+  condensing, and auto-compact at a percentage you choose — plus saved
+  memories so you stop repeating yourself.
+- **Code that behaves.** Markdown, copy/save for every code block, and a
+  sealed in-app preview for HTML/CSS/JS that can't touch your keys.
+- **The everyday stuff, done right.** Streaming replies, thinking
+  effort, Fast answer, edit and regenerate, photo attachments,
+  dictation, tokens/sec, chat search, pinning, export, and in-app
+  updates from GitHub Releases.
+
+## Supported connections
+
+Built in: **OpenAI · Anthropic · Google Gemini · OpenRouter · DeepSeek ·
+Remote Unsloth · llama.cpp · Ollama** — plus **Add your own provider**
+for any OpenAI-compatible API (vLLM, SGLang, Z.ai, and friends).
+
+Connections are detected sensibly, too: add your Unsloth server as a
+custom provider and Prizora still recognizes it and uses its built-in
+web search.
+
+## Install
+
+1. Download `Prizora.apk` from the latest
+   [GitHub Release](https://github.com/Retrozcube/prizora/releases/latest).
+2. Tap the file on your phone. Allow "install unknown apps" for the app
+   you opened it from if Android asks, then tap **Install**.
+3. Add your first connection, fetch your models, and start chatting.
+
+After that, updates come through the app itself: **Settings → App
+updates → Check for updates**. Android always asks you to confirm an
+install, and it only accepts updates signed with the same key as the
+app you already have.
+
+Requires Android 8.0 (API 26) or newer. The whole app is about 350 KB.
+
+## Bring your own model
+
+Prizora includes no AI model and no API credit. You bring one of:
+
+- a local server — Unsloth, llama.cpp, Ollama, or another
+  OpenAI-compatible server, over your home network, Tailscale, or
+  wherever you host it, or
+- your own API key for a cloud provider.
+
+Costs, if any, are between you and that provider. A local model at home
+costs nothing per chat.
 
 ## Privacy
 
 Your data stays on your phone.
 
-- Chats, connections, memories, and API keys are stored only on the device.
-  There is no Prizora server and no Prizora account.
+- Chats, connections, memories, and API keys are stored only on the
+  device. There is no Prizora server and no Prizora account.
 - API keys are sent only to the provider they belong to.
 - No analytics, no telemetry, no tracking of any kind.
 - The update check asks GitHub one question — "what is the latest
@@ -41,32 +116,34 @@ Your data stays on your phone.
   processed on-device depends on your phone's settings.
 - Cloud backup of app data is disabled, so keys are not backed up either.
 
-Prizora is an independent app. Provider and model names and marks are used
-only to identify the services you connect to; no provider endorses Prizora.
+Prizora is an independent app. Provider and model names and marks are
+used only to identify the services you connect to; no provider
+endorses Prizora.
 
-## Install (sideload)
+## Questions
 
-1. Download `Prizora.apk` from the latest
-   [GitHub Release](https://github.com/Retrozcube/prizora/releases).
-2. Tap the file on your phone. Allow "install unknown apps" for the app
-   you opened it from if Android asks, then tap **Install**.
-3. Add your first connection and pick a model.
+**Do I need an API key?**
+Only for cloud providers. If you run a model on your own computer
+(Unsloth, llama.cpp, Ollama), you just point Prizora at it — over
+Tailscale it works from anywhere.
 
-After that, updates come through the app itself: **Settings → Updates →
-Check for updates**. Android always asks you to confirm an install, and it
-only accepts updates signed with the same key as the app you already have.
+**Whose voices does live talk use?**
+Your phone's own text-to-speech voices, with a speed slider. Speech
+recognition is Android's. Fast voice replies skip thinking so answers
+start quickly.
 
-Requires Android 8.0 (API 26) or newer.
+**How does web search work without a Prizora server?**
+Auto mode uses your provider's native search first (Unsloth,
+OpenRouter), then your own Tavily / Brave / Serper key (all have free
+tiers) or a no-key SearXNG instance. Bring your own model, bring your
+own search — nobody gets a server bill.
 
-## Bring your own model
+**Can the camera really see?**
+With a vision model, yes: each time you speak in live talk, a fresh
+snapshot goes with your words. A text-only model will say so plainly.
 
-Prizora includes no AI model and no API credit. You bring one of:
-
-- a local server (Unsloth, llama.cpp, Ollama, or another OpenAI-compatible
-  server — over your home network, Tailscale, or wherever you host it), or
-- your own API key for a cloud provider.
-
-Costs, if any, are between you and that provider.
+**Is it on the Play Store?**
+Not yet. Sideload the APK above; in-app updates keep you current.
 
 ## Build from source
 
@@ -84,9 +161,10 @@ under `toolchain/` (not included in this repo). Then:
 ./build.sh
 ```
 
-The signing keystore is not in this repo. A local build generates a fresh
-debug keystore, which means it installs as its own app and cannot update a
-release build — Android only accepts updates signed with the same key.
+The signing keystore is not in this repo. A local build generates a
+fresh debug keystore, which means it installs as its own app and cannot
+update a release build — Android only accepts updates signed with the
+same key.
 
 See [CHANGELOG.md](CHANGELOG.md) for version history.
 
