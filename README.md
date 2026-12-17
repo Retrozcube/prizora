@@ -91,6 +91,12 @@ chats and keys never leave your phone.
   token, or an MCP server on your own computer over Tailscale. Prizora
   shows you every single tool call before it runs — Allow once, Allow
   for this chat, or Deny — and there is no silent always-allow.
+- **Share anything to Prizora, and attach files.** A link from your
+  browser, selected text, photos, a PDF from email — shared into a new
+  chat, never auto-sent, your old draft untouched. PDFs, Word, Excel,
+  PowerPoint, OpenDocument, RTF, text, markdown, code, CSV and JSON are
+  read on the phone, with scanned PDFs offered as page photos for a
+  vision model. Long-press the icon for Live talk and New chat.
 - **The everyday stuff, done right.** Streaming replies, thinking
   effort, Fast answer, edit and regenerate that never give up the old
   reply until the new one lands, a Continue button on replies cut off
@@ -190,6 +196,66 @@ server's claim rather than something Prizora can verify, and a preview
 that needs a live WebSocket or WebRTC will not connect in the sealed
 screen.
 
+## Sharing, PDFs and file attachments
+
+Prizora appears in Android's share sheet, and in the text-selection
+toolbar. Share a link (its title comes along), selected text, one photo
+or several, a PDF, or a document from Files, email or any other app:
+it opens a **new chat with everything staged in the composer and
+nothing sent**, so you choose the model or assistant, type your
+question, and send it yourself. If Prizora was already open mid-chat,
+that chat keeps its draft and anything staged in it — a share never
+destroys what you were typing. Replies can be shared back out, and
+whole chats export as markdown. Long-pressing the app icon offers
+**Live talk** and **New chat**, and Settings → Share & shortcuts can
+ask your launcher to pin either one to the home screen.
+
+The **+** button in a chat attaches **PDFs & files**: PDF, Word
+(.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument (.odt/.ods/.odp),
+RTF, and plain text of every flavour — markdown, code, CSV, JSON, logs,
+config. Up to five files per message, plus photos as before. Chips show
+the name, pages/slides/sheets, size and roughly what it costs in
+tokens; tap a chip to read exactly the text Prizora extracted before
+you send it anywhere.
+
+**Files are read on your phone.** Prizora ships its own small PDF and
+document reader — no upload, no conversion service, and the original
+file is not kept. Typed PDFs read properly, including the subset fonts
+most generators use (ToUnicode maps, object streams, incremental
+updates), with page markers so "what does page 4 say?" works. What
+leaves the phone is the extracted text, sent to the model you chose for
+that chat — your home model over Tailscale, or a cloud provider if
+that's who you picked. Document contents are labelled as untrusted
+data on your turn, never as instructions, and a document can never
+trigger a tool call by itself.
+
+Honest limits, said in the app too:
+
+- **Scanned PDFs have no text.** Prizora detects that instead of
+  sending garbage, and offers photos of the first three pages for a
+  vision model (pages beyond three are not included, and it says so).
+  A PDF whose text extracts poorly gets the same choice, plus "send the
+  text anyway". There is no OCR.
+- **Password-protected PDFs** are refused by name, not decrypted.
+  Layout is approximate: columns can interleave the way the file stored
+  them, and tables become lines of words. Pictures and charts inside
+  documents are not described; spreadsheets send each cell's last
+  calculated value, not formulas or formatting.
+- **Old binary Office** (.doc/.xls/.ppt), EPUB, archives, audio and
+  video are refused plainly with what to do instead.
+- **A file costs context on every turn.** Models have no memory between
+  requests, so the document is re-sent with each message in that chat,
+  and the context meter counts it. A book into a small local model gets
+  a choice first — a first part sized to that model (the model is told
+  it only has the beginning), the whole file, or skip — never a silent
+  truncation. A file already sent in a chat is in live talk too, though
+  a big one makes every voice reply slower.
+
+Extracted text lives in its own files in app storage, not bloating your
+chats, and **backups include it** — restoring on a new phone keeps
+document chats working. A backup made before 0.7.0, or one missing a
+document, says which documents it does not carry.
+
 ## Install
 
 1. Download `Prizora.apk` from the latest
@@ -206,7 +272,7 @@ download address and APK version are cross-checked before installation.
 Android always asks you to confirm an install, and it only accepts updates
 signed with the same key as the app you already have.
 
-Requires Android 8.0 (API 26) or newer. The whole app is under 500 KB.
+Requires Android 8.0 (API 26) or newer. The whole app is about half a megabyte.
 
 ## Bring your own model
 
@@ -253,7 +319,7 @@ the same data with every photo present, and keeps the old copy
 untouched until you delete it yourself.
 
 **Settings → Storage & backup** shows what is stored and exports one
-backup file you own: chats with photos and condensed originals,
+backup file you own: chats with photos, attached documents and condensed originals,
 connections, assistants,
 plugins, memory and settings. Keys are your explicit choice — **left
 out** (the default), **included under a password** (AES-256-GCM,

@@ -657,3 +657,66 @@ track zoom depends on it. Camera details stay tucked into live tips,
 minus the focus verdict. 984 checks (focus tests replaced, not just
 deleted). Same signing key, no data change. Not yet verified on a
 physical phone: double-tap feel in a real WebView.
+
+## 0.7.0 (versionCode 23)
+Share to Prizora, PDF and file attachments, and app shortcuts.
+
+Prizora is in Android's share sheet (SEND / SEND_MULTIPLE) and the
+text-selection toolbar (PROCESS_TEXT): links with their titles,
+selected text, photos, PDFs and common documents open a new chat with
+everything staged and nothing auto-sent, so the model or assistant is
+chosen before sending. A chat already open keeps its draft and its
+staged photos/files -- staged items now belong to their chat, which
+also fixes switching chats with photos pending. Cold-start shares
+queue until the page is ready, recreations never re-share, a share of
+only refusals stays where the user was, and the activity is singleTask
+so a share over the code preview cannot spawn a second WebView.
+Assistant replies gained a Share button (whole-chat markdown export
+already existed). Static long-press shortcuts for Live talk and New
+chat, plus Settings buttons that ask the launcher to pin either one --
+"asked", never claimed placed.
+
+Files are read on the phone by a hand-written, dependency-free reader
+(PdfText.java, FileExtract.java; the whole app stays about half a
+megabyte, where pdf.js alone would have multiplied it). PDFs: plain and
+incremental files, object streams, Flate/ASCIIHex/ASCII85/RunLength,
+page tree in document order, inherited resources, form XObjects,
+ToUnicode maps for subset CID fonts, Differences, WinAnsi, kerning and
+positioned runs, page markers, encrypted files refused by name, hard
+bounds on hostile files. Extraction quality is judged, not assumed:
+scans and unmapped glyph soup are detected and offered as photos of the
+first three pages (PdfRenderer) for a vision model, with the cut said
+plainly, or the text anyway. Also DOCX (tables, footnotes, tracked
+deletions excluded), XLSX (cached values, empty columns kept), PPTX,
+OpenDocument, RTF, and text/markdown/code/CSV/JSON in UTF-8, UTF-16 or
+windows-1252. Old binary Office, EPUB, archives, audio/video and
+programs are refused by name. No OCR, no PDF decryption, approximate
+layout, document pictures not described.
+
+Up to five files per message; chips with pages/slides/sheets, size and
+token cost, tappable to preview the exact extracted text. Extracted
+text lives in attachments/ files, never in core; the original is not
+kept; shared photos are uprighted, shrunk and re-encoded so location
+metadata stays behind. A document is re-sent on every turn of its chat
+(models are stateless), the context meter counts it, the composer
+warns near a known limit, and a file too big for the chosen model asks
+first -- a first part sized to that model, the whole file, or skip --
+with the model told when it only has the beginning. Contents ride on
+the user's turn, fenced and labelled untrusted data, never system
+instructions, and can never trigger tools. Files work in live talk once
+sent in the chat. Condense names the document it is about to lose,
+exports name files without spilling contents, search finds file names,
+storage shows and sweeps attachment files, and backups carry extracted
+text (older backups name what they lack). Desktop browser fallback
+reads text files and refuses PDF/Office honestly.
+
+1092 checks (984 before: native extractor tests against PDFs and
+documents built byte by byte -- subset CID, object streams, scans,
+encryption, tables, formulas, encodings -- plus caps, untrusted-file
+fencing, share parsing, draft preservation, scan and book flows through
+the real UI, shortcuts, backup round trip). Also validated outside the
+suite against real LibreOffice and LaTeX PDFs (87 pages in about a
+second), DOCX/XLSX/ODT/RTF. Same signing key, existing chats,
+connections, keys and plugins untouched. Not yet verified on a physical
+phone: Samsung share sheet and picker shapes, PdfRenderer page photos,
+shortcut pinning on One UI.

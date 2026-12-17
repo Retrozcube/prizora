@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Prizora</string>
+    <string name="shortcut_live">Live talk</string>
+    <string name="shortcut_live_long">Live talk with Prizora</string>
+    <string name="shortcut_new">New chat</string>
+    <string name="shortcut_new_long">New Prizora chat</string>
 </resources>

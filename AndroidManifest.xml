@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.retrozcube.prizora"
-    android:versionCode="22"
-    android:versionName="0.6.3">
+    android:versionCode="23"
+    android:versionName="0.7.0">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -43,16 +43,63 @@
         android:usesCleartextTraffic="true"
         android:supportsRtl="true">
 
+        <!-- singleTask, not singleTop (0.7.0): a share or shortcut
+             arriving while the code preview is on top must come back
+             to the one WebView that owns the chats, never start a
+             second copy of the app over it. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Share to Prizora (0.7.0): links and selected text,
+                 photos, PDFs, Office/OpenDocument files, and text of
+                 every flavour. octet-stream is in the list because
+                 file managers call half of all code and config files
+                 that; anything without readable text is refused in
+                 plain words after the share, and nothing shared is
+                 ever auto-sent. No http scheme: a shared link is
+                 text for the composer, never an address Prizora
+                 fetches on another app's say-so. -->
+            <intent-filter android:label="Prizora">
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/javascript" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/rtf" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/vnd.oasis.opendocument.text" />
+                <data android:mimeType="application/vnd.oasis.opendocument.spreadsheet" />
+                <data android:mimeType="application/vnd.oasis.opendocument.presentation" />
+                <data android:mimeType="application/x-yaml" />
+                <data android:mimeType="application/yaml" />
+                <data android:mimeType="application/toml" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+
+            <!-- "Prizora" in the text-selection toolbar. -->
+            <intent-filter android:label="Prizora">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Sealed preview for model-generated HTML: its own WebView with

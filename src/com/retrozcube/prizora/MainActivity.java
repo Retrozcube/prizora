@@ -12,13 +12,22 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.pdf.PdfRenderer;
+import android.graphics.drawable.Icon;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
@@ -44,6 +53,8 @@ import android.webkit.WebViewClient;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -56,10 +67,12 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.Charset;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -145,6 +158,20 @@ import javax.net.ssl.SSLException;
  * and the file must really be a newer build of this package before the
  * installer ever sees it. Android then has the last word: an update not
  * signed with this app's key is rejected by the system, whatever we do.
+ * Share, attachments and shortcuts (0.7.0), same object again:
+ *   incomingReady()        JS is up; flush shares that cold-started us
+ *   pickFiles()            the system picker, several files at once
+ *   pinShortcut(kind)      "asked" | "unsupported" (home-screen pin)
+ *   "incoming" "share"     {"text","subject","files","photos","errors"}
+ *            "shortcut"  {"action":"new-chat"|"live"}
+ *   "attachments" "working" {"count"} | "picked" {files,photos,errors}
+ *                 "cancelled" {} | "error" {"message"}
+ * A file entry is metadata only -- its text is already in
+ * attachments/<hash>.txt and photos in media/ -- so a book never
+ * crosses the bridge. Extraction is on this phone (FileExtract,
+ * PdfText); a PDF with no readable text also carries pagePhotos,
+ * rendered here, for the user to choose instead. Nothing shared is
+ * ever auto-sent, and the original file is never kept.
  * Camera/microphone for WebView getUserMedia are granted in
  * WebChromeClient.onPermissionRequest only when the matching Android runtime
  * permission is already granted, so JS asks via requestPermission first.
@@ -156,6 +183,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_FILE_CHOOSER = 1001;
     private static final int REQUEST_SAVE_FILE = 1002;
     private static final int REQUEST_PREVIEW = 1003;
+    private static final int REQUEST_PICK_FILES = 1004;
     private static final int REQUEST_PERMISSION_AUDIO = 2001;
     private static final int REQUEST_PERMISSION_CAMERA = 2002;
     private static final int REQUEST_PERMISSION_NOTIFICATIONS = 2003;
@@ -366,6 +394,13 @@ public class MainActivity extends Activity {
                 webView.loadUrl(ASSET_URL);
             }
         }
+        if (savedInstanceState == null) {
+            // A share or shortcut that started the app. Only on a
+            // fresh create: a recreation carries the same intent,
+            // and sharing the same PDF into a second new chat
+            // because Android rebuilt us would be a bug, not a feature.
+            handleIncomingIntent(getIntent());
+        }
     }
 
     @Override
@@ -380,6 +415,7 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent); // notification tap brings the existing app forward
+        handleIncomingIntent(intent);
     }
 
     @Override
@@ -391,6 +427,8 @@ public class MainActivity extends Activity {
             fileChooserCallback = null;
         } else if (requestCode == REQUEST_SAVE_FILE) {
             finishSaveTextFile(resultCode, data);
+        } else if (requestCode == REQUEST_PICK_FILES) {
+            finishPickFiles(resultCode, data);
         } else if (requestCode == REQUEST_PREVIEW && resultCode == RESULT_OK && data != null) {
             // "Ask model to fix" in the sealed preview: error text only,
             // capped here as well as there, and JS puts it in the composer
@@ -2131,6 +2169,549 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Share to Prizora, file attachments and shortcuts (0.7.0)
+    //
+    // Other apps hand us text, links, photos and documents through
+    // ACTION_SEND / SEND_MULTIPLE / PROCESS_TEXT, the launcher hands
+    // us shortcut taps, and the + sheet hands us whatever the user
+    // picks. All three end up in one pipeline: read the bytes (capped,
+    // on a background thread, only through the Uri Android granted),
+    // turn documents into text on this phone (FileExtract/PdfText),
+    // shrink photos, put the results in Prizora's private storage,
+    // and tell JS what is waiting. The original file is never kept,
+    // nothing is uploaded anywhere, and nothing is ever auto-sent:
+    // JS stages it in a composer for the user to look at first.
+    //
+    // A share that cold-starts the app arrives long before the web
+    // app exists, so events queue here until JS says it is ready.
+    // That queue is also why a share mid-stream cannot be dropped by
+    // a page that happens to be rebuilding itself.
+
+    static final String ACTION_NEW_CHAT = "com.retrozcube.prizora.action.NEW_CHAT";
+    static final String ACTION_LIVE_TALK = "com.retrozcube.prizora.action.LIVE_TALK";
+    private static final int MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+    private static final int MAX_INCOMING_FILES = 10;
+    private static final int MAX_SHARED_TEXT = 100000;
+
+    private final List<Object[]> incomingQueue = new ArrayList<Object[]>();
+    private boolean incomingJsReady;
+
+    private void deliverIncoming(String channel, String type, JSONObject payload) {
+        synchronized (incomingQueue) {
+            if (!incomingJsReady) {
+                if (incomingQueue.size() < 20) {
+                    incomingQueue.add(new Object[]{channel, type, payload});
+                }
+                return;
+            }
+        }
+        emitNative(channel, type, payload);
+    }
+
+    private void incomingReadyNative() {
+        List<Object[]> queued;
+        synchronized (incomingQueue) {
+            incomingJsReady = true;
+            queued = new ArrayList<Object[]>(incomingQueue);
+            incomingQueue.clear();
+        }
+        for (Object[] event : queued) {
+            emitNative((String) event[0], (String) event[1], (JSONObject) event[2]);
+        }
+    }
+
+    /** One intent from outside: a shortcut, a share, or nothing. */
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null || intent.getAction() == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (ACTION_NEW_CHAT.equals(action) || ACTION_LIVE_TALK.equals(action)) {
+            deliverIncoming("incoming", "shortcut", put(new JSONObject(), "action",
+                    ACTION_LIVE_TALK.equals(action) ? "live" : "new-chat"));
+            return;
+        }
+        boolean processText = Intent.ACTION_PROCESS_TEXT.equals(action);
+        if (!processText && !Intent.ACTION_SEND.equals(action)
+                && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            return;
+        }
+        CharSequence shared = processText
+                ? intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+                : intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        String text = shared == null ? "" : shared.toString();
+        String subject = orEmpty(intent.getStringExtra(Intent.EXTRA_SUBJECT));
+        List<Uri> uris = urisFrom(intent);
+        if (text.trim().length() == 0 && subject.trim().length() == 0 && uris.isEmpty()) {
+            return;
+        }
+        final JSONArray notes = new JSONArray();
+        if (text.length() > MAX_SHARED_TEXT) {
+            text = text.substring(0, MAX_SHARED_TEXT);
+            notes.put("That shared text was very long, so only the first part was kept.");
+        }
+        final String sharedText = text;
+        final String sharedSubject = subject.length() > 500
+                ? subject.substring(0, 500) : subject;
+        final List<Uri> files = uris;
+        if (!files.isEmpty()) {
+            deliverIncoming("attachments", "working",
+                    put(new JSONObject(), "count", files.size()));
+        }
+        // Reading and extracting can take a second or two for a book;
+        // never on the UI thread, and the grant on these Uris lasts
+        // as long as this Activity does.
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                JSONObject payload = processFiles(files);
+                put(payload, "text", sharedText);
+                put(payload, "subject", sharedSubject);
+                JSONArray errors = payload.optJSONArray("errors");
+                for (int i = 0; i < notes.length(); i++) {
+                    if (errors != null) {
+                        errors.put(notes.optString(i));
+                    }
+                }
+                deliverIncoming("incoming", "share", payload);
+            }
+        }, "prizora-share").start();
+    }
+
+    /** Stream extras and clip data, de-duplicated, capped. */
+    private List<Uri> urisFrom(Intent intent) {
+        List<Uri> out = new ArrayList<Uri>();
+        Set<String> seen = new HashSet<String>();
+        // One extra, two shapes: a Uri for SEND, a list for
+        // SEND_MULTIPLE, and reading the wrong one can throw. Each
+        // gets its own try, so a multi-share is never lost to the
+        // single-share read that came first.
+        try {
+            Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (stream instanceof Uri) {
+                addUri(out, seen, (Uri) stream);
+            }
+        } catch (Exception ignored) { }
+        try {
+            ArrayList<Uri> many = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (many != null) {
+                for (Uri uri : many) {
+                    addUri(out, seen, uri);
+                }
+            }
+        } catch (Exception ignored) {
+            // Clip data below may still carry the real thing.
+        }
+        ClipData clip = intent.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                addUri(out, seen, clip.getItemAt(i).getUri());
+            }
+        }
+        if (intent.getData() != null && out.isEmpty()) {
+            addUri(out, seen, intent.getData());
+        }
+        return out.size() > MAX_INCOMING_FILES
+                ? new ArrayList<Uri>(out.subList(0, MAX_INCOMING_FILES)) : out;
+    }
+
+    private static void addUri(List<Uri> out, Set<String> seen, Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        String scheme = uri.getScheme();
+        // Content and file only: a shared http link is text, and
+        // Prizora does not fetch addresses other apps hand it.
+        if (!"content".equals(scheme) && !"file".equals(scheme)) {
+            return;
+        }
+        if (seen.add(uri.toString())) {
+            out.add(uri);
+        }
+    }
+
+    /** UI thread. The system picker, several files at once. */
+    private void pickFilesNative() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        // Everything, deliberately: Android's idea of a code file's
+        // type is unreliable enough that a tidy filter greys out half
+        // of what people attach. Unsupported files are refused in
+        // plain words after the pick instead.
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(intent, REQUEST_PICK_FILES);
+        } catch (Exception e) {
+            emitNative("attachments", "error", put(new JSONObject(), "message",
+                    "No app on this phone can pick files."));
+        }
+    }
+
+    private void finishPickFiles(int resultCode, Intent data) {
+        if (resultCode != RESULT_OK || data == null) {
+            emitNative("attachments", "cancelled", new JSONObject());
+            return;
+        }
+        final List<Uri> uris = urisFrom(data);
+        if (uris.isEmpty()) {
+            emitNative("attachments", "cancelled", new JSONObject());
+            return;
+        }
+        emitNative("attachments", "working", put(new JSONObject(), "count", uris.size()));
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                emitNative("attachments", "picked", processFiles(uris));
+            }
+        }, "prizora-files").start();
+    }
+
+    /**
+     * Uris to staged attachments. Each file succeeds or fails on its
+     * own, by name, so one bad pick never costs the other four.
+     * Document text lands in attachments/<hash>.txt and photos in
+     * media/ -- JS gets small metadata, never a book over the bridge.
+     */
+    private JSONObject processFiles(List<Uri> uris) {
+        JSONArray files = new JSONArray();
+        JSONArray photos = new JSONArray();
+        JSONArray errors = new JSONArray();
+        for (Uri uri : uris) {
+            String name = cleanFileName(displayName(uri, "Shared file"));
+            try {
+                String mime = getContentResolver().getType(uri);
+                byte[] bytes = readCapped(uri);
+                if (bytes == null) {
+                    errors.put(name + " is over 64 MB, which is more than Prizora will "
+                            + "read in one go. A smaller copy, or the part you need, works.");
+                    continue;
+                }
+                FileExtract.Result got = FileExtract.extract(name, mime, bytes);
+                if ("image".equals(got.kind)) {
+                    String stored = storePhoto(bytes);
+                    if (stored == null) {
+                        errors.put(name + " couldn't be read as a photo. A JPG or PNG works.");
+                    } else {
+                        photos.put(put(put(new JSONObject(), "ref", stored), "name", name));
+                    }
+                    continue;
+                }
+                if (got.error != null) {
+                    errors.put(name + ": " + got.error);
+                    continue;
+                }
+                JSONObject file = new JSONObject();
+                put(file, "name", name);
+                put(file, "kind", got.kind);
+                put(file, "bytes", bytes.length);
+                put(file, "pages", got.pages);
+                put(file, "chars", got.text.length());
+                put(file, "tokens", FileExtract.estimateTokens(got.text));
+                put(file, "quality", got.quality);
+                put(file, "clipped", got.truncated);
+                if (got.text.length() > 0) {
+                    String stored = storeAttachmentText(got.text);
+                    if (stored == null) {
+                        errors.put(name + " was read, but its text couldn't be saved -- "
+                                + "the phone's storage may be full.");
+                        continue;
+                    }
+                    put(file, "stored", stored);
+                }
+                if ("pdf".equals(got.kind) && !"good".equals(got.quality)) {
+                    // A scan, or glyphs with no names: render the first
+                    // pages now, while the bytes are here, so the user
+                    // can choose photos for a vision model instead of
+                    // sending mojibake. The PDF itself is not kept.
+                    JSONArray pages = new JSONArray();
+                    for (String ref : renderPdfPages(bytes, 3)) {
+                        pages.put(ref);
+                    }
+                    put(file, "pagePhotos", pages);
+                }
+                files.put(file);
+            } catch (Exception e) {
+                errors.put(name + " couldn't be opened. It may have moved, or the app "
+                        + "that shared it may have taken it back.");
+            }
+        }
+        JSONObject out = new JSONObject();
+        put(out, "files", files);
+        put(out, "photos", photos);
+        put(out, "errors", errors);
+        return out;
+    }
+
+    private static String cleanFileName(String name) {
+        String n = name == null ? "" : name;
+        int slash = Math.max(n.lastIndexOf('/'), n.lastIndexOf('\\'));
+        if (slash >= 0) {
+            n = n.substring(slash + 1);
+        }
+        n = n.replaceAll("[\\u0000-\\u001F\\u007F]", "").trim();
+        if (n.length() == 0) {
+            n = "Shared file";
+        }
+        return n.length() > 120 ? n.substring(0, 120) : n;
+    }
+
+    /** The whole file, or null when it is over the cap. */
+    private byte[] readCapped(Uri uri) throws Exception {
+        InputStream in = getContentResolver().openInputStream(uri);
+        if (in == null) {
+            throw new IllegalStateException("not readable");
+        }
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[32768];
+            int n;
+            while ((n = in.read(buffer)) > 0) {
+                if (out.size() + n > MAX_ATTACHMENT_BYTES) {
+                    return null;
+                }
+                out.write(buffer, 0, n);
+            }
+            return out.toByteArray();
+        } finally {
+            in.close();
+        }
+    }
+
+    private static String hashName(byte[] bytes) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < 16; i++) {
+                out.append(String.format(Locale.US, "%02x", digest[i] & 0xFF));
+            }
+            return out.toString();
+        } catch (Exception e) {
+            return String.valueOf(Math.abs(java.util.Arrays.hashCode(bytes)));
+        }
+    }
+
+    private String storeAttachmentText(String text) {
+        byte[] bytes = text.getBytes(Charset.forName("UTF-8"));
+        String name = hashName(bytes) + "-" + text.length() + ".txt";
+        File existing = storageFile("attachments/" + name);
+        if (existing != null && existing.isFile() && existing.length() == bytes.length) {
+            return name;        // the same document, attached again
+        }
+        return storageWriteBytes("attachments/" + name, bytes) ? name : null;
+    }
+
+    private String storeJpeg(byte[] jpeg) {
+        String name = hashName(jpeg) + "-" + jpeg.length + ".jpg";
+        File existing = storageFile("media/" + name);
+        if (existing != null && existing.isFile() && existing.length() == jpeg.length) {
+            return name;
+        }
+        return storageWriteBytes("media/" + name, jpeg) ? name : null;
+    }
+
+    /**
+     * A shared or picked photo, shrunk the way the web picker shrinks
+     * one (1280px, readable text kept), uprighted from its EXIF, and
+     * stored as a plain JPEG -- which also leaves the original's
+     * location and camera metadata behind, as it should.
+     */
+    private String storePhoto(byte[] bytes) {
+        Bitmap bitmap = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return null;
+            }
+            int sample = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1280) {
+                sample *= 2;
+            }
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sample;
+            bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            if (bitmap == null) {
+                return null;
+            }
+            bitmap = upright(bitmap, bytes);
+            bitmap = fitWithin(bitmap, 1280);
+            byte[] jpeg = encodeJpeg(bitmap, 85);
+            if (jpeg != null && jpeg.length > 1100000) {
+                bitmap = fitWithin(bitmap, 1024);
+                jpeg = encodeJpeg(bitmap, 78);
+            }
+            return jpeg == null ? null : storeJpeg(jpeg);
+        } catch (Exception e) {
+            return null;
+        } catch (OutOfMemoryError e) {
+            return null;
+        } finally {
+            if (bitmap != null && !bitmap.isRecycled()) {
+                bitmap.recycle();
+            }
+        }
+    }
+
+    private static Bitmap fitWithin(Bitmap bitmap, int maxSide) {
+        int w = bitmap.getWidth(), h = bitmap.getHeight();
+        int biggest = Math.max(w, h);
+        if (biggest <= maxSide) {
+            return bitmap;
+        }
+        float scale = (float) maxSide / biggest;
+        Bitmap scaled = Bitmap.createScaledBitmap(bitmap,
+                Math.max(1, Math.round(w * scale)),
+                Math.max(1, Math.round(h * scale)), true);
+        if (scaled != bitmap) {
+            bitmap.recycle();
+        }
+        return scaled;
+    }
+
+    private static Bitmap upright(Bitmap bitmap, byte[] bytes) {
+        try {
+            int orientation = new ExifInterface(new ByteArrayInputStream(bytes))
+                    .getAttributeInt(ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL);
+            Matrix matrix = new Matrix();
+            if (orientation == ExifInterface.ORIENTATION_ROTATE_90) {
+                matrix.postRotate(90);
+            } else if (orientation == ExifInterface.ORIENTATION_ROTATE_180) {
+                matrix.postRotate(180);
+            } else if (orientation == ExifInterface.ORIENTATION_ROTATE_270) {
+                matrix.postRotate(270);
+            } else if (orientation == ExifInterface.ORIENTATION_FLIP_HORIZONTAL) {
+                matrix.postScale(-1, 1);
+            } else if (orientation == ExifInterface.ORIENTATION_FLIP_VERTICAL) {
+                matrix.postScale(1, -1);
+            } else {
+                return bitmap;
+            }
+            Bitmap turned = Bitmap.createBitmap(bitmap, 0, 0,
+                    bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+            if (turned != bitmap) {
+                bitmap.recycle();
+            }
+            return turned;
+        } catch (Exception e) {
+            return bitmap;
+        }
+    }
+
+    private static byte[] encodeJpeg(Bitmap bitmap, int quality) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        return bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                ? out.toByteArray() : null;
+    }
+
+    /**
+     * The first pages of a PDF with no readable text, drawn by
+     * Android's own renderer at a size a vision model can read.
+     * Three, because three photos is what a message carries; the UI
+     * says plainly when a longer scan was cut there.
+     */
+    private List<String> renderPdfPages(byte[] bytes, int most) {
+        List<String> out = new ArrayList<String>();
+        File temp = null;
+        ParcelFileDescriptor descriptor = null;
+        PdfRenderer renderer = null;
+        try {
+            temp = File.createTempFile("prizora-pages", ".pdf", getCacheDir());
+            FileOutputStream stream = new FileOutputStream(temp);
+            try {
+                stream.write(bytes);
+            } finally {
+                stream.close();
+            }
+            descriptor = ParcelFileDescriptor.open(temp,
+                    ParcelFileDescriptor.MODE_READ_ONLY);
+            renderer = new PdfRenderer(descriptor);
+            int count = Math.min(most, renderer.getPageCount());
+            for (int i = 0; i < count; i++) {
+                PdfRenderer.Page page = renderer.openPage(i);
+                Bitmap bitmap = null;
+                try {
+                    double scale = Math.min(1280.0 / Math.max(1, page.getWidth()),
+                            1800.0 / Math.max(1, page.getHeight()));
+                    scale = Math.max(0.5, Math.min(4, scale));
+                    bitmap = Bitmap.createBitmap(
+                            Math.max(1, (int) Math.round(page.getWidth() * scale)),
+                            Math.max(1, (int) Math.round(page.getHeight() * scale)),
+                            Bitmap.Config.ARGB_8888);
+                    bitmap.eraseColor(Color.WHITE);
+                    page.render(bitmap, null, null,
+                            PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    byte[] jpeg = encodeJpeg(bitmap, 85);
+                    if (jpeg != null && jpeg.length > 1300000) {
+                        jpeg = encodeJpeg(bitmap, 72);
+                    }
+                    String stored = jpeg == null ? null : storeJpeg(jpeg);
+                    if (stored != null) {
+                        out.add(stored);
+                    }
+                } finally {
+                    if (bitmap != null) {
+                        bitmap.recycle();
+                    }
+                    page.close();
+                }
+            }
+        } catch (Exception ignored) {
+            // A PDF Android will not draw either: JS says so, and the
+            // text choice (if any) is still there.
+        } catch (OutOfMemoryError ignored) {
+        } finally {
+            if (renderer != null) {
+                try { renderer.close(); } catch (Exception ignored) { }
+            }
+            if (descriptor != null) {
+                try { descriptor.close(); } catch (Exception ignored) { }
+            }
+            if (temp != null) {
+                temp.delete();
+            }
+        }
+        return out;
+    }
+
+    /**
+     * "Add Live talk to the home screen", when the launcher allows an
+     * app to ask. Returns "asked" (the launcher shows its own prompt;
+     * Android never tells us the answer) or "unsupported", and JS
+     * words both honestly. The long-press shortcuts exist either way.
+     */
+    private String pinShortcutNative(String kind) {
+        try {
+            if (Build.VERSION.SDK_INT < 26) {
+                return "unsupported";
+            }
+            ShortcutManager manager = getSystemService(ShortcutManager.class);
+            if (manager == null || !manager.isRequestPinShortcutSupported()) {
+                return "unsupported";
+            }
+            boolean live = "live".equals(kind);
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.setAction(live ? ACTION_LIVE_TALK : ACTION_NEW_CHAT);
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            ShortcutInfo info = new ShortcutInfo.Builder(this,
+                    live ? "live-talk" : "new-chat")
+                    .setShortLabel(live ? "Live talk" : "New chat")
+                    .setLongLabel(live ? "Live talk with Prizora" : "New Prizora chat")
+                    .setIcon(Icon.createWithResource(this,
+                            live ? R.drawable.ic_shortcut_live
+                                    : R.drawable.ic_shortcut_new))
+                    .setIntent(intent)
+                    .build();
+            return manager.requestPinShortcut(info, null) ? "asked" : "unsupported";
+        } catch (Exception e) {
+            return "unsupported";
+        }
+    }
+
     /** window.PrizoraNative */
     public class HttpBridge {
         private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -2402,6 +2983,27 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+        }
+
+        // ---- Share, attachments, shortcuts (0.7.0)
+
+        @JavascriptInterface
+        public void incomingReady() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { incomingReadyNative(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickFiles() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { pickFilesNative(); }
+            });
+        }
+
+        @JavascriptInterface
+        public String pinShortcut(String kind) {
+            return pinShortcutNative(kind);
         }
 
         void shutdown() {

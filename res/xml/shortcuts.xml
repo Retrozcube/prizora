@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the Prizora icon. Both land in MainActivity, which
+     queues them until the web app is up, so a cold start works the
+     same as a warm one. Live talk still asks for the microphone and
+     a model exactly as the button in the app does. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="live-talk"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_live"
+        android:shortcutShortLabel="@string/shortcut_live"
+        android:shortcutLongLabel="@string/shortcut_live_long">
+        <intent
+            android:action="com.retrozcube.prizora.action.LIVE_TALK"
+            android:targetPackage="com.retrozcube.prizora"
+            android:targetClass="com.retrozcube.prizora.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="new-chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new"
+        android:shortcutShortLabel="@string/shortcut_new"
+        android:shortcutLongLabel="@string/shortcut_new_long">
+        <intent
+            android:action="com.retrozcube.prizora.action.NEW_CHAT"
+            android:targetPackage="com.retrozcube.prizora"
+            android:targetClass="com.retrozcube.prizora.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>
