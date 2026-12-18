@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Web search: a globe, tinted by the session for on and off. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M12,3 a9,9 0 1,0 0.001,0 M3,12 L21,12 M12,3 C9.5,6 8.2,9 8.2,12 C8.2,15 9.5,18 12,21 C14.5,18 15.8,15 15.8,12 C15.8,9 14.5,6 12,3"
+        android:fillColor="#00000000" android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8" android:strokeLineCap="round" />
+</vector>

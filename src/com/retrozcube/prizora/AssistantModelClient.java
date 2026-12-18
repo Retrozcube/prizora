@@ -77,11 +77,67 @@ final class AssistantModelClient {
     Result send(AssistantCore.Config config, AssistantCore.Connection conn,
                 AssistantCore.Chat chat, AssistantCore.Message msg,
                 boolean voice, Listener listener) {
+        return send(config, conn, chat, msg, voice, false, listener);
+    }
+
+    Result send(AssistantCore.Config config, AssistantCore.Connection conn,
+                AssistantCore.Chat chat, AssistantCore.Message msg,
+                boolean voice, boolean searchOn, Listener listener) {
         Result result = new Result();
+        // Web (0.10.3), the app's routing: the provider's own search,
+        // the user's service first and its snippets on the turn, or a
+        // plain note and the model alone. Never a pretend search.
+        AssistantSearch.Route route = new AssistantSearch.Route();
+        String searchContext = "";
+        String searchNote = null;
+        if (searchOn) {
+            route = AssistantSearch.route(config,
+                    AssistantCore.detectProvider(conn, chat.model));
+            AssistantCore.Message last = chat.lastUser();
+            String query = AssistantSearch.queryFrom(
+                    last == null ? "" : last.content);
+            if ("unavailable".equals(route.kind)) {
+                searchNote = "Web search didn't run. " + route.reason;
+                route = new AssistantSearch.Route();
+            } else if ("service".equals(route.kind)) {
+                try {
+                    java.util.List<AssistantSearch.Source> found =
+                            runSearchService(config, query);
+                    if (cancelled.get()) {
+                        result.cancelled = true;
+                        return result;
+                    }
+                    if (!found.isEmpty()) {
+                        msg.sources.addAll(found);
+                        msg.searchLabel = route.label;
+                        searchContext = AssistantSearch.contextText(
+                                query, found, route.label);
+                    } else {
+                        searchNote = route.label.replace("Searched", "Search")
+                                + " found nothing, so this answer is from the model alone.";
+                    }
+                } catch (Exception e) {
+                    if (cancelled.get()) {
+                        result.cancelled = true;
+                        return result;
+                    }
+                    searchNote = "Web search failed ("
+                            + AssistantCore.redactSecrets(
+                                    String.valueOf(e.getMessage()), 200)
+                            + "), so this answer is from the model alone.";
+                }
+                route = new AssistantSearch.Route();
+            } else {
+                msg.searchLabel = route.label;
+            }
+        }
+        final String searchKind = route.kind;
+        final String context = searchContext;
         boolean withOptional = true;
         while (true) {
             AssistantCore.Request request = AssistantCore.buildRequest(
-                    config, conn, chat, msg, voice, withOptional);
+                    config, conn, chat, msg, voice, withOptional,
+                    searchKind, context);
             Attempt attempt;
             try {
                 attempt = attempt(request, msg, listener);
@@ -160,6 +216,13 @@ final class AssistantModelClient {
                     "This provider did not accept the thinking options, "
                     + "so Prizora retried without them.");
         }
+        if (searchNote != null && result.error == null && !result.cancelled) {
+            result.note = join(result.note, searchNote);
+        }
+        if (result.droppedOptional && ("unsloth".equals(searchKind)
+                || "openrouter".equals(searchKind))) {
+            msg.searchLabel = msg.sources.isEmpty() ? null : msg.searchLabel;
+        }
         if (!result.cancelled && result.error == null
                 && AssistantCore.isTruncatedFinish(result.finishReason)
                 && msg.content.length() > 0) {
@@ -199,12 +262,14 @@ final class AssistantModelClient {
         boolean sawDelta;
         boolean cancelled;
         boolean capped;
+        String baseUrl;
     }
 
     private Attempt attempt(AssistantCore.Request request,
                             final AssistantCore.Message msg,
                             final Listener listener) throws Exception {
         final Attempt attempt = new Attempt();
+        attempt.baseUrl = request.url.replaceAll("/chat/completions$", "");
         HttpRedirects.Listener wire = new HttpRedirects.Listener() {
             @Override public boolean cancelled() {
                 return cancelled.get();
@@ -317,6 +382,18 @@ final class AssistantModelClient {
                     attempt.capped = true;
                 }
                 changed = true;
+            } else if ("tool".equals(e.type)) {
+                for (AssistantSearch.Source src : e.sources) {
+                    boolean seen = attempt.baseUrl != null
+                            && src.url.startsWith(attempt.baseUrl);
+                    for (AssistantSearch.Source have : msg.sources) {
+                        seen |= have.url.equals(src.url);
+                    }
+                    if (!seen && msg.sources.size() < 12) {
+                        msg.sources.add(src);
+                        changed = true;
+                    }
+                }
             } else if ("finish".equals(e.type)) {
                 attempt.finishReason = e.reason;
             } else if ("error".equals(e.type)) {
@@ -333,6 +410,51 @@ final class AssistantModelClient {
             return "";
         }
         return s.length() <= room ? s : s.substring(0, room);
+    }
+
+    private java.util.List<AssistantSearch.Source> runSearchService(
+            AssistantCore.Config config, String query) throws Exception {
+        AssistantCore.Request request =
+                AssistantSearch.buildRequest(config, query);
+        HttpRedirects.Listener wire = new HttpRedirects.Listener() {
+            @Override public boolean cancelled() { return cancelled.get(); }
+            @Override public void opened(HttpURLConnection c) { live = c; }
+        };
+        byte[] payload = request.body.getBytes(Charset.forName("UTF-8"));
+        HttpURLConnection conn = opener == null
+                ? HttpRedirects.execute(request.method, request.url,
+                        request.headers, payload, 20000, 20000, wire)
+                : HttpRedirects.execute(request.method, request.url,
+                        request.headers, payload, 20000, 20000, wire, opener);
+        live = conn;
+        try {
+            int status = conn.getResponseCode();
+            InputStream in = status >= 400 ? conn.getErrorStream()
+                    : conn.getInputStream();
+            StringBuilder whole = new StringBuilder();
+            if (in != null) {
+                Reader reader = new InputStreamReader(
+                        in, Charset.forName("UTF-8"));
+                try {
+                    char[] buffer = new char[8192];
+                    int n;
+                    while ((n = reader.read(buffer)) != -1
+                            && whole.length() < 1000000) {
+                        whole.append(buffer, 0, n);
+                    }
+                } finally {
+                    try { reader.close(); } catch (Exception ignored) { }
+                }
+            }
+            if (status < 200 || status >= 300) {
+                throw new Exception(AssistantCore.friendlyHttpError(
+                        status, whole.toString()));
+            }
+            return AssistantSearch.parse(config.searchKind, whole.toString());
+        } finally {
+            live = null;
+            try { conn.disconnect(); } catch (Exception ignored) { }
+        }
     }
 
     static String friendlyNetworkError(Exception e, String url) {

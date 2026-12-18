@@ -27,6 +27,14 @@ final class ScreenCapture {
         }
     }
 
+    static void discard() {
+        if (bitmap != null) {
+            bitmap.recycle();
+            bitmap = null;
+        }
+        at = 0;
+    }
+
     static Bitmap takeFresh() {
         Bitmap bmp = bitmap;
         bitmap = null;

@@ -64,6 +64,10 @@ final class AssistantCore {
         String defaultModel;
         String activeConnId;
         String activeModel;
+        String searchMode = "auto";
+        String searchKind = "tavily";
+        String searchKey = "";
+        String searchUrl = "";
         /** Plain reason the setup could not be read, or null. */
         String problem;
 
@@ -180,6 +184,26 @@ final class AssistantCore {
                     || "extra".equals(thinking)) {
                 config.thinking = thinking;
             }
+            String mode = AssistantJson.string(settings, "searchMode");
+            if ("auto".equals(mode) || "provider".equals(mode)
+                    || "service".equals(mode)) {
+                config.searchMode = mode;
+            }
+            Map<String, Object> svc =
+                    AssistantJson.object(settings.get("searchService"));
+            if (svc != null) {
+                String kind = AssistantJson.string(svc, "kind");
+                if ("tavily".equals(kind) || "brave".equals(kind)
+                        || "serper".equals(kind) || "searxng".equals(kind)) {
+                    config.searchKind = kind;
+                }
+                Map<String, Object> keys = AssistantJson.object(svc.get("keys"));
+                String key = keys == null ? null
+                        : AssistantJson.string(keys, config.searchKind);
+                config.searchKey = orEmpty(key != null ? key
+                        : AssistantJson.string(svc, "apiKey")).trim();
+                config.searchUrl = orEmpty(AssistantJson.string(svc, "url"));
+            }
             config.defaultConnId = AssistantJson.string(settings, "defaultConnId");
             config.defaultModel = AssistantJson.string(settings, "defaultModel");
             Map<String, Object> voice = AssistantJson.object(settings.get("voice"));
@@ -212,6 +236,10 @@ final class AssistantCore {
         boolean truncated;
         boolean pending;
         String image;   // a circled crop, data URL (0.10.0)
+        final List<AssistantSearch.Source> sources =
+                new ArrayList<AssistantSearch.Source>();
+        String searchLabel;
+        boolean searching;
 
         Message(String role, String content) {
             this.role = role;
@@ -228,6 +256,7 @@ final class AssistantCore {
         long created;
         long updated;
         long revision;
+        boolean search;
 
         Message lastUser() {
             for (int i = messages.size() - 1; i >= 0; i--) {
@@ -287,6 +316,20 @@ final class AssistantCore {
             if (m.pending) {
                 mm.put("pending", Boolean.TRUE);
             }
+            if (!m.sources.isEmpty()) {
+                // The app's own shape, so its sources chip reads them.
+                List<Object> sources = new ArrayList<Object>();
+                for (AssistantSearch.Source src : m.sources) {
+                    Map<String, Object> sm = new LinkedHashMap<String, Object>();
+                    sm.put("title", src.title);
+                    sm.put("url", src.url);
+                    sources.add(sm);
+                }
+                mm.put("sources", sources);
+            }
+            if (m.searchLabel != null) {
+                mm.put("searchLabel", m.searchLabel);
+            }
             if (m.image != null && m.image.length() > 0) {
                 // Exactly the app's own field: its save moves the
                 // pixels into media/ and leaves a reference, so the
@@ -300,7 +343,7 @@ final class AssistantCore {
         c.put("messages", messages);
         c.put("thinking", null);
         c.put("fast", Boolean.FALSE);
-        c.put("search", Boolean.FALSE);
+        c.put("search", Boolean.valueOf(chat.search));
         c.put("plugins", null);
         c.put("pluginGrants", new ArrayList<Object>());
         c.put("pinned", Boolean.FALSE);
@@ -377,12 +420,26 @@ final class AssistantCore {
      *  loud -- a server-side default never surprises anyone. */
     static Map<String, Object> thinkingFields(String provider, String model,
                                               String level) {
+        return thinkingFields(provider, model, level, false);
+    }
+
+    static Map<String, Object> thinkingFields(String provider, String model,
+                                              String level, boolean searchOn) {
         Map<String, Object> f = new LinkedHashMap<String, Object>();
         if ("unsloth".equals(provider)) {
             f.put("enable_thinking", Boolean.valueOf(!"none".equals(level)));
             f.put("reasoning_effort", "extra".equals(level) ? "high" : level);
-            f.put("enable_tools", Boolean.FALSE);
-            f.put("enabled_tools", new ArrayList<Object>());
+            if (searchOn) {
+                // Unsloth's own web search, the app's exact fields.
+                f.put("enable_tools", Boolean.TRUE);
+                List<Object> tools = new ArrayList<Object>();
+                tools.add("web_search");
+                f.put("enabled_tools", tools);
+                f.put("permission_mode", "off");
+            } else {
+                f.put("enable_tools", Boolean.FALSE);
+                f.put("enabled_tools", new ArrayList<Object>());
+            }
             return f;
         }
         String effort = "extra".equals(level) ? "high" : level;
@@ -433,6 +490,7 @@ final class AssistantCore {
 
     static final class Request {
         String url;
+        String method = "POST";
         final LinkedHashMap<String, String> headers =
                 new LinkedHashMap<String, String>();
         String body;
@@ -449,11 +507,26 @@ final class AssistantCore {
     static Request buildRequest(Config config, Connection conn, Chat chat,
                                 Message generating, boolean voice,
                                 boolean withOptional) {
+        return buildRequest(config, conn, chat, generating, voice,
+                withOptional, "none", "");
+    }
+
+    static Request buildRequest(Config config, Connection conn, Chat chat,
+                                Message generating, boolean voice,
+                                boolean withOptional, String searchKind,
+                                String searchContext) {
         String provider = detectProvider(conn, chat.model);
         List<Object> messages = new ArrayList<Object>();
         String system = systemPrompt(config, voice);
         if (system.length() > 0) {
             messages.add(turn("system", system));
+        }
+        Message latestUser = null;
+        for (Message m : chat.messages) {
+            if (m != generating && "user".equals(m.role)
+                    && m.content != null && m.content.length() > 0) {
+                latestUser = m;
+            }
         }
         String lastRole = null;
         Map<String, Object> last = null;
@@ -463,20 +536,23 @@ final class AssistantCore {
                     || m.content == null || m.content.length() == 0) {
                 continue;
             }
+            String content = m == latestUser && searchContext != null
+                    && searchContext.length() > 0
+                    ? m.content + "\n\n" + searchContext : m.content;
             if (m.image != null && m.image.length() > 0
                     && "user".equals(m.role)) {
                 // The circled crop rides its own turn on every request
                 // (0.10.0), so a follow-up is still about the thing
                 // circled -- these APIs remember nothing. Only the
                 // crop, never the screen it came from.
-                last = imageTurn(m.content, m.image);
+                last = imageTurn(content, m.image);
                 lastRole = m.role;
                 messages.add(last);
             } else if (m.role.equals(lastRole) && last != null
                     && last.get("content") instanceof String) {
-                last.put("content", last.get("content") + "\n\n" + m.content);
+                last.put("content", last.get("content") + "\n\n" + content);
             } else {
-                last = turn(m.role, m.content);
+                last = turn(m.role, content);
                 lastRole = m.role;
                 messages.add(last);
             }
@@ -490,7 +566,16 @@ final class AssistantCore {
         if (withOptional) {
             boolean fastVoice = voice && config.fastVoice;
             String level = fastVoice ? "none" : config.thinking;
-            optional.putAll(thinkingFields(provider, chat.model, level));
+            optional.putAll(thinkingFields(provider, chat.model, level,
+                    "unsloth".equals(searchKind)));
+            if ("openrouter".equals(searchKind)) {
+                Map<String, Object> web = new LinkedHashMap<String, Object>();
+                web.put("id", "web");
+                web.put("max_results", Long.valueOf(5));
+                List<Object> plugins = new ArrayList<Object>();
+                plugins.add(web);
+                optional.put("plugins", plugins);
+            }
             if (fastVoice) {
                 String cap = "openai".equals(provider)
                         && OPENAI_THINKING_MODEL.matcher(orEmpty(chat.model)).find()
@@ -514,6 +599,9 @@ final class AssistantCore {
         request.headers.put("Accept-Encoding", "identity");
         if (conn.apiKey != null && conn.apiKey.length() > 0) {
             request.headers.put("Authorization", "Bearer " + conn.apiKey);
+        }
+        if (withOptional && "unsloth".equals(searchKind)) {
+            request.headers.put("X-Unsloth-Events", "1");
         }
         if ("anthropic".equals(provider)) {
             request.headers.put("anthropic-version", "2023-06-01");
@@ -569,6 +657,8 @@ final class AssistantCore {
         String reasoning = "";
         String reason;
         String message;
+        final List<AssistantSearch.Source> sources =
+                new ArrayList<AssistantSearch.Source>();
     }
 
     /**
@@ -677,6 +767,49 @@ final class AssistantCore {
                         events.add(e);
                     }
                 }
+            }
+            // Search evidence (0.10.3): citations on the delta, or a
+            // tool/search frame -- URLs from those only, never prose.
+            Map<String, Object> delta = choice == null ? null
+                    : AssistantJson.object(choice.get("delta"));
+            if (delta == null && choice != null) {
+                delta = AssistantJson.object(choice.get("message"));
+            }
+            List<Object> notes = delta == null ? null
+                    : AssistantJson.array(delta.get("annotations"));
+            if (notes != null && !notes.isEmpty()) {
+                Event e = new Event();
+                e.type = "tool";
+                for (Object item : notes) {
+                    Map<String, Object> a = AssistantJson.object(item);
+                    Map<String, Object> cit = a == null ? null
+                            : AssistantJson.object(a.get("url_citation"));
+                    if (cit == null) cit = a;
+                    String url = cit == null ? null
+                            : AssistantJson.string(cit, "url");
+                    if (url != null && url.matches("(?i)^https?://.*")) {
+                        e.sources.add(new AssistantSearch.Source(
+                                AssistantJson.stringOr(cit, "title", url), url));
+                    }
+                }
+                if (!e.sources.isEmpty()) events.add(e);
+            }
+            String tag = "";
+            for (String k : new String[]{"type", "event", "tool", "name"}) {
+                String v = AssistantJson.string(j, k);
+                if (v != null) { tag = v.toLowerCase(Locale.US); break; }
+            }
+            if (tag.matches(".*(tool|search|web|browse|source|citation).*")
+                    || j.get("sources") != null || j.get("citations") != null) {
+                Event e = new Event();
+                e.type = "tool";
+                Object named = j.get("sources") != null ? j.get("sources")
+                        : j.get("citations");
+                for (String url : AssistantSearch.extractUrls(
+                        AssistantJson.write(named != null ? named : j))) {
+                    e.sources.add(new AssistantSearch.Source(url, url));
+                }
+                events.add(e);
             }
             String finish = choice == null ? null
                     : AssistantJson.string(choice, "finish_reason");

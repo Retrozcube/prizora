@@ -2,10 +2,12 @@ package com.retrozcube.prizora;
 
 import android.Manifest;
 import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -179,9 +181,14 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private ImageView cropThumb;
     private TextView cropText;
     private View circleButton;
+    private ImageView webButton;
+    private TextView webLiveButton;
+    private boolean webSearch;   // this invocation's dialog, off first
     private long screenShotAt;
     private int lastShowFlags;
     private boolean autoCaptureTried;
+    private boolean circleDismissed;   // this invocation said no
+    private BroadcastReceiver screenOff;
     private String screenshotDelivered = "not called";
     private boolean pinnedToBottom = true;
 
@@ -249,6 +256,32 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         updateShowContext();
         setUiEnabled(true);
         store = new AssistantStore(getContext().getFilesDir());
+        // Shutting the screen off ends the invocation (0.10.3). A
+        // session is kept around between invocations, and the lock
+        // screen callback alone did not put the circle layer away:
+        // it is not a mode, so a frozen screen from before the
+        // screen went off was still up at the next press.
+        screenOff = new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                ScreenCapture.wantCircle = false;
+                ScreenCapture.discard();
+                clearCircle();
+                if (shown) {
+                    hide();
+                }
+            }
+        };
+        try {
+            IntentFilter off = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            if (Build.VERSION.SDK_INT >= 33) {
+                getContext().registerReceiver(screenOff, off,
+                        Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                getContext().registerReceiver(screenOff, off);
+            }
+        } catch (Exception ignored) {
+            screenOff = null;   // onHide and the lock screen still clear
+        }
     }
 
     /**
@@ -281,6 +314,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 : "called with a " + screenshot.getWidth() + "x"
                         + screenshot.getHeight() + " picture";
         discardScreenshot();
+        if (circleVisible()) {
+            // A new picture means a new invocation; the old frozen
+            // screen goes before anything decides to circle again.
+            resetCircleLayer();
+        }
         // The keyguard itself, not a field a previous invocation set:
         // this can arrive before onShow updates anything.
         KeyguardManager kg = (KeyguardManager)
@@ -311,7 +349,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
      *  own capture dialog -- that consent cannot be bypassed by any
      *  app, but there is no Prizora button in front of it either. */
     private void maybeAutoCircle() {
-        if (!shown || locked || turn != null
+        if (!shown || locked || turn != null || circleDismissed
                 || !ScreenConsent.circleToAsk(getContext())
                 || !ScreenConsent.circleOnOpen(getContext())
                 || (input != null && input.getText().length() > 0)
@@ -326,7 +364,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             }
             ui.post(new Runnable() {
                 @Override public void run() {
-                    if (shown && mine == invocation && screenShot != null) {
+                    if (shown && mine == invocation && !circleDismissed
+                            && screenShot != null) {
                         hideNotice();
                         hideKeyboard();
                         enterCircle();
@@ -337,7 +376,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             autoCaptureTried = true;
             ui.post(new Runnable() {
                 @Override public void run() {
-                    if (shown && mine == invocation && screenShot == null) {
+                    if (shown && mine == invocation && !circleDismissed
+                            && screenShot == null) {
                         startCapture();
                     }
                 }
@@ -364,6 +404,48 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             screenShot.recycle();
             screenShot = null;
         }
+        screenShotAt = 0;
+        if (circleLayer != null && circleLayer.getChildCount() > 0) {
+            // The layer must not go on holding a recycled picture.
+            ((ImageView) circleLayer.getChildAt(0)).setImageBitmap(null);
+        }
+    }
+
+    private boolean circleVisible() {
+        return circleLayer != null
+                && circleLayer.getVisibility() == View.VISIBLE;
+    }
+
+    /** The circle layer down and the pill back, picture kept: what
+     *  a fresh invocation starts from, whatever the last one left
+     *  up. onShow never used to do this, so a layer left visible by
+     *  a screen-off was the first thing the next press showed. */
+    private void resetCircleLayer() {
+        if (circleLayer != null) {
+            circleLayer.setVisibility(View.GONE);
+        }
+        if (circlePanel != null) {
+            circlePanel.setVisibility(View.GONE);
+        }
+        if (circleDraw != null) {
+            circleDraw.clearLoop();
+        }
+        chosenCrop = null;
+        if (pill != null) {
+            pill.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** Every exit: layer down, crops and picture gone. A screenshot
+     *  present at the next onShow can then only be the one Android
+     *  delivered for that invocation. ScreenCapture.wantCircle is
+     *  left alone here -- the capture flow hides the session on
+     *  purpose and expects to circle when it comes back. */
+    private void clearCircle() {
+        resetCircleLayer();
+        discardScreenshot();
+        pendingCrop = null;
+        pendingCropUrl = null;
     }
 
     /** A scroll that knows when to stop: the dialog is capped, the
@@ -469,11 +551,16 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         TextView status;
         TextView meta;
         LinearLayout actions;
+        TextView sources;
+        boolean sourcesOpen;
     }
 
     @Override
     public View onCreateContentView() {
         Context context = getContext();
+        circleLayer = null;   // any old layer belongs to an old root
+        circleDraw = null;
+        circlePanel = null;
         root = new FrameLayout(context);
         // A whisper of shade so the pill reads over a white app, and
         // a tap anywhere else puts it away and gives the app back.
@@ -569,6 +656,20 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 new View.OnClickListener() {
                     @Override public void onClick(View v) { freshChat(); }
                 }));
+        View gap2 = new View(context);
+        actions.addView(gap2, new LinearLayout.LayoutParams(dp(8), dp(1)));
+        // Circling is on open now and the web took its pill slot
+        // (0.10.3); it lives here for circle-on-open off, and for
+        // circling again after a cancel.
+        TextView circleChip = chip(context, "Circle to Ask", false,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        actions.setVisibility(View.GONE);
+                        circleTapped();
+                    }
+                });
+        circleButton = circleChip;
+        actions.addView(circleChip);
         pill.addView(actions);
 
         FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
@@ -757,6 +858,12 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     }
                 }));
         row.addView(gap(context));
+        webLiveButton = chip(context, "Web", false,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { toggleWeb(); }
+                });
+        row.addView(webLiveButton);
+        row.addView(gap(context));
         row.addView(chip(context, "End", false, new View.OnClickListener() {
             @Override public void onClick(View v) { hide(); }
         }));
@@ -886,15 +993,19 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         stopButton.setVisibility(View.GONE);
         inputRow.addView(stopButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        ImageView circ = new ImageView(context);
-        circ.setImageResource(R.drawable.ic_assistant_circle);
-        circ.setPadding(dp(9), dp(9), dp(9), dp(9));
-        circ.setContentDescription("Circle to Ask: circle part of the screen");
-        circleButton = circ;
-        circ.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { circleTapped(); }
+        // The slot circling had (0.10.3): circling is on open, so the
+        // pill gets the web -- one tap, and the question, typed or
+        // spoken, searches first. Faint is off; lit in a violet
+        // disc is on, said to a screen reader too.
+        webButton = new ImageView(context);
+        webButton.setImageResource(R.drawable.ic_assistant_web);
+        webButton.setPadding(dp(10), dp(10), dp(10), dp(10));
+        webButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleWeb(); }
         });
-        inputRow.addView(circ, new LinearLayout.LayoutParams(dp(46), dp(48)));
+        inputRow.addView(webButton,
+                new LinearLayout.LayoutParams(dp(46), dp(48)));
+        syncWeb();
 
         ImageView live = new ImageView(context);
         live.setImageResource(R.drawable.ic_assistant_live);
@@ -1073,14 +1184,28 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     @Override
     public void onShow(Bundle args, int showFlags) {
         super.onShow(args, showFlags);
+        boolean wasShown = shown;
         invocation++;
         shown = true;
         autoCaptureTried = false;
+        circleDismissed = false;
+        webSearch = false;
+        syncWeb();
+        // Fresh, every time (0.10.3): no layer, loop or crop from a
+        // previous invocation, and the pill is the thing that rises.
+        // Circle on open may freeze the screen a moment later, but
+        // only with this invocation's picture.
+        resetCircleLayer();
         KeyguardManager keyguard = (KeyguardManager)
                 getContext().getSystemService(Context.KEYGUARD_SERVICE);
         locked = keyguard != null && keyguard.isKeyguardLocked();
         if (locked || (screenShot != null
-                && System.currentTimeMillis() - screenShotAt > 60000)) {
+                && System.currentTimeMillis() - screenShotAt
+                        > (wasShown ? 3000 : 60000))) {
+            // Shown again without ever being hidden: a picture more
+            // than a moment old is the previous invocation's. One
+            // delivered just before this show is this one's, and a
+            // late one replaces everything when it lands.
             discardScreenshot();
         }
         if (!locked && screenShot == null) {
@@ -1193,9 +1318,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         if (!locked && ScreenCapture.wantCircle && screenShot != null) {
             ScreenCapture.wantCircle = false;
+            final int mine = invocation;
             ui.post(new Runnable() {
                 @Override public void run() {
-                    if (shown && screenShot != null) {
+                    if (shown && mine == invocation && !circleDismissed
+                            && screenShot != null) {
                         enterCircle();
                     }
                 }
@@ -1272,13 +1399,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // words do not linger in a session Android may keep around.
         stopListening(true);
         stopTts();
-        discardScreenshot();
-        pendingCrop = null;
-        pendingCropUrl = null;
-        chosenCrop = null;
-        if (circleLayer != null) {
-            circleLayer.setVisibility(View.GONE);
-        }
+        clearCircle();
         if (turn != null) {
             turn.uiLive = false;
             if (turn.client != null) {
@@ -1296,6 +1417,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
     @Override
     public void onDestroy() {
+        clearCircle();
+        if (screenOff != null) {
+            try {
+                getContext().unregisterReceiver(screenOff);
+            } catch (Exception ignored) { }
+            screenOff = null;
+        }
         stopListening(true);
         stopTts();
         if (tts != null) {
@@ -1318,11 +1446,19 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // stays, locked. A conversation is different: a chat, a
         // reply or a microphone never survives into the lock
         // screen, whatever order the phone reports things in.
-        if (mode != MODE_PILL || chat != null || turn != null || listening) {
+        if (mode != MODE_PILL || chat != null || turn != null || listening
+                || circleVisible()) {
+            // A frozen screen is screen content, like a chat: it
+            // never survives into the lock screen, and neither does
+            // the session that was showing it (0.10.3).
+            ScreenCapture.wantCircle = false;
+            ScreenCapture.discard();
+            clearCircle();
             hide();
             return;
         }
         locked = true;
+        clearCircle();   // no waiting picture behind the lock either
         stopListening(true);
         stopTts();
         if (input != null) {
@@ -1415,6 +1551,40 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         placePill();
         syncButtons();
+    }
+
+    private void toggleWeb() {
+        if (locked) {
+            return;
+        }
+        webSearch = !webSearch;
+        if (chat != null) {
+            chat.search = webSearch;
+        }
+        syncWeb();
+    }
+
+    private void syncWeb() {
+        if (webButton != null) {
+            webButton.setColorFilter(webSearch ? Color.WHITE : FAINT);
+            if (webSearch) {
+                GradientDrawable disc = new GradientDrawable();
+                disc.setShape(GradientDrawable.OVAL);
+                disc.setColor(VIOLET);
+                webButton.setBackground(disc);
+            } else {
+                webButton.setBackground(null);
+            }
+            webButton.setContentDescription(webSearch
+                    ? "Web search on. Tap to turn it off"
+                    : "Web search off. Tap to search the web");
+        }
+        if (webLiveButton != null) {
+            webLiveButton.setText(webSearch ? "Web on" : "Web");
+            webLiveButton.setTextColor(webSearch ? Color.WHITE : INK);
+            webLiveButton.setBackground(rounded(webSearch ? VIOLET : CHIP,
+                    webSearch ? 0 : EDGE, dp(20)));
+        }
     }
 
     private void syncButtons() {
@@ -1725,6 +1895,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         t.msg = new AssistantCore.Message("assistant", "");
         t.msg.model = chat.model;
         t.msg.pending = true;
+        t.msg.searching = webSearch;
+        chat.search = webSearch;
+        final boolean search = webSearch;
         t.speech = new AssistantCore.SpeechStreamer();
         t.client = new AssistantModelClient();
         chat.messages.add(t.msg);
@@ -1747,7 +1920,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         new Thread(new Runnable() {
             @Override public void run() {
                 final AssistantModelClient.Result result = t.client.send(
-                        used, conn, t.chat, t.msg, t.voice,
+                        used, conn, t.chat, t.msg, t.voice, search,
                         new AssistantModelClient.Listener() {
                             @Override public void onDelta() { deltaArrived(t); }
                         });
@@ -1943,6 +2116,27 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         holder.body.setPadding(0, dp(3), 0, 0);
         box.addView(holder.body);
 
+        holder.sources = new TextView(context);
+        holder.sources.setTextColor(FAINT);
+        holder.sources.setTextSize(13);
+        holder.sources.setPadding(dp(12), dp(8), dp(12), dp(8));
+        holder.sources.setBackground(rounded(CHIP, EDGE, dp(16)));
+        holder.sources.setMovementMethod(LinkMovementMethod.getInstance());
+        holder.sources.setLinkTextColor(Color.rgb(0x8E, 0xD8, 0xFF));
+        holder.sources.setVisibility(View.GONE);
+        final Holder mine = holder;
+        holder.sources.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                mine.sourcesOpen = !mine.sourcesOpen;
+                updateMessage(msg);
+            }
+        });
+        LinearLayout.LayoutParams srcParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        srcParams.topMargin = dp(8);
+        box.addView(holder.sources, srcParams);
+
         holder.meta = new TextView(context);
         holder.meta.setTextSize(13);
         holder.meta.setPadding(0, dp(6), 0, 0);
@@ -1969,7 +2163,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         boolean thinking = msg.pending && msg.content.length() == 0;
         holder.status.setVisibility(thinking ? View.VISIBLE : View.GONE);
         if (thinking && holder.status.getText().length() == 0) {
-            holder.status.setText("Thinking\u2026");
+            holder.status.setText(msg.searching
+                    ? "Searching the web\u2026" : "Thinking\u2026");
         }
         if (!thinking) {
             holder.status.setText("");
@@ -1991,6 +2186,38 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         holder.meta.setTextColor(msg.error != null ? BAD : FAINT);
         holder.meta.setVisibility(meta.length() > 0 ? View.VISIBLE : View.GONE);
 
+        if (holder.sources != null) {
+            // One chip, like the app (0.9.2); the list only on a tap.
+            boolean have = !msg.sources.isEmpty();
+            holder.sources.setVisibility(have ? View.VISIBLE : View.GONE);
+            if (have) {
+                String label = msg.sources.size()
+                        + (msg.sources.size() == 1 ? " source" : " sources")
+                        + (msg.searchLabel == null ? ""
+                                : " \u00b7 " + msg.searchLabel);
+                if (!holder.sourcesOpen) {
+                    holder.sources.setText(label + "  \u25be");
+                } else {
+                    StringBuilder html = new StringBuilder(
+                            AssistantCore.escapeHtml(label + "  \u25b4"));
+                    for (int i = 0; i < msg.sources.size(); i++) {
+                        AssistantSearch.Source src = msg.sources.get(i);
+                        html.append("<br>").append(i + 1).append(". <a href=\"")
+                                .append(AssistantCore.escapeHtml(src.url))
+                                .append("\">")
+                                .append(AssistantCore.escapeHtml(
+                                        src.title.equals(src.url)
+                                                ? AssistantCore.hostOf(src.url)
+                                                : src.title))
+                                .append("</a>");
+                    }
+                    holder.sources.setText(Build.VERSION.SDK_INT >= 24
+                            ? Html.fromHtml(html.toString(),
+                                    Html.FROM_HTML_MODE_LEGACY)
+                            : Html.fromHtml(html.toString()));
+                }
+            }
+        }
         holder.actions.removeAllViews();
         if (msg.pending) {
             holder.actions.setVisibility(View.GONE);
@@ -3197,6 +3424,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void enterCircle() {
+        if (screenShot == null || root == null) {
+            return;
+        }
         Context context = getContext();
         if (circleLayer == null) {
             buildCircleLayer(context);
@@ -3214,11 +3444,18 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void exitCircle() {
-        if (circleLayer != null) {
-            circleLayer.setVisibility(View.GONE);
-        }
-        pill.setVisibility(View.VISIBLE);
+        circleDismissed = true;   // not again this invocation
+        resetCircleLayer();
         placePill();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (circleVisible()) {
+            exitCircle();   // back from circling is the pill
+            return;
+        }
+        super.onBackPressed();
     }
 
     private void buildCircleLayer(final Context context) {

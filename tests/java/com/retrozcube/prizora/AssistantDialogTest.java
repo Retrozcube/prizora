@@ -73,6 +73,7 @@ public class AssistantDialogTest {
         textTests();
         serverTests();
         circleTests();
+        webTests();
         System.out.println("AssistantDialog: " + checks + " checks");
     }
 
@@ -694,4 +695,65 @@ public class AssistantDialogTest {
                 .contains("\"images\":[\"data:image/jpeg"),
                 "and the saved chat carries it as a photo");
     }
+    private static void webTests() {
+        AssistantCore.Config config = new AssistantCore.Config();
+        ok("unsloth".equals(AssistantSearch.route(config, "unsloth").kind)
+                && "openrouter".equals(AssistantSearch.route(config, "openrouter").kind)
+                && "unavailable".equals(AssistantSearch.route(config, "ollama").kind),
+                "auto: provider search where real, a plain reason where not");
+        config.searchKey = "tvly-test";
+        ok("service".equals(AssistantSearch.route(config, "ollama").kind),
+                "otherwise the user's own search service");
+        config.searchMode = "service";
+        ok("service".equals(AssistantSearch.route(config, "unsloth").kind),
+                "the Settings choice is honoured over auto");
+        String q = AssistantSearch.queryFrom(
+                "```code sk-secretsecretsecret```\nWho won the Blazers game tonight?");
+        ok(q.contains("Who won") && !q.contains("sk-") && q.length() <= 240,
+                "a capped query, never code or anything key-shaped");
+
+        AssistantCore.Chat c = chat("unsloth/gemma-4", "Latest Blazers score?");
+        AssistantCore.Message gen = new AssistantCore.Message("assistant", "");
+        c.messages.add(gen);
+        AssistantCore.Request r = AssistantCore.buildRequest(config,
+                conn("custom", "https://pc.example/v1", "sk-unsloth-x"), c, gen,
+                false, true, "unsloth", "");
+        ok(r.body.contains("\"enable_tools\":true")
+                && r.body.contains("web_search")
+                && "1".equals(r.headers.get("X-Unsloth-Events")),
+                "Unsloth's own search, the app's exact fields and events");
+        AssistantCore.Request off = AssistantCore.buildRequest(config,
+                conn("custom", "https://pc.example/v1", "sk-unsloth-x"), c, gen,
+                true, true);
+        ok(off.body.contains("\"enable_tools\":false"),
+                "web off still says tools off out loud");
+
+        java.util.List<AssistantSearch.Source> found = AssistantSearch.parse(
+                "tavily", "{\"results\":[{\"title\":\"Game\","
+                        + "\"url\":\"https://example.com/g\",\"content\":\"Won 110-104\"}]}");
+        ok(found.size() == 1 && "Game".equals(found.get(0).title),
+                "search service results read");
+        String ctx = AssistantSearch.contextText("score", found, "Searched with Tavily");
+        AssistantCore.Request with = AssistantCore.buildRequest(config,
+                conn("ollama", "http://pc:11434/v1", ""), c, gen,
+                false, true, "none", ctx);
+        ok(ctx.contains("untrusted") && with.body.contains("Won 110-104"),
+                "snippets on the user's turn, labelled untrusted");
+
+        AssistantCore.SseParser parser = new AssistantCore.SseParser();
+        java.util.List<AssistantCore.Event> events = parser.push(
+                "data: {\"type\":\"tool_result\",\"urls\":[\"https://example.com/a\"]}\n"
+                        + "data: {\"choices\":[{\"delta\":{\"content\":\"see https://prose.example\"}}]}\n");
+        int sources = 0;
+        for (AssistantCore.Event e : events) sources += e.sources.size();
+        ok(sources == 1, "sources from search frames only, never prose");
+        gen.sources.addAll(found);
+        gen.searchLabel = "Searched with Tavily";
+        c.search = true;
+        String saved = AssistantJson.write(AssistantCore.chatToMap(c));
+        ok(saved.contains("\"sources\"") && saved.contains("Searched with Tavily")
+                && saved.contains("\"search\":true"),
+                "the saved chat carries sources the app's chip can read");
+    }
+
 }

@@ -1055,3 +1055,32 @@ lock screen.
 
 Same signing key, no new permissions, data untouched. Needs the
 phone: whether One UI now hands the screenshot over directly.
+
+## 0.10.3 (versionCode 33) -- the stale circle, and the web in the pill
+
+A real phone again: Circle to Ask on open works, no dialog -- but back
+out or shut the screen off while circling and the next press showed
+that same frozen window. The circle layer is not a mode, so the lock
+screen callback kept it, and onShow never put it down; the picture
+could also sit in the layer after being discarded. Now every exit
+ends the invocation whole -- screen off, lock screen, hide, destroy:
+layer down, loop and crops cleared, picture discarded -- and every
+show starts fresh at the pill, circling only with the picture Android
+delivered for that press (a late picture replaces, a previous one
+never circles). Back from circling is the pill, and a cancelled
+circle does not reopen itself that invocation. Circle on open still
+opens a fresh circle each press by design; its switch turns that off.
+
+And the web took the circle button's slot in the pill, since circling
+is on open now. One tap on the globe -- faint off, lit violet on --
+and the question, typed, spoken into the mic, or in live talk (a Web
+chip there too), searches first, by the app's own rules and Settings:
+Unsloth's web_search or OpenRouter's web plugin where they are real,
+otherwise your Tavily, Brave, Serper or SearXNG with a capped query
+and snippets labelled untrusted, otherwise a plain note and the model
+alone. Sources are one chip in the dialog, list on a tap, saved with
+the chat for the app. Off at every press until tapped. Circle to Ask
+lives in the + row for circle-on-open off or circling again.
+
+Same signing key, no new permissions, data untouched. Needs the
+phone: screen-off then press, and a web question from the pill.

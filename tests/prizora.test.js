@@ -4212,8 +4212,27 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="32"/.test(manifest) && /versionName="0\.10\.2"/.test(manifest),
-     "0.10.2, versionCode 32");
+  ok(/versionCode="33"/.test(manifest) && /versionName="0\.10\.3"/.test(manifest),
+     "0.10.3, versionCode 33");
+  /* The stale circle (0.10.3): screen off while circling, next press
+     showed the old frozen screen. The layer is not a mode, so the
+     lock screen kept it and onShow never put it down. */
+  ok(/ACTION_SCREEN_OFF/.test(session) && /clearCircle\(\)/.test(session) &&
+     /\|\| circleVisible\(\)/.test(session),
+     "screen off and the lock screen end the circle, picture and all");
+  const show=session.slice(session.indexOf("public void onShow"),
+                           session.indexOf("void captureReady"));
+  ok(/resetCircleLayer\(\);/.test(show) && /circleDismissed = false/.test(show) &&
+     /wasShown \? 3000 : 60000/.test(show),
+     "every show starts at the pill; a previous picture never circles");
+  ok(/public void onBackPressed/.test(session) &&
+     /circleDismissed = true/.test(session) &&
+     /!circleDismissed/.test(session),
+     "back from circling is the pill, and it does not reopen itself");
+  ok(/ic_assistant_web/.test(session) && /toggleWeb/.test(session) &&
+     /"Circle to Ask"/.test(session) && /Web on/.test(session) &&
+     /Searching the web/.test(session),
+     "the web globe in the circle slot, circle in the + row, live Web chip");
   ok(/maybeAutoCircle/.test(session) && /circleOnOpen/.test(session) &&
      /circleToAsk\(getContext\(\)\)\s*\? 0 : SHOW_WITH_ASSIST \| SHOW_WITH_SCREENSHOT/.test(session),
      "circle on open; screenshot not killed by disabling assist data");
@@ -4241,6 +4260,7 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantModelClient.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/HttpRedirects.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/CircleCore.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/AssistantSearch.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/AssistantDialogTest.java")],
       {stdio:"pipe"});
     const said=cp.execFileSync(java,["-cp",out,
