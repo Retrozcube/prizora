@@ -29,6 +29,15 @@ public class PrizoraAssistantService extends VoiceInteractionService {
         // -- exactly the bug a real phone reported. The session
         // decides before every invocation, from the switch as it is
         // then, and keeps nothing without consent either way.
-        setDisabledShowContext(VoiceInteractionSession.SHOW_WITH_ASSIST);
+        // 0.10.2: Android ties the screenshot to assist data
+        // (allowFetchScreenshot &= fetchData in AOSP), so disabling
+        // SHOW_WITH_ASSIST silently killed the screenshot too --
+        // flags 263 on a real S26, callback called with nothing.
+        // With Circle to Ask on, nothing is disabled here and the
+        // session discards the words/layout unread; with it off,
+        // both are disabled.
+        setDisabledShowContext(ScreenConsent.circleToAsk(this) ? 0
+                : VoiceInteractionSession.SHOW_WITH_ASSIST
+                        | VoiceInteractionSession.SHOW_WITH_SCREENSHOT);
     }
 }

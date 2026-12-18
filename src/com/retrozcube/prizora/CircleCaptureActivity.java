@@ -54,6 +54,13 @@ public class CircleCaptureActivity extends Activity {
             } catch (Exception ignored) { }
         } else {
             ScreenCapture.wantCircle = false;
+            // Refused (0.10.2): bring the pill back rather than
+            // leaving the user with nothing.
+            PrizoraAssistantSession s = ScreenCapture.session == null
+                    ? null : ScreenCapture.session.get();
+            if (s != null) {
+                s.captureReady();
+            }
         }
         finish();
     }

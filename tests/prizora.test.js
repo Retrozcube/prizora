@@ -4198,7 +4198,7 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /SHOW_WITH_ASSIST/.test(session) && /SHOW_WITH_SCREENSHOT/.test(session) &&
      /ScreenConsent\.circleToAsk/.test(session) &&
      /onHandleAssist\(Bundle data[\s\S]{0,160}?\{ \}/.test(session),
-     "assist structure off always; a screenshot only with Circle consent");
+     "assist structure discarded unread; a screenshot only with Circle consent");
   ok(!/SYSTEM_ALERT_WINDOW/.test(manifest) && !/MediaRecorder|CameraManager|getUserMedia/.test(session),
      "no overlay permission, and no camera in the dialog");
   ok(/isKeyguardLocked/.test(session) && /Unlock to ask Prizora/.test(session) &&
@@ -4212,8 +4212,11 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="31"/.test(manifest) && /versionName="0\.10\.1"/.test(manifest),
-     "0.10.1, versionCode 31");
+  ok(/versionCode="32"/.test(manifest) && /versionName="0\.10\.2"/.test(manifest),
+     "0.10.2, versionCode 32");
+  ok(/maybeAutoCircle/.test(session) && /circleOnOpen/.test(session) &&
+     /circleToAsk\(getContext\(\)\)\s*\? 0 : SHOW_WITH_ASSIST \| SHOW_WITH_SCREENSHOT/.test(session),
+     "circle on open; screenshot not killed by disabling assist data");
   ok(/setDecorFitsSystemWindows\(false\)/.test(session) &&
      /Type\.systemBars\(\)/.test(session) && /Type\.ime\(\)/.test(session) &&
      /WindowInsetsAnimation/.test(session) && /navigation_bar_height/.test(session) &&
@@ -4929,9 +4932,9 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     const service=fs.readFileSync(path.join(__dirname,
       "../src/com/retrozcube/prizora/PrizoraAssistantService.java"),"utf8");
     const manifest=fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
-    ok(!/SHOW_WITH_SCREENSHOT\);/.test(service.split("setDisabledShowContext")[1]||"") &&
-       /exactly the bug a real phone reported/.test(service),
-       "the service no longer disables the screenshot at bind time");
+    ok(/ScreenConsent\.circleToAsk\(this\) \? 0/.test(service) &&
+       /allowFetchScreenshot/.test(service),
+       "bind time: circle on disables neither, off disables both");
     ok(/circleDiagnostics/.test(session) && /getUserDisabledShowContext/.test(session) &&
        /Capture my screen/.test(session) && /captureReady/.test(session),
        "the error says what Android delivered, and offers capture");

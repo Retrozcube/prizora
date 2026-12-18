@@ -3220,6 +3220,16 @@ public class MainActivity extends Activity {
             ScreenConsent.setCircleToAsk(MainActivity.this, on);
         }
 
+        @JavascriptInterface
+        public boolean circleOnOpen() {
+            return ScreenConsent.circleOnOpen(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setCircleOnOpen(boolean on) {
+            ScreenConsent.setCircleOnOpen(MainActivity.this, on);
+        }
+
         void shutdown() {
             for (HttpURLConnection c : active.values()) {
                 try { c.disconnect(); } catch (Exception ignored) { }

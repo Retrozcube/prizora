@@ -1030,3 +1030,28 @@ permission, the system dialog is the consent.
 
 1278 checks. Same signing key, data untouched. Needs the phone:
 which path One UI takes, and the drawing feel either way.
+
+## 0.10.2 (versionCode 32) -- Circle to Ask on open
+
+Call up the assistant and the screen is already frozen, ready to
+circle -- no button tap first. A new "Circle to Ask on open" switch
+in Settings -> Default assistant, on by default, only acting while
+Circle to Ask itself is on. Cancel in the circle layer is the normal
+pill, typing, mic and live talk and all.
+
+And the screenshot permission dialog should be gone. It was our bug:
+Android ties the assistant screenshot to assist data being fetched
+(allowFetchScreenshot &= fetchData in AOSP), so disabling
+SHOW_WITH_ASSIST silently meant onHandleScreenshot(null) every time
+-- flags 263, "called with nothing," on a real S26 with screen data
+allowed. With Circle to Ask on, neither is disabled and the words
+and layout Android sends are discarded unread, never used, stored or
+sent; with it off, both are disabled and nothing is collected. If a
+phone still hands over no screenshot, Circle to Ask goes straight to
+Android's own capture dialog with no Prizora button in front of it --
+that system consent cannot be bypassed by any app -- and refusing it
+brings the pill back. Protected screens stay the pill. Never on the
+lock screen.
+
+Same signing key, no new permissions, data untouched. Needs the
+phone: whether One UI now hands the screenshot over directly.

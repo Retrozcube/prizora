@@ -181,6 +181,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private View circleButton;
     private long screenShotAt;
     private int lastShowFlags;
+    private boolean autoCaptureTried;
     private String screenshotDelivered = "not called";
     private boolean pinnedToBottom = true;
 
@@ -257,9 +258,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
      * data choice on top of that.
      */
     private void updateShowContext() {
-        setDisabledShowContext(SHOW_WITH_ASSIST
-                | (ScreenConsent.circleToAsk(getContext())
-                        ? 0 : SHOW_WITH_SCREENSHOT));
+        // 0.10.2: AOSP gates the screenshot on assist data being
+        // fetched, so disabling SHOW_WITH_ASSIST meant onHandle-
+        // Screenshot(null) every time. Circle on: disable neither,
+        // and onHandleAssist below discards the structure unread.
+        // Circle off: disable both, nothing is collected.
+        setDisabledShowContext(ScreenConsent.circleToAsk(getContext())
+                ? 0 : SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT);
     }
 
     @Override
@@ -283,6 +288,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (screenshot == null || !CircleCore.mayKeepScreenshot(
                 ScreenConsent.circleToAsk(getContext()),
                 kg != null && kg.isKeyguardLocked())) {
+            if (screenshot == null) {
+                maybeAutoCircle();   // straight to Android's dialog
+            }
             return;
         }
         screenShotAt = System.currentTimeMillis();
@@ -293,6 +301,62 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         } catch (OutOfMemoryError e) {
             screenShot = null;
         }
+        maybeAutoCircle();
+    }
+
+    /** Circle to Ask on open (0.10.2): the screen freezes ready to
+     *  circle as soon as the assistant is called up, no button tap.
+     *  Cancel in the circle layer is the pill, typing and all. If
+     *  Android still hands over no screenshot, go straight to its
+     *  own capture dialog -- that consent cannot be bypassed by any
+     *  app, but there is no Prizora button in front of it either. */
+    private void maybeAutoCircle() {
+        if (!shown || locked || turn != null
+                || !ScreenConsent.circleToAsk(getContext())
+                || !ScreenConsent.circleOnOpen(getContext())
+                || (input != null && input.getText().length() > 0)
+                || (circleLayer != null
+                        && circleLayer.getVisibility() == View.VISIBLE)) {
+            return;
+        }
+        final int mine = invocation;
+        if (screenShot != null) {
+            if (CircleCore.looksProtected(samplePixels(screenShot))) {
+                return;   // black picture: stay the pill, plainly
+            }
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (shown && mine == invocation && screenShot != null) {
+                        hideNotice();
+                        hideKeyboard();
+                        enterCircle();
+                    }
+                }
+            });
+        } else if (!autoCaptureTried) {
+            autoCaptureTried = true;
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (shown && mine == invocation && screenShot == null) {
+                        startCapture();
+                    }
+                }
+            });
+        }
+    }
+
+    private void startCapture() {
+        ScreenCapture.wantCircle = true;
+        ScreenCapture.session = new java.lang.ref.WeakReference<
+                PrizoraAssistantSession>(PrizoraAssistantSession.this);
+        Intent intent = new Intent(getContext(), CircleCaptureActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startAssistantActivity(intent);
+        } catch (Exception e) {
+            getContext().startActivity(intent);
+        }
+        hide();   // the pill is not in the picture
     }
 
     private void discardScreenshot() {
@@ -1011,6 +1075,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         super.onShow(args, showFlags);
         invocation++;
         shown = true;
+        autoCaptureTried = false;
         KeyguardManager keyguard = (KeyguardManager)
                 getContext().getSystemService(Context.KEYGUARD_SERVICE);
         locked = keyguard != null && keyguard.isKeyguardLocked();
@@ -1122,6 +1187,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         if (locked) {
             watchUnlock(invocation);
+        }
+        if (!locked && screenShot != null && !ScreenCapture.wantCircle) {
+            maybeAutoCircle();
         }
         if (!locked && ScreenCapture.wantCircle && screenShot != null) {
             ScreenCapture.wantCircle = false;
@@ -3088,20 +3156,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     new View.OnClickListener[]{
                             new View.OnClickListener() {
                                 @Override public void onClick(View v) {
-                                    ScreenCapture.wantCircle = true;
-                                    ScreenCapture.session =
-                                            new java.lang.ref.WeakReference<
-                                                    PrizoraAssistantSession>(
-                                                    PrizoraAssistantSession.this);
-                                    Intent intent = new Intent(getContext(),
-                                            CircleCaptureActivity.class);
-                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                    try {
-                                        startAssistantActivity(intent);
-                                    } catch (Exception e) {
-                                        getContext().startActivity(intent);
-                                    }
-                                    hide();   // the pill is not in the picture
+                                    startCapture();
                                 }
                             },
                             new View.OnClickListener() {
