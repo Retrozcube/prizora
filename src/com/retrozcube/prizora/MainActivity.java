@@ -161,6 +161,7 @@ import javax.net.ssl.SSLException;
  * Share, attachments and shortcuts (0.7.0), same object again:
  *   incomingReady()        JS is up; flush shares that cold-started us
  *   pickFiles()            the system picker, several files at once
+ *   pickPhotos()           the photo picker, read natively (0.9.1)
  *   pinShortcut(kind)      "asked" | "unsupported" (home-screen pin)
  *   "incoming" "share"     {"text","subject","files","photos","errors"}
  *            "shortcut"  {"action":"new-chat"|"live"}
@@ -200,6 +201,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_SAVE_FILE = 1002;
     private static final int REQUEST_PREVIEW = 1003;
     private static final int REQUEST_PICK_FILES = 1004;
+    private static final int REQUEST_PICK_PHOTOS = 1005;
     private static final int REQUEST_PERMISSION_AUDIO = 2001;
     private static final int REQUEST_PERMISSION_CAMERA = 2002;
     private static final int REQUEST_PERMISSION_NOTIFICATIONS = 2003;
@@ -443,7 +445,8 @@ public class MainActivity extends Activity {
             fileChooserCallback = null;
         } else if (requestCode == REQUEST_SAVE_FILE) {
             finishSaveTextFile(resultCode, data);
-        } else if (requestCode == REQUEST_PICK_FILES) {
+        } else if (requestCode == REQUEST_PICK_FILES
+                || requestCode == REQUEST_PICK_PHOTOS) {
             finishPickFiles(resultCode, data);
         } else if (requestCode == REQUEST_PREVIEW && resultCode == RESULT_OK && data != null) {
             // "Ask model to fix" in the sealed preview: error text only,
@@ -2405,6 +2408,34 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * UI thread. Photos through the same native pipeline as files
+     * and shares (0.9.1), not the WebView file chooser. A real phone
+     * showed why: a photo picked in Google Photos could simply not
+     * be there at send -- the chooser result, a cloud item still
+     * downloading, and an Image decode in the page all failed or
+     * lagged silently, with no loading state and Send live the whole
+     * time, so the message went out text-only and the model quite
+     * rightly said it had no context. Here the picker is the same
+     * GET_CONTENT the WebView asked for (Google Photos included),
+     * but the Uris Android granted are read here, on a background
+     * thread, shrunk and stored by processFiles, and every failure
+     * comes back by name. JS shows the working state and holds Send
+     * until the photo is really staged.
+     */
+    private void pickPhotosNative() {
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(intent, REQUEST_PICK_PHOTOS);
+        } catch (Exception e) {
+            emitNative("attachments", "error", put(new JSONObject(), "message",
+                    "No app on this phone can pick photos."));
+        }
+    }
+
     private void finishPickFiles(int resultCode, Intent data) {
         if (resultCode != RESULT_OK || data == null) {
             emitNative("attachments", "cancelled", new JSONObject());
@@ -2412,7 +2443,10 @@ public class MainActivity extends Activity {
         }
         final List<Uri> uris = urisFrom(data);
         if (uris.isEmpty()) {
-            emitNative("attachments", "cancelled", new JSONObject());
+            // Said yes, handed over nothing: plain, never a silent
+            // composer with the attachment missing.
+            emitNative("attachments", "error", put(new JSONObject(), "message",
+                    "The picker didn't hand anything over. Try picking it again."));
             return;
         }
         emitNative("attachments", "working", put(new JSONObject(), "count", uris.size()));
@@ -3139,6 +3173,13 @@ public class MainActivity extends Activity {
         public void pickFiles() {
             runOnUiThread(new Runnable() {
                 @Override public void run() { pickFilesNative(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickPhotos() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { pickPhotosNative(); }
             });
         }
 

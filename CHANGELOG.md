@@ -874,3 +874,51 @@ existing chats, connections, keys and everything else untouched.
 Not yet verified on a physical phone: the dialog and live talk in a
 real assistant window, recognizer and voice behaviour over other
 apps on One UI, and the first press from a dark screen.
+
+## 0.9.1 (versionCode 27) -- the photo that went missing at send
+
+Reported from a real phone right after 0.9.0, with screenshots: a
+photo picked in Google Photos (1 selected, Done), "What's the status
+on this" sent in the main app chat -- and the bubble had no photo,
+the context meter sat at about 85 tokens, and the model quite
+rightly said it had no context. The image was never in the message,
+let alone the request.
+
+The code said why that path could lose it without a word. Photos
+were the one attachment still going through the WebView file
+chooser: the chooser result, a Google Photos cloud item still
+downloading, and an Image decode in the page, with no loading
+state, a silent null when the decode produced nothing, no
+stageFor/stash for the chat it belonged to, and Send live the whole
+time. Anything slow or failed in that gap and the composer simply
+had no photo in it. Files and shares never had this bug, because
+0.7.0 read those natively.
+
+So photos use that proven pipeline now. The shell opens the same
+GET_CONTENT image picker (Google Photos included), reads the Uris
+Android granted on a background thread, shrinks and stores them
+exactly like a shared photo, and returns every failure by name; a
+picker that says yes and hands over nothing is said plainly too.
+The composer shows the loading state, Send waits until an
+attachment is really staged ("Still loading that attachment"),
+the pick lands in the chat it was opened from even if the user
+moved, and the browser fallback got the same busy state and honest
+failures. The assistant pill's + and Share to Prizora already came
+through the native path and are unchanged.
+
+Settings, organised in the same pass because the list had outgrown
+the screen: Connections, Assistant, Backup and Updates are quick
+tiles at the top, and the sixteen sections sit in four groups --
+Models & connections, Chat, Voice & assistant, Data & app -- as
+single-line rows in one card each, still a full thumb tall, with
+the value on the right. Search looks through titles, descriptions
+and keywords exactly as before, coming back lands where you left
+the list, and a section a future version forgets to group shows
+under More rather than vanishing. Nothing was removed.
+
+1246 checks, including the reported case through the real UI:
+native pick, send during loading sends nothing around it, the chip
+appears with the typed words kept, the photo itself is in the model
+request, saved on the message, and shown in the bubble. Same
+signing key, no new permissions, existing data untouched. Needs
+the phone: pick the same Google Photos screenshot again and send.

@@ -331,6 +331,27 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .keyrow{display:flex;gap:8px}.keyrow .field{flex:1;min-width:0}
 .keyrow .btn{width:auto;flex:none;padding:0 16px;min-height:54px}
 .setrow .val{font-size:13px;color:var(--faint);text-align:right;max-width:42%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Settings, organised (0.9.1): quick tiles for the things people
+   actually come for, then one card per group of single-line rows.
+   Same tap height a thumb needs, none of the tall-card scrolling. */
+.setquick{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:4px}
+.setquick button{display:flex;align-items:center;gap:10px;text-align:left;
+  background:var(--surface);border:1px solid var(--line);border-radius:16px;
+  padding:11px 12px;min-height:58px;min-width:0}
+.setquick button:active{background:var(--surface2)}
+.setquick .t{font-weight:650;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.setquick .d{font-size:11.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.setlist{background:var(--surface);border:1px solid var(--line);border-radius:17px;overflow:hidden}
+.setitem{display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+  padding:8px 13px;min-height:54px;background:none}
+.setitem+.setitem{border-top:1px solid var(--line)}
+.setitem:active{background:var(--surface2)}
+.setitem .grow{flex:1;min-width:0}
+.setitem .t{font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.setitem .val{font-size:12.5px;color:var(--faint);text-align:right;max-width:40%;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.setitem .brand{width:34px;height:34px;flex:none}
+.setquick .brand{width:34px;height:34px;flex:none}
 .searchbox{margin:4px 0 14px}
 .chatrow .pinmark{color:var(--amber);font-size:12px;flex:none}
 .drawer .dsearch{padding:0 14px 10px}
@@ -5336,7 +5357,10 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
       if(screen==="chat"){ var wc=activeChat(); if(wc) updateChatChrome(wc); }
     } else if(type==="picked"){
       attachmentBusy = Math.max(0, attachmentBusy-1);
-      var pc2 = ensureChat();
+      /* The chat the picker was opened from, even if the user moved
+         while a cloud photo downloaded -- staged there, kept there. */
+      var pc2 = chatById(attachmentTargetChatId) || ensureChat();
+      attachmentTargetChatId = null;
       var perrors = stageAttachments(p, pc2);
       if(screen!=="chat"){ screen="chat"; }
       renderChat(true);
@@ -5758,7 +5782,7 @@ async function mcpCallTool(plugin, toolName, args, o){
 var screen = "chat";        /* chat | welcome | settings | connForm | live */
 var overlay = null;
 var form = null, formReturn = "chat";
-var settingsSection = null, settingsQuery = "";
+var settingsSection = null, settingsQuery = "", settingsScroll = 0;
 var modelCache = {};
 var stream = null;          /* {chatId, cancel, statusText, voice} */
 var busyTask = null;        /* {chatId, label} — condensing */
@@ -5768,6 +5792,7 @@ var pendingChatId = null;
 var stagedByChat = {};      /* chat id -> {photos, files}, kept per chat */
 var attachmentQueue = [];   /* files waiting on a scan/size decision */
 var attachmentBusy = 0;     /* the shell is reading something */
+var attachmentTargetChatId = null;  /* the chat the picker was opened from */
 var attachmentTextCache = {};
 var searchTest = null;      /* {busy, ok, msg} */
 var dictation = null;
@@ -7491,6 +7516,9 @@ async function sendCurrent(){
   if(dictation) stopDictation(true);
   var c = ensureChat(), text=(c.draft||"").trim();
   if(stream || busyTask){ toast(stream ? "Wait for this reply, or stop it first" : "This chat is condensing — one moment"); return; }
+  /* A photo still loading is not a photo attached (0.9.1): sending
+     in that gap was exactly how a picked photo went missing. */
+  if(attachmentBusy){ toast("Still loading that attachment — one moment, then send"); return; }
   if(!text && !pendingPhotos.length && !pendingFiles.length) return;
   var conn = connById(c.connId);
   if(!conn){ overlay={kind:"providers"}; formReturn="chat"; renderOverlay(); return; }
@@ -7543,12 +7571,29 @@ function shrinkImage(source, maxSide, quality){
   return cv.toDataURL("image/jpeg", quality||0.82);
 }
 function addPhotoFiles(files){
-  var c=ensureChat(), list=[].slice.call(files||[]);
+  var c=chatById(attachmentTargetChatId) || ensureChat();
+  attachmentTargetChatId = null;
+  stageFor(c);
+  var list=[].slice.call(files||[]);
   if(!list.length) return;
   var room = 3-pendingPhotos.length;
   if(room<=0){ toast("Three photos per message is the limit."); return; }
   if(list.length>room) toast("Only the first "+room+" fit — three photos per message.");
-  list.slice(0,room).forEach(f=>{
+  list = list.slice(0,room);
+  /* Loading is a state, not a gap (0.9.1): the composer says so and
+     Send waits, so a slow decode can never be sent around. */
+  attachmentBusy++;
+  if(screen==="chat") renderChat(true);
+  var left = list.length, failed = 0;
+  function done(){
+    if(--left > 0) return;
+    attachmentBusy = Math.max(0, attachmentBusy-1);
+    stashStaged();
+    if(failed) toast(failed===1 ? "That photo couldn't be read. Try a JPG or PNG."
+      : failed+" photos couldn't be read. Try JPGs or PNGs.");
+    if(screen==="chat") renderChat(true);
+  }
+  list.forEach(f=>{
     var url=URL.createObjectURL(f), img=new Image();
     img.onload=()=>{
       URL.revokeObjectURL(url);
@@ -7559,10 +7604,12 @@ function addPhotoFiles(files){
       var data = shrinkImage(img, big?1280:768, big?0.85:0.82);
       if(data && data.length>(big?1100000:420000))
         data = shrinkImage(img, big?1024:512, big?0.8:0.72);
-      if(data && pendingPhotos.length<3){ pendingPhotos.push(data); pendingChatId=c.id; renderChat(true); }
+      stageFor(c);
+      if(data && pendingPhotos.length<3) pendingPhotos.push(data);
+      else if(!data) failed++;
+      done();
     };
-    img.onerror=()=>{ URL.revokeObjectURL(url);
-      toast("That photo couldn't be read. Try a JPG or PNG."); };
+    img.onerror=()=>{ URL.revokeObjectURL(url); failed++; done(); };
     img.src=url;
   });
 }
@@ -7615,7 +7662,7 @@ function fileChipHtml(f, act, attrs, removeAct, index){
 function pendingFilesHtml(c){
   var h = "";
   if(attachmentBusy)
-    h += '<div class="filebusy"><span class="spinner"></span>Reading that file on this phone…</div>';
+    h += '<div class="filebusy"><span class="spinner"></span>Loading that attachment on this phone…</div>';
   if(pendingFiles.length){
     h += '<div class="filechips">'+pendingFiles.map(function(f,i){
       return fileChipHtml(f, "file-view-pending", 'data-i="'+i+'"', "remove-file", i);
@@ -7968,8 +8015,21 @@ function addBrowserFiles(files){
   });
 }
 function pickFilesUi(){
+  attachmentTargetChatId = ensureChat().id;
   if(nativeHas("pickFiles")){ nativeCall("pickFiles"); return; }
   var input = el("docfiles");
+  if(input) input.click();
+}
+/* Photos natively where the shell can (0.9.1): the WebView file
+   chooser lost a Google Photos pick silently on a real phone -- no
+   chip, no error, Send live while a cloud item was still arriving.
+   The shell reads, shrinks and stores it like a share, says any
+   failure by name, and Send waits for it. The page input remains
+   only for a plain browser. */
+function pickPhotosUi(){
+  attachmentTargetChatId = ensureChat().id;
+  if(nativeHas("pickPhotos")){ nativeCall("pickPhotos"); return; }
+  var input = el("photofiles");
   if(input) input.click();
 }
 
@@ -8681,30 +8741,67 @@ function settingsSections(){
      d:"What stays on this phone, and the version", v:"v"+appVersion(), k:"privacy data keys microphone camera about version"}
   ];
 }
+/* The groups, in the order people look for them (0.9.1). Every
+   section is in exactly one group; search looks through titles,
+   descriptions and keywords exactly as before. */
+var SETTINGS_GROUPS = [
+  {t:"Models & connections", ids:["connections","assistants","plugins","search"]},
+  {t:"Chat", ids:["memory","context","thinking","compact","textsize"]},
+  {t:"Voice & assistant", ids:["assistant","voice","sharing","notifications"]},
+  {t:"Data & app", ids:["storage","updates","privacy"]}
+];
+var SETTINGS_QUICK = ["connections","assistant","storage","updates"];
 function renderSettings(){
   if(settingsSection) return renderSettingsSection(settingsSection);
   var q=settingsQuery.trim().toLowerCase();
-  var rows=settingsSections().filter(s=>!q ||
-    (s.t+" "+s.d+" "+s.k).toLowerCase().includes(q));
+  var all=settingsSections(), byId={};
+  all.forEach(x=>{ byId[x.id]=x; });
+  var matches=s=>!q || (s.t+" "+s.d+" "+s.k).toLowerCase().includes(q);
+  var item=s=>'<button class="setitem" data-act="open-settings" data-id="'+s.id+
+    '" aria-label="'+esc(s.t)+" — "+esc(s.d)+'">'+
+    '<span class="brand">'+s.icon+'</span><span class="grow"><div class="t">'+esc(s.t)+
+    '</div></span><span class="val">'+esc(s.v)+'</span>'+
+    '<span class="faint">&#8250;</span></button>';
+  var quick = q ? "" :
+    '<div class="setquick">'+SETTINGS_QUICK.map(id=>byId[id]).filter(Boolean).map(s=>
+      '<button data-act="open-settings" data-id="'+s.id+'"><span class="brand">'+s.icon+
+      '</span><span class="grow" style="min-width:0"><div class="t">'+
+      esc({connections:"Connections",assistant:"Assistant",storage:"Backup",
+           updates:"Updates"}[s.id]||s.t)+'</div><div class="d">'+esc(s.v)+
+      "</div></span></button>").join("")+"</div>";
+  var groups = SETTINGS_GROUPS.map(g=>{
+    var rows=g.ids.map(id=>byId[id]).filter(s=>s && matches(s));
+    return rows.length
+      ? '<div class="groupt">'+esc(g.t)+'</div><div class="setlist">'+
+        rows.map(item).join("")+"</div>" : "";
+  }).join("");
+  /* Anything a future section forgets to group still shows, rather
+     than vanishing from settings altogether. */
+  var grouped={}; SETTINGS_GROUPS.forEach(g=>g.ids.forEach(id=>{ grouped[id]=1; }));
+  var rest=all.filter(s=>!grouped[s.id] && matches(s));
+  if(rest.length) groups += '<div class="groupt">More</div><div class="setlist">'+
+    rest.map(item).join("")+"</div>";
   $app.innerHTML = topbar("Settings","back-chat")+
-  '<main><div class="pad rise">'+
-    '<div class="wordmark" style="margin:6px 0 2px">'+prismSvg("")+"Prizora</div>"+
-    '<p class="small faint" style="margin:0 0 14px">One app, every AI model · Version '+esc(appVersion())+"</p>"+
+  '<main id="setscroll"><div class="pad rise">'+
+    '<div class="wordmark" style="margin:4px 0 2px">'+prismSvg("")+"Prizora</div>"+
+    '<p class="small faint" style="margin:0 0 12px">One app, every AI model · Version '+esc(appVersion())+"</p>"+
     '<input class="field searchbox" id="set-search" placeholder="Search settings…" value="'+esc(settingsQuery)+'" autocomplete="off">'+
-    '<div class="stack">'+rows.map(s=>
-      '<button class="row setrow" data-act="open-settings" data-id="'+s.id+'">'+
-      '<span class="brand">'+s.icon+'</span><span class="grow"><div class="t">'+esc(s.t)+"</div>"+
-      '<div class="d">'+esc(s.d)+'</div></span><span class="val">'+esc(s.v)+'</span>'+
-      '<span class="faint">&#8250;</span></button>').join("")+"</div>"+
-    (rows.length?"":'<p class="small faint">Nothing in settings matches that.</p>')+
-    '<p class="small faint" style="text-align:center;margin-top:30px">Prizora '+esc(appVersion())+" · Bring your own model</p>"+
+    quick+groups+
+    (groups?"":'<p class="small faint">Nothing in settings matches that.</p>')+
+    '<p class="small faint" style="text-align:center;margin-top:26px">Prizora '+esc(appVersion())+" · Bring your own model</p>"+
   "</div></main>";
+  var sc=el("setscroll");
+  if(sc && !q){
+    sc.scrollTop = settingsScroll||0;   /* back where you left it */
+    sc.addEventListener("scroll", ()=>{ settingsScroll = sc.scrollTop; });
+  }
   var f=el("set-search");
   f.addEventListener("input", ()=>{
     settingsQuery=f.value; var pos=f.selectionStart; renderSettings();
     var n=el("set-search"); n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){}
   });
 }
+
 function sectionPage(title, body){
   $app.innerHTML = topbar(title,"back-settings")+
     '<main><div class="pad rise">'+body+"</div></main>";
@@ -11756,8 +11853,7 @@ document.addEventListener("click", function(e){
       if(!DB.connections.length){ formReturn="chat"; overlay={kind:"providers"}; renderOverlay(); }
       else { overlay={kind:"options"}; renderOverlay(); } break;
     case "add-photos":
-      overlay=null; renderOverlay();
-      { var fi=el("photofiles"); if(fi) fi.click(); } break;
+      overlay=null; renderOverlay(); pickPhotosUi(); break;
     case "remove-photo": pendingPhotos.splice(+t.getAttribute("data-i"),1); stashStaged(); renderChat(true); break;
     case "add-files":
       overlay=null; renderOverlay(); pickFilesUi(); break;

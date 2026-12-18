@@ -4196,8 +4196,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="26"/.test(manifest) && /versionName="0\.9\.0"/.test(manifest),
-     "0.9.0, versionCode 26");
+  ok(/versionCode="27"/.test(manifest) && /versionName="0\.9\.1"/.test(manifest),
+     "0.9.1, versionCode 27");
   ok(/setDecorFitsSystemWindows\(false\)/.test(session) &&
      /Type\.systemBars\(\)/.test(session) && /Type\.ime\(\)/.test(session) &&
      /WindowInsetsAnimation/.test(session) && /navigation_bar_height/.test(session) &&
@@ -4379,7 +4379,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     };
     ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
       const e=new El("div"); e.id=id; registry.set(id,e); });
-    const reqs=[], speech=[], shares=[], pins=[]; let ctx=null, ready=0, picks=0, assistantOpens=0, assistantState={state:"other",current:"Google"}, assistantActive=[];
+    const reqs=[], speech=[], shares=[], pins=[]; let ctx=null, ready=0, picks=0, photoPicks=0, assistantOpens=0, assistantState={state:"other",current:"Google"}, assistantActive=[];
     const native={
       request(id,method,url,headersJson,body,stream){
         const req={id,method,url,headers:JSON.parse(headersJson),
@@ -4403,6 +4403,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
       storageInfo:()=>JSON.stringify({freeBytes:1e10,
         files:[...files.keys()].map(p=>({path:p,bytes:backend.size(p)}))}),
       incomingReady:()=>{ ready++; }, pickFiles:()=>{ picks++; },
+      pickPhotos:()=>{ photoPicks++; },
       pinShortcut:k=>{ pins.push(k); return "asked"; },
       assistantStatus:()=>JSON.stringify(assistantState),
       openAssistantSettings:()=>{ assistantOpens++; return "default-apps"; },
@@ -4425,7 +4426,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     const waitFor=async(fn,what)=>{ for(let i=0;i<600;i++){ if(fn()) return; await sleep(10); }
       throw new Error("timed out waiting for "+what); };
     return {ctx,reqs,speech,shares,pins,backend,waitFor,
-      ready:()=>ready, picks:()=>picks, assistantOpens:()=>assistantOpens,
+      ready:()=>ready, picks:()=>picks, photoPicks:()=>photoPicks, assistantOpens:()=>assistantOpens,
       setAssistantState:v=>{ assistantState=v; },
       setAssistantActive:v=>{ assistantActive=v; },
       emit:(ch,type,obj)=>ctx.window.__prizoraNativeEvent(ch,type,b64(JSON.stringify(obj||{}))),
@@ -4725,6 +4726,97 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
      /live camera stay in the full app/.test(A.app()) &&
      /does not see your screen/.test(A.app()),
      "settings describes the dialog, live talk and the honest limits");
+
+
+  /* ---- 0.9.1: the photo that went missing at send ----
+     A real phone: photo picked in Google Photos, "What's the status
+     on this" sent, no photo in the bubble, ~85 tokens, the model
+     rightly saying it had no context. The WebView chooser path had
+     no loading state, silent decode failure and Send live throughout. */
+  console.log("0.9.1 through the UI: native photo pick, send waits, photo lands");
+  A.emit("incoming","shortcut",{action:"new-chat"});
+  await sleep(40);
+  click({"data-act":"options"});
+  click({"data-act":"add-photos"});
+  eq(A.photoPicks(),1,"photos open the native picker, not the WebView chooser");
+  A.emit("attachments","working",{count:1});
+  await sleep(20);
+  const photoBefore=A.modelReqs().length;
+  await A.send("What's the status on this");
+  await sleep(40);
+  eq(A.modelReqs().length,photoBefore,
+     "send while the photo is still loading sends nothing around it");
+  A.backend.writeB64("media/status-1.jpg",
+    Buffer.from("jpeg-status-screenshot").toString("base64"));
+  A.emit("attachments","picked",{files:[],errors:[],
+    photos:[{ref:"status-1.jpg",name:"Screenshot.png"}]});
+  await sleep(30);
+  ok(/Photo to send/.test(A.app()) && /data:image\/jpeg/.test(A.app()),
+     "the picked photo is staged as a visible chip");
+  eq(registry.get("composer").value,"What's the status on this",
+     "with the typed words kept");
+  await A.send();
+  await A.waitFor(()=>A.modelReqs().length===photoBefore+1,"photo request");
+  {
+    const user=A.modelReqs().pop().body.messages.filter(m=>m.role==="user").pop();
+    ok(Array.isArray(user.content) &&
+       user.content.filter(x=>x.type==="image_url").length===1 &&
+       /jpeg-status|anBlZy1zdGF0dXM/.test(JSON.stringify(user.content)) &&
+       /status on this/.test(JSON.stringify(user.content)),
+       "the photo itself goes to the model with the question");
+  }
+  await sleep(90);
+  {
+    const d=A.db(), c=d.chats.find(x=>x.id===d.activeChatId);
+    const u=c.messages.find(m=>m.role==="user");
+    ok(u && Array.isArray(u.images) && u.images.length===1,
+       "and is saved on the message, not just sent");
+    ok(/Photo you sent/.test(A.app()),"the bubble shows the photo");
+  }
+  {
+    const main=fs.readFileSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+    ok(/pickPhotosNative/.test(main) && /ACTION_GET_CONTENT/.test(main) &&
+       /"image\/\*"/.test(main) && /REQUEST_PICK_PHOTOS/.test(main) &&
+       /didn't hand anything over/.test(main),
+       "the shell reads picker Uris itself and says an empty result plainly");
+    ok(/if\(attachmentBusy\)\{ toast\("Still loading/.test(script) &&
+       /function pickPhotosUi/.test(script),
+       "and the page holds send until an attachment is really staged");
+  }
+
+
+  /* Settings organised: quick tiles, groups, nothing lost, search */
+  click({"data-act":"settings"});
+  await sleep(30);
+  {
+    const app=A.app();
+    ok(/setquick/.test(app) && /Backup/.test(app) && /Updates/.test(app),
+       "connections, assistant, backup and updates are one tap at the top");
+    ok(/Models &amp; connections/.test(app) && /Voice &amp; assistant/.test(app) &&
+       /Data &amp; app/.test(app) && /setlist/.test(app),
+       "the rest is grouped in compact cards, not tall ones");
+    ["connections","assistants","plugins","memory","context","thinking",
+     "compact","search","voice","textsize","notifications","assistant",
+     "sharing","storage","updates","privacy"].forEach(id=>{
+       if(!app.includes('data-id="'+id+'"')) throw new Error("settings lost "+id); });
+    ok(true,"every one of the 16 sections is still there");
+    ok(!/class="row setrow"/.test(app),"and the tall cards are gone");
+  }
+  registry.get("set-search").value="backup";
+  fire("set-search","input");
+  await sleep(20);
+  ok(/Storage &amp; backup/.test(A.app()) && !/Auto-compact/.test(A.app()) &&
+     !/setquick/.test(A.app()),
+     "search still finds by keyword, quick tiles out of the way");
+  registry.get("set-search").value="";
+  fire("set-search","input");
+  await sleep(20);
+  click({"data-act":"open-settings","data-id":"updates"});
+  await sleep(20);
+  ok(/App updates|updates/i.test(A.app()),"a quick tile opens its section");
+  click({"data-act":"back-settings"});
+  await sleep(20);
 
   /* No connection: setup, with the question kept */
   const B=makeCtx({connections:[],chats:[],memories:[],activeChatId:null,
