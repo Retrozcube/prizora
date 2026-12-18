@@ -942,3 +942,27 @@ any other. Exports still carry the full links, because a file is
 where addresses belong.
 
 1256 checks. Same signing key, no new permissions, data untouched.
+
+## 0.9.3 (versionCode 29) -- a calmer start, a drifting rainbow
+
+Two screenshots, two kinds of clutter. The start screen greeted
+every new chat with a big prism, four tall suggested-prompt cards, a
+paragraph explaining the buttons, and a card list of assistants --
+a full screen before a word was typed. Now it is the prism with air
+around it, "What can Gemma do for you?", three small chips (Explain
+something, Write with me, Plan my week) that fill the composer and
+send nothing, and your assistants as small chips with their avatars.
+No paragraph, no cards, nothing useful removed: voice, files and
+sharing are still the buttons they always were, and custom
+assistants live in Settings.
+
+And the spectrum line moves. In the assistant pill and dialog, and
+across the app's own header, the rainbow cycles slowly from right
+to left -- fourteen seconds a cycle, seamless by construction (a
+repeating gradient natively, two identical rainbows in one strip in
+the app), a drift rather than a light show. It rests when the app
+or the dialog is hidden, stands still for reduced motion or a zero
+animator scale, and a three-pixel line redrawn twenty times a
+second costs a battery nothing worth naming.
+
+1262 checks. Same signing key, no new permissions, data untouched.

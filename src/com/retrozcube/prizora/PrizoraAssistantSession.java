@@ -8,7 +8,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioAttributes;
@@ -235,6 +240,78 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
     /** A scroll that knows when to stop: the dialog is capped, the
      *  conversation is not. */
+
+    /**
+     * The spectrum line, cycling slowly right to left (0.9.3). One
+     * repeating gradient translated by the clock: seamless by
+     * construction, fourteen seconds a cycle, redrawn twenty times a
+     * second only while attached and on screen, and standing still
+     * when the phone's animator scale says no animation. A three
+     * pixel line should never cost a battery anything worth naming.
+     */
+    private static final class SpectrumView extends View {
+        private static final long CYCLE_MS = 14000;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Matrix matrix = new Matrix();
+        private LinearGradient gradient;
+        private int gradientWidth;
+        private final boolean still;
+
+        SpectrumView(Context context) {
+            super(context);
+            float scale = 1f;
+            try {
+                scale = android.provider.Settings.Global.getFloat(
+                        context.getContentResolver(),
+                        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+            } catch (Exception ignored) { }
+            still = scale == 0f;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            if (gradient == null || gradientWidth != w) {
+                gradientWidth = w;
+                gradient = new LinearGradient(0, 0, w, 0,
+                        new int[]{Color.rgb(0x7C, 0x5C, 0xFF),
+                                Color.rgb(0x38, 0xBD, 0xF8),
+                                Color.rgb(0x34, 0xD3, 0x99),
+                                Color.rgb(0xFB, 0xBF, 0x24),
+                                Color.rgb(0xF4, 0x72, 0xB6),
+                                Color.rgb(0x7C, 0x5C, 0xFF)},
+                        null, Shader.TileMode.REPEAT);
+                paint.setShader(gradient);
+            }
+            if (!still) {
+                // Right to left: the pattern's offset walks backwards,
+                // one whole width a cycle, so the repeat is the seam
+                // and there is nothing to jump.
+                float phase = (SystemClock.uptimeMillis() % CYCLE_MS)
+                        / (float) CYCLE_MS;
+                matrix.setTranslate(-phase * w, 0);
+                gradient.setLocalMatrix(matrix);
+            }
+            float r = h / 2f;
+            canvas.drawRoundRect(0, 0, w, h, r, r, paint);
+            if (!still && isAttachedToWindow()
+                    && getWindowVisibility() == VISIBLE) {
+                postInvalidateDelayed(50);
+            }
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == VISIBLE) {
+                invalidate();   // the drift resumes; hidden, it rests
+            }
+        }
+    }
+
     private static final class MaxHeightScrollView extends ScrollView {
         int maxHeight;
 
@@ -292,15 +369,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         handleParams.bottomMargin = dp(7);
         pill.addView(handle, handleParams);
 
-        // The spectrum line the app wears, thin.
-        View spectrum = new View(context);
-        GradientDrawable line = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{Color.rgb(0x7C, 0x5C, 0xFF), Color.rgb(0x38, 0xBD, 0xF8),
-                        Color.rgb(0x34, 0xD3, 0x99), Color.rgb(0xFB, 0xBF, 0x24),
-                        Color.rgb(0xF4, 0x72, 0xB6)});
-        line.setCornerRadius(dp(2));
-        spectrum.setBackground(line);
+        // The spectrum line the app wears, thin, drifting slowly
+        // right to left exactly like the app's (0.9.3).
+        View spectrum = new SpectrumView(context);
         LinearLayout.LayoutParams lineParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
         lineParams.leftMargin = dp(8);

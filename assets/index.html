@@ -36,7 +36,18 @@ a{color:var(--violet2)}
     radial-gradient(560px 320px at 85% -80px, rgba(124,92,255,.20), transparent 65%),
     radial-gradient(420px 260px at -80px 12%, rgba(255,178,36,.07), transparent 65%),
     var(--bg)}
-.spectrum{height:3px;flex:none;background:linear-gradient(90deg,#ff5a5a,#ffb224 28%,#34d399 52%,#4da3ff 76%,#7c5cff)}
+/* The spectrum, slowly cycling right to left (0.9.3): two identical
+   rainbows in one 200% strip, so the loop has no seam and no jump.
+   Fourteen seconds a cycle -- a drift, not a light show. Paused when
+   the app is hidden, off for reduced motion. */
+.spectrum{height:3px;flex:none;background-size:200% 100%;
+  background-image:linear-gradient(90deg,
+    #ff5a5a,#ffb224 14%,#34d399 26%,#4da3ff 38%,#7c5cff 45%,#ff5a5a 50%,
+    #ffb224 64%,#34d399 76%,#4da3ff 88%,#7c5cff 95%,#ff5a5a);
+  animation:spectrum-drift 14s linear infinite}
+@keyframes spectrum-drift{from{background-position:0% 0}to{background-position:100% 0}}
+body.hidden .spectrum{animation-play-state:paused}
+@media (prefers-reduced-motion:reduce){.spectrum{animation:none}}
 /* ---------- header ---------- */
 header{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(--sat)) 10px 8px;
   background:rgba(11,11,18,.88);border-bottom:1px solid rgba(42,42,66,.7);z-index:5}
@@ -131,13 +142,21 @@ label.fl{display:block;font-size:13px;font-weight:650;color:var(--muted);margin:
 .point{display:flex;gap:13px;align-items:flex-start}
 .point .dot{width:10px;height:10px;border-radius:50%;margin-top:7px;flex:none}
 .point b{display:block}.point span{color:var(--muted);font-size:14px}
-.empty{text-align:center;padding:9vh 28px 24px;max-width:520px;margin:0 auto}
-.empty .prism{width:170px;margin:0 auto 10px;opacity:.95}
-.empty h1{font-size:25px}.empty p{color:var(--muted)}
-.suggest{display:flex;flex-direction:column;gap:9px;margin-top:22px;text-align:left}
-.suggest button{background:var(--surface);border:1px solid var(--line);border-radius:16px;
-  padding:14px 16px;text-align:left;color:var(--muted);min-height:52px}
+/* The start screen, calmed down (0.9.3): prism, a greeting, three
+   small chips and your assistants as chips. It was four tall prompt
+   cards, a paragraph and a card list before anyone had typed a word. */
+.empty{text-align:center;padding:15vh 28px 24px;max-width:520px;margin:0 auto}
+.empty .prism{width:148px;margin:0 auto 8px;opacity:.95}
+.empty h1{font-size:24px;font-weight:680}.empty p{color:var(--muted)}
+.suggest{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:26px}
+.suggest button{background:none;border:1px solid var(--line);border-radius:999px;
+  padding:9px 15px;color:var(--muted);min-height:42px;font-size:13.5px;font-weight:600}
 .suggest button:active{background:var(--surface2);color:var(--text)}
+.asstchips{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:30px}
+.asstchips button{display:inline-flex;align-items:center;gap:8px;background:var(--surface);
+  border:1px solid var(--line);border-radius:999px;padding:6px 14px 6px 7px;
+  min-height:44px;font-size:13.5px;font-weight:650;color:var(--text)}
+.asstchips button:active{background:var(--surface2)}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .rise{animation:rise .35s ease both}
 /* ---------- messages ---------- */
@@ -7434,20 +7453,18 @@ function renderChat(keepScroll){
               assistantAvatar(ea,false,true)+"</div>"
           : prismSvg("prism"))+
       "<h1>What can "+esc(ea ? ea.name : c.model?modelDisplayName(conn,c.model):"your model")+" do for you?</h1>"+
-      (c.model ? '<div class="suggest">'+
-        ["Explain something I have always wondered about",
-         "Help me write a tricky message",
-         "Give me a plan for this week",
-         "Write some code with me"].map(s=>
-           '<button data-act="suggest" data-text="'+esc(s)+'">'+esc(s)+"</button>").join("")+"</div>"+
-        '<p class="small faint" style="margin-top:16px">Or tap the voice button and just talk, + for a PDF or file, or share something to Prizora from another app.</p>'+
-        (ea ? "" : DB.assistants.length
-          ? '<div class="groupt" style="text-align:left">Start with an assistant</div>'+
-            '<div class="stack" style="text-align:left">'+DB.assistants.map(a=>
-              '<button class="asstrow" data-act="asst-start" data-id="'+a.id+'">'+assistantAvatar(a)+
-              '<span class="grow"><div class="t">'+esc(a.name)+'</div><div class="d">'+
-              esc(assistantBlurb(a))+'</div></span><span class="faint">&#8250;</span></button>').join("")+"</div>"
-          : '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="margin-top:8px;color:var(--muted)">Set up a custom assistant</button>') 
+      (c.model ?
+        '<div class="suggest">'+
+        [["Explain something","Explain something I have always wondered about"],
+         ["Write with me","Help me write a tricky message"],
+         ["Plan my week","Give me a plan for this week"]].map(function(p){
+           return '<button data-act="suggest" data-text="'+esc(p[1])+'">'+esc(p[0])+"</button>";
+         }).join("")+"</div>"+
+        (!ea && DB.assistants.length
+          ? '<div class="asstchips">'+DB.assistants.map(a=>
+              '<button data-act="asst-start" data-id="'+a.id+'" aria-label="Start with '+
+              esc(a.name)+'">'+assistantAvatar(a,true)+esc(a.name)+"</button>").join("")+"</div>"
+          : "")
         : '<p>Pick a model for '+esc(conn?conn.name:"this connection")+" and you are ready.</p>"+
           '<button class="btn primary" data-act="models" style="margin-top:16px">Choose a model</button>')+
       "</div>";
@@ -11418,6 +11435,7 @@ function endCall(o){
   if(c) setTimeout(()=>maybeAutoCompact(c), 500);    /* after the call, never during */
 }
 document.addEventListener("visibilitychange", ()=>{
+  document.body.classList.toggle("hidden", document.hidden);
   /* Backgrounded: mic and camera go off at once. An in-flight reply is
      allowed to finish into the chat (and notify), just not aloud. */
   if(document.hidden && L) endCall({keepStream:true});

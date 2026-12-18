@@ -4211,8 +4211,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="28"/.test(manifest) && /versionName="0\.9\.2"/.test(manifest),
-     "0.9.2, versionCode 28");
+  ok(/versionCode="29"/.test(manifest) && /versionName="0\.9\.3"/.test(manifest),
+     "0.9.3, versionCode 29");
   ok(/setDecorFitsSystemWindows\(false\)/.test(session) &&
      /Type\.systemBars\(\)/.test(session) && /Type\.ime\(\)/.test(session) &&
      /WindowInsetsAnimation/.test(session) && /navigation_bar_height/.test(session) &&
@@ -4861,6 +4861,42 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
        "no raw addresses on screen, no tall sources block");
     ok(/href="https:\/\/www\.espn\.com\/nba/.test(app),
        "and the links themselves are exactly where they were");
+  }
+
+
+  /* The start screen, calmed down (0.9.3) */
+  A.emit("incoming","shortcut",{action:"new-chat"});
+  await sleep(40);
+  {
+    const app=A.app();
+    eq((app.match(/data-act="suggest"/g)||[]).length,3,
+       "three small suggestion chips, not four tall cards");
+    ok(/Explain something</.test(app) && /Plan my week/.test(app) &&
+       !/Or tap the voice button/.test(app) &&
+       !/Start with an assistant/.test(app) &&
+       !/Set up a custom assistant/.test(app),
+       "no explanatory paragraph, no card list before a word is typed");
+    ok(/asstchips/.test(script) && /15vh/.test(html),
+       "assistants are chips too, with air around the prism");
+  }
+  click({"data-act":"suggest","data-text":"Give me a plan for this week"});
+  await sleep(30);
+  eq(registry.get("composer").value,"Give me a plan for this week",
+     "a chip still fills the composer, nothing auto-sent");
+
+
+  {
+    const session=fs.readFileSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8");
+    ok(/class SpectrumView/.test(session) && /CYCLE_MS = 14000/.test(session) &&
+       /TileMode\.REPEAT/.test(session) && /-phase \* w/.test(session) &&
+       /ANIMATOR_DURATION_SCALE/.test(session) &&
+       /getWindowVisibility\(\) == VISIBLE/.test(session),
+       "the pill rainbow drifts right to left, seamless, resting when hidden");
+    ok(/spectrum-drift 14s linear infinite/.test(html) &&
+       /prefers-reduced-motion/.test(html) &&
+       /body\.hidden \.spectrum/.test(html),
+       "and the app header wears the same slow cycle");
   }
 
   /* No connection: setup, with the question kept */
