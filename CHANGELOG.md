@@ -1138,3 +1138,22 @@ still searches once in live talk.
 Same signing key, no new permissions. Needs the phone: press-and-hold
 (clean pill), ask something current, then Settings -> Web search off
 and ask again.
+
+## 0.10.7 (versionCode 37) -- swipe a chat away
+
+Chats in the drawer swipe left or right to delete, pinned or not: the
+row follows your finger over a red Delete, brightens once it has gone
+far enough (a flick counts sooner), then flies out -- or settles back
+if you did not mean it. The list still scrolls under a vertical
+finger, a tap still opens, and the 3 dots keep their menu exactly
+(pin, rename, export, delete); a swipe never starts on them.
+
+No confirmation sheet, because Undo is better: the chat leaves at
+once and a bar at the bottom holds it whole -- messages, photos,
+condense archives and all -- for six seconds. Archives are only
+really deleted when that window closes, and a save that fails puts
+the chat straight back instead of pretending.
+
+Same signing key, no new permissions. Needs the phone: swipe a chat
+each way, half-swipe one and let go, scroll the list, tap the 3 dots,
+and Undo one.

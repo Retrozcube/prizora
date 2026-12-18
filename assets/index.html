@@ -277,8 +277,24 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 @keyframes slidein{from{transform:translateX(-102%)}}
 .drawer .dhead{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 10px}
 .drawer .list{flex:1;overflow-y:auto;padding:6px 10px}
-.chatrow{display:flex;align-items:center;gap:4px;border-radius:15px;padding:4px 4px 4px 13px;margin-bottom:3px}
-.chatrow.on{background:rgba(124,92,255,.15)}
+/* Swipe a chat either way to delete it (0.10.7): the row rides over
+   a red Delete underlay. pan-y hands vertical scrolling to the list
+   and horizontal moves to the gesture, so neither fights the other.
+   The row background is opaque -- the old translucent "on" tint would
+   show red through it before a finger ever moved. */
+.chatswipe{position:relative;overflow:hidden;border-radius:15px;margin-bottom:3px}
+.swipedel{position:absolute;inset:0;display:flex;align-items:center;justify-content:space-between;
+  padding:0 18px;background:#8c2b31;color:#fff;font-size:13.5px;font-weight:720;
+  opacity:0;transition:opacity .12s,background .12s}
+.chatswipe.swiping .swipedel{opacity:1}
+.chatswipe.armed .swipedel{background:#e5484d}
+.swipedel span{display:flex;align-items:center;gap:7px}
+.swipedel svg{width:19px;height:19px;flex:none}
+.chatrow{position:relative;display:flex;align-items:center;gap:4px;border-radius:15px;
+  padding:4px 4px 4px 13px;background:#10101b;touch-action:pan-y}
+.chatrow.on{background:#201b3d}
+.chatrow.settling{transition:transform .2s cubic-bezier(.2,.9,.25,1)}
+.chatswipe.gone{transition:height .16s ease,margin-bottom .16s ease,opacity .16s ease;opacity:0}
 .chatrow .main{flex:1;min-width:0;text-align:left;padding:9px 0;min-height:52px}
 .chatrow .t{font-weight:620;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chatrow .d{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -310,6 +326,16 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
   font-size:14px;font-weight:620;opacity:0;pointer-events:none;transition:.22s;max-width:88vw;text-align:center;
   box-shadow:0 12px 34px rgba(0,0,0,.5)}
 #toast.show{opacity:1;transform:translate(-50%,0)}
+#undobar{position:fixed;left:14px;right:14px;bottom:calc(22px + var(--sab));z-index:61;
+  max-width:440px;margin:0 auto;display:flex;align-items:center;gap:10px;
+  background:#26263c;border:1px solid var(--line);color:var(--text);
+  padding:8px 8px 8px 18px;border-radius:18px;box-shadow:0 12px 34px rgba(0,0,0,.55);
+  opacity:0;pointer-events:none;transform:translateY(16px);transition:.2s}
+#undobar.show{opacity:1;pointer-events:auto;transform:none}
+#undobar .grow{flex:1;min-width:0;font-size:14px;font-weight:620;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#undobar button{flex:none;min-height:44px;padding:9px 18px;border-radius:13px;
+  background:rgba(124,92,255,.22);color:#c4b5ff;font-size:14.5px;font-weight:740}
 .topbar{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(--sat)) 10px 8px;
   border-bottom:1px solid rgba(42,42,66,.7);background:rgba(11,11,18,.88)}
 .topbar h2{margin:0;flex:1;font-size:18px}
@@ -676,6 +702,7 @@ h1{font-size:calc(28px * var(--ts))}h2{font-size:calc(19px * var(--ts))}
 <div id="updatebar"></div>
 <div id="storagebar"></div>
 <div id="toast" role="status"></div>
+<div id="undobar" role="status"></div>
 <script>
 "use strict";
 /* =====================================================================
@@ -2771,6 +2798,22 @@ function sortChats(chats){
     if(!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
     return (b.updated||0)-(a.updated||0);
   });
+}
+/* Swipe-to-delete, either direction (0.10.7). Far enough is a third
+   of the row, clamped so a narrow drawer and a wide one feel the
+   same; a clear flick counts sooner, but only in the direction the
+   row actually travelled, and never from a twitch. Undo is the real
+   safety -- this just keeps accidents rare. */
+function chatSwipeThreshold(width){
+  var w=+width||0;
+  return Math.min(110, Math.max(72, w*0.32));
+}
+function chatSwipeDeletes(dx, width, velocity){
+  dx=+dx||0; velocity=+velocity||0;
+  if(!dx) return false;
+  if(Math.abs(dx)>=chatSwipeThreshold(width)) return true;
+  return Math.abs(dx)>=44 && Math.abs(velocity)>=0.55 &&
+         (dx>0)===(velocity>0);
 }
 /* Tokens/second, best evidence first: server timings (llama.cpp /
    Unsloth predicted_per_second), then reported usage over measured
@@ -4946,7 +4989,8 @@ if(typeof module!=="undefined" && module.exports){
     extractCondenseArchives:extractCondenseArchives,
     readCondenseArchive:readCondenseArchive,
     undoCondenseInChat:undoCondenseInChat,
-    chatMatches:chatMatches,sortChats:sortChats,computeTokPerSec:computeTokPerSec,
+    chatMatches:chatMatches,sortChats:sortChats,chatSwipeThreshold:chatSwipeThreshold,
+    chatSwipeDeletes:chatSwipeDeletes,computeTokPerSec:computeTokPerSec,
     looksVisionCapable:looksVisionCapable,codeWrapHtml:codeWrapHtml,previewDocument:previewDocument,
     sourceUrl:sourceUrl,sourceLabel:sourceLabel,sourceDisplay:sourceDisplay,searchKey:searchKey,withGuessedScheme:withGuessedScheme,
     scrollDistanceFromBottom:scrollDistanceFromBottom,nextPinnedToBottom:nextPinnedToBottom,
@@ -5166,6 +5210,7 @@ Object.assign(ICON, {
   help:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5A2.6 2.6 0 1 1 12 13v1.5M12 17.6h.01"/></svg>',
   file:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffb224" stroke-width="1.9" stroke-linejoin="round"><path d="M6 2.5h8L19 7.5v14H6z"/><path d="M13.5 2.5v5.5H19M9 13h6M9 16.5h6" stroke-linecap="round"/></svg>',
   share:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 12v8.5h14V12"/></svg>',
+  trash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
   blocks:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2.2"/><rect x="13" y="3" width="8" height="8" rx="2.2"/><rect x="3" y="13" width="8" height="8" rx="2.2"/><path d="M17 13v8M13 17h8" stroke-linecap="round"/></svg>'
 });
 
@@ -10127,6 +10172,149 @@ function chatMatchesIndexed(c, query){
   }
   return hit.text.indexOf(q)>=0;
 }
+/* ---- swipe a chat away (0.10.7) --------------------------------------
+   Left or right, pinned or not: the row follows the finger over a red
+   Delete underlay, brightens once it has gone far enough, and either
+   flies out or settles back. The 3 dots keep their menu exactly --
+   a swipe never starts on them -- and touch-action:pan-y means the
+   list still scrolls under a vertical finger. No confirmation sheet:
+   the chat leaves at once and an Undo bar holds it, whole, for six
+   seconds. Its condense archives are only deleted when that window
+   closes, and photos are never swept on a save, so Undo restores the
+   real chat, not a shell of it. */
+var chatSwipeSuppressClickUntil = 0;
+var pendingChatDelete = null;   /* {chat,index,wasActive,fallbackId,autoId,timer} */
+function wireChatSwipe(){
+  if(!$ov.querySelectorAll) return;
+  $ov.querySelectorAll(".chatswipe .chatrow").forEach(function(row){
+    var wrap=row.parentNode, g=null;
+    function settleBack(){
+      row.classList.add("settling"); row.style.transform="";
+      wrap.classList.remove("armed");
+      setTimeout(function(){
+        row.classList.remove("settling"); wrap.classList.remove("swiping");
+      }, 220);
+    }
+    row.addEventListener("pointerdown", function(e){
+      if(e.isPrimary===false || (e.button!=null && e.button!==0)) return;
+      if(e.target.closest && e.target.closest(".more")) return;
+      g={id:e.pointerId, x:e.clientX, y:e.clientY, dx:0, locked:false,
+         width:wrap.offsetWidth||300, points:[{x:e.clientX, t:Date.now()}]};
+    });
+    row.addEventListener("pointermove", function(e){
+      if(!g || e.pointerId!==g.id) return;
+      var dx=e.clientX-g.x, dy=e.clientY-g.y;
+      if(!g.locked){
+        if(Math.abs(dy)>10 && Math.abs(dy)>=Math.abs(dx)){ g=null; return; }
+        if(Math.abs(dx)<10 || Math.abs(dx)<=Math.abs(dy)) return;
+        g.locked=true; wrap.classList.add("swiping");
+        try{ row.setPointerCapture(e.pointerId); }catch(err){}
+      }
+      g.dx=dx;
+      var now=Date.now();
+      g.points.push({x:e.clientX, t:now});
+      while(g.points.length>2 && now-g.points[0].t>120) g.points.shift();
+      row.style.transform="translateX("+dx+"px)";
+      wrap.classList.toggle("armed", chatSwipeDeletes(dx, g.width, 0));
+    });
+    function finish(e, cancelled){
+      if(!g || e.pointerId!==g.id) return;
+      var mine=g; g=null;
+      if(!mine.locked) return;
+      chatSwipeSuppressClickUntil=Date.now()+450;
+      var first=mine.points[0], last=mine.points[mine.points.length-1];
+      var velocity=last.t>first.t ? (last.x-first.x)/(last.t-first.t) : 0;
+      if(cancelled || !chatSwipeDeletes(mine.dx, mine.width, velocity))
+        return settleBack();
+      if(stream || busyTask){
+        settleBack();
+        toast("Wait for the current reply or condense to finish first");
+        return;
+      }
+      var id=row.getAttribute("data-chat-id");
+      row.classList.add("settling");
+      row.style.transform="translateX("+((mine.dx>0?1:-1)*(mine.width+12))+"px)";
+      setTimeout(function(){
+        wrap.style.height=wrap.offsetHeight+"px";
+        requestAnimationFrame(function(){
+          wrap.classList.add("gone");
+          wrap.style.height="0px"; wrap.style.marginBottom="0px";
+        });
+        setTimeout(function(){ swipeDeleteChat(id); }, 175);
+      }, 185);
+    }
+    row.addEventListener("pointerup", function(e){ finish(e,false); });
+    row.addEventListener("pointercancel", function(e){ finish(e,true); });
+  });
+}
+function renderKeepingDrawerScroll(){
+  var list=$ov.querySelector ? $ov.querySelector(".drawer .list") : null;
+  var top=list ? list.scrollTop : null;
+  render();
+  if(top!=null){
+    var again=$ov.querySelector ? $ov.querySelector(".drawer .list") : null;
+    if(again) again.scrollTop=top;
+  }
+}
+function hideUndoBar(){
+  var bar=el("undobar"); if(bar) bar.classList.remove("show");
+}
+function commitPendingChatDelete(){
+  var p=pendingChatDelete; if(!p) return;
+  pendingChatDelete=null; clearTimeout(p.timer); hideUndoBar();
+  (p.chat.condenseArchives||[]).forEach(function(a){
+    deleteCondenseArchiveFile(archiveBackend(), p.chat.id, a.id); });
+  delete stagedByChat[p.chat.id];
+}
+function swipeDeleteChat(id){
+  commitPendingChatDelete();          /* one Undo at a time */
+  var index=DB.chats.findIndex(function(c){ return c.id===id; });
+  if(index<0) return renderKeepingDrawerScroll();
+  var chat=DB.chats[index], wasActive=DB.activeChatId===id;
+  DB.chats.splice(index,1);
+  if(wasActive) DB.activeChatId=DB.chats[0] ? DB.chats[0].id : null;
+  if(!save()){
+    DB.chats.splice(index,0,chat);
+    if(wasActive) DB.activeChatId=id;
+    renderKeepingDrawerScroll();
+    toast("That chat couldn't be deleted");
+    return;
+  }
+  pendingChatDelete={chat:chat, index:index, wasActive:wasActive,
+    fallbackId:DB.activeChatId, autoId:null,
+    timer:setTimeout(commitPendingChatDelete, 6000)};
+  var emptied=!DB.chats.length;
+  renderKeepingDrawerScroll();
+  /* Deleting the last chat makes render start a blank one; remember
+     it so Undo can take that blank away again if it stayed blank. */
+  if(emptied && pendingChatDelete) pendingChatDelete.autoId=DB.activeChatId;
+  var bar=el("undobar");
+  if(bar){
+    bar.innerHTML='<span class="grow">Deleted &ldquo;'+
+      esc(chat.title||"New chat")+'&rdquo;</span>'+
+      '<button data-act="undo-chat-delete">Undo</button>';
+    bar.classList.add("show");
+  }
+}
+function undoChatDelete(){
+  var p=pendingChatDelete; if(!p) return hideUndoBar();
+  pendingChatDelete=null; clearTimeout(p.timer); hideUndoBar();
+  if(p.autoId){
+    var auto=chatById(p.autoId);
+    if(auto && !(auto.messages||[]).length && !(auto.draft||"").trim())
+      DB.chats=DB.chats.filter(function(c){ return c.id!==p.autoId; });
+  }
+  if(!chatById(p.chat.id))
+    DB.chats.splice(Math.min(p.index, DB.chats.length), 0, p.chat);
+  /* Back to it only if nothing else was chosen in the meantime. */
+  if(p.wasActive &&
+     (DB.activeChatId===p.fallbackId || DB.activeChatId===p.autoId ||
+      !chatById(DB.activeChatId)))
+    DB.activeChatId=p.chat.id;
+  save();
+  renderKeepingDrawerScroll();
+  toast("Chat restored");
+}
 function renderOverlay(){
   if(!overlay){ $ov.innerHTML=""; return; }
   var k=overlay.kind;
@@ -10150,12 +10338,14 @@ function renderOverlay(){
         : !q ? '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="min-height:46px;font-size:14px;color:var(--muted)">+ Custom assistants</button>' : "")+
       (chats.length ? chats.map(c=>{
         var conn=connById(c.connId);
-        return '<div class="chatrow'+(c.id===DB.activeChatId?" on":"")+'">'+
+        return '<div class="chatswipe"><div class="swipedel" aria-hidden="true">'+
+          '<span>'+ICON.trash+'Delete</span><span>Delete'+ICON.trash+'</span></div>'+
+          '<div class="chatrow'+(c.id===DB.activeChatId?" on":"")+'" data-chat-id="'+c.id+'">'+
           (c.pinned?'<span class="pinmark" title="Pinned">●</span>':"")+
           '<button class="main" data-act="open-chat" data-id="'+c.id+'">'+
           '<div class="t">'+esc(c.title||"New chat")+"</div>"+
           '<div class="d">'+esc([(chatAssistant(c)||{}).name||null, c.model?modelDisplayName(conn,c.model):null, conn?conn.name:null].filter(Boolean).join(" · ")||"No model yet")+"</div></button>"+
-          '<button class="more" data-act="chat-menu" data-id="'+c.id+'" aria-label="Chat options">&#8943;</button></div>';
+          '<button class="more" data-act="chat-menu" data-id="'+c.id+'" aria-label="Chat options">&#8943;</button></div></div>';
       }).join("") : '<p class="small faint" style="padding:14px">'+
           (q?"No chats match that.":"No chats yet.")+"</p>")+
       "</div>"+
@@ -10171,6 +10361,7 @@ function renderOverlay(){
         var n=el("chat-search"); if(n){ n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){} }
       }, 140);
     });
+    wireChatSwipe();
     return;
   }
   if(k==="providers"){
@@ -11558,6 +11749,9 @@ function exportFilename(c){
   return slug+".md";
 }
 document.addEventListener("click", function(e){
+  /* The click a swipe leaves behind is not a tap: without this,
+     letting go of a half-swiped chat would open it. */
+  if(Date.now()<chatSwipeSuppressClickUntil) return;
   var closest = sel => e.target.closest ? e.target.closest(sel) : null;
   function blobText(ref, field){
     var b=codeBlob(ref);
@@ -11871,6 +12065,7 @@ document.addEventListener("click", function(e){
       setTimeout(()=>{ var ta=el("composer"); if(ta) ta.focus(); },60); break;
     case "open-chat": DB.activeChatId=id; overlay=null; screen="chat"; save(); render(); break;
     case "chat-menu": overlay={kind:"chatMenu", id:id}; renderOverlay(); break;
+    case "undo-chat-delete": undoChatDelete(); break;
     case "pin-chat": {
       var pc=chatById(id); if(pc){ pc.pinned=!pc.pinned; save(); }
       overlay={kind:"drawer", query:""}; renderOverlay(); break; }

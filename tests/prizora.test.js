@@ -4219,8 +4219,35 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="36"/.test(manifest) && /versionName="0\.10\.6"/.test(manifest),
-     "0.10.6, versionCode 36");
+  ok(/versionCode="37"/.test(manifest) && /versionName="0\.10\.7"/.test(manifest),
+     "0.10.7, versionCode 37");
+  /* Swipe a chat away (0.10.7): either direction, a real threshold,
+     a flick counts sooner, a twitch never does -- and the 3 dots
+     keep their menu, with Undo holding the whole chat. */
+  {
+    eq([P.chatSwipeThreshold(310), P.chatSwipeThreshold(100), P.chatSwipeThreshold(900)],
+       [99.2, 72, 110], "threshold is a third of the row, clamped");
+    eq([P.chatSwipeDeletes(120,310,0), P.chatSwipeDeletes(-120,310,0),
+        P.chatSwipeDeletes(60,310,0), P.chatSwipeDeletes(-60,310,0),
+        P.chatSwipeDeletes(0,310,2)], [true,true,false,false,false],
+       "far enough deletes either way; halfway and still do not");
+    eq([P.chatSwipeDeletes(50,310,0.8), P.chatSwipeDeletes(-50,310,-0.8),
+        P.chatSwipeDeletes(50,310,-0.8), P.chatSwipeDeletes(20,310,2),
+        P.chatSwipeDeletes(50,310,0.3)], [true,true,false,false,false],
+       "a flick counts only the way the row travelled, never a twitch");
+    ok(/touch-action:pan-y/.test(html) && /chatswipe/.test(script) &&
+       /closest\("\.more"\)/.test(script) &&
+       /data-act="chat-menu"/.test(script) && /ask-delete-chat/.test(script),
+       "list scrolls vertically; a swipe never starts on the 3 dots; menu kept");
+    ok(/undo-chat-delete/.test(script) && /pendingChatDelete/.test(script) &&
+       /commitPendingChatDelete, 6000/.test(script) &&
+       /chatSwipeSuppressClickUntil/.test(script),
+       "six seconds of Undo, and the swipe's leftover click opens nothing");
+    const del=script.slice(script.indexOf("function swipeDeleteChat"),
+                           script.indexOf("function undoChatDelete"));
+    ok(!/deleteCondenseArchiveFile/.test(del) && /if\(!save\(\)\)/.test(del),
+       "archives survive the Undo window; a failed save puts the chat back");
+  }
   /* Web search on by default (0.10.5), everywhere general: a fresh
      or existing general chat, and the assistant at every press. An
      explicit off after the one-time migration stays off, and a
