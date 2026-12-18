@@ -1261,3 +1261,39 @@ words. 1426 checks, the crypto driven for real in node and on a
 plain JVM. Needs the phone: open it (chat works, keys still filled
 in), the assistant, and Settings -> Privacy & about for StrongBox
 or hardware.
+
+## 0.11.1 (versionCode 42) -- a realistic voice you run yourself
+
+Settings -> AI voice now has two plain choices. Phone voice is still
+the default, unchanged. My voice server is bring-your-own, exactly
+like models: Prizora runs no voice server and the address starts
+blank. Point it at Kokoro on your own computer (a folded-away guide
+in Settings gives the one Docker line, port 8880, and the Tailscale
+or home-network address), or at any service that speaks the OpenAI
+way, with your own key. The address is forgiving -- bare host:8880,
+with or without http or /v1, or the whole speech address pasted.
+Get voices asks the server what it really has; known Kokoro voices
+and typing a name are there when it does not list them. Test voice
+speaks from Settings and fails in plain sentences. The key is
+keystore-encrypted like every other, left out of backups by default,
+and never carried to a different server.
+
+Live talk in the app and in the assistant dialog asks for each
+sentence as the model streams it, makes the next while the last
+plays, and plays strictly in order from memory -- no spoken audio
+is ever written to disk. Interrupt and End hang up on anything
+still being made. If the server does not answer mid-call, every
+sentence still waiting goes to the phone's voice in order, the call
+says so plainly and stays on the phone, and the reply is on screen
+either way. A cold Kokoro loading its model gets its time; the
+watchdog outlasts the server's own timeout instead of killing it.
+
+Honest limits: the computer must be on and reachable, the first
+sentence after a cold start can be slow, and spoken replies go to
+whatever server you chose -- your own keeps them home, a cloud
+voice sees them. Speech recognition is still Android's. Same
+signing key, no new permissions, additive data only. 1493 checks,
+the request and queue driven against simulated servers -- no real
+Kokoro ran in the tests, so it needs a real computer and phone:
+run the Docker line, Get voices, Test voice, then a live call in
+the app and from the pill.

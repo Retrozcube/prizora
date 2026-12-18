@@ -423,8 +423,15 @@ Only for cloud providers. If you run a model on your own computer
 Tailscale it works from anywhere.
 
 **Whose voices does live talk use?**
-Your phone's own text-to-speech voices, with a speed slider. Speech
-recognition is Android's. Fast voice replies skip thinking so answers
+Your phone's own by default. Or, in Settings → AI voice, a voice server
+you bring — Kokoro running free on your own computer for a realistic
+voice (the app has a short setup guide; one Docker line, port 8880,
+Tailscale or home Wi-Fi), or a cloud voice with your own key. Prizora
+runs no voice server. Sentences are made as the model streams them and
+played from memory, and if your server doesn't answer mid-call the
+phone's voice finishes the reply. Spoken replies go to the server you
+chose, so your own computer keeps them home. Speech recognition is
+Android's either way, and fast voice replies skip thinking so answers
 start quickly.
 
 **How does web search work without a Prizora server?**

@@ -62,6 +62,8 @@ final class AssistantCore {
         boolean fastVoice = true;
         String voiceName = "";
         double voiceRate = 1.0;
+        /** 0.11.1: the user's own voice server, or null for the phone. */
+        VoiceServerCore.Config voiceServer;
         String defaultConnId;
         String defaultModel;
         String activeConnId;
@@ -268,6 +270,23 @@ final class AssistantCore {
                 double rate = AssistantJson.number(voice, "rate", 1.0);
                 config.voiceRate = Math.min(2.0, Math.max(0.5,
                         rate > 0 ? rate : 1.0));
+                if ("server".equals(AssistantJson.string(voice, "source"))) {
+                    // The key opens the same way every other secret
+                    // does (0.11.0); a locked one is never sent, and
+                    // a home Kokoro needs none anyway.
+                    Opened key = openSecret(
+                            AssistantJson.stringOr(voice, "serverKey", ""),
+                            opener);
+                    VoiceServerCore.Config server = VoiceServerCore.config(
+                            AssistantJson.stringOr(voice, "serverUrl", ""),
+                            key.locked ? "" : key.value,
+                            AssistantJson.stringOr(voice, "serverModel", ""),
+                            AssistantJson.stringOr(voice, "serverVoice", ""),
+                            config.voiceRate);
+                    if (server.usable()) {
+                        config.voiceServer = server;
+                    }
+                }
             }
         }
         if (activeChat != null) {
@@ -1446,7 +1465,14 @@ final class AssistantCore {
 
     /** Generous, but finite: live talk never sits on Speaking. */
     static long ttsWatchdogMs(int chars, double rate) {
+        return ttsWatchdogMs(chars, rate, false);
+    }
+
+    static long ttsWatchdogMs(int chars, double rate, boolean server) {
         double r = Math.min(2.0, Math.max(0.5, rate > 0 ? rate : 1.0));
-        return Math.round(12000 + Math.max(0, chars) * 115.0 / r);
+        // A voice server gets its fetch time too, like the app: its
+        // own read timeout is 30s and the watchdog must outlast it.
+        return Math.round(12000 + (server ? 34000 : 0)
+                + Math.max(0, chars) * 115.0 / r);
     }
 }

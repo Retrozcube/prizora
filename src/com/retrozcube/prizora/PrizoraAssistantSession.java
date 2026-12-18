@@ -62,6 +62,7 @@ import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -247,6 +248,12 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private int utterancesOut;
     private int utteranceSeq;
     private long lastTtsProgressAt;
+    // The user's own voice server (0.11.1), and this call's fallback.
+    private VoiceServer voiceServer;
+    private boolean voiceFallback;
+    private String voiceNote = "";
+    private final LinkedHashMap<String, String> serverClauses =
+            new LinkedHashMap<String, String>();
     private AudioFocusRequest focusRequest;
     private boolean focusHeld;
 
@@ -2037,7 +2044,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                         speakClause(clause);
                     }
                     if (content.length() > 0) {
-                        liveNote = "";
+                        liveNote = voiceNote;
                         livePhase = utterancesOut > 0 || !pendingClauses.isEmpty()
                                 ? LIVE_SPEAKING : LIVE_THINKING;
                         modelCaption.setText(tail(
@@ -2830,6 +2837,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         ensureChat();
         livePhase = LIVE_WAITING;
         liveNote = "";
+        voiceFallback = false; // a new call tries the server again
+        voiceNote = "";
         userCaption.setText("");
         modelCaption.setText("");
         renderMode(wasPill);
@@ -2924,7 +2933,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         modelCaption.setText(tail(
                 AssistantCore.stripForSpeech(t.msg.content), 700));
-        if (result.cancelled || ttsFailed
+        if (result.cancelled
                 || (utterancesOut == 0 && pendingClauses.isEmpty())) {
             startListening(SPEECH_LIVE, 300);
         } else {
@@ -3069,7 +3078,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                                             pendingClauses);
                                     pendingClauses.clear();
                                     for (String clause : queued) {
-                                        speakClause(clause);
+                                        speakPhoneClause(clause);
                                     }
                                 }
                             });
@@ -3118,7 +3127,92 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
     }
 
+    /**
+     * One streamed clause, whichever voice is chosen (0.11.1). The
+     * server queue fetches it while the last sentence plays; the
+     * first failure hands everything still waiting to the phone, in
+     * order, and this call stays there -- the reply is never lost
+     * and live talk never hangs on a computer that went to sleep.
+     */
     private void speakClause(String clause) {
+        if (clause == null || clause.trim().length() == 0) {
+            return;
+        }
+        if (!voiceFallback && config != null && config.voiceServer != null) {
+            if (voiceServer == null) {
+                voiceServer = new VoiceServer(
+                        AudioAttributes.USAGE_ASSISTANT,
+                        new VoiceServerCore.Events() {
+                            @Override public void onStart(String id) {
+                                lastTtsProgressAt =
+                                        SystemClock.elapsedRealtime();
+                            }
+
+                            @Override public void onDone(final String id) {
+                                ui.post(new Runnable() {
+                                    @Override public void run() {
+                                        serverClauses.remove(id);
+                                    }
+                                });
+                                utteranceSettled();
+                            }
+
+                            @Override public void onError(String id,
+                                    final String message) {
+                                ui.post(new Runnable() {
+                                    @Override public void run() {
+                                        voiceServerFailed(message);
+                                    }
+                                });
+                            }
+                        });
+            }
+            requestFocus();
+            String id = "prizora-voice-" + (++utteranceSeq);
+            serverClauses.put(id, clause);
+            utterancesOut++;
+            lastTtsProgressAt = SystemClock.elapsedRealtime();
+            if (!voiceServer.speak(id, config.voiceServer, clause)) {
+                serverClauses.remove(id);
+                utterancesOut = Math.max(0, utterancesOut - 1);
+                voiceServerFailed("Too much speech was already waiting.");
+            }
+            return;
+        }
+        speakPhoneClause(clause);
+    }
+
+    /** UI thread: the phone takes over everything still waiting. */
+    private void voiceServerFailed(String message) {
+        if (voiceFallback) {
+            return;
+        }
+        voiceFallback = true;
+        if (voiceServer != null) {
+            voiceServer.stop();
+        }
+        List<String> waiting =
+                new ArrayList<String>(serverClauses.values());
+        serverClauses.clear();
+        // Those utterances are counted again as the phone takes them.
+        utterancesOut = Math.max(0, utterancesOut - waiting.size());
+        voiceNote = "Your voice server did not answer, so this call "
+                + "switched to the phone's voice. " + message;
+        liveNote = voiceNote;
+        lastTtsProgressAt = SystemClock.elapsedRealtime();
+        for (String clause : waiting) {
+            speakPhoneClause(clause);
+        }
+        if (mode == MODE_LIVE) {
+            renderLive();
+            if (turn == null && livePhase == LIVE_SPEAKING
+                    && utterancesOut == 0 && pendingClauses.isEmpty()) {
+                startListening(SPEECH_LIVE, 300);
+            }
+        }
+    }
+
+    private void speakPhoneClause(String clause) {
         if (clause == null || clause.trim().length() == 0 || ttsFailed) {
             return;
         }
@@ -3171,7 +3265,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 long idle = SystemClock.elapsedRealtime() - lastTtsProgressAt;
                 double rate = config == null ? 1.0 : config.voiceRate;
                 if (utterancesOut > 0
-                        && idle > AssistantCore.ttsWatchdogMs(160, rate)) {
+                        && idle > AssistantCore.ttsWatchdogMs(160, rate,
+                                !serverClauses.isEmpty())) {
                     stopTts();
                     startListening(SPEECH_LIVE, 300);
                     return;
@@ -3186,6 +3281,10 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void stopTts() {
+        if (voiceServer != null) {
+            voiceServer.stop(); // playback and anything still being made
+        }
+        serverClauses.clear();
         pendingClauses.clear();
         utterancesOut = 0;
         if (tts != null) {

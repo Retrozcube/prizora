@@ -1456,7 +1456,12 @@ function defaultSettings(){
     searchOnByDefaultMigrated:true,
     webSearch:true,   /* 0.10.6: the one switch -- assistant always, new chats by default */
     searchService:{kind:"tavily", apiKey:"", url:"", keys:{tavily:"",brave:"",serper:""}},
-    voice:{name:"", rate:1, fastVoice:true},
+    /* 0.11.1: the phone's voice, or a voice server the user brings
+       (Kokoro on their own computer). Blank address, phone default:
+       Prizora has no voice server, exactly like it has no models. */
+    voice:{name:"", rate:1, fastVoice:true, source:"phone",
+           serverUrl:"", serverKey:"", serverModel:"kokoro",
+           serverVoice:"af_heart"},
     notifications:false,
     textSize:"normal",   /* 0.6.0: small|normal|large|extra */
     /* 0.4.0 additive: "ask" = before every plugin tool call (the
@@ -1501,6 +1506,16 @@ function migrateDB(d){
   if(["small","normal","large","extra"].indexOf(d.settings.textSize)<0)
     d.settings.textSize="normal";
   d.settings.voice.rate = Math.min(2, Math.max(0.5, +d.settings.voice.rate || 1));
+  var vce = d.settings.voice;
+  if(vce.source!=="server") vce.source="phone";
+  vce.serverUrl = typeof vce.serverUrl==="string" ? vce.serverUrl.slice(0,500) : "";
+  /* The key is never trimmed or bounded here: decryption ran first,
+     and a bound must never trim a secret (0.11.0's rule). */
+  if(typeof vce.serverKey!=="string") vce.serverKey="";
+  vce.serverModel = (typeof vce.serverModel==="string" && vce.serverModel.trim())
+    ? vce.serverModel.trim().slice(0,120) : "kokoro";
+  vce.serverVoice = (typeof vce.serverVoice==="string" && vce.serverVoice.trim())
+    ? vce.serverVoice.trim().slice(0,120) : "af_heart";
   var upd = d.settings.updates;
   upd.autoCheck = upd.autoCheck!==false;
   upd.lastCheck = (+upd.lastCheck>0) ? +upd.lastCheck : 0;
@@ -2255,9 +2270,123 @@ function speechRestartDelay(kind, errors){
    presumed stuck (0.6.0). Generous -- slow voices and a phone busy
    loading a model are real -- but finite, so live talk can never sit
    on "Speaking" until the user gives up and taps End. */
-function ttsWatchdogMs(chars, rate){
+function ttsWatchdogMs(chars, rate, server){
   var r = Math.min(2, Math.max(0.5, +rate || 1));
-  return Math.round(12000 + Math.max(0,+chars||0)*115/r);
+  /* A voice server gets its fetch time too (0.11.1): a cold Kokoro
+     loading its model is slow once, and its own read timeout is 30s,
+     so the watchdog must outlast that or it would kill a server that
+     was about to answer -- or about to fail plainly and fall back. */
+  return Math.round(12000 + (server ? 34000 : 0) +
+    Math.max(0,+chars||0)*115/r);
+}
+
+/* ---- your own voice server (0.11.1) ----------------------------------
+   Kokoro on the user's own computer, or anything else that answers
+   the OpenAI speech address. Bring-your-own, like models: Prizora
+   runs no voice server, the address starts blank, and the phone's
+   voice stays the default. The native half (VoiceServerCore) shapes
+   the same request and judges the same address, because the
+   assistant dialog reads the stored settings without this page. */
+var KOKORO_VOICES = [
+  ["af_heart","Heart — warm, American"],
+  ["af_bella","Bella — American"],
+  ["af_nicole","Nicole — American"],
+  ["af_sarah","Sarah — American"],
+  ["af_sky","Sky — American"],
+  ["af_nova","Nova — American"],
+  ["am_michael","Michael — American"],
+  ["am_fenrir","Fenrir — American"],
+  ["am_puck","Puck — American"],
+  ["am_adam","Adam — American"],
+  ["bf_emma","Emma — British"],
+  ["bf_isabella","Isabella — British"],
+  ["bm_george","George — British"],
+  ["bm_lewis","Lewis — British"]
+];
+function voiceServerVoiceLabel(id){
+  for(var i=0;i<KOKORO_VOICES.length;i++)
+    if(KOKORO_VOICES[i][0]===id) return KOKORO_VOICES[i][1];
+  return String(id||"");
+}
+/* Bare host:8880, with or without http, with or without /v1, or the
+   whole speech address pasted from a guide -- one base address. A
+   path that is neither empty nor /v1 is kept: someone behind their
+   own reverse proxy knows their prefix better than Prizora does. */
+function normalizeVoiceServerUrl(raw){
+  var u = String(raw||"").trim().replace(/\s+/g,"").split(/[?#]/)[0];
+  if(!u) return "";
+  if(/^[a-z][a-z0-9+.-]*:\/\//i.test(u) && !/^https?:\/\//i.test(u)) return "";
+  u = withGuessedScheme(u).replace(/\/+$/,"");
+  u = u.replace(/\/(v1\/)?audio\/(speech|voices)$/i,"")
+       .replace(/\/(docs|web)$/i,"").replace(/\/+$/,"");
+  var m = u.match(/^(https?:\/\/[^\/]+)(\/.*)?$/i);
+  if(!m) return "";
+  return m[2] ? u : m[1]+"/v1";
+}
+/* The chosen server as one config, or null when there is no usable
+   address. Source is the caller's question: Settings tests a server
+   before anyone has to trust it with a call. */
+function voiceServerConfig(v){
+  v = v||{};
+  var base = normalizeVoiceServerUrl(v.serverUrl);
+  if(!base) return null;
+  return {baseUrl:base, speechUrl:base+"/audio/speech",
+    voicesUrl:base+"/audio/voices",
+    apiKey:String(v.serverKey||"").trim(),
+    model:String(v.serverModel||"").trim() || "kokoro",
+    voice:String(v.serverVoice||"").trim() || "af_heart",
+    speed:Math.min(2, Math.max(0.5, +v.rate || 1))};
+}
+function voiceServerSpeechRequest(cfg, text){
+  var headers = {"Content-Type":"application/json",
+                 "Accept":"audio/mpeg, audio/*, application/json"};
+  if(cfg.apiKey) headers["Authorization"] = "Bearer "+cfg.apiKey;
+  return {method:"POST", url:cfg.speechUrl, headers:headers,
+    body:{model:cfg.model, input:String(text||""), voice:cfg.voice,
+          response_format:"mp3", speed:cfg.speed}};
+}
+/* Kokoro lists {voices:[{id,name}...]}; older builds and other
+   servers send strings, {data:[...]} or a bare list. */
+function parseVoiceList(json){
+  var arr = Array.isArray(json) ? json
+    : json && Array.isArray(json.voices) ? json.voices
+    : json && Array.isArray(json.data) ? json.data : [];
+  var seen={}, out=[];
+  arr.forEach(function(v){
+    var id = typeof v==="string" ? v : v && (v.id || v.name || v.voice);
+    id = String(id||"").trim();
+    if(id && !seen[id] && out.length<300){ seen[id]=1; out.push(id); }
+  });
+  return out;
+}
+function voiceServerHttpError(status, bodyText){
+  var detail="";
+  try{
+    var j=JSON.parse(bodyText||"");
+    detail = (j.error && (j.error.message||j.error)) || j.detail || j.message || "";
+    if(typeof detail!=="string") detail="";
+  }catch(e){}
+  detail = redactSecrets(detail, 180);
+  var said = detail ? " It said: "+detail : "";
+  if(status===401 || status===403)
+    return "Your voice server refused the key (or wants one). Check the API key below."+said;
+  if(status===404)
+    return "That address answered, but there is no voice service there. Kokoro is usually port 8880, like http://your-computer:8880."+said;
+  if(status===400 || status===422)
+    return "Your voice server would not do that — usually the voice or model name. Kokoro's model is kokoro and a voice like af_heart."+said;
+  if(status>=500)
+    return "Your voice server hit an error of its own ("+status+"). Its own log on that computer will say more."+said;
+  return "Your voice server answered "+status+" instead of speaking."+said;
+}
+/* What the phone's voice takes over when a server fails mid-call:
+   every clause still waiting on the server, in the order it was
+   streamed, none lost and none repeated. Clauses already spoken are
+   not pending, so they are not here. */
+function voiceFallbackClauses(order, pending, serverIds, texts){
+  return (order||[]).filter(function(id){
+      return pending.indexOf(id)>=0 && serverIds.indexOf(id)>=0 &&
+             String((texts||{})[id]||"").trim();
+    }).map(function(id){ return {id:id, text:texts[id]}; });
 }
 /* Dictation must never eat typing (0.6.0). Partials revise the whole
    utterance, so the naive "base + spoken" overwrote anything typed
@@ -4240,6 +4369,9 @@ function secretFields(db){
     fields.push({id:"plugin:"+(p.id||"#"+i)+":token", obj:p, key:"token"});
     fields.push({id:"plugin:"+(p.id||"#"+i)+":headersText", obj:p, key:"headersText"});
   });
+  var vce = db.settings && db.settings.voice;
+  if(vce && typeof vce==="object")
+    fields.push({id:"voice:serverKey", obj:vce, key:"serverKey"});
   var svc = db.settings && db.settings.searchService;
   if(svc && typeof svc==="object"){
     fields.push({id:"search:apiKey:"+(svc.kind||""), obj:svc, key:"apiKey"});
@@ -4321,6 +4453,8 @@ function createSecretVault(codec){
     copy.plugins = records(db.plugins);
     if(db.settings && typeof db.settings==="object"){
       copy.settings = Object.assign({}, db.settings);
+      if(db.settings.voice && typeof db.settings.voice==="object")
+        copy.settings.voice = Object.assign({}, db.settings.voice);
       var svc = db.settings.searchService;
       if(svc && typeof svc==="object"){
         copy.settings.searchService = Object.assign({}, svc);
@@ -4758,6 +4892,8 @@ var BACKUP_FORMAT = "prizora-backup", BACKUP_VERSION = 1;
 function stripSecrets(db){
   ((db && db.connections)||[]).forEach(function(c){ c.apiKey=""; });
   ((db && db.plugins)||[]).forEach(function(p){ p.token=""; p.headersText=""; });
+  var vce = db && db.settings && db.settings.voice;
+  if(vce) vce.serverKey="";
   var svc = db && db.settings && db.settings.searchService;
   if(svc){ svc.apiKey=""; if(svc.keys) Object.keys(svc.keys).forEach(function(k){ svc.keys[k]=""; }); }
   return db;
@@ -4890,6 +5026,14 @@ function carryOverKeys(current, incoming){
     });
     if(!b.apiKey) b.apiKey = (b.keys && b.keys[b.kind]) || a.apiKey || "";
   }
+  var va = current&&current.settings&&current.settings.voice;
+  var vb = incoming&&incoming.settings&&incoming.settings.voice;
+  /* Same server only: a key is never carried to a different address
+     because a backup named one. */
+  if(va && vb && !vb.serverKey && va.serverKey &&
+     normalizeVoiceServerUrl(va.serverUrl) &&
+     normalizeVoiceServerUrl(va.serverUrl)===normalizeVoiceServerUrl(vb.serverUrl))
+    vb.serverKey = va.serverKey;
   return incoming;
 }
 /* Merge is a union that trusts the phone first: new chats,
@@ -5379,6 +5523,14 @@ if(typeof module!=="undefined" && module.exports){
     SEARCH_RESERVE_TOKENS:SEARCH_RESERVE_TOKENS,
     speechErrorKind:speechErrorKind, speechRestartDelay:speechRestartDelay,
     ttsWatchdogMs:ttsWatchdogMs, dictationDraft:dictationDraft,
+    KOKORO_VOICES:KOKORO_VOICES,
+    voiceServerVoiceLabel:voiceServerVoiceLabel,
+    normalizeVoiceServerUrl:normalizeVoiceServerUrl,
+    voiceServerConfig:voiceServerConfig,
+    voiceServerSpeechRequest:voiceServerSpeechRequest,
+    parseVoiceList:parseVoiceList,
+    voiceServerHttpError:voiceServerHttpError,
+    voiceFallbackClauses:voiceFallbackClauses,
     codeBlob:codeBlob, codeBlobId:codeBlobId,
     ASSISTANT_INSTRUCTIONS_MAX:ASSISTANT_INSTRUCTIONS_MAX,
     ATTACHMENT_MAX_FILES:ATTACHMENT_MAX_FILES, filesOf:filesOf,
@@ -5405,7 +5557,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.11.0";
+var VERSION = "0.11.1";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -5891,6 +6043,7 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
       ttsState.ready = !!p.ready; ttsState.voices = Array.isArray(p.voices)?p.voices:[];
       if(screen==="settings" && settingsSection==="voice") renderSettings();
     }
+    if(voiceTest && p.id===voiceTest.id) handleVoiceTestEvent(type, p);
     if(ttsHandler) ttsHandler(type, p);
   } else if(channel==="preview" && type==="fix"){
     /* "Ask model to fix": the error lands in the composer for the user
@@ -5957,12 +6110,149 @@ function initTTS(){
   if(ttsState.asked || !nativeHas("ttsInit")) return;
   ttsState.asked = true; nativeCall("ttsInit");
 }
-function speakText(id, text){
+/* One clause, whichever voice is chosen (0.11.1). Returns "server",
+   "phone" or false, so a call knows exactly what it is waiting on
+   and can hand the server's clauses to the phone if it fails. A
+   server with no usable address is simply the phone, never silence
+   -- except a Settings test, which asked about that server. */
+var voiceTest = null;      /* {id, busy, ok, msg} -- Settings only */
+var voiceUi = {voices:null, forUrl:"", msg:"", ok:false, busy:false, manual:false};
+function speakText(id, text, opts){
   if(!text) return false;
+  opts = opts||{};
+  var v = DB.settings.voice;
+  if(!opts.phone && (opts.server || v.source==="server") &&
+     nativeHas("voiceServerSpeak")){
+    var cfg = voiceServerConfig(v);
+    if(cfg){
+      nativeCall("voiceServerSpeak", id, text, JSON.stringify(cfg));
+      return "server";
+    }
+    if(opts.server) return false;
+  }
   initTTS();
   if(!nativeHas("ttsSpeak")) return false;
-  nativeCall("ttsSpeak", id, text, +DB.settings.voice.rate||1, DB.settings.voice.name||"");
-  return true;
+  nativeCall("ttsSpeak", id, text, +v.rate||1, v.name||"");
+  return "phone";
+}
+function handleVoiceTestEvent(type, p){
+  if(type==="start"){
+    voiceTest = {id:p.id, busy:false, ok:true,
+      msg:"It works — that is your voice server speaking."};
+  } else if(type==="error"){
+    voiceTest = {id:p.id, busy:false, ok:false,
+      msg:String(p.message||"Your voice server did not answer.")+
+        " Live talk will use the phone's voice until it does."};
+  } else return;
+  if(screen==="settings" && settingsSection==="voice") renderSettings();
+}
+function readVoiceServerFields(){
+  var v = DB.settings.voice;
+  if(el("vs-url")){
+    var raw = el("vs-url").value.trim();
+    v.serverUrl = raw ? (normalizeVoiceServerUrl(raw) || raw) : "";
+  }
+  if(el("vs-key")) v.serverKey = el("vs-key").value.trim();
+  if(el("vs-model")) v.serverModel = el("vs-model").value.trim() || "kokoro";
+  if(el("vs-voice-manual"))
+    v.serverVoice = el("vs-voice-manual").value.trim() || v.serverVoice;
+  else if(el("vs-voice") && el("vs-voice").value &&
+          el("vs-voice").value!=="__manual")
+    v.serverVoice = el("vs-voice").value;
+  save();
+}
+/* Ask the server what voices it really has; Kokoro answers, some
+   cloud services do not, and then the known list and typing a name
+   are still right there. */
+async function fetchVoiceServerVoices(){
+  readVoiceServerFields();
+  var cfg = voiceServerConfig(DB.settings.voice);
+  if(!cfg){
+    voiceUi.msg="Add your voice server's address first — for Kokoro, "+
+      "something like http://your-computer:8880.";
+    voiceUi.ok=false; return renderSettings();
+  }
+  voiceUi.busy=true; voiceUi.msg=""; renderSettings();
+  var headers={"Accept":"application/json"};
+  if(cfg.apiKey) headers["Authorization"]="Bearer "+cfg.apiKey;
+  try{
+    var r = await httpRequest({method:"GET", url:cfg.voicesUrl,
+      headers:headers, stream:false, timeoutMs:15000,
+      maxChars:400000}).promise;
+    if(r.cancelled) throw new Error("Your voice server took too long to list its voices. Check the computer is on and Kokoro is running.");
+    if(r.status<200 || r.status>=300)
+      throw new Error(r.status===404
+        ? "That server does not list its voices, so pick from the list below or type a name. Test voice is the real check."
+        : voiceServerHttpError(r.status, r.text));
+    var voices=[];
+    try{ voices=parseVoiceList(JSON.parse(r.text)); }catch(e){}
+    if(!voices.length) throw new Error("Your voice server answered, but with no voices Prizora understands. Pick from the list below or type a name.");
+    voiceUi.voices=voices; voiceUi.forUrl=cfg.baseUrl; voiceUi.manual=false;
+    voiceUi.ok=true;
+    voiceUi.msg="It answered — "+voices.length+" voices. Pick one, then Test voice.";
+  }catch(e){
+    voiceUi.ok=false;
+    voiceUi.msg=/^Your voice|^That /.test(e.message||"") ? e.message
+      : "Prizora could not reach your voice server. Check the computer is on, Kokoro is running on port 8880, and Tailscale or Wi-Fi can see it from this phone.";
+  }
+  voiceUi.busy=false;
+  if(screen==="settings" && settingsSection==="voice") renderSettings();
+}
+var KOKORO_DOCKER_COMMAND =
+  "docker run -d --name kokoro --restart unless-stopped -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest";
+function voiceServerGuideHtml(){
+  return '<details class="think" style="margin-top:16px"><summary>'+
+    "How to run Kokoro on your own computer</summary><div class=\"tin\">"+
+    '<p style="margin:0 0 10px">Kokoro is a free, realistic voice that runs on <b>your</b> computer. No account, nothing to pay, and your replies never go to a voice company. It needs that computer on while you talk.</p>'+
+    '<p style="margin:0 0 10px"><b>1.</b> Install <b>Docker Desktop</b> from docker.com if you do not have it, and open it once. On Windows it may ask to restart.</p>'+
+    '<p style="margin:0 0 6px"><b>2.</b> Open Terminal (Mac) or PowerShell (Windows) and run this one line. The first time it downloads Kokoro, which can take a while:</p>'+
+    '<div class="codewrap"><pre style="white-space:pre-wrap;word-break:break-all">'+esc(KOKORO_DOCKER_COMMAND)+"</pre></div>"+
+    '<button class="btn" data-act="voice-guide-copy" style="margin:8px 0 10px">Copy that line</button>'+
+    '<p style="margin:0 0 10px"><b>3.</b> On that computer, open <b>http://localhost:8880/web</b> in a browser. If Kokoro\'s page shows, it is running. The line above also starts it again whenever Docker starts.</p>'+
+    '<p style="margin:0 0 10px"><b>4.</b> Put the address above. At home: <b>http://your-computer:8880</b> with your computer\'s name or its local address. From anywhere: its Tailscale name or address with <b>:8880</b>, with Tailscale on both the computer and this phone — the same way a local model already reaches you.</p>'+
+    '<p style="margin:0 0 10px">Then tap <b>Get voices</b> and <b>Test voice</b>. The very first sentence can be slow while Kokoro loads; after that it is quick, and Prizora asks for each sentence as the model writes it.</p>'+
+    '<p style="margin:0"><b>No Docker?</b> Kokoro-FastAPI on GitHub (remsky/Kokoro-FastAPI) also runs with Python, but it is more work — Docker is the simple way. A cloud service that speaks the OpenAI way works here too: its address, its key, and its own model and voice names. Your spoken replies go to whoever that is, so choose like you choose a model.</p>'+
+    "</div></details>";
+}
+function voiceServerSectionHtml(s){
+  var v=s.voice, cfg=voiceServerConfig(v);
+  var fetched = (voiceUi.voices && cfg && voiceUi.forUrl===cfg.baseUrl)
+    ? voiceUi.voices : null;
+  var list = (fetched || KOKORO_VOICES.map(function(x){ return x[0]; })).slice();
+  if(list.indexOf(v.serverVoice)<0) list.unshift(v.serverVoice);
+  var manual = voiceUi.manual;
+  return '<p class="sub" style="margin-top:12px">A realistic voice from a server <b>you</b> run — Kokoro on your own computer, free — or a cloud voice with your own key. Prizora has no voice server. If yours does not answer mid-call, the phone\'s voice finishes the reply.</p>'+
+    '<label class="fl" for="vs-url">VOICE SERVER ADDRESS</label>'+
+    '<input class="field" id="vs-url" value="'+esc(v.serverUrl||"")+'" placeholder="http://your-computer:8880" '+
+    'autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url">'+
+    '<p class="hint">Kokoro is port 8880. With or without http or /v1 — Prizora sorts it out.</p>'+
+    '<label class="fl" for="vs-voice">VOICE</label>'+
+    (manual
+      ? '<input class="field" id="vs-voice-manual" value="'+esc(v.serverVoice)+'" placeholder="af_heart" '+
+        'autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
+        '<button class="btn" data-act="voice-manual-off" style="margin-top:8px">Back to the list</button>'
+      : '<select class="field" id="vs-voice">'+list.map(function(id){
+          return '<option value="'+esc(id)+'"'+(id===v.serverVoice?" selected":"")+'>'+
+            esc(voiceServerVoiceLabel(id))+(voiceServerVoiceLabel(id)!==id?" ("+esc(id)+")":"")+"</option>";
+        }).join("")+'<option value="__manual">Type a voice name…</option></select>')+
+    '<label class="fl" for="vs-model">MODEL</label>'+
+    '<input class="field" id="vs-model" value="'+esc(v.serverModel)+'" placeholder="kokoro" '+
+    'autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
+    '<label class="fl" for="vs-key">API KEY — ONLY IF IT ASKS FOR ONE</label>'+
+    '<div class="keyrow"><input class="field" id="vs-key" type="password" value="'+esc(v.serverKey||"")+
+    '" placeholder="Kokoro at home needs none" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
+    '<button class="btn" data-act="show-field" data-id="vs-key" style="padding:0 13px">Show</button></div>'+
+    '<p class="hint">Encrypted on this phone like every other key, sent only to that server, and left out of backups unless you choose otherwise.</p>'+
+    (cleartextKeyWarning(cfg?cfg.baseUrl:"", !!String(v.serverKey||"").trim())
+      ? '<div class="notice err">'+esc(cleartextKeyWarning(cfg.baseUrl, true))+"</div>" : "")+
+    (voiceUi.busy ? '<div class="notice info">Asking your voice server what voices it has…</div>'
+      : voiceUi.msg ? '<div class="notice '+(voiceUi.ok?"ok":"err")+'">'+esc(voiceUi.msg)+"</div>" : "")+
+    (voiceTest ? '<div class="notice '+(voiceTest.busy?"info":voiceTest.ok?"ok":"err")+'">'+
+      esc(voiceTest.msg)+"</div>" : "")+
+    '<div class="btnrow" style="margin-top:14px">'+
+    '<button class="btn" data-act="voice-voices"'+(voiceUi.busy?" disabled":"")+">Get voices</button>"+
+    '<button class="btn primary" data-act="voice-test">Test voice</button></div>'+
+    voiceServerGuideHtml();
 }
 function saveTextFileUi(filename, mime, text){
   if(nativeHas("saveTextFile")){
@@ -9341,8 +9631,9 @@ function settingsSections(){
      k:"tavily brave serper searxng internet web"},
     {id:"voice", t:"AI voice", icon:ICON.wave.replace("<svg",'<svg width="20" height="20"'),
      d:"The voice live talk speaks with",
-     v:(s.voice.name ? "Chosen voice" : "Phone default")+" · "+(+s.voice.rate).toFixed(2).replace(/0$/,"")+"×",
-     k:"speech tts speak talk speed rate"},
+     v:(s.voice.source==="server" ? "My voice server"
+          : s.voice.name ? "Chosen voice" : "Phone default")+" · "+(+s.voice.rate).toFixed(2).replace(/0$/,"")+"×",
+     k:"speech tts speak talk speed rate kokoro realistic voice server"},
     {id:"textsize", t:"Text size", icon:ICON.help.replace("<svg",'<svg width="20" height="20"'),
      d:"Bigger words, without zooming the whole app",
      v:{small:"Small",normal:"Normal",large:"Large",extra:"Extra large"}[s.textSize||"normal"],
@@ -9453,7 +9744,7 @@ function secretsPrivacyHtml(){
   var body;
   if(secretCodec)
     body = "<b>Your keys are encrypted on this phone.</b> API keys, search "+
-      "keys, plugin tokens and extra plugin headers are locked with "+
+      "keys, plugin tokens, extra plugin headers and a voice server key are locked with "+
       "AES-256-GCM, each one separately, under a key in Android's keystore. "+
       where+" If someone copies Prizora's files off the phone, gets the "+
       "phone while it is locked, or goes looking from another app, the keys "+
@@ -9619,16 +9910,21 @@ function renderSettingsSection(id){
     initTTS();
     if(!nativeHas("ttsSpeak")) return sectionPage("AI voice",
       '<div class="card small">Voice needs the Prizora Android app — this copy is running in a browser, so there are no phone voices to choose from.</div>');
-    var voices=ttsState.voices;
+    var voices=ttsState.voices, server=s.voice.source==="server";
     sectionPage("AI voice",
-      '<p class="sub">Live talk speaks with your phone\'s own voices — honest, offline-capable, and no extra account. '+
-      "More voices can be added in Android Settings → Text-to-speech.</p>"+
+      '<div class="choices">'+
+      '<button class="choice'+(!server?" on":"")+'" data-act="voice-source" data-v="phone">Phone voice</button>'+
+      '<button class="choice'+(server?" on":"")+'" data-act="voice-source" data-v="server">My voice server</button></div>'+
+      (server ? "" :
+        '<p class="sub" style="margin-top:12px">Live talk speaks with your phone\'s own voices — honest, offline-capable, and no extra account. '+
+        "More voices can be added in Android Settings → Text-to-speech.</p>")+
       switchRow("Fast voice replies",
         "Skip thinking, keep answers short and conversational, and start speaking on the first clause. Recommended.",
         s.voice.fastVoice!==false, "toggle-fastvoice")+
       '<label class="fl">SPEAKING SPEED</label>'+
       '<div class="rangerow"><input type="range" id="voice-rate" min="0.5" max="2" step="0.05" value="'+s.voice.rate+'">'+
       '<span class="rval" id="voice-val">'+(+s.voice.rate).toFixed(2).replace(/0$/,"")+"×</span></div>"+
+      (server ? voiceServerSectionHtml(s) :
       '<button class="btn" data-act="voice-test" style="margin:8px 0 4px">Test voice</button>'+
       "<h2>Voice</h2>"+
       '<button class="row" data-act="voice-pick" data-v=""><span class="grow"><div class="t">Phone default</div>'+
@@ -9642,10 +9938,20 @@ function renderSettingsSection(id){
             (s.voice.name===v.name?'<span class="check">&#10003;</span>':"")+"</button>").join("")+"</div>"
         : '<div class="card small" style="margin-top:12px">'+(ttsState.ready
             ? "Your phone reported no extra voices, so the default it is."
-            : "Asking your phone what voices it has…")+"</div>"));
+            : "Asking your phone what voices it has…")+"</div>")));
     var rr=el("voice-rate");
     rr.addEventListener("input", ()=>{ el("voice-val").textContent=(+rr.value).toFixed(2).replace(/0$/,"")+"×"; });
     rr.addEventListener("change", ()=>{ s.voice.rate=+rr.value; save(); });
+    /* Server fields save as they are left, so going back never loses
+       an address someone just typed. */
+    ["vs-url","vs-key","vs-model","vs-voice-manual"].forEach(function(fid){
+      var f=el(fid); if(f) f.addEventListener("change", readVoiceServerFields);
+    });
+    var vsel=el("vs-voice");
+    if(vsel) vsel.addEventListener("change", ()=>{
+      if(vsel.value==="__manual"){ voiceUi.manual=true; renderSettings(); return; }
+      readVoiceServerFields();
+    });
     return;
   }
   if(id==="textsize"){
@@ -9742,7 +10048,7 @@ function renderSettingsSection(id){
     '<div class="card"><p style="margin:0 0 10px"><b>Your keys and chats stay on this device.</b></p>'+
     '<p class="small" style="margin:0 0 10px">Prizora has no account and no server of its own. A message goes directly from this phone to the provider you chose, with the key you saved for that provider — and nowhere else. Memory, drafts and photos in chats are stored only here. Deleting the app deletes everything in it, unless you exported a backup in Storage &amp; backup — that file is yours, and Prizora never sees it.</p>'+
     secretsPrivacyHtml()+
-    '<p class="small" style="margin:0 0 10px"><b>Voice:</b> your speech goes to Android\'s speech recognizer. Whether that happens on this phone or through Google depends on your phone\'s speech settings — Prizora doesn\'t choose, and never records or keeps audio. The words it hears go to your chosen model, like a typed message.</p>'+
+    '<p class="small" style="margin:0 0 10px"><b>Voice:</b> your speech goes to Android\'s speech recognizer. Whether that happens on this phone or through Google depends on your phone\'s speech settings — Prizora doesn\'t choose, and never records or keeps audio. The words it hears go to your chosen model, like a typed message. Replies are spoken by the phone unless you choose your own voice server in Settings → AI voice — then the words being spoken go to that server, sentence by sentence, and the audio is played from memory and never kept. Your own computer keeps that at home; a cloud voice sees your replies, so choose it like a model.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Camera:</b> only while you have it switched on in a call, and only one still photo is sent with each thing you say — to your model, not to us. Camera photos are not kept in the chat.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Updates:</b> Prizora asks GitHub for its latest release — once a day on open if you leave that on, or when you tap Check. The check sends nothing about you: no account, no device, no telemetry.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Plugins:</b> an MCP server you added sees only the tool calls you approved, with its own token and no other. What it returns goes to the model you are chatting with, so a plugin reading private things is only as private as that model. Nothing runs without your yes.</p>'+
@@ -11194,7 +11500,7 @@ function renderOverlay(){
        "<b>Camera</b> shows the model one photo with each thing you say. It starts off every call. <b>Double-tap the preview</b> to flip front/back — the button up top right does it too. <b>Pinch</b> to zoom, and tap the zoom pill to go back to 1×.",
        "Everything lands in this chat, so you can read it, copy code, or carry on typing afterwards.",
        "A PDF or file already attached in this chat is in the conversation here too — send it in the chat first, then talk about it. A big file makes every voice reply slower, because it goes again each turn.",
-       "Voice is your phone's own — change it in Settings → AI voice."]
+       "Voice is your phone's own, or your own voice server — change it in Settings → AI voice."]
       .map(t=>'<div class="menuitem"><span class="brand">'+prismSvg("")+
               '</span><span class="grow"><div class="d" style="font-size:14.5px;color:var(--text)">'+t+"</div></span></div>").join("")+
       '<button class="btn ghost" data-act="camera-details" style="min-height:48px;font-size:14px;color:var(--muted)">Camera details</button>');
@@ -11742,6 +12048,7 @@ async function handleLiveTurn(text){
   var trigger=parseSearchTrigger(text);
   var searchOn=L.state.search || !!trigger;
   L.turnInProgress=true; L.streamDone=false; L.ttsPending=new Set();
+  L.ttsOrder=[]; L.ttsTexts={}; L.ttsServerIds=new Set();
   L.you=text; L.reply=""; L.note="";
   var turn=++L.turnId;
   L.state=callTransition(L.state,{type:"final", text:text, searching:searchOn});
@@ -11760,8 +12067,36 @@ async function handleLiveTurn(text){
   ttsHandler=(type,p)=>{
     if(!L || turn!==L.turnId) return;
     L.ttsLastEvent=Date.now();
+    if(type==="error" && p.server && L.ttsPending.has(p.id) &&
+       !L.voiceFallback){
+      /* The voice server failed mid-call (0.11.1). The reply is not
+         lost and the call does not hang: every clause still waiting
+         on the server goes to the phone's voice in order, this call
+         stays on the phone, and the note says why in plain words. */
+      L.voiceFallback=true;
+      nativeCall("voiceServerStop");
+      var waiting=voiceFallbackClauses(L.ttsOrder||[],
+        Array.from(L.ttsPending), Array.from(L.ttsServerIds||[]),
+        L.ttsTexts||{});
+      L.ttsServerIds=new Set();
+      L.voiceNote="Your voice server did not answer, so this call switched "+
+        "to the phone's voice. "+String(p.message||"")+
+        " The reply is on screen and in the chat either way.";
+      L.note=L.voiceNote;
+      waiting.forEach(function(w){
+        if(!speakText(w.id, w.text, {phone:true})){
+          L.ttsPending.delete(w.id);
+          if(L.ttsChars) delete L.ttsChars[w.id];
+        }
+      });
+      L.ttsLastEvent=Date.now();
+      updateLive(); maybeFinishTurn(turn);
+      return;
+    }
     if((type==="done"||type==="error") && L.ttsPending.delete(p.id)){
       if(L.ttsChars) delete L.ttsChars[p.id];
+      if(L.ttsTexts) delete L.ttsTexts[p.id];
+      if(L.ttsServerIds) L.ttsServerIds.delete(p.id);
       maybeFinishTurn(turn);
     }
   };
@@ -11806,6 +12141,8 @@ async function handleLiveTurn(text){
   if(msg && msg.searchLabel) L.note=[msg.searchLabel+".", L.note].filter(Boolean).join(" ");
   var fullNote=liveContextNote(c);
   if(fullNote) L.note=[L.note, fullNote].filter(Boolean).join(" ");
+  if(L.voiceNote && (L.note||"").indexOf(L.voiceNote)<0)
+    L.note=[L.note, L.voiceNote].filter(Boolean).join(" ");
   L.streamDone=true; updateLive(); maybeFinishTurn(turn);
 }
 function queueClause(clause, turn){
@@ -11813,9 +12150,16 @@ function queueClause(clause, turn){
   var id=uid();
   L.ttsPending.add(id);
   (L.ttsChars = L.ttsChars||{})[id]=String(clause).length;
+  (L.ttsTexts = L.ttsTexts||{})[id]=String(clause);
+  (L.ttsOrder = L.ttsOrder||[]).push(id);
+  L.ttsServerIds = L.ttsServerIds||new Set();
   L.ttsLastEvent=Date.now();
   L.state=callTransition(L.state,{type:"clause"});
-  if(!speakText(id, clause)){ L.ttsPending.delete(id); delete L.ttsChars[id]; }
+  /* Asked for the moment it streams: the native queue fetches this
+     sentence while the last one is still playing. */
+  var said=speakText(id, clause, L.voiceFallback ? {phone:true} : null);
+  if(said==="server") L.ttsServerIds.add(id);
+  if(!said){ L.ttsPending.delete(id); delete L.ttsChars[id]; delete L.ttsTexts[id]; }
   scheduleTtsWatchdog(turn);
   updateLive();
 }
@@ -11834,12 +12178,15 @@ function scheduleTtsWatchdog(turn){
     var longest=0;
     Object.keys(call.ttsChars||{}).forEach(function(k){
       longest=Math.max(longest, call.ttsChars[k]||0); });
-    if(Date.now()-(call.ttsLastEvent||0) < ttsWatchdogMs(longest, DB.settings.voice.rate))
+    if(Date.now()-(call.ttsLastEvent||0) <
+       ttsWatchdogMs(longest, DB.settings.voice.rate,
+                     !!(call.ttsServerIds && call.ttsServerIds.size)))
       return;
     clearInterval(call.ttsWatchdog); call.ttsWatchdog=null;
     nativeCall("ttsStop");
-    call.ttsPending=new Set(); call.ttsChars={};
-    call.note="The phone's voice stopped answering, so Prizora stopped waiting for it. "+
+    call.ttsPending=new Set(); call.ttsChars={}; call.ttsTexts={};
+    call.ttsOrder=[]; call.ttsServerIds=new Set();
+    call.note="The voice stopped answering, so Prizora stopped waiting for it. "+
       "The reply is on screen and in the chat — go ahead and talk, or check the voice in Settings.";
     updateLive(); maybeFinishTurn(turn);
   }, 1000);
@@ -11856,7 +12203,8 @@ function interruptCall(){
   L.turnId++;                                  /* stale deltas/TTS are ignored */
   nativeCall("ttsStop");                       /* flushes silently — don't wait for done */
   clearInterval(L.ttsWatchdog); L.ttsWatchdog=null; L.ttsChars={};
-  L.ttsPending=new Set(); L.streamDone=false; L.turnInProgress=false;
+  L.ttsPending=new Set(); L.ttsTexts={}; L.ttsOrder=[]; L.ttsServerIds=new Set();
+  L.streamDone=false; L.turnInProgress=false;
   if(stream && stream.voice) stream.cancel();
   L.state=callTransition(L.state,{type:"interrupt"});
   updateLive(); restartListening(420);
@@ -12621,12 +12969,40 @@ document.addEventListener("click", function(e){
       break; }
     case "voice-pick":
       s.voice.name=t.getAttribute("data-v")||""; save(); renderSettings();
-      nativeCall("ttsStop"); speakText(uid(), "Hi, I'm Prizora. This is how I'll sound.");
+      nativeCall("ttsStop"); speakText(uid(), "Hi, I'm Prizora. This is how I'll sound.", {phone:true});
       break;
-    case "voice-test":
+    case "voice-source":
+      if(s.voice.source==="server") readVoiceServerFields();
+      s.voice.source=t.getAttribute("data-v")==="server" ? "server" : "phone";
+      voiceTest=null; save(); nativeCall("ttsStop"); renderSettings(); break;
+    case "voice-voices": fetchVoiceServerVoices(); break;
+    case "voice-manual-off":
+      readVoiceServerFields(); voiceUi.manual=false; renderSettings(); break;
+    case "voice-guide-copy":
+      copyText(KOKORO_DOCKER_COMMAND, ()=>toast("Copied — paste it on your computer")); break;
+    case "voice-test": {
       nativeCall("ttsStop");
-      speakText(uid(), "Hi, I'm Prizora. Pick a model, tap the voice button, and we can talk.");
-      break;
+      if(s.voice.source!=="server"){
+        speakText(uid(), "Hi, I'm Prizora. Pick a model, tap the voice button, and we can talk.", {phone:true});
+        break;
+      }
+      readVoiceServerFields();
+      if(!voiceServerConfig(s.voice)){
+        voiceTest={id:null, busy:false, ok:false,
+          msg:"Add your voice server's address first — for Kokoro, something like http://your-computer:8880. The guide below sets one up."};
+        renderSettings(); break;
+      }
+      var testId=uid();
+      voiceTest={id:testId, busy:true, ok:false,
+        msg:"Asking your voice server… the first sentence can take a while while it loads."};
+      renderSettings();
+      if(!speakText(testId,
+          "Hi, I'm Prizora. This is your own voice server speaking.", {server:true})){
+        voiceTest={id:null, busy:false, ok:false,
+          msg:"This copy of Prizora cannot play a voice server yet. Update the app, then try again."};
+        renderSettings();
+      }
+      break; }
 
     /* chats */
     case "drawer": overlay={kind:"drawer", query:""}; renderOverlay(); break;

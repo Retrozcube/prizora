@@ -4219,8 +4219,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="41"/.test(manifest) && /versionName="0\.11\.0"/.test(manifest),
-     "0.11.0, versionCode 41");
+  ok(/versionCode="42"/.test(manifest) && /versionName="0\.11\.1"/.test(manifest),
+     "0.11.1, versionCode 42");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -4337,6 +4337,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       path.join(__dirname,"../src/com/retrozcube/prizora/CircleCore.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantSearch.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/SecretBox.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/VoiceServerCore.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/VoiceServerTest.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/SecretBoxTest.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/AssistantDialogTest.java")],
       {stdio:"pipe"});
@@ -4356,6 +4358,10 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       "com.retrozcube.prizora.SecretBoxTest"],{encoding:"utf8"});
     console.log(secrets.trimEnd());
     n += +secrets.match(/SecretBox: (\d+) checks/)[1];
+    const voiceSrv=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.VoiceServerTest"],{encoding:"utf8"});
+    console.log(voiceSrv.trimEnd());
+    n += +voiceSrv.match(/VoiceServer: (\d+) checks/)[1];
   }catch(e){
     if(e.code==="ENOENT") console.log("  skip - no JDK here, handoff tests not run");
     else throw e;
@@ -5588,6 +5594,201 @@ console.log("0.11.0 secrets at rest: migration, failure, backups, first open");
     ok(/not deleted or overwritten/.test(C.app()),
        "Settings repeats it where someone would look");
   }
+}
+
+console.log("your own voice server (0.11.1, mocked -- no Kokoro here)");
+{
+  eq(P.migrateDB(null).settings.voice,
+     {name:"",rate:1,fastVoice:true,source:"phone",serverUrl:"",
+      serverKey:"",serverModel:"kokoro",serverVoice:"af_heart"},
+     "phone voice by default, blank address -- bring your own");
+  eq(P.normalizeVoiceServerUrl("my-pc:8880"),"http://my-pc:8880/v1","bare host and port");
+  eq(P.normalizeVoiceServerUrl("http://my-pc:8880/"),"http://my-pc:8880/v1","http, no /v1");
+  eq(P.normalizeVoiceServerUrl("http://my-pc:8880/v1"),"http://my-pc:8880/v1","with /v1 kept");
+  eq(P.normalizeVoiceServerUrl("http://my-pc:8880/v1/audio/speech"),"http://my-pc:8880/v1","whole speech address pasted");
+  eq(P.normalizeVoiceServerUrl("http://192.168.1.20:8880/web"),"http://192.168.1.20:8880/v1","LAN address, web page forgiven");
+  eq(P.normalizeVoiceServerUrl("my-pc.tail1234.ts.net:8880"),"http://my-pc.tail1234.ts.net:8880/v1","Tailscale name with port is http");
+  eq(P.normalizeVoiceServerUrl("https://api.openai.com/v1"),"https://api.openai.com/v1","cloud OpenAI shape kept");
+  eq(P.normalizeVoiceServerUrl("https://example.com/voice/v1"),"https://example.com/voice/v1","own proxy prefix kept");
+  eq(P.normalizeVoiceServerUrl(""),"","blank stays blank");
+  eq(P.normalizeVoiceServerUrl("ftp://my-pc:8880"),"","not a voice server");
+  const cfg=P.voiceServerConfig({serverUrl:"my-pc:8880",serverKey:"k1",
+    serverModel:"kokoro",serverVoice:"am_michael",rate:1.25});
+  eq(P.voiceServerSpeechRequest(cfg,"Hello there."),
+     {method:"POST",url:"http://my-pc:8880/v1/audio/speech",
+      headers:{"Content-Type":"application/json",
+        "Accept":"audio/mpeg, audio/*, application/json",
+        "Authorization":"Bearer k1"},
+      body:{model:"kokoro",input:"Hello there.",voice:"am_michael",
+        response_format:"mp3",speed:1.25}},
+     "the OpenAI speech request, key only when there is one");
+  ok(!("Authorization" in P.voiceServerSpeechRequest(
+      P.voiceServerConfig({serverUrl:"my-pc:8880"}),"x").headers),
+     "home Kokoro sends no key header");
+  eq(P.voiceServerConfig({serverUrl:""}),null,"no address, no server");
+  eq(P.parseVoiceList({voices:[{id:"af_heart",name:"Heart"},{id:"am_puck"}]}),
+     ["af_heart","am_puck"],"Kokoro voice list");
+  eq(P.parseVoiceList({voices:["af_bella","af_bella"]}),["af_bella"],"older string list, deduped");
+  eq(P.parseVoiceList({data:[{id:"alloy"}]}),["alloy"],"cloud-ish list");
+  ok(/port 8880/.test(P.voiceServerHttpError(404,"")),"404 says where Kokoro lives");
+  ok(/refused the key/.test(P.voiceServerHttpError(401,"")),"401 in plain words");
+  ok(P.ttsWatchdogMs(50,1,true) > P.ttsWatchdogMs(50,1)+30000,
+     "watchdog outlasts a cold server's own timeout");
+  eq(P.voiceFallbackClauses(["a","b","c","d"],["b","c","d"],["b","c"],
+       {a:"spoken",b:"second",c:"third",d:"phone"}),
+     [{id:"b",text:"second"},{id:"c",text:"third"}],
+     "fallback: waiting server clauses in order, nothing repeated");
+
+  /* The key is a secret like every other: encrypted at rest, out of
+     a default backup, carried only to the same server. */
+  const codec={encrypt:v=>"prizora-enc:v1:AAAAAAAAAAAAAAAA."+
+      Buffer.from("x".repeat(20)+v).toString("base64"),
+    decrypt:v=>Buffer.from(v.split(".")[1],"base64").toString().slice(20)};
+  const seed=P.migrateDB(null);
+  seed.settings.voice.source="server";
+  seed.settings.voice.serverUrl="http://my-pc:8880/v1";
+  seed.settings.voice.serverKey="voice-secret-1";
+  const vault=P.createSecretVault(codec);
+  const enc=vault.encryptedCopy(seed);
+  ok(!JSON.stringify(enc).includes("voice-secret-1") &&
+     seed.settings.voice.serverKey==="voice-secret-1",
+     "voice key encrypted in the copy for disk, memory untouched");
+  const back=JSON.parse(JSON.stringify(enc));
+  P.createSecretVault(codec).decryptDb(back);
+  eq(back.settings.voice.serverKey,"voice-secret-1","and it opens again");
+  ok(!JSON.stringify(P.makeBackup(seed,{})).includes("voice-secret-1"),
+     "default backup leaves the voice key out");
+  ok(JSON.stringify(P.makeBackup(seed,{includeKeys:true})).includes("voice-secret-1"),
+     "keys-chosen backup carries it");
+  const incoming=JSON.parse(JSON.stringify(seed));
+  incoming.settings.voice.serverKey="";
+  eq(P.carryOverKeys(seed,JSON.parse(JSON.stringify(incoming)))
+       .settings.voice.serverKey,"voice-secret-1",
+     "a keyless backup of the same server keeps the key");
+  incoming.settings.voice.serverUrl="https://other.example/v1";
+  eq(P.carryOverKeys(seed,incoming).settings.voice.serverKey,"",
+     "a different server never inherits it");
+
+  /* Settings and a live call, native side mocked */
+  const store2=new Map([["prizora.v1",JSON.stringify(V1)]]);
+  ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
+    const e=new El("div"); e.id=id; registry.set(id,e); });
+  const calls={server:[],phone:[],speech:[],reqs:[],stops:0,serverStops:0};
+  let responder=null, c2=null;
+  const native={
+    request(id,method,url,headersJson,body,stream){
+      const req={id,method,url,headers:JSON.parse(headersJson),
+                 body:body?JSON.parse(body):null,stream};
+      calls.reqs.push(req);
+      const r=responder(req);
+      setTimeout(()=>{
+        c2.window.__prizoraEvent(id,"status",b64(JSON.stringify({status:r.status,headers:{}})));
+        (r.chunks||[]).forEach(x=>c2.window.__prizoraEvent(id,"data",b64(x)));
+        c2.window.__prizoraEvent(id,"end",b64("")); },5);
+    },
+    cancel(){}, appVersion:()=>"0.11.1", copyText:()=>true, notify(){},
+    hasPermission:()=>true, requestPermission(){}, keepAwake(){},
+    speechStart:s=>calls.speech.push(s), speechStop(){}, speechCancel(){},
+    ttsInit:()=>setTimeout(()=>c2.window.__prizoraNativeEvent("tts","voices",
+      b64(JSON.stringify({ready:true,voices:[]}))),1),
+    ttsSpeak:(id,text)=>calls.phone.push({id,text}),
+    ttsStop:()=>calls.stops++,
+    voiceServerSpeak:(id,text,cfg)=>calls.server.push({id,text,cfg:JSON.parse(cfg)}),
+    voiceServerStop:()=>calls.serverStops++,
+    shareText(){}, incomingReady(){}, assistantActiveChats:()=>"[]"
+  };
+  c2=vm.createContext({console,setTimeout,clearTimeout,setInterval,clearInterval,
+    TextDecoder,TextEncoder,crypto:globalThis.crypto,URL,
+    atob:s=>Buffer.from(s,"base64").toString("binary"),
+    module:{exports:{}},document:documentStub,
+    localStorage:{getItem:k=>store2.has(k)?store2.get(k):null,
+      setItem:(k,v)=>store2.set(k,String(v)),removeItem:k=>store2.delete(k)},
+    navigator:{},Image:class{},Blob:class{},
+    fetch:async()=>{ throw new Error("no fetch in tests"); },window:null});
+  c2.window=c2; c2.window.PrizoraNative=native;
+  c2.window.matchMedia=()=>({matches:false});
+  vm.runInContext(script,c2,{filename:"index.html"});
+  const emit2=(ch,type,obj)=>c2.window.__prizoraNativeEvent(ch,type,b64(JSON.stringify(obj||{})));
+  const app2=()=>registry.get("app").innerHTML;
+  click({"data-act":"settings"});
+  click({"data-act":"open-settings","data-id":"voice"});
+  ok(/Phone voice/.test(app2()) && /My voice server/.test(app2()) &&
+     /phone's own voices/.test(app2()),"two plain choices, phone first");
+  click({"data-act":"voice-source","data-v":"server"});
+  ok(/How to run Kokoro/.test(app2()) &&
+     /ghcr\.io\/remsky\/kokoro-fastapi-cpu/.test(app2()) &&
+     /8880/.test(app2()) && /Tailscale/.test(app2()) &&
+     /<details/.test(app2()),"compact Kokoro guide, folded away");
+  ok(/af_heart/.test(app2()) && /am_michael/.test(app2()),
+     "known Kokoro voices before any server answers");
+  registry.get("vs-url").value="my-pc:8880";
+  responder=req=>({status:200,chunks:[JSON.stringify(
+    {voices:[{id:"af_heart"},{id:"zz_custom"}]})]});
+  click({"data-act":"voice-voices"}); await sleep(60);
+  eq(calls.reqs[0].url,"http://my-pc:8880/v1/audio/voices",
+     "voices asked at the normalized address");
+  ok(/zz_custom/.test(app2()) && /2 voices/.test(app2()),
+     "the server's real voices replace the guess");
+  click({"data-act":"voice-test"}); await sleep(10);
+  eq(calls.server.length,1,"test voice goes to the server");
+  eq([calls.server[0].cfg.baseUrl,calls.server[0].cfg.model,
+      calls.server[0].cfg.voice],
+     ["http://my-pc:8880/v1","kokoro","af_heart"],"with the chosen setup");
+  emit2("tts","error",{id:calls.server[0].id,server:true,
+    message:"Nothing answered at that address."});
+  ok(/Nothing answered/.test(app2()) && /phone.{0,10}voice until it does/.test(app2()),
+     "a dead server is a plain sentence, not a spinner");
+
+  /* Live: clauses to the server as they stream, failure mid-call
+     hands the rest to the phone and the call goes on. */
+  click({"data-act":"back-chat"});
+  responder=req=>({status:200,chunks:[
+    sse("Paris is the capital of France, and it has been for centuries. "),
+    sse("It sits on the Seine, which is lovely in spring."),
+    "data: [DONE]\n"]});
+  click({"data-act":"live"}); await sleep(40);
+  const sess2=calls.speech[calls.speech.length-1];
+  emit2("speech","final",{session:sess2,text:"What is the capital of France?"});
+  await sleep(120);
+  const liveServer=calls.server.slice(1);
+  ok(liveServer.length>=2 && calls.phone.length===0,
+     "streamed clauses go to the voice server: "+
+     JSON.stringify(liveServer.map(x=>x.text)));
+  emit2("tts","done",{id:liveServer[0].id,server:true});
+  emit2("tts","error",{id:liveServer[1].id,server:true,
+    message:"Nothing answered at that address."});
+  await sleep(20);
+  ok(calls.serverStops>=1,"the server queue is hung up on");
+  eq(calls.phone.map(x=>x.text),liveServer.slice(1).map(x=>x.text),
+     "every waiting clause re-spoken by the phone, in order, none lost");
+  ok(/switched to the phone.{0,10}voice/.test(registry.get("captions").innerHTML),
+     "and the call says so plainly");
+  calls.phone.slice().forEach(x=>emit2("tts","done",{id:x.id}));
+  await sleep(450);
+  ok(calls.speech.length>=2,"listening again -- no hang, no lost reply");
+  const sess3=calls.speech[calls.speech.length-1];
+  const serverBefore=calls.server.length;
+  emit2("speech","final",{session:sess3,text:"And the river?"});
+  await sleep(120);
+  eq(calls.server.length,serverBefore,
+     "this call stays on the phone instead of timing out every turn");
+  const stopsBefore=calls.stops;
+  click({"data-act":"live-end"});
+  ok(calls.stops>stopsBefore,"End stops both voices");
+
+  /* The native half, read plainly (its logic is driven in tests/java) */
+  const core=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/VoiceServerCore.java"),"utf8");
+  const player=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/VoiceServer.java"),"utf8");
+  const session=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8");
+  ok(/HttpRedirects\.execute/.test(core) && /response_format/.test(core),
+     "native fetch under the redirect policy, mp3 asked for");
+  ok(/MediaDataSource/.test(player) && !/FileOutputStream|createTempFile/.test(player),
+     "audio played from memory, never written to disk");
+  ok(/voiceServerFailed/.test(session) && /config\.voiceServer/.test(session),
+     "the assistant dialog speaks the same way, with the same fallback");
 }
 
 console.log(`\n${n} checks passed`);

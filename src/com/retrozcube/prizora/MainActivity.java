@@ -21,6 +21,7 @@ import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.pdf.PdfRenderer;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
@@ -116,6 +117,9 @@ import javax.net.ssl.SSLException;
  *   requestPermission(name)
  *   speechStart(sessionId) / speechStop() / speechCancel()
  *   ttsInit() / ttsSpeak(id, text, rate, voiceName) / ttsStop()
+ *   voiceServerSpeak(id, text, configJson) / voiceServerStop()
+ *            (0.11.1) the user's own voice server, same tts events
+ *            with "server":true; ttsStop() stops both voices
  *   keepAwake(boolean) / shareText(title, text)
  *   saveTextFile(filename, mime, text) / copyText(text) -> boolean
  *   storageRead/Write/Delete/List/Size/ReadBase64/WriteBase64/Info
@@ -236,6 +240,8 @@ public class MainActivity extends Activity {
     private final ConcurrentHashMap<String, Utterance> ttsUtterances =
             new ConcurrentHashMap<String, Utterance>();
     private final AtomicInteger ttsCounter = new AtomicInteger();
+    // The user's own voice server (0.11.1), made on first use.
+    private VoiceServer voiceServer;
 
     // One Storage Access Framework save at a time (UI thread).
     private boolean savePending;
@@ -1143,6 +1149,9 @@ public class MainActivity extends Activity {
     }
 
     private void stopTts() {
+        if (voiceServer != null) {
+            voiceServer.stop(); // playback and anything still being made
+        }
         ttsPending.clear();
         ttsUtterances.clear(); // before stop(), so flushed callbacks stay silent
         if (tts != null) {
@@ -1159,6 +1168,68 @@ public class MainActivity extends Activity {
             try { tts.shutdown(); } catch (Exception ignored) { }
             tts = null;
         }
+    }
+
+    /**
+     * One clause from the user's own voice server (0.11.1). The same
+     * tts events and ids as the phone voice, marked server, so live
+     * talk waits, falls back and finishes exactly one way. The
+     * config arrives per clause from the settings JS owns; the key
+     * in it goes to that server and nowhere else.
+     */
+    private void speakVoiceServer(String id, String text, String configJson) {
+        id = orEmpty(id);
+        text = orEmpty(text);
+        if (text.trim().length() == 0) {
+            emitNative("tts", "done", put(put(new JSONObject(), "id", id),
+                    "server", Boolean.TRUE));
+            return;
+        }
+        VoiceServerCore.Config config;
+        try {
+            JSONObject j = new JSONObject(orEmpty(configJson));
+            config = VoiceServerCore.config(
+                    j.optString("baseUrl", ""), j.optString("apiKey", ""),
+                    j.optString("model", ""), j.optString("voice", ""),
+                    j.optDouble("speed", 1.0));
+        } catch (Exception e) {
+            config = null;
+        }
+        if (config == null || !config.usable()) {
+            emitVoiceServerError(id, "That voice server address does "
+                    + "not look usable. Check it in Settings \u2192 AI voice.");
+            return;
+        }
+        if (voiceServer == null) {
+            voiceServer = new VoiceServer(AudioAttributes.USAGE_MEDIA,
+                    new VoiceServerCore.Events() {
+                        @Override public void onStart(String id) {
+                            emitNative("tts", "start",
+                                    put(put(new JSONObject(), "id", id),
+                                            "server", Boolean.TRUE));
+                        }
+
+                        @Override public void onDone(String id) {
+                            emitNative("tts", "done",
+                                    put(put(new JSONObject(), "id", id),
+                                            "server", Boolean.TRUE));
+                        }
+
+                        @Override public void onError(String id,
+                                                      String message) {
+                            emitVoiceServerError(id, message);
+                        }
+                    });
+        }
+        if (!voiceServer.speak(id, config, text)) {
+            emitVoiceServerError(id, "Too much speech is already waiting.");
+        }
+    }
+
+    private void emitVoiceServerError(String id, String message) {
+        emitNative("tts", "error",
+                put(put(put(new JSONObject(), "id", orEmpty(id)),
+                        "message", message), "server", Boolean.TRUE));
     }
 
     private void emitTtsError(String id, String message) {
@@ -3012,6 +3083,27 @@ public class MainActivity extends Activity {
         public void ttsStop() {
             runOnUiThread(new Runnable() {
                 @Override public void run() { stopTts(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void voiceServerSpeak(final String id, final String text,
+                                     final String configJson) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    speakVoiceServer(id, text, configJson);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void voiceServerStop() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (voiceServer != null) {
+                        voiceServer.stop();
+                    }
+                }
             });
         }
 
