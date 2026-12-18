@@ -181,9 +181,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private ImageView cropThumb;
     private TextView cropText;
     private View circleButton;
-    private ImageView webButton;
-    private TextView webLiveButton;
-    private boolean webSearch = true;   // 0.10.5: on at every press, globe lit
+    // 0.10.6: no globe in the pill. Web search is one switch in
+    // Settings, read fresh with the config at every invocation.
+    private boolean webSearch = true;
     private long screenShotAt;
     private int lastShowFlags;
     private boolean autoCaptureTried;
@@ -960,12 +960,6 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     }
                 }));
         row.addView(gap(context));
-        webLiveButton = chip(context, "Web", false,
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { toggleWeb(); }
-                });
-        row.addView(webLiveButton);
-        row.addView(gap(context));
         row.addView(chip(context, "End", false, new View.OnClickListener() {
             @Override public void onClick(View v) { hide(); }
         }));
@@ -1095,19 +1089,6 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         stopButton.setVisibility(View.GONE);
         inputRow.addView(stopButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        // The slot circling had (0.10.3): circling is on open, so the
-        // pill gets the web -- one tap, and the question, typed or
-        // spoken, searches first. Faint is off; lit in a violet
-        // disc is on, said to a screen reader too.
-        webButton = new ImageView(context);
-        webButton.setImageResource(R.drawable.ic_assistant_web);
-        webButton.setPadding(dp(10), dp(10), dp(10), dp(10));
-        webButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { toggleWeb(); }
-        });
-        inputRow.addView(webButton,
-                new LinearLayout.LayoutParams(dp(46), dp(48)));
-        syncWeb();
 
         ImageView live = new ImageView(context);
         live.setImageResource(R.drawable.ic_assistant_live);
@@ -1291,8 +1272,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         shown = true;
         autoCaptureTried = false;
         circleDismissed = false;
-        webSearch = true;   // 0.10.5: always on first; the globe can turn this press off
-        syncWeb();
+        webSearch = true;   // until the config lands; Settings then governs
         // Fresh, every time (0.10.3): no layer, loop or crop from a
         // previous invocation, and the pill is the thing that rises.
         // Circle on open may freeze the screen a moment later, but
@@ -1655,40 +1635,6 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         syncButtons();
     }
 
-    private void toggleWeb() {
-        if (locked) {
-            return;
-        }
-        webSearch = !webSearch;
-        if (chat != null) {
-            chat.search = webSearch;
-        }
-        syncWeb();
-    }
-
-    private void syncWeb() {
-        if (webButton != null) {
-            webButton.setColorFilter(webSearch ? Color.WHITE : FAINT);
-            if (webSearch) {
-                GradientDrawable disc = new GradientDrawable();
-                disc.setShape(GradientDrawable.OVAL);
-                disc.setColor(VIOLET);
-                webButton.setBackground(disc);
-            } else {
-                webButton.setBackground(null);
-            }
-            webButton.setContentDescription(webSearch
-                    ? "Web search on. Tap to turn it off"
-                    : "Web search off. Tap to search the web");
-        }
-        if (webLiveButton != null) {
-            webLiveButton.setText(webSearch ? "Web on" : "Web");
-            webLiveButton.setTextColor(webSearch ? Color.WHITE : INK);
-            webLiveButton.setBackground(rounded(webSearch ? VIOLET : CHIP,
-                    webSearch ? 0 : EDGE, dp(20)));
-        }
-    }
-
     private void syncButtons() {
         if (micButton == null) {
             return;
@@ -1997,6 +1943,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         t.msg = new AssistantCore.Message("assistant", "");
         t.msg.model = chat.model;
         t.msg.pending = true;
+        webSearch = config == null || config.webSearch;
         t.msg.searching = webSearch;
         chat.search = webSearch;
         final boolean search = webSearch;

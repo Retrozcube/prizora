@@ -1405,6 +1405,7 @@ function defaultSettings(){
        migrated; an older database is flipped once in migrateDB,
        after which switching a chat off is respected. */
     searchOnByDefaultMigrated:true,
+    webSearch:true,   /* 0.10.6: the one switch -- assistant always, new chats by default */
     searchService:{kind:"tavily", apiKey:"", url:"", keys:{tavily:"",brave:"",serper:""}},
     voice:{name:"", rate:1, fastVoice:true},
     notifications:false,
@@ -5365,7 +5366,7 @@ function activeChat(){ return chatById(DB.activeChatId); }
 function newChat(){
   var c = {id:uid(), title:"New chat", connId:DB.settings.defaultConnId,
            model:DB.settings.defaultModel, messages:[], thinking:null,
-           fast:false, search:true, plugins:null, pluginGrants:[], pinned:false, draft:"",
+           fast:false, search:DB.settings.webSearch!==false, plugins:null, pluginGrants:[], pinned:false, draft:"",
            lastCompactAttemptTokens:null, created:Date.now(), updated:Date.now()};
   if(!connById(c.connId)){ c.connId = DB.connections[0] ? DB.connections[0].id : null; c.model=null; }
   DB.chats.unshift(c); DB.activeChatId=c.id; save(); return c;
@@ -7411,8 +7412,8 @@ function pillsHtml(c){
   else if(c.thinking && c.thinking!==(DB.settings.thinking||"medium"))
     pills += '<span class="pill" data-act="options">Thinking: '+esc(thinkingLabel(c.thinking))+
              '<button data-act="pill-thinking" aria-label="Reset thinking">&times;</button></span>';
-  if(c.search)
-    pills += '<span class="pill" data-act="options">Web search<button data-act="pill-search" aria-label="Turn off web search">&times;</button></span>';
+  /* 0.10.6: no Web search pill above the composer -- on is the
+     normal state, Settings and the + sheet control it. */
   var activePlugins=pluginsForChat(c);
   if(activePlugins.length)
     pills += '<span class="pill" data-act="options">Plugins: '+
@@ -8829,7 +8830,7 @@ function settingsSections(){
      v:s.autoCompact ? "On at "+s.autoCompactPct+"%" : "Off", k:"condense summary summarize context"},
     {id:"search", t:"Web search", icon:ICON.globe,
      d:"Auto, provider's own, or your search service",
-     v:{auto:"Auto",provider:"Provider's own",service:"My service"}[s.searchMode]+" · "+svc,
+     v:(s.webSearch===false ? "Off" : "On")+" · "+{auto:"Auto",provider:"Provider's own",service:"My service"}[s.searchMode]+" · "+svc,
      k:"tavily brave serper searxng internet web"},
     {id:"voice", t:"AI voice", icon:ICON.wave.replace("<svg",'<svg width="20" height="20"'),
      d:"The voice live talk speaks with",
@@ -9029,7 +9030,9 @@ function renderSettingsSection(id){
       {id:"provider",t:"Provider's own",d:"Only Unsloth web search or OpenRouter's web plugin. Other connections will say so plainly."},
       {id:"service",t:"My search service",d:"Always your Tavily, Brave, Serper or SearXNG, with sources handed to the model."}];
     sectionPage("Web search",
-      '<p class="sub">Prizora has no search server of its own — that is the point of it. Search is either your provider\'s, or a service you bring. Every searched reply says which one ran. Web search starts on in chats and in the assistant; switch it off in a chat, or tap the globe in the pill, whenever you would rather it did not.</p>'+
+      '<p class="sub">Prizora has no search server of its own — that is the point of it. Search is either your provider\'s, or a service you bring. Every searched reply says which one ran. One switch controls it — no globe in the pill.</p>'+
+      switchRow("Web search","On: the assistant searches, and new chats start searching. A single chat can still be changed in its + menu; chats you already have keep their own choice.", s.webSearch!==false, "toggle-websearch")+
+      "<h2>How it searches</h2>"+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+
         '<div class="t">'+m.t+'</div><div class="d" style="white-space:normal">'+m.d+"</div></span>"+
@@ -10429,7 +10432,7 @@ function renderOverlay(){
     $ov.innerHTML = sheet("Live talk tips",
       ["Just talk — Prizora notices when you finish. <b>Done</b> sends it sooner.",
        "Tap the prism, or <b>Interrupt</b>, to cut the model off mid-sentence.",
-       "Say <b>“search the web for…”</b> to search once, or leave the globe on.",
+       "Say <b>“search the web for…”</b> to search once. Web search itself lives in Settings → Web search.",
        "<b>Camera</b> shows the model one photo with each thing you say. It starts off every call. <b>Double-tap the preview</b> to flip front/back — the button up top right does it too. <b>Pinch</b> to zoom, and tap the zoom pill to go back to 1×.",
        "Everything lands in this chat, so you can read it, copy code, or carry on typing afterwards.",
        "A PDF or file already attached in this chat is in the conversation here too — send it in the chat first, then talk about it. A big file makes every voice reply slower, because it goes again each turn.",
@@ -10780,7 +10783,6 @@ function liveControlsHtml(){
       '<span class="circ">'+icon+'</span><span class="cap">'+cap+"</span></button>";
   }
   return ctl("", "live-camera", ICON.camera, s.camera?"Camera on":"Camera", s.camera) +
-    ctl("", "live-search", ICON.globe.replace('width="20" height="20" ',""), "Web search", s.search) +
     ctl("main", main.act, main.icon, L.pendingDone?"Thinking…":main.cap, false, (phase==="listening"&&s.muted)||!!L.pendingDone) +
     ctl("", "live-mute", s.muted?ICON.micOff:ICON.mic, s.muted?"Unmute":"Mute", s.muted) +
     ctl("end", "live-end", ICON.hangup, "End");
@@ -11825,6 +11827,7 @@ document.addEventListener("click", function(e){
       var pr = pendingUpdate();
       if(pr){ s.updates.dismissedVersion = pr.version; save(); }
       hideUpdateNotice(); break; }
+    case "toggle-websearch": readSearchFields(); s.webSearch = s.webSearch===false; save(); renderSettings(); break;
     case "search-mode": readSearchFields(); s.searchMode=t.getAttribute("data-v"); save(); renderSettings(); break;
     case "search-kind": readSearchFields(); s.searchService.kind=t.getAttribute("data-v"); s.searchService.apiKey=searchKey(s.searchService); searchTest=null; save(); renderSettings(); break;
     case "search-save": readSearchFields(); toast("Web search saved"); renderSettings(); break;

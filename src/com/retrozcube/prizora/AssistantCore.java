@@ -65,6 +65,7 @@ final class AssistantCore {
         String activeConnId;
         String activeModel;
         String searchMode = "auto";
+        boolean webSearch = true;   // 0.10.6: Settings governs the assistant
         String searchKind = "tavily";
         String searchKey = "";
         String searchUrl = "";
@@ -184,6 +185,7 @@ final class AssistantCore {
                     || "extra".equals(thinking)) {
                 config.thinking = thinking;
             }
+            config.webSearch = AssistantJson.bool(settings, "webSearch", true);
             String mode = AssistantJson.string(settings, "searchMode");
             if ("auto".equals(mode) || "provider".equals(mode)
                     || "service".equals(mode)) {

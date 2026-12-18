@@ -1123,3 +1123,18 @@ under every reply.
 Same signing key, no new permissions. Needs the phone: open a chat
 (Web search pill on), press-and-hold (globe lit), ask something
 current in both.
+
+## 0.10.6 (versionCode 36) -- web search lives in Settings
+
+Since web search is on, the icon goes. No globe in the assistant pill
+(just +, Ask Prizora, mic, live), no Web chip in live talk either
+side, and no Web search pill above the chat composer. One switch in
+Settings -> Web search, on by default: it governs the assistant
+(typed, mic, live) and how new chats start. A single chat can still
+be changed in its + menu, chats that already exist keep their own
+choice, custom assistants keep theirs, and "search the web for..."
+still searches once in live talk.
+
+Same signing key, no new permissions. Needs the phone: press-and-hold
+(clean pill), ask something current, then Settings -> Web search off
+and ask again.

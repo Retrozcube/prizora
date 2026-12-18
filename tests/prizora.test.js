@@ -251,7 +251,7 @@ console.log("export, code, chats, tok/s");
 console.log("typed chat through the real UI");
 /* 0.10.5: the v1 chat was flipped on by the migration; switch it
    off here so the tools-off request below is the one being tested. */
-ok(registry.get("app").innerHTML.includes("Web search"),"existing chat starts with web search on");
+ok(!registry.get("app").innerHTML.includes("pill-search"),"no Web pill cluttering the composer (migration checked below)");
 click({"data-act":"toggle-search"});
 bridge.responder=req=>({status:200,chunks:[
   "data: "+JSON.stringify({choices:[{delta:{reasoning_content:"thinking hard"}}]})+"\n",
@@ -4219,8 +4219,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="35"/.test(manifest) && /versionName="0\.10\.5"/.test(manifest),
-     "0.10.5, versionCode 35");
+  ok(/versionCode="36"/.test(manifest) && /versionName="0\.10\.6"/.test(manifest),
+     "0.10.6, versionCode 36");
   /* Web search on by default (0.10.5), everywhere general: a fresh
      or existing general chat, and the assistant at every press. An
      explicit off after the one-time migration stays off, and a
@@ -4238,10 +4238,18 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
     eq(P.migrateDB({connections:[],settings:{searchOnByDefaultMigrated:true},
                     chats:[{id:"n",messages:[]}]}).chats[0].search,true,
        "a chat with no stored choice starts on");
-    ok(/fast:false, search:true, plugins:null/.test(script),
-       "new chats start with web search on");
-    ok(/webSearch = true;/.test(session) && !/webSearch = false;/.test(session),
-       "the assistant globe starts lit at every press");
+    ok(/search:DB\.settings\.webSearch!==false/.test(script) &&
+       /webSearch:true,/.test(script),
+       "new chats follow the Settings web switch, on by default");
+    /* 0.10.6: no globe anywhere -- one switch in Settings. */
+    ok(!/ic_assistant_web|toggleWeb|webLiveButton/.test(session) &&
+       /config == null \|\| config\.webSearch/.test(session) &&
+       /"webSearch", true/.test(read("AssistantCore.java")),
+       "clean pill; the assistant reads Settings, on by default");
+    ok(/toggle-websearch/.test(script) && !/ctl\("", "live-search"/.test(script) &&
+       !/data-act="pill-search" aria-label/.test(script) &&
+       /data-act="toggle-search"/.test(script),
+       "Settings switch; no live chip or composer pill; + sheet keeps per-chat");
     ok(/searchUnavailableNoted/.test(script) &&
        /searchUnavailableNoted/.test(read("AssistantModelClient.java")),
        "no search route is noted once per chat, in app and assistant alike");
@@ -4271,10 +4279,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /circleDismissed = true/.test(session) &&
      /!circleDismissed/.test(session),
      "back from circling is the pill, and it does not reopen itself");
-  ok(/ic_assistant_web/.test(session) && /toggleWeb/.test(session) &&
-     /"Circle to Ask"/.test(session) && /Web on/.test(session) &&
-     /Searching the web/.test(session),
-     "the web globe in the circle slot, circle in the + row, live Web chip");
+  ok(/"Circle to Ask"/.test(session) && /Searching the web/.test(session),
+     "circle in the + row, searching said plainly, no globe");
   ok(/maybeAutoCircle/.test(session) && /circleOnOpen/.test(session) &&
      /circleToAsk\(getContext\(\)\)\s*\? 0 : SHOW_WITH_ASSIST \| SHOW_WITH_SCREENSHOT/.test(session),
      "circle on open; screenshot not killed by disabling assist data");
