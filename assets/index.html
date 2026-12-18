@@ -4735,6 +4735,64 @@ function assistantStatusText(status){
     line:"This phone would not say which assistant is set — the Android setting below shows it."};
 }
 
+
+/* ---- chats the assistant dialog had (0.9.0) -------------------------
+   The dialog over another app never writes core.json or chats/:
+   this app owns those in memory, and a full save deletes chat
+   files core does not name -- exactly right for deletions, and
+   exactly wrong for a chat another window wrote while a reply was
+   streaming here in the background. The dialog writes its own
+   inbox instead, one file a chat with a revision, and this is the
+   adoption: a waiting chat becomes an ordinary chat, a newer
+   revision replaces the copy already taken, an older or equal one
+   changes nothing, and a chat a dialog still has open is left
+   strictly alone. Files are only settled (deleted by the caller)
+   after the save that took them really landed. Anything that is
+   not recognisably a dialog chat is neither adopted nor deleted. */
+function adoptAssistantChats(db, entries, activeIds){
+  var active = {};
+  (Array.isArray(activeIds)?activeIds:[]).forEach(function(id){ active[id]=1; });
+  var changed = false, settled = [], adopted = [];
+  (Array.isArray(entries)?entries:[]).forEach(function(entry){
+    var w = entry && entry.wrapper;
+    if(!w || w.format!=="prizora-assistant-chat" || !w.chat ||
+       typeof w.chat!=="object" || Array.isArray(w.chat)) return;
+    var id = String(w.chat.id||"");
+    if(!/^[A-Za-z0-9_-]{1,80}$/.test(id) || !Array.isArray(w.chat.messages))
+      return;
+    if(active[id]) return;          /* a dialog still owns this one */
+    var revision = (+w.revision>0) ? +w.revision : 0;
+    var at = -1;
+    (db.chats||[]).forEach(function(c,i){ if(c.id===id) at=i; });
+    var existing = at>=0 ? db.chats[at] : null;
+    if(existing && (+existing.assistantRevision||0) >= revision){
+      settled.push(entry.file);     /* already taken, or newer here */
+      return;
+    }
+    /* The same normalising every loaded chat gets: a reply that was
+       pending when a process died comes back interrupted, missing
+       fields get their defaults, and nothing in the file is believed
+       beyond being a chat. */
+    var chat = migrateDB({connections:[], chats:[JSON.parse(JSON.stringify(w.chat))],
+                          settings:{}}).chats[0];
+    if(!chat) return;
+    chat.id = id;
+    chat.assistantRevision = revision;
+    if(existing){
+      /* The user's own marks in the app are not the dialog's to undo. */
+      chat.pinned = !!existing.pinned;
+      if(existing.draft) chat.draft = existing.draft;
+      db.chats[at] = chat;
+    } else {
+      db.chats.unshift(chat);
+    }
+    changed = true;
+    adopted.push(id);
+    settled.push(entry.file);
+  });
+  return {changed:changed, settled:settled, adopted:adopted};
+}
+
 if(typeof module!=="undefined" && module.exports){
   module.exports={escapeHtml:escapeHtml,normalizeBaseUrl:normalizeBaseUrl,parseModels:parseModels,
     detectBrand:detectBrand,prettyModel:prettyModel,extractUrls:extractUrls,
@@ -4857,6 +4915,7 @@ if(typeof module!=="undefined" && module.exports){
     shareDraftText:shareDraftText,
     referencedAttachments:referencedAttachments,
     archiveFileNames:archiveFileNames,assistantStatusText:assistantStatusText,
+    adoptAssistantChats:adoptAssistantChats,
     UPDATE_RELEASE_URL:UPDATE_RELEASE_URL};
 }
 
@@ -4868,7 +4927,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.8.1";
+var VERSION = "0.9.0";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -5270,6 +5329,7 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
     if(type==="share") handleShare(p);
     else if(type==="shortcut") handleShortcut(p.action);
     else if(type==="assistant") handleAssistant(p);
+    else if(type==="assistant-sync") syncAssistantChats();
   } else if(channel==="attachments"){
     if(type==="working"){
       attachmentBusy++;
@@ -7720,7 +7780,10 @@ function handleShortcut(action){
   setTimeout(function(){ var ta=el("composer"); if(ta) ta.focus(); }, 80);
 }
 /* ---------------- the default assistant pill (0.8.0) ----------------
-   The pill asks; this answers. A question from over another app gets
+   Since 0.9.0 the pill mostly answers where it is, in its own
+   dialog; what still arrives here is a chat to open, setup, an
+   attach, or the older paths when the dialog hands over. A question
+   from over another app gets
    a fresh chat on the model last used, so the chat that was open
    keeps its draft, its staged files and any reply still streaming
    in it. "ask" and a voice question are sent because the user
@@ -7740,9 +7803,76 @@ function assistantChat(){
   stageFor(c);
   return c;
 }
+/* Take in any chats the dialog finished with. Called when the app
+   loads, when it comes back to the front, and before a handoff
+   names one -- never on a timer, and never in a streaming reply's
+   way: the data is adopted and saved either way, but a screen with
+   a reply landing on it is not rebuilt under it. The inbox file
+   goes only after the save that took the chat really landed, so a
+   full disk leaves it waiting instead of lost. */
+function syncAssistantChats(opts){
+  opts = opts||{};
+  if(storageMode!=="native" || !storageBackend) return [];
+  var names = [];
+  try{ names = (storageBackend.list("assistant")||[])
+    .filter(function(n){ return /^[A-Za-z0-9_-]{1,80}\.json$/.test(n); }); }
+  catch(e){ return []; }
+  if(!names.length) return [];
+  var active = [];
+  try{ active = JSON.parse(nativeCall("assistantActiveChats")||"[]")||[]; }
+  catch(e){ active = []; }
+  var entries = names.map(function(name){
+    return {file:name,
+            wrapper:readJsonWithBak(storageBackend, "assistant/"+name).value};
+  });
+  var got = adoptAssistantChats(DB, entries, active);
+  if(got.settled.length && (!got.changed || save())){
+    got.settled.forEach(function(name){
+      storageBackend.del("assistant/"+name);
+      storageBackend.del("assistant/"+name+".bak");
+    });
+  } else if(got.changed){
+    return [];   /* the save did not land; the inbox keeps the chats */
+  }
+  if(got.changed && !stream && !opts.quiet && screen==="chat") renderChat(true);
+  return got.adopted;
+}
 function handleAssistant(p){
   p = p||{};
   var action = p.action;
+  if(action==="open-chat" || action==="open-live" || action==="setup"){
+    /* The dialog's own chat, adopted first and opened exactly --
+       expand, camera in full live talk, or the setup it was missing.
+       Only a proven tap in the dialog can name a chat at all. */
+    syncAssistantChats({quiet:true});
+    if(L) endCall({keepStream:true});
+    if(dictation) stopDictation(true);
+    var named = chatById(String(p.chatId||""));
+    screen = "chat"; overlay = null;
+    if(!named){
+      render(); renderOverlay();
+      toast("That assistant chat could not be found — nothing else was changed");
+      return;
+    }
+    DB.activeChatId = named.id; stageFor(named); save();
+    renderChat(true); renderOverlay();
+    if(action==="open-live"){
+      if(stream || busyTask){ toast("Wait for this reply, or stop it first"); return; }
+      startCall();   /* full live talk, camera and all, in this chat */
+      return;
+    }
+    if(action==="setup"){
+      var nconn = connById(named.connId);
+      if(!DB.connections.length || !nconn){
+        overlay={kind:"providers"}; formReturn="chat"; renderOverlay();
+        toast("Set up a connection — your question is kept in this chat");
+      } else if(!named.model){
+        openModels(nconn.id);
+        toast("Choose a model — your question is kept in this chat");
+      }
+    }
+    return;
+  }
   if(action==="live"){ handleShortcut("live"); return; }
   if(action==="new-chat"){ handleShortcut("new-chat"); return; }
   if(["ask","staged","voice","attach"].indexOf(action)<0) return;
@@ -8770,7 +8900,7 @@ function renderSettingsSection(id){
     var ast = assistantStatusText(assistantStatus());
     return sectionPage("Default assistant",
       '<div class="card"><p style="margin:0 0 10px"><b>'+esc(ast.line)+'</b></p>'+
-      '<p class="small" style="margin:0">As the default assistant, the assistant gesture raises a small Prizora pill over whatever app you are in: type a question and send it, tap the mic and ask by voice, jump straight into live talk, or attach a photo or file. The pill asks and Prizora answers in the app, in a fresh chat on the model you last used — the chat you were in keeps its draft.</p></div>'+
+      '<p class="small" style="margin:0">As the default assistant, the assistant gesture raises a small Prizora pill over whatever app you are in: type a question and the pill grows into a small dialog with the reply in it, over the app you are in — reply back, switch model from the top, stop or copy, or expand the same chat into Prizora. The mic asks by voice in the dialog, and the sound bars are live talk right there: listening, captions, spoken replies, Done talking, mute and end, without opening the app. It uses the model you last used, in a fresh chat that lands in your drawer — the chat you were in keeps its draft. Web search, plugins, photos, files and the live camera stay in the full app; its buttons say so and open the same chat there.</p></div>'+
       '<div class="btnstack" style="margin-top:14px">'+
       '<button class="btn" data-act="assistant-settings">'+
       (ast.on ? "Open Android default apps settings" : "Make Prizora the default assistant")+
@@ -8784,7 +8914,7 @@ function renderSettingsSection(id){
       "<h2>The honest trade</h2>"+
       '<div class="card small">'+
       '<p style="margin:0 0 10px">Replacing Google or Gemini here loses what they do from that gesture: timers, calls, smart-home controls, what\'s-on-my-screen answers, and their wake word. Prizora does none of those — it asks your models, including the one on your own computer. Google\'s app still works when you open it yourself.</p>'+
-      '<p style="margin:0 0 10px">The pill does nothing on the lock screen: no chats, no microphone, no model until you unlock. And it needs a connection and a model set up here first; without them it lands in setup with your question kept.</p>'+
+      '<p style="margin:0 0 10px">The pill does nothing on the lock screen: no chats, no microphone, no model until you unlock. And it needs a connection and a model set up here first; without them the dialog says so plainly and offers setup, with your question kept. The microphone opens only when you tap the mic or live talk, and ending, closing or tapping away stops it.</p>'+
       '<p style="margin:0"><b>Switching back</b> is the same screen: the button above, <b>Digital assistant app</b>, then Google (or None). Nothing in Prizora changes either way.</p></div>');
   }
   if(id==="sharing"){
@@ -11122,6 +11252,7 @@ document.addEventListener("visibilitychange", ()=>{
   if(document.hidden && dictation) stopDictation(true);
   if(document.hidden) save();          /* drafts, always */
   else {
+    syncAssistantChats();   /* chats the dialog had while we were away */
     resumeUpdateAfterSettings();        /* back from Android's install setting */
     /* A process can live for days (0.6.0): checking only at page load
        meant never checking. Returning to the app asks again, still
@@ -12024,6 +12155,7 @@ if(window.visualViewport){
   window.visualViewport.addEventListener("resize", fit); fit();
 }
 initTTS();
+syncAssistantChats({quiet:true});
 renderStorageBanner();
 screen = (!DB.connections.length && !DB.skippedSetup) ? "welcome" : "chat";
 render();

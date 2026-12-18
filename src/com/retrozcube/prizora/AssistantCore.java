@@ -1,0 +1,1205 @@
+package com.retrozcube.prizora;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The assistant dialog's brain, without a window: what Prizora is
+ * set up with, the chat it is having, the exact request the app
+ * itself would send, the stream that comes back, and the plain
+ * words for when it does not.
+ *
+ * Deliberately a faithful small copy of the web app's rules, not a
+ * second opinion about them. Every connection in Prizora is
+ * OpenAI-compatible chat completions -- that is how the app talks
+ * to Anthropic and Gemini too (their compatible endpoints, with
+ * Anthropic's extra headers) -- so one shape here covers every
+ * connection the app can hold, and a server answering some other
+ * shape gets a plain error and an Open in Prizora button rather
+ * than silence. Provider detection, thinking fields, the clean
+ * retry after a refusal, memory, the voice instructions, error
+ * wording and secret redaction all match assets/index.html; web
+ * search, plugins, photos and files stay in the app, because a
+ * fresh pill chat had them off anyway and a permission sheet over
+ * another app is nobody's idea of quick.
+ *
+ * No Android imports: the tests drive all of this on a plain JVM.
+ * Keys live in these objects only long enough to make the request
+ * they belong to; nothing here logs, and error text is redacted
+ * before it can be shown or saved.
+ */
+final class AssistantCore {
+
+    private AssistantCore() { }
+
+    // ------------------------------------------------------------------
+    // What the phone is set up with
+
+    static final class Connection {
+        String id;
+        String provider;
+        String name;
+        String baseUrl;
+        String apiKey;
+        boolean modelsCurated;
+        final List<String> knownModels = new ArrayList<String>();
+        /** id -> display name (null when the user never renamed it). */
+        final LinkedHashMap<String, String> savedModels =
+                new LinkedHashMap<String, String>();
+    }
+
+    static final class Config {
+        final List<Connection> connections = new ArrayList<Connection>();
+        final List<String> memories = new ArrayList<String>();
+        String thinking = "medium";
+        boolean fastVoice = true;
+        String voiceName = "";
+        double voiceRate = 1.0;
+        String defaultConnId;
+        String defaultModel;
+        String activeConnId;
+        String activeModel;
+        /** Plain reason the setup could not be read, or null. */
+        String problem;
+
+        Connection connection(String id) {
+            if (id == null) {
+                return null;
+            }
+            for (Connection c : connections) {
+                if (id.equals(c.id)) {
+                    return c;
+                }
+            }
+            return null;
+        }
+
+        /**
+         * The model last used, exactly as the pill always chose it:
+         * the open chat's connection and model first, then the
+         * default, then the first connection with no model yet.
+         * Returns {connectionId, model}, either possibly null.
+         */
+        String[] initialSelection() {
+            if (connection(activeConnId) != null) {
+                return new String[]{activeConnId, blankToNull(activeModel)};
+            }
+            if (connection(defaultConnId) != null) {
+                return new String[]{defaultConnId, blankToNull(defaultModel)};
+            }
+            if (!connections.isEmpty()) {
+                return new String[]{connections.get(0).id, null};
+            }
+            return new String[]{null, null};
+        }
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.trim().length() == 0 ? null : s;
+    }
+
+    static String orEmpty(String s) {
+        return s == null ? "" : s;
+    }
+
+    /** core.json (and the open chat, for last-used) into a Config. */
+    static Config configFrom(Map<String, Object> core,
+                             Map<String, Object> activeChat) {
+        Config config = new Config();
+        if (core == null) {
+            return config;
+        }
+        List<Object> conns = AssistantJson.array(core.get("connections"));
+        if (conns != null) {
+            for (Object item : conns) {
+                Map<String, Object> m = AssistantJson.object(item);
+                if (m == null) {
+                    continue;
+                }
+                Connection c = new Connection();
+                c.id = AssistantJson.string(m, "id");
+                c.provider = AssistantJson.stringOr(m, "provider", "custom");
+                c.name = AssistantJson.stringOr(m, "name", "Connection");
+                c.baseUrl = AssistantJson.string(m, "baseUrl");
+                c.apiKey = AssistantJson.stringOr(m, "apiKey", "");
+                c.modelsCurated = AssistantJson.bool(m, "modelsCurated", false);
+                if (c.id == null || c.baseUrl == null
+                        || c.baseUrl.trim().length() == 0) {
+                    continue; // the app drops these too
+                }
+                c.baseUrl = c.baseUrl.trim().replaceAll("/+$", "");
+                List<Object> known = AssistantJson.array(m.get("knownModels"));
+                if (known != null) {
+                    for (Object k : known) {
+                        if (k instanceof String
+                                && ((String) k).trim().length() > 0
+                                && !c.knownModels.contains(k)) {
+                            c.knownModels.add((String) k);
+                        }
+                    }
+                }
+                List<Object> saved = AssistantJson.array(m.get("savedModels"));
+                if (saved != null) {
+                    for (Object s : saved) {
+                        if (s instanceof String) {
+                            c.savedModels.put((String) s, null);
+                            continue;
+                        }
+                        Map<String, Object> sm = AssistantJson.object(s);
+                        String id = sm == null ? null
+                                : AssistantJson.string(sm, "id");
+                        if (id != null && id.trim().length() > 0) {
+                            c.savedModels.put(id,
+                                    AssistantJson.string(sm, "displayName"));
+                        }
+                    }
+                }
+                config.connections.add(c);
+            }
+        }
+        List<Object> memories = AssistantJson.array(core.get("memories"));
+        if (memories != null) {
+            for (Object item : memories) {
+                Map<String, Object> m = AssistantJson.object(item);
+                String text = m == null ? null : AssistantJson.string(m, "text");
+                if (text != null && text.trim().length() > 0) {
+                    config.memories.add(text.trim());
+                }
+            }
+        }
+        Map<String, Object> settings = AssistantJson.object(core.get("settings"));
+        if (settings != null) {
+            String thinking = AssistantJson.string(settings, "thinking");
+            if ("none".equals(thinking) || "low".equals(thinking)
+                    || "medium".equals(thinking) || "high".equals(thinking)
+                    || "extra".equals(thinking)) {
+                config.thinking = thinking;
+            }
+            config.defaultConnId = AssistantJson.string(settings, "defaultConnId");
+            config.defaultModel = AssistantJson.string(settings, "defaultModel");
+            Map<String, Object> voice = AssistantJson.object(settings.get("voice"));
+            if (voice != null) {
+                config.fastVoice = AssistantJson.bool(voice, "fastVoice", true);
+                config.voiceName = AssistantJson.stringOr(voice, "name", "");
+                double rate = AssistantJson.number(voice, "rate", 1.0);
+                config.voiceRate = Math.min(2.0, Math.max(0.5,
+                        rate > 0 ? rate : 1.0));
+            }
+        }
+        if (activeChat != null) {
+            config.activeConnId = AssistantJson.string(activeChat, "connId");
+            config.activeModel = AssistantJson.string(activeChat, "model");
+        }
+        return config;
+    }
+
+    // ------------------------------------------------------------------
+    // The chat
+
+    static final class Message {
+        final String role;
+        String content = "";
+        String reasoning = "";
+        String model;
+        String error;
+        String note;
+        boolean interrupted;
+        boolean truncated;
+        boolean pending;
+
+        Message(String role, String content) {
+            this.role = role;
+            this.content = orEmpty(content);
+        }
+    }
+
+    static final class Chat {
+        String id;
+        String title = "New chat";
+        String connId;
+        String model;
+        final List<Message> messages = new ArrayList<Message>();
+        long created;
+        long updated;
+        long revision;
+
+        Message lastUser() {
+            for (int i = messages.size() - 1; i >= 0; i--) {
+                if ("user".equals(messages.get(i).role)) {
+                    return messages.get(i);
+                }
+            }
+            return null;
+        }
+    }
+
+    static String titleFrom(String text) {
+        String named = orEmpty(text).replaceAll("\\s+", " ").trim();
+        if (named.length() == 0) {
+            return "New chat";
+        }
+        return named.length() > 52
+                ? named.substring(0, 52) + "\u2026" : named;
+    }
+
+    /**
+     * The chat exactly as the app keeps one: same fields a fresh
+     * chat gets there, so adoption is a move, not a translation.
+     * assistantRevision is the one addition -- how the app knows a
+     * copy it already took from a newer one still waiting.
+     */
+    static Map<String, Object> chatToMap(Chat chat) {
+        Map<String, Object> c = new LinkedHashMap<String, Object>();
+        c.put("id", chat.id);
+        c.put("title", chat.title);
+        c.put("connId", chat.connId);
+        c.put("model", chat.model);
+        List<Object> messages = new ArrayList<Object>();
+        for (Message m : chat.messages) {
+            Map<String, Object> mm = new LinkedHashMap<String, Object>();
+            mm.put("role", m.role);
+            mm.put("content", m.content);
+            if (m.reasoning != null && m.reasoning.length() > 0) {
+                mm.put("reasoning", m.reasoning.length() > 64000
+                        ? m.reasoning.substring(0, 64000) : m.reasoning);
+            }
+            if (m.model != null) {
+                mm.put("model", m.model);
+            }
+            if (m.error != null) {
+                mm.put("error", m.error);
+            }
+            if (m.note != null) {
+                mm.put("note", m.note);
+            }
+            if (m.interrupted) {
+                mm.put("interrupted", Boolean.TRUE);
+            }
+            if (m.truncated) {
+                mm.put("truncated", Boolean.TRUE);
+            }
+            if (m.pending) {
+                mm.put("pending", Boolean.TRUE);
+            }
+            messages.add(mm);
+        }
+        c.put("messages", messages);
+        c.put("thinking", null);
+        c.put("fast", Boolean.FALSE);
+        c.put("search", Boolean.FALSE);
+        c.put("plugins", null);
+        c.put("pluginGrants", new ArrayList<Object>());
+        c.put("pinned", Boolean.FALSE);
+        c.put("draft", "");
+        c.put("lastCompactAttemptTokens", null);
+        c.put("created", Long.valueOf(chat.created));
+        c.put("updated", Long.valueOf(chat.updated));
+        c.put("assistantRevision", Long.valueOf(chat.revision));
+        return c;
+    }
+
+    // ------------------------------------------------------------------
+    // Which provider this really is, and what may be sent to it
+
+    static String hostOf(String url) {
+        Matcher m = Pattern.compile(
+                "^[a-z][a-z0-9+.-]*://([^/@:?#]+@)?([^/:?#]+)",
+                Pattern.CASE_INSENSITIVE).matcher(orEmpty(url).trim());
+        return m.find() ? m.group(2).toLowerCase(Locale.US) : "";
+    }
+
+    /**
+     * The app's detection, reliable signals only: an Unsloth-issued
+     * key, exact known cloud hosts, unsloth/ model ids on a custom
+     * connection. A home Unsloth added as "Add your own provider"
+     * is the case that matters, and it must get Unsloth's thinking
+     * fields and tools-off here just as it does in the app.
+     */
+    static String detectProvider(Connection conn, String model) {
+        if (conn == null) {
+            return "custom";
+        }
+        String chosen = conn.provider == null ? "custom" : conn.provider;
+        if (orEmpty(conn.apiKey).trim().toLowerCase(Locale.US)
+                .startsWith("sk-unsloth-")) {
+            return "unsloth";
+        }
+        String host = hostOf(conn.baseUrl);
+        if ("api.openai.com".equals(host)) {
+            return "openai";
+        }
+        if ("api.anthropic.com".equals(host)) {
+            return "anthropic";
+        }
+        if ("generativelanguage.googleapis.com".equals(host)) {
+            return "gemini";
+        }
+        if ("openrouter.ai".equals(host) || "www.openrouter.ai".equals(host)) {
+            return "openrouter";
+        }
+        if ("api.deepseek.com".equals(host)) {
+            return "deepseek";
+        }
+        if ("custom".equals(chosen)) {
+            List<String> models = new ArrayList<String>(conn.knownModels);
+            if (model != null) {
+                models.add(model);
+            }
+            for (String m : models) {
+                if (m != null && m.toLowerCase(Locale.US)
+                        .startsWith("unsloth/")) {
+                    return "unsloth";
+                }
+            }
+        }
+        return chosen;
+    }
+
+    private static final Pattern OPENAI_THINKING_MODEL = Pattern.compile(
+            "(^|[/\\-_:])(o[134]|gpt-5)", Pattern.CASE_INSENSITIVE);
+
+    /** Thinking effort, defensively, as the app maps it. Search is
+     *  off in the dialog, so Unsloth's own tools are said off out
+     *  loud -- a server-side default never surprises anyone. */
+    static Map<String, Object> thinkingFields(String provider, String model,
+                                              String level) {
+        Map<String, Object> f = new LinkedHashMap<String, Object>();
+        if ("unsloth".equals(provider)) {
+            f.put("enable_thinking", Boolean.valueOf(!"none".equals(level)));
+            f.put("reasoning_effort", "extra".equals(level) ? "high" : level);
+            f.put("enable_tools", Boolean.FALSE);
+            f.put("enabled_tools", new ArrayList<Object>());
+            return f;
+        }
+        String effort = "extra".equals(level) ? "high" : level;
+        if ("openrouter".equals(provider)) {
+            f.put("reasoning_effort", effort);
+        } else if ("deepseek".equals(provider) && ("low".equals(level)
+                || "high".equals(level) || "extra".equals(level))) {
+            f.put("reasoning_effort", effort);
+        } else if ("openai".equals(provider) && !"none".equals(level)
+                && OPENAI_THINKING_MODEL.matcher(orEmpty(model)).find()) {
+            f.put("reasoning_effort", effort);
+        }
+        return f;
+    }
+
+    static final String VOICE_INSTRUCTION =
+            "This is a spoken conversation and your reply will be read aloud. "
+            + "Talk like a person: short, natural sentences, no markdown, no lists, "
+            + "no headings, no code blocks, no URLs and no emoji. If something truly "
+            + "needs code or a link, say briefly what it is and offer to write it in "
+            + "the chat instead. Answer the question, then stop \u2014 don't pad.";
+
+    static String systemPrompt(Config config, boolean voice) {
+        List<String> parts = new ArrayList<String>();
+        if (voice) {
+            parts.add(VOICE_INSTRUCTION + (config.fastVoice
+                    ? " Keep it brief \u2014 a few sentences unless asked for more."
+                    : ""));
+        }
+        if (!config.memories.isEmpty()) {
+            StringBuilder mem = new StringBuilder(
+                    "Things the user has asked you to remember (use them naturally, "
+                    + "don't recite them back unprompted):");
+            for (String m : config.memories) {
+                mem.append("\n- ").append(m);
+            }
+            parts.add(mem.toString());
+        }
+        StringBuilder out = new StringBuilder();
+        for (String p : parts) {
+            if (out.length() > 0) {
+                out.append("\n\n");
+            }
+            out.append(p);
+        }
+        return out.toString();
+    }
+
+    static final class Request {
+        String url;
+        final LinkedHashMap<String, String> headers =
+                new LinkedHashMap<String, String>();
+        String body;
+        boolean hadOptional;
+    }
+
+    /**
+     * One turn, as the app would send it. History is the dialog's
+     * own chat: error-only replies are not turns, neighbouring
+     * same-role turns are merged (a refused reply between two
+     * questions must not make a request strict templates refuse),
+     * and the reply being generated is never in it.
+     */
+    static Request buildRequest(Config config, Connection conn, Chat chat,
+                                Message generating, boolean voice,
+                                boolean withOptional) {
+        String provider = detectProvider(conn, chat.model);
+        List<Object> messages = new ArrayList<Object>();
+        String system = systemPrompt(config, voice);
+        if (system.length() > 0) {
+            messages.add(turn("system", system));
+        }
+        String lastRole = null;
+        Map<String, Object> last = null;
+        for (Message m : chat.messages) {
+            if (m == generating
+                    || (!"user".equals(m.role) && !"assistant".equals(m.role))
+                    || m.content == null || m.content.length() == 0) {
+                continue;
+            }
+            if (m.role.equals(lastRole) && last != null) {
+                last.put("content", last.get("content") + "\n\n" + m.content);
+            } else {
+                last = turn(m.role, m.content);
+                lastRole = m.role;
+                messages.add(last);
+            }
+        }
+
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("model", chat.model);
+        body.put("stream", Boolean.TRUE);
+        body.put("messages", messages);
+        Map<String, Object> optional = new LinkedHashMap<String, Object>();
+        if (withOptional) {
+            boolean fastVoice = voice && config.fastVoice;
+            String level = fastVoice ? "none" : config.thinking;
+            optional.putAll(thinkingFields(provider, chat.model, level));
+            if (fastVoice) {
+                String cap = "openai".equals(provider)
+                        && OPENAI_THINKING_MODEL.matcher(orEmpty(chat.model)).find()
+                        ? "max_completion_tokens" : "max_tokens";
+                optional.put(cap, Long.valueOf(800));
+            }
+            if ("openai".equals(provider) || "openrouter".equals(provider)
+                    || "deepseek".equals(provider) || "unsloth".equals(provider)
+                    || "llamacpp".equals(provider)) {
+                Map<String, Object> usage = new LinkedHashMap<String, Object>();
+                usage.put("include_usage", Boolean.TRUE);
+                optional.put("stream_options", usage);
+            }
+        }
+        body.putAll(optional);
+
+        Request request = new Request();
+        request.url = conn.baseUrl + "/chat/completions";
+        request.headers.put("Content-Type", "application/json");
+        request.headers.put("Accept", "application/json, text/event-stream");
+        request.headers.put("Accept-Encoding", "identity");
+        if (conn.apiKey != null && conn.apiKey.length() > 0) {
+            request.headers.put("Authorization", "Bearer " + conn.apiKey);
+        }
+        if ("anthropic".equals(provider)) {
+            request.headers.put("anthropic-version", "2023-06-01");
+            if (conn.apiKey != null && conn.apiKey.length() > 0) {
+                request.headers.put("x-api-key", conn.apiKey);
+            }
+        }
+        request.body = AssistantJson.write(body);
+        request.hadOptional = !optional.isEmpty();
+        return request;
+    }
+
+    private static Map<String, Object> turn(String role, String content) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("role", role);
+        m.put("content", content);
+        return m;
+    }
+
+    // ------------------------------------------------------------------
+    // The stream that comes back
+
+    static final class Event {
+        String type;      // delta | finish | error | done
+        String content = "";
+        String reasoning = "";
+        String reason;
+        String message;
+    }
+
+    /**
+     * Server-sent events, any split point, the shapes the app
+     * already survives: data: lines, bare JSON frames, [DONE],
+     * content as text or parts, reasoning under three names, an
+     * error mid-stream. Tool and search frames are not a reply and
+     * are passed over -- the dialog asked for neither.
+     */
+    static final class SseParser {
+        private final StringBuilder buffer = new StringBuilder();
+
+        List<Event> push(String chunk) {
+            List<Event> events = new ArrayList<Event>();
+            buffer.append(orEmpty(chunk));
+            int idx;
+            while ((idx = indexOf(buffer, '\n')) >= 0) {
+                String line = buffer.substring(0, idx);
+                buffer.delete(0, idx + 1);
+                line(line, events);
+            }
+            return events;
+        }
+
+        List<Event> flush() {
+            List<Event> events = new ArrayList<Event>();
+            if (buffer.toString().trim().length() > 0) {
+                line(buffer.toString(), events);
+            }
+            buffer.setLength(0);
+            return events;
+        }
+
+        private static int indexOf(StringBuilder s, char c) {
+            for (int i = 0; i < s.length(); i++) {
+                if (s.charAt(i) == c) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private void line(String line, List<Event> events) {
+            line = line.replace("\uFEFF", "").replaceAll("\r$", "");
+            if (line.length() == 0 || line.charAt(0) == ':') {
+                return;
+            }
+            if (!line.startsWith("data:")) {
+                if (line.charAt(0) == '{') {
+                    data(line, events);
+                }
+                return;
+            }
+            data(line.substring(5).trim(), events);
+        }
+
+        private void data(String data, List<Event> events) {
+            if (data.length() == 0) {
+                return;
+            }
+            if ("[DONE]".equals(data)) {
+                Event e = new Event();
+                e.type = "done";
+                events.add(e);
+                return;
+            }
+            Map<String, Object> j;
+            try {
+                j = AssistantJson.object(AssistantJson.parse(data));
+            } catch (Exception e) {
+                return;
+            }
+            if (j == null) {
+                return;
+            }
+            if (j.get("error") != null) {
+                Event e = new Event();
+                e.type = "error";
+                Map<String, Object> err = AssistantJson.object(j.get("error"));
+                String message = err == null ? null
+                        : AssistantJson.string(err, "message");
+                if (message == null && err != null) {
+                    Object code = err.get("code");
+                    message = code == null ? null : String.valueOf(code);
+                }
+                e.message = redactSecrets(message == null
+                        ? String.valueOf(j.get("error")) : message, 500);
+                events.add(e);
+                return;
+            }
+            Map<String, Object> choice = firstChoice(j);
+            if (choice != null) {
+                Map<String, Object> d = AssistantJson.object(choice.get("delta"));
+                if (d == null) {
+                    d = AssistantJson.object(choice.get("message"));
+                }
+                if (d != null) {
+                    String content = contentText(d.get("content"));
+                    String reasoning = firstString(d, "reasoning_content",
+                            "reasoning", "thinking");
+                    if (content.length() > 0 || reasoning.length() > 0) {
+                        Event e = new Event();
+                        e.type = "delta";
+                        e.content = content;
+                        e.reasoning = reasoning;
+                        events.add(e);
+                    }
+                }
+            }
+            String finish = choice == null ? null
+                    : AssistantJson.string(choice, "finish_reason");
+            if (finish == null) {
+                finish = AssistantJson.string(j, "stop_reason");
+            }
+            if (finish == null) {
+                finish = AssistantJson.string(j, "finish_reason");
+            }
+            if (finish != null && finish.length() > 0) {
+                Event e = new Event();
+                e.type = "finish";
+                e.reason = finish;
+                events.add(e);
+            }
+        }
+    }
+
+    private static Map<String, Object> firstChoice(Map<String, Object> j) {
+        List<Object> choices = AssistantJson.array(j.get("choices"));
+        return choices == null || choices.isEmpty()
+                ? null : AssistantJson.object(choices.get(0));
+    }
+
+    private static String firstString(Map<String, Object> m, String... keys) {
+        for (String key : keys) {
+            String v = AssistantJson.string(m, key);
+            if (v != null && v.length() > 0) {
+                return v;
+            }
+        }
+        return "";
+    }
+
+    static String contentText(Object content) {
+        if (content instanceof String) {
+            return (String) content;
+        }
+        List<Object> parts = AssistantJson.array(content);
+        if (parts == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (Object part : parts) {
+            Map<String, Object> m = AssistantJson.object(part);
+            if (m != null) {
+                String text = AssistantJson.string(m, "text");
+                if (text == null) {
+                    text = AssistantJson.string(m, "content");
+                }
+                if (text != null) {
+                    out.append(text);
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** A server that answered one JSON object instead of a stream.
+     *  Returns {content, reasoning, finishReason}, empty strings
+     *  when the shape is not one Prizora knows -- the caller says
+     *  so plainly and offers the app. */
+    static String[] nonStreamReply(String text) {
+        try {
+            Map<String, Object> j = AssistantJson.object(
+                    AssistantJson.parse(orEmpty(text).trim()));
+            if (j == null) {
+                return new String[]{"", "", ""};
+            }
+            Map<String, Object> choice = firstChoice(j);
+            Map<String, Object> d = choice == null ? null
+                    : AssistantJson.object(choice.get("message"));
+            if (d == null) {
+                return new String[]{"", "", ""};
+            }
+            return new String[]{contentText(d.get("content")),
+                    firstString(d, "reasoning_content", "reasoning", "thinking"),
+                    orEmpty(AssistantJson.string(choice, "finish_reason"))};
+        } catch (Exception e) {
+            return new String[]{"", "", ""};
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Plain words for failures, keys never among them
+
+    static String redactSecrets(String text, int max) {
+        String s = orEmpty(text);
+        s = s.replaceAll("\\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx)[-_A-Za-z0-9]{6,}\\b",
+                        "[key hidden]")
+                .replaceAll("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]{6,}",
+                        "Bearer [key hidden]")
+                .replaceAll("(?i)([?&](?:api[_-]?key|key|token|access[_-]?token|secret|password)=)[^&\\s\"']+",
+                        "$1[key hidden]")
+                .replaceAll("(?i)\\b(api[_-]?key|access[_-]?token|secret|password)(\\s*[:=]\\s*)[\"']?[^\\s\"',;]{6,}",
+                        "$1$2[key hidden]")
+                .replaceAll("\\b[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b",
+                        "[token hidden]");
+        int limit = max > 0 ? max : 500;
+        return s.length() > limit ? s.substring(0, limit).trim() + "\u2026" : s;
+    }
+
+    static boolean isContextOverflow(int status, String text) {
+        String s = orEmpty(text);
+        if (status == 413) {
+            return true;
+        }
+        if (status > 0 && status < 400) {
+            return false;
+        }
+        if (s.length() == 0) {
+            return false;
+        }
+        return Pattern.compile(
+                "context[_ ]?length[_ ]?exceeded|context[_ ]?window|maximum context"
+                + "|context (?:length|size|limit)|available context|n_ctx|kv cache"
+                + "|prompt is too long|input is too long|input token count"
+                + "|too many tokens|tokens? (?:in|for) (?:the )?(?:prompt|input|request)"
+                + "|request \\(?\\d+ tokens?\\)? exceeds"
+                + "|exceeds? (?:the )?(?:model'?s )?(?:maximum|available|allowed)[^.]{0,60}tokens"
+                + "|longer than the (?:model|maximum)"
+                + "|reduce (?:the )?(?:length|size) of (?:the )?(?:messages|prompt|input)"
+                + "|input length|sequence length|token limit exceeded"
+                + "|exceeded[^.]{0,40}token",
+                Pattern.CASE_INSENSITIVE).matcher(s).find();
+    }
+
+    static final String CONTEXT_OVERFLOW_MESSAGE =
+            "This chat is too long for this model \u2014 the server refused it rather "
+            + "than answering. Nothing was lost. Open it in Prizora to condense it, "
+            + "start a new chat, or pick a model with more context.";
+
+    static boolean isTruncatedFinish(String reason) {
+        String r = orEmpty(reason).trim();
+        return r.matches("(?i)^(length|max[_ ]?tokens?|max[_ ]?output|token[_ ]?limit)$")
+                || Pattern.compile("max.*tokens?", Pattern.CASE_INSENSITIVE)
+                        .matcher(r).find();
+    }
+
+    static String friendlyHttpError(int status, String bodyText) {
+        String detail = "";
+        try {
+            Map<String, Object> j = AssistantJson.object(
+                    AssistantJson.parse(orEmpty(bodyText)));
+            if (j != null) {
+                Map<String, Object> err = AssistantJson.object(j.get("error"));
+                if (err != null) {
+                    detail = orEmpty(AssistantJson.string(err, "message"));
+                    if (detail.length() == 0 && err.get("code") != null) {
+                        detail = String.valueOf(err.get("code"));
+                    }
+                }
+                if (detail.length() == 0) {
+                    Object m = j.get("message") != null
+                            ? j.get("message") : j.get("detail");
+                    detail = m == null ? "" : m instanceof String
+                            ? (String) m : AssistantJson.write(m);
+                }
+            }
+        } catch (Exception e) {
+            String raw = orEmpty(bodyText);
+            detail = (raw.length() > 300 ? raw.substring(0, 300) : raw).trim();
+        }
+        detail = redactSecrets(detail, 500);
+        String lead;
+        if (status == 301 || status == 302 || status == 303
+                || status == 307 || status == 308) {
+            lead = "That address redirected somewhere Prizora would not carry your "
+                    + "key or your request \u2014 a different server, a downgrade to "
+                    + "plain http, or a loop. Nothing was sent there.";
+        } else if (status == 401 || status == 403) {
+            lead = "That API key was not accepted. Check the key for this "
+                    + "connection and try again.";
+        } else if (status == 404) {
+            lead = "That model was not found on this connection. Pick another "
+                    + "model, or check the model name.";
+        } else if (status == 429) {
+            lead = "The provider is rate-limiting or out of credit right now. "
+                    + "Wait a little, or check your plan with them.";
+        } else if (status == 400 || status == 422) {
+            lead = "The provider rejected the request.";
+        } else if (status >= 500) {
+            lead = "The server had a problem on its side (error " + status
+                    + "). Try again in a moment.";
+        } else {
+            lead = "Something went wrong (error " + status + ").";
+        }
+        return detail.length() > 0 && !detail.equals(lead)
+                ? lead + " Provider said: " + detail : lead;
+    }
+
+    /** A local model switch can take a minute of silence. Say so. */
+    static String waitingHint(long elapsedMs, boolean local) {
+        if (elapsedMs < 8000) {
+            return "";
+        }
+        long secs = Math.round(elapsedMs / 1000.0);
+        String when = secs < 60 ? secs + "s"
+                : (secs / 60) + "m " + (secs % 60) + "s";
+        return "Still waiting \u2014 " + when + ". " + (local
+                ? "Your computer may be loading the model; a first reply after a switch can take a while."
+                : "The provider may be loading the model or busy.");
+    }
+
+    static boolean isLocal(String provider) {
+        return "unsloth".equals(provider) || "llamacpp".equals(provider)
+                || "ollama".equals(provider) || "custom".equals(provider);
+    }
+
+    // ------------------------------------------------------------------
+    // Model names and the quick switch
+
+    static String prettyModel(String id) {
+        String s = orEmpty(id);
+        int slash = s.lastIndexOf('/');
+        return slash >= 0 ? s.substring(slash + 1) : s;
+    }
+
+    static String modelDisplayName(Connection conn, String id) {
+        if (conn != null && id != null) {
+            String named = conn.savedModels.get(id);
+            if (named != null && named.trim().length() > 0) {
+                return named;
+            }
+        }
+        return prettyModel(id);
+    }
+
+    static final class Choice {
+        String connId;
+        String connName;
+        String model;
+        String label;
+    }
+
+    /**
+     * What the quick switch may offer without asking any server:
+     * each connection's own list as the app's picker would show it
+     * (the user's saved models when curated, otherwise what the
+     * server last listed, held to a sane number for a dialog), and
+     * always the model in use, so it can never vanish mid-chat.
+     */
+    static List<Choice> modelChoices(Config config, Chat chat) {
+        List<Choice> out = new ArrayList<Choice>();
+        for (Connection conn : config.connections) {
+            List<String> ids = new ArrayList<String>();
+            if (conn.modelsCurated && !conn.savedModels.isEmpty()) {
+                ids.addAll(conn.savedModels.keySet());
+            } else if (!conn.knownModels.isEmpty()) {
+                ids.addAll(conn.knownModels);
+            } else {
+                ids.addAll(conn.savedModels.keySet());
+            }
+            if (chat != null && conn.id.equals(chat.connId) && chat.model != null
+                    && !ids.contains(chat.model)) {
+                ids.add(0, chat.model);
+            }
+            int cap = Math.min(ids.size(), 40);
+            for (int i = 0; i < cap; i++) {
+                Choice choice = new Choice();
+                choice.connId = conn.id;
+                choice.connName = conn.name;
+                choice.model = ids.get(i);
+                choice.label = modelDisplayName(conn, choice.model);
+                out.add(choice);
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------
+    // A reply on a small screen: basic markdown, escaped first
+
+    static String escapeHtml(String s) {
+        return orEmpty(s).replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    /**
+     * Headings, bold, italic, inline code, lists, quotes, links and
+     * code blocks -- the shape of a reply, for Android's Html. The
+     * app keeps the full renderer (tables, previews, copy per
+     * block); a table here stays readable lines and the expand
+     * button is one tap away. Everything is escaped before any
+     * markup is added, so a model cannot hand the dialog HTML.
+     */
+    static String markdownHtml(String src) {
+        String[] lines = orEmpty(src).replace("\r\n", "\n")
+                .replace("\r", "\n").split("\n", -1);
+        StringBuilder html = new StringBuilder();
+        boolean inCode = false;
+        boolean first = true;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("```")) {
+                if (!inCode) {
+                    if (!first) {
+                        html.append("<br>");
+                    }
+                    html.append("<tt>");
+                    inCode = true;
+                    first = true;
+                } else {
+                    html.append("</tt>");
+                    inCode = false;
+                    first = false;
+                }
+                continue;
+            }
+            if (inCode) {
+                if (!first) {
+                    html.append("<br>");
+                }
+                // Html collapses spaces; code keeps its shape.
+                html.append(escapeHtml(line).replace("  ", "&nbsp;&nbsp;")
+                        .replace("\t", "&nbsp;&nbsp;&nbsp;&nbsp;"));
+                first = false;
+                continue;
+            }
+            if (trimmed.length() == 0) {
+                if (!first) {
+                    html.append("<br><br>");
+                    first = true; // one gap, however many blank lines
+                }
+                continue;
+            }
+            if (!first) {
+                html.append("<br>");
+            }
+            first = false;
+            Matcher heading = Pattern.compile("^(#{1,4})\\s+(.*)$")
+                    .matcher(trimmed);
+            Matcher bullet = Pattern.compile("^(\\s*)[-*+]\\s+(.*)$")
+                    .matcher(line);
+            Matcher numbered = Pattern.compile("^(\\s*)(\\d+)[.)]\\s+(.*)$")
+                    .matcher(line);
+            if (heading.matches()) {
+                html.append("<b><big>").append(inlineHtml(heading.group(2)))
+                        .append("</big></b>");
+            } else if (trimmed.matches("^(-{3,}|\\*{3,}|_{3,})$")) {
+                html.append("<font color=\"#9B97B5\">\u2014\u2014\u2014</font>");
+            } else if (bullet.matches()) {
+                html.append(indent(bullet.group(1))).append("\u2022&nbsp;")
+                        .append(inlineHtml(bullet.group(2)));
+            } else if (numbered.matches()) {
+                html.append(indent(numbered.group(1)))
+                        .append(escapeHtml(numbered.group(2))).append(".&nbsp;")
+                        .append(inlineHtml(numbered.group(3)));
+            } else if (trimmed.startsWith(">")) {
+                html.append("<font color=\"#C9C4E4\"><i>")
+                        .append(inlineHtml(trimmed.replaceFirst("^>\\s?", "")))
+                        .append("</i></font>");
+            } else {
+                html.append(inlineHtml(line.trim()));
+            }
+        }
+        if (inCode) {
+            html.append("</tt>");
+        }
+        return html.toString();
+    }
+
+    private static String indent(String spaces) {
+        int level = Math.min(3, orEmpty(spaces).replace("\t", "  ").length() / 2);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < level; i++) {
+            out.append("&nbsp;&nbsp;&nbsp;&nbsp;");
+        }
+        return out.toString();
+    }
+
+    static String inlineHtml(String s) {
+        // Code spans and links are held aside first, so emphasis can
+        // never chew them; only http/https links survive as links.
+        List<String> held = new ArrayList<String>();
+        String work = orEmpty(s);
+        Matcher code = Pattern.compile("`([^`\\n]+)`").matcher(work);
+        StringBuffer sb = new StringBuffer();
+        while (code.find()) {
+            held.add("<tt>" + escapeHtml(code.group(1)) + "</tt>");
+            code.appendReplacement(sb,
+                    Matcher.quoteReplacement("\u0001" + (held.size() - 1) + "\u0001"));
+        }
+        code.appendTail(sb);
+        work = sb.toString();
+
+        Matcher link = Pattern.compile(
+                "\\[([^\\]\\n]+)\\]\\((https?://[^\\s)]+)\\)").matcher(work);
+        sb = new StringBuffer();
+        while (link.find()) {
+            held.add("<a href=\"" + escapeHtml(link.group(2)) + "\">"
+                    + escapeHtml(link.group(1)) + "</a>");
+            link.appendReplacement(sb,
+                    Matcher.quoteReplacement("\u0001" + (held.size() - 1) + "\u0001"));
+        }
+        link.appendTail(sb);
+        work = escapeHtml(sb.toString());
+        work = work.replaceAll("\\*\\*([^*]+)\\*\\*", "<b>$1</b>")
+                .replaceAll("__([^_]+)__", "<b>$1</b>")
+                .replaceAll("(^|[^*])\\*([^*\\n]+)\\*", "$1<i>$2</i>")
+                .replaceAll("~~([^~]+)~~", "<strike>$1</strike>");
+        Matcher back = Pattern.compile("\u0001(\\d+)\u0001").matcher(work);
+        sb = new StringBuffer();
+        while (back.find()) {
+            int i = Integer.parseInt(back.group(1));
+            back.appendReplacement(sb, Matcher.quoteReplacement(
+                    i < held.size() ? held.get(i) : ""));
+        }
+        back.appendTail(sb);
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // A reply out loud
+
+    /** The app's speech cleaning: no code, links, markdown or emoji
+     *  read aloud, finished or still streaming. */
+    static String stripForSpeech(String text) {
+        String s = orEmpty(text);
+        s = s.replaceAll("(?s)```.*?(```|$)", " ");
+        s = s.replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", " ");
+        s = s.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");
+        s = s.replaceAll("\\[[^\\]]*$", "");
+        s = s.replaceAll("https?://\\S+", " ").replaceAll("www\\.\\S+", " ");
+        s = s.replaceAll("`([^`]*)`", "$1");
+        s = s.replaceAll("(?m)^\\s{0,3}#{1,6}\\s+", "");
+        s = s.replaceAll("(?m)^\\s*[-*+]\\s+", "");
+        s = s.replaceAll("(?m)^\\s*\\d+[.)]\\s+", "");
+        s = s.replaceAll("(?m)^\\s*>\\s?", "");
+        s = s.replaceAll("(\\*\\*|__|\\*|_|~~)", "");
+        s = s.replace("|", ", ");
+        s = s.replaceAll("(?m)^\\s*[-=]{3,}\\s*$", " ");
+        StringBuilder clean = new StringBuilder();
+        for (int i = 0; i < s.length();) {
+            int cp = s.codePointAt(i);
+            i += Character.charCount(cp);
+            if ((cp >= 0x1F000 && cp <= 0x1FAFF)
+                    || (cp >= 0x2600 && cp <= 0x27BF) || cp == 0xFE0F) {
+                clean.append(' ');
+            } else {
+                clean.appendCodePoint(cp);
+            }
+        }
+        return clean.toString().replaceAll("\\s+", " ")
+                .replaceAll("\\s+([.,;:!?])", "$1").trim();
+    }
+
+    /**
+     * Clauses out of a streaming reply, cleaned and in order. The
+     * first is deliberately short so the voice starts fast; later
+     * ones prefer whole sentences. Consumed length is tracked
+     * against the cleaned text and clamped if cleaning shrinks it.
+     */
+    static final class SpeechStreamer {
+        private int consumed;
+        private boolean first = true;
+        private int emitted;
+
+        int emitted() {
+            return emitted;
+        }
+
+        List<String> update(String raw, boolean fin) {
+            List<String> out = new ArrayList<String>();
+            String clean = stripForSpeech(raw);
+            if (consumed > clean.length()) {
+                consumed = clean.length();
+            }
+            int guard = 0;
+            while (guard++ < 60) {
+                String rest = clean.substring(consumed);
+                String[] got = extractClause(rest, first, fin);
+                if (got == null || got[0].length() == 0) {
+                    break;
+                }
+                consumed = clean.length() - got[1].length();
+                first = false;
+                emitted++;
+                out.add(got[0]);
+                if (fin) {
+                    break;
+                }
+            }
+            return out;
+        }
+    }
+
+    /** {clause, rest}, or null to wait for more stream. */
+    static String[] extractClause(String text, boolean first, boolean fin) {
+        String s = orEmpty(text).replaceFirst("^\\s+", "");
+        if (s.length() == 0) {
+            return null;
+        }
+        if (fin) {
+            return new String[]{s.trim(), ""};
+        }
+        Matcher sentence = Pattern.compile(
+                "^[\\s\\S]{12,}?[.!?\u2026]+[\"')\\]]*(?=\\s)").matcher(s);
+        String found = sentence.find() ? sentence.group() : null;
+        if (first) {
+            if (found != null && found.length() <= 90) {
+                return clause(s, found.length());
+            }
+            Matcher comma = Pattern.compile("^[\\s\\S]{18,}?[,;:\u2014](?=\\s)")
+                    .matcher(s.length() > 80 ? s.substring(0, 80) : s);
+            if (comma.find()) {
+                return clause(s, comma.group().length());
+            }
+            if (s.length() >= 72) {
+                int cut = s.lastIndexOf(' ', 56);
+                if (cut >= 24) {
+                    return clause(s, cut);
+                }
+            }
+            return found == null ? null : clause(s, found.length());
+        }
+        if (found != null) {
+            return clause(s, found.length());
+        }
+        if (s.length() >= 190) {
+            int cut = -1;
+            for (int i = Math.min(175, s.length() - 1); i >= 40; i--) {
+                char c = s.charAt(i);
+                if ((c == ',' || c == ';' || c == ':' || c == '\u2014')
+                        && i + 1 < s.length()
+                        && Character.isWhitespace(s.charAt(i + 1))) {
+                    cut = i + 1;
+                    break;
+                }
+            }
+            if (cut > 0) {
+                return clause(s, cut);
+            }
+            int sp = s.lastIndexOf(' ', 165);
+            if (sp >= 60) {
+                return clause(s, sp);
+            }
+        }
+        return null;
+    }
+
+    private static String[] clause(String s, int length) {
+        return new String[]{s.substring(0, length).trim(), s.substring(length)};
+    }
+
+    /** Silence is not a failure: quiet restarts calmly, for ever. */
+    static String speechErrorKind(int code) {
+        if (code == 6 || code == 7) {
+            return "silence";
+        }
+        if (code == 8 || code == 10) {
+            return "busy";
+        }
+        return "fault";
+    }
+
+    static long speechRestartDelay(String kind, int errors) {
+        if ("silence".equals(kind)) {
+            return 350;
+        }
+        if ("busy".equals(kind)) {
+            return 900;
+        }
+        return errors >= 5 ? 2500 : 300 + Math.min(errors, 4) * 220L;
+    }
+
+    /** Generous, but finite: live talk never sits on Speaking. */
+    static long ttsWatchdogMs(int chars, double rate) {
+        double r = Math.min(2.0, Math.max(0.5, rate > 0 ? rate : 1.0));
+        return Math.round(12000 + Math.max(0, chars) * 115.0 / r);
+    }
+}

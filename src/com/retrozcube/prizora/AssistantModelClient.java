@@ -1,0 +1,368 @@
+package com.retrozcube.prizora;
+
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.net.ConnectException;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.nio.charset.Charset;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import javax.net.ssl.SSLException;
+
+/**
+ * One reply, over the wire, the way the app's own bridge does it.
+ *
+ * HttpRedirects carries the request, so a key and a chat go to the
+ * server the user set up and nowhere a redirect names. Tokens
+ * stream to the dialog as they arrive; a server that answers one
+ * JSON object instead still counts; a 400 or 422 with thinking
+ * fields present gets exactly one clean retry without them, as in
+ * the app, and a context overflow is final at once rather than
+ * retried doomed. The reply is bounded, Stop really disconnects,
+ * and every failure comes back as a plain sentence with any
+ * key-shaped text hidden -- providers do echo keys, and neither
+ * the dialog nor the saved chat may carry one.
+ *
+ * No Android imports: the tests run this against a small local
+ * server speaking Unsloth, cloud, refusal and nonsense.
+ */
+final class AssistantModelClient {
+
+    static final int CONTENT_MAX = 400000;
+    static final int REASONING_MAX = 200000;
+    private static final int BODY_MAX_CHARS = 12000000;
+
+    interface Listener {
+        /** More reply or thinking has landed on the message. */
+        void onDelta();
+    }
+
+    static final class Result {
+        boolean cancelled;
+        boolean capped;
+        boolean droppedOptional;
+        String error;
+        String note;
+        String finishReason;
+    }
+
+    private final AtomicBoolean cancelled = new AtomicBoolean(false);
+    private volatile HttpURLConnection live;
+    /** Tests substitute simulated servers; the phone never does. */
+    HttpRedirects.Opener opener;
+
+    void cancel() {
+        cancelled.set(true);
+        HttpURLConnection conn = live;
+        if (conn != null) {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    boolean isCancelled() {
+        return cancelled.get();
+    }
+
+    /**
+     * Fill the generating message. Runs on the caller's thread --
+     * never the UI thread -- and calls the listener from there.
+     */
+    Result send(AssistantCore.Config config, AssistantCore.Connection conn,
+                AssistantCore.Chat chat, AssistantCore.Message msg,
+                boolean voice, Listener listener) {
+        Result result = new Result();
+        boolean withOptional = true;
+        while (true) {
+            AssistantCore.Request request = AssistantCore.buildRequest(
+                    config, conn, chat, msg, voice, withOptional);
+            Attempt attempt;
+            try {
+                attempt = attempt(request, msg, listener);
+            } catch (Exception e) {
+                if (cancelled.get()) {
+                    result.cancelled = true;
+                    return result;
+                }
+                String provider = AssistantCore.detectProvider(conn, chat.model);
+                result.error = friendlyNetworkError(e, request.url)
+                        + ("unsloth".equals(provider)
+                                ? " For Remote Unsloth, check your computer is on, "
+                                        + "Unsloth is running, and Tailscale is connected on both."
+                                : "")
+                        + (msg.content.length() > 0
+                                ? " The connection dropped mid-reply, so the reply above may be unfinished."
+                                : "");
+                return result;
+            }
+            if (attempt.cancelled || cancelled.get()) {
+                result.cancelled = !attempt.capped;
+                result.capped = attempt.capped;
+                result.finishReason = attempt.finishReason;
+                break;
+            }
+            if (AssistantCore.isContextOverflow(attempt.status, attempt.text)
+                    || (attempt.sseError != null
+                            && AssistantCore.isContextOverflow(400, attempt.sseError))) {
+                if (msg.content.length() == 0) {
+                    result.error = AssistantCore.CONTEXT_OVERFLOW_MESSAGE;
+                } else {
+                    result.note = AssistantCore.CONTEXT_OVERFLOW_MESSAGE;
+                }
+                return result;
+            }
+            if ((attempt.status == 400 || attempt.status == 422)
+                    && msg.content.length() == 0
+                    && withOptional && request.hadOptional) {
+                // One clean retry, exactly as the app does: some
+                // servers refuse a thinking field they never had.
+                withOptional = false;
+                result.droppedOptional = true;
+                msg.reasoning = "";
+                continue;
+            }
+            result.capped = attempt.capped;
+            result.finishReason = attempt.finishReason;
+            if (attempt.status < 200 || attempt.status >= 300) {
+                result.error = AssistantCore.friendlyHttpError(
+                        attempt.status, attempt.text);
+                return result;
+            }
+            if (attempt.sseError != null) {
+                if (msg.content.length() > 0) {
+                    result.note = "The provider stopped the reply partway: "
+                            + attempt.sseError;
+                } else {
+                    result.error = "The provider stopped the reply: "
+                            + attempt.sseError;
+                    return result;
+                }
+            }
+            break;
+        }
+
+        if (result.droppedOptional && result.error == null
+                && !result.cancelled) {
+            result.note = join(result.note,
+                    "This provider did not accept the thinking options, "
+                    + "so Prizora retried without them.");
+        }
+        if (!result.cancelled && result.error == null
+                && AssistantCore.isTruncatedFinish(result.finishReason)
+                && msg.content.length() > 0) {
+            msg.truncated = true;
+            result.note = join(result.note,
+                    "This reply was cut off at the model's token limit. "
+                    + "Open it in Prizora and tap Continue for the rest.");
+        }
+        if (result.capped && msg.content.length() > 0 && !result.cancelled) {
+            result.note = join(result.note,
+                    "Prizora stopped this reply at its size limit, so a "
+                    + "looping server cannot fill the phone. What arrived is kept.");
+        }
+        if (!result.cancelled && result.error == null
+                && msg.content.length() == 0) {
+            result.error = msg.reasoning.length() > 0
+                    ? "The model thought for a while but sent no reply text. Try again, or turn thinking down."
+                    : AssistantCore.isTruncatedFinish(result.finishReason)
+                    ? "The model hit its token limit before any reply text came out. Try again, or turn thinking down."
+                    : "The server answered, but not with reply text Prizora "
+                            + "understands. The model may still be loading \u2014 try "
+                            + "again, or open this chat in Prizora, where the full "
+                            + "connection tools are.";
+        }
+        return result;
+    }
+
+    private static String join(String a, String b) {
+        return a == null || a.length() == 0 ? b : a + " " + b;
+    }
+
+    private static final class Attempt {
+        int status;
+        String text = "";
+        String sseError;
+        String finishReason;
+        boolean sawDelta;
+        boolean cancelled;
+        boolean capped;
+    }
+
+    private Attempt attempt(AssistantCore.Request request,
+                            final AssistantCore.Message msg,
+                            final Listener listener) throws Exception {
+        final Attempt attempt = new Attempt();
+        HttpRedirects.Listener wire = new HttpRedirects.Listener() {
+            @Override public boolean cancelled() {
+                return cancelled.get();
+            }
+            @Override public void opened(HttpURLConnection c) {
+                live = c;
+            }
+        };
+        byte[] payload = request.body.getBytes(Charset.forName("UTF-8"));
+        HttpURLConnection conn = opener == null
+                ? HttpRedirects.execute("POST", request.url, request.headers,
+                        payload, 20000, 300000, wire)
+                : HttpRedirects.execute("POST", request.url, request.headers,
+                        payload, 20000, 300000, wire, opener);
+        live = conn;
+        try {
+            if (cancelled.get()) {
+                attempt.cancelled = true;
+                return attempt;
+            }
+            attempt.status = conn.getResponseCode();
+            boolean ok = attempt.status >= 200 && attempt.status < 300;
+            InputStream in = attempt.status >= 400
+                    ? conn.getErrorStream() : conn.getInputStream();
+            StringBuilder whole = new StringBuilder();
+            AssistantCore.SseParser parser = new AssistantCore.SseParser();
+            if (in != null) {
+                Reader reader = new InputStreamReader(
+                        in, Charset.forName("UTF-8"));
+                try {
+                    char[] buffer = new char[8192];
+                    int n;
+                    while ((n = reader.read(buffer)) != -1) {
+                        if (cancelled.get()) {
+                            attempt.cancelled = true;
+                            break;
+                        }
+                        if (n == 0) {
+                            continue;
+                        }
+                        String chunk = new String(buffer, 0, n);
+                        if (whole.length() < BODY_MAX_CHARS) {
+                            whole.append(chunk.length()
+                                    <= BODY_MAX_CHARS - whole.length()
+                                    ? chunk
+                                    : chunk.substring(0,
+                                            BODY_MAX_CHARS - whole.length()));
+                        }
+                        if (ok) {
+                            apply(parser.push(chunk), attempt, msg, listener);
+                            if (attempt.capped) {
+                                break; // keep what arrived, stop the flood
+                            }
+                        }
+                        if (whole.length() >= BODY_MAX_CHARS) {
+                            attempt.capped = true;
+                            break;
+                        }
+                    }
+                } finally {
+                    try {
+                        reader.close();
+                    } catch (Exception ignored) { }
+                }
+            }
+            attempt.text = whole.toString();
+            if (ok && !attempt.cancelled) {
+                apply(parser.flush(), attempt, msg, listener);
+                if (!attempt.sawDelta) {
+                    String[] reply = AssistantCore.nonStreamReply(attempt.text);
+                    if (reply[0].length() > 0 || reply[1].length() > 0) {
+                        msg.content += cap(reply[0],
+                                CONTENT_MAX - msg.content.length());
+                        msg.reasoning += cap(reply[1],
+                                REASONING_MAX - msg.reasoning.length());
+                        if (reply[2].length() > 0) {
+                            attempt.finishReason = reply[2];
+                        }
+                        if (listener != null) {
+                            listener.onDelta();
+                        }
+                    }
+                }
+            }
+            return attempt;
+        } finally {
+            live = null;
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private void apply(List<AssistantCore.Event> events, Attempt attempt,
+                       AssistantCore.Message msg, Listener listener) {
+        boolean changed = false;
+        for (AssistantCore.Event e : events) {
+            if ("delta".equals(e.type)) {
+                attempt.sawDelta = true;
+                if (e.reasoning.length() > 0) {
+                    msg.reasoning += cap(e.reasoning,
+                            REASONING_MAX - msg.reasoning.length());
+                }
+                if (e.content.length() > 0) {
+                    msg.content += cap(e.content,
+                            CONTENT_MAX - msg.content.length());
+                }
+                if (msg.content.length() >= CONTENT_MAX
+                        || msg.reasoning.length() >= REASONING_MAX) {
+                    attempt.capped = true;
+                }
+                changed = true;
+            } else if ("finish".equals(e.type)) {
+                attempt.finishReason = e.reason;
+            } else if ("error".equals(e.type)) {
+                attempt.sseError = e.message;
+            }
+        }
+        if (changed && listener != null) {
+            listener.onDelta();
+        }
+    }
+
+    private static String cap(String s, int room) {
+        if (room <= 0) {
+            return "";
+        }
+        return s.length() <= room ? s : s.substring(0, room);
+    }
+
+    static String friendlyNetworkError(Exception e, String url) {
+        String host = "the server";
+        try {
+            URL u = new URL(url);
+            host = u.getHost() + (u.getPort() > 0 ? ":" + u.getPort() : "");
+        } catch (Exception ignored) { }
+        if (e instanceof UnknownHostException) {
+            return "Could not find " + host + ". Check the address, and that "
+                    + "Tailscale / Wi-Fi is connected.";
+        }
+        if (e instanceof ConnectException) {
+            return "Could not reach " + host + ". Check your internet "
+                    + "connection, and that the server is running and "
+                    + "reachable from this phone.";
+        }
+        if (e instanceof SocketTimeoutException) {
+            return "The server took too long to answer. If this is your own "
+                    + "computer, it may be busy loading the model \u2014 try again.";
+        }
+        if (e instanceof SSLException) {
+            return "The secure connection failed. Check that the address "
+                    + "starts with https:// and the certificate is valid.";
+        }
+        String message = e.getMessage();
+        String lower = message == null ? "" : message.toLowerCase();
+        if (lower.contains("timeout") || lower.contains("timed out")) {
+            return "The server took too long to answer. If this is your own "
+                    + "computer, it may be busy loading the model \u2014 try again.";
+        }
+        if (e instanceof java.net.MalformedURLException
+                || e instanceof IllegalArgumentException) {
+            return "That connection's address could not be used from here. "
+                    + "Open Prizora and check the connection's base URL.";
+        }
+        return "Could not reach " + host + ". Check your internet "
+                + "connection, the address, and that the server is running.";
+    }
+}

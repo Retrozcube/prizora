@@ -180,9 +180,14 @@ import javax.net.ssl.SSLException;
  *   openAssistantSettings() -> "default-apps"|"voice-input"|
  *            "settings"|"error"
  *   "incoming" "assistant" {"action":"ask"|"staged"|"voice"|"live"|
- *            "attach"|"new-chat","text":...}
+ *            "attach"|"new-chat"|"open-chat"|"open-live"|"setup",
+ *            "text":...,"chatId":...}
  *            Only a tap in the pill can produce anything but
  *            "staged": see AssistantHandoff for the one-time token.
+ *   assistantActiveChats() -> JSON [chatId]  (0.9.0) chats a dialog
+ *            over another app still has open, so JS adopts only the
+ *            waiting ones from assistant/ and never one mid-reply
+ *   "incoming" "assistant-sync" {}  the app came back to the front
  * Camera/microphone for WebView getUserMedia are granted in
  * WebChromeClient.onPermissionRequest only when the matching Android runtime
  * permission is already granted, so JS asks via requestPermission first.
@@ -495,6 +500,20 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // A chat the assistant dialog had over another app may be
+        // waiting in its inbox. JS adopts it; a page not up yet
+        // adopts on load instead, so nothing is queued here.
+        synchronized (incomingQueue) {
+            if (!incomingJsReady) {
+                return;
+            }
+        }
+        emitNative("incoming", "assistant-sync", new JSONObject());
     }
 
     // Deliberately no onPause() work: the WebView is not paused, so a reply
@@ -2250,8 +2269,17 @@ public class MainActivity extends Activity {
                     AssistantHandoff.spendToken(
                             intent.getStringExtra(AssistantHandoff.EXTRA_TOKEN)));
             if (decided != null) {
-                deliverIncoming("incoming", "assistant",
-                        put(put(new JSONObject(), "action", decided), "text", text));
+                JSONObject payload = put(put(new JSONObject(),
+                        "action", decided), "text", text);
+                // A chat id only ever rides a proven tap: decide()
+                // has already refused every named-chat kind without
+                // the token, and the id itself must look like one.
+                String chatId = AssistantHandoff.chatId(
+                        intent.getStringExtra(AssistantHandoff.EXTRA_CHAT));
+                if (chatId != null && !"staged".equals(decided)) {
+                    put(payload, "chatId", chatId);
+                }
+                deliverIncoming("incoming", "assistant", payload);
             }
             return;
         }
@@ -3129,6 +3157,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String openAssistantSettings() {
             return openAssistantSettingsNative();
+        }
+
+        /** Chats an assistant dialog still owns (0.9.0), so adoption
+         *  never takes one mid-reply. Same process, so this is exact:
+         *  a dialog that died with the process owns nothing. */
+        @JavascriptInterface
+        public String assistantActiveChats() {
+            return AssistantStore.activeIdsJson();
         }
 
         void shutdown() {

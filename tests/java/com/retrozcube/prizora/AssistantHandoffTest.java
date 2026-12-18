@@ -46,6 +46,21 @@ public class AssistantHandoffTest {
                 && AssistantHandoff.decide("attach", "", false) == null
                 && AssistantHandoff.decide("new-chat", "", false) == null,
                 "and no microphone, live talk or picker for another app");
+        ok("open-chat".equals(AssistantHandoff.decide("open-chat", "", true))
+                && "open-live".equals(AssistantHandoff.decide("open-live", "", true))
+                && "setup".equals(AssistantHandoff.decide("setup", "", true)),
+                "the dialog may open its own chat, its camera, or setup");
+        ok(AssistantHandoff.decide("open-chat", "", false) == null
+                && AssistantHandoff.decide("open-live", "", false) == null
+                && AssistantHandoff.decide("setup", "", false) == null,
+                "but no other app may name a chat to open");
+        ok("a123abc".equals(AssistantHandoff.chatId(" a123abc "))
+                && AssistantHandoff.chatId("../../core.json") == null
+                && AssistantHandoff.chatId("a b") == null
+                && AssistantHandoff.chatId(null) == null
+                && AssistantHandoff.chatId("") == null,
+                "a chat id must look like one; a path is not an id");
+
         ok(AssistantHandoff.decide("ask", "  ", true) == null
                 && AssistantHandoff.decide("ask", null, true) == null
                 && AssistantHandoff.decide("everything", "x", true) == null

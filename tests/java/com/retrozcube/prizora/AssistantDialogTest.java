@@ -1,0 +1,641 @@
+package com.retrozcube.prizora;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The assistant dialog off a phone: Prizora's own files read, the
+ * exact request the app would send, a real local server streaming
+ * Unsloth and cloud shapes, refusals, nonsense, and the inbox a
+ * chat waits in. The window itself needs a phone; everything that
+ * could lose a chat or send a key to the wrong place is here.
+ */
+public class AssistantDialogTest {
+
+    private static int checks = 0;
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+
+    private static void ok(boolean condition, String name) {
+        if (!condition) {
+            throw new AssertionError(name);
+        }
+        checks++;
+        System.out.println("  ok - " + name);
+    }
+
+    private static Map<String, Object> json(String s) {
+        return AssistantJson.object(AssistantJson.parse(s));
+    }
+
+    private static AssistantCore.Connection conn(String provider, String url,
+                                                 String key) {
+        AssistantCore.Connection c = new AssistantCore.Connection();
+        c.id = "c1";
+        c.provider = provider;
+        c.name = "Home PC";
+        c.baseUrl = url;
+        c.apiKey = key;
+        return c;
+    }
+
+    private static AssistantCore.Chat chat(String model, String... turns) {
+        AssistantCore.Chat chat = new AssistantCore.Chat();
+        chat.id = "atest1";
+        chat.connId = "c1";
+        chat.model = model;
+        chat.created = 1000;
+        chat.updated = 1000;
+        for (int i = 0; i < turns.length; i++) {
+            chat.messages.add(new AssistantCore.Message(
+                    i % 2 == 0 ? "user" : "assistant", turns[i]));
+        }
+        return chat;
+    }
+
+    public static void main(String[] args) throws Exception {
+        jsonTests();
+        configAndStoreTests();
+        requestTests();
+        sseTests();
+        textTests();
+        serverTests();
+        System.out.println("AssistantDialog: " + checks + " checks");
+    }
+
+    private static void jsonTests() {
+        Map<String, Object> m = json("{\"a\":1730000000000,\"b\":0.75,"
+                + "\"c\":[true,null,\"x\\n\\u2014\\ud83d\\ude00\"],\"d\":{}}");
+        ok(Long.valueOf(1730000000000L).equals(m.get("a"))
+                && Double.valueOf(0.75).equals(m.get("b")),
+                "timestamps stay whole, rates stay rates");
+        List<Object> c = AssistantJson.array(m.get("c"));
+        ok("x\n\u2014\ud83d\ude00".equals(c.get(2)),
+                "escapes and surrogate pairs read exactly");
+        ok(json(AssistantJson.write(m)).get("a").equals(m.get("a")),
+                "and a round trip changes nothing");
+        boolean refused = false;
+        try {
+            AssistantJson.parse("{\"a\":}");
+        } catch (Exception e) {
+            refused = true;
+        }
+        ok(refused, "malformed JSON is refused, never half-read");
+        ok(AssistantJson.write("a\"b\nc").equals("\"a\\\"b\\nc\""),
+                "strings are written escaped");
+    }
+
+    private static void write(File f, String text) throws Exception {
+        f.getParentFile().mkdirs();
+        FileOutputStream out = new FileOutputStream(f);
+        out.write(text.getBytes(UTF8));
+        out.close();
+    }
+
+    private static void configAndStoreTests() throws Exception {
+        File dir = Files.createTempDirectory("prizora-assistant").toFile();
+        File data = new File(dir, "prizora-data");
+        // A home Unsloth added as a custom provider, curated models
+        // with friendly names, memory, and an open chat on Qwen --
+        // the setup this dialog was asked for.
+        write(new File(data, "core.json"),
+                "{\"connections\":[{\"id\":\"c1\",\"provider\":\"custom\","
+                + "\"name\":\"Add your own provider\","
+                + "\"baseUrl\":\"https://pc.example.ts.net/v1/\","
+                + "\"apiKey\":\"sk-unsloth-testkey\",\"modelsCurated\":true,"
+                + "\"knownModels\":[\"unsloth/gemma-example\",\"unsloth/qwen-example\",\"zzz\"],"
+                + "\"savedModels\":[{\"id\":\"unsloth/gemma-example\",\"displayName\":\"Gemma\"},"
+                + "{\"id\":\"unsloth/qwen-example\",\"displayName\":\"Qwen 4\"}]}],"
+                + "\"memories\":[{\"text\":\"The cat is called Miso.\"}],"
+                + "\"activeChatId\":\"chat1\",\"chatOrder\":[\"chat1\"],"
+                + "\"settings\":{\"thinking\":\"high\",\"defaultConnId\":\"c1\","
+                + "\"defaultModel\":\"unsloth/gemma-example\","
+                + "\"voice\":{\"name\":\"en-us-x\",\"rate\":1.1,\"fastVoice\":true}}}");
+        write(new File(data, "chats/chat1.json"),
+                "{\"id\":\"chat1\",\"connId\":\"c1\","
+                + "\"model\":\"unsloth/qwen-example\",\"messages\":[]}");
+
+        AssistantStore store = new AssistantStore(dir);
+        AssistantCore.Config config = store.load();
+        ok(config.problem == null && config.connections.size() == 1
+                && "https://pc.example.ts.net/v1"
+                        .equals(config.connections.get(0).baseUrl),
+                "core.json read, trailing slash tidied");
+        String[] selection = config.initialSelection();
+        ok("c1".equals(selection[0])
+                && "unsloth/qwen-example".equals(selection[1]),
+                "the model last used wins over the default, as in the pill");
+        ok("high".equals(config.thinking) && config.fastVoice
+                && "en-us-x".equals(config.voiceName)
+                && config.memories.size() == 1,
+                "thinking, voice and memory come with it");
+        ok("unsloth".equals(AssistantCore.detectProvider(
+                        config.connections.get(0), selection[1])),
+                "a custom-added Unsloth is still Unsloth here");
+
+        AssistantCore.Chat c = chat("unsloth/qwen-example",
+                "What is a prism?", "Glass that splits light.");
+        c.title = AssistantCore.titleFrom("What is a prism?");
+        List<AssistantCore.Choice> choices =
+                AssistantCore.modelChoices(config, c);
+        ok(choices.size() == 2 && "Gemma".equals(choices.get(0).label)
+                && "Qwen 4".equals(choices.get(1).label),
+                "the quick switch shows the user's own list, friendly names");
+
+        ok(store.save(c) && c.revision == 1
+                && store.waiting().contains("atest1.json")
+                && !new File(data, "chats/atest1.json").exists(),
+                "the chat waits in the inbox, never in the app's own files");
+        c.messages.add(new AssistantCore.Message("user", "And a rainbow?"));
+        ok(store.save(c) && c.revision == 2
+                && new File(data, "assistant/atest1.json.bak").isFile(),
+                "each save is a revision, previous copy kept");
+        String saved = new String(Files.readAllBytes(
+                new File(data, "assistant/atest1.json").toPath()), UTF8);
+        Map<String, Object> wrapper = json(saved);
+        Map<String, Object> savedChat =
+                AssistantJson.object(wrapper.get("chat"));
+        ok("prizora-assistant-chat".equals(wrapper.get("format"))
+                && AssistantJson.array(savedChat.get("messages")).size() == 3
+                && savedChat.containsKey("pluginGrants")
+                && Boolean.FALSE.equals(savedChat.get("search"))
+                && !saved.contains("sk-unsloth"),
+                "an ordinary chat shape, and no key anywhere in it");
+
+        AssistantStore.markActive("atest1");
+        ok(AssistantStore.isActive("atest1")
+                && AssistantStore.activeIdsJson().contains("atest1"),
+                "a dialog still open owns its chat, and can say so");
+        AssistantStore.markDone("atest1");
+        ok(!AssistantStore.isActive("atest1"), "and lets go when it closes");
+        ok(!AssistantStore.newChatId().equals(AssistantStore.newChatId())
+                && AssistantStore.newChatId().matches("[A-Za-z0-9_-]{1,80}"),
+                "chat ids cannot collide and are safe file names");
+
+        // Backup copy, then nothing at all, then unreadable.
+        new File(data, "core.json").renameTo(new File(data, "core.json.bak"));
+        ok(store.load().connections.size() == 1,
+                "a missing core falls back to its backup copy");
+        File empty = Files.createTempDirectory("prizora-empty").toFile();
+        AssistantCore.Config none = new AssistantStore(empty).load();
+        ok(none.connections.isEmpty() && none.problem == null
+                && none.initialSelection()[0] == null,
+                "never set up is an empty setup, not an error");
+        write(new File(empty, "prizora-data/core.json"), "{not json");
+        ok(new AssistantStore(empty).load().problem != null,
+                "unreadable storage is said plainly, nothing invented");
+    }
+
+    private static void requestTests() {
+        AssistantCore.Config config = new AssistantCore.Config();
+        config.thinking = "high";
+        config.memories.add("The cat is called Miso.");
+        AssistantCore.Connection unsloth = conn("custom",
+                "https://pc.example.ts.net/v1", "sk-unsloth-testkey");
+        config.connections.add(unsloth);
+        AssistantCore.Chat c = chat("unsloth/qwen-example",
+                "First?", "One.", "Second?");
+        AssistantCore.Message generating =
+                new AssistantCore.Message("assistant", "");
+        c.messages.add(generating);
+        AssistantCore.Request r = AssistantCore.buildRequest(
+                config, unsloth, c, generating, false, true);
+        Map<String, Object> body = json(r.body);
+        ok("https://pc.example.ts.net/v1/chat/completions".equals(r.url)
+                && "Bearer sk-unsloth-testkey"
+                        .equals(r.headers.get("Authorization")),
+                "the key goes to its own server, as a header");
+        ok(Boolean.TRUE.equals(body.get("enable_thinking"))
+                && "high".equals(body.get("reasoning_effort"))
+                && Boolean.FALSE.equals(body.get("enable_tools"))
+                && body.containsKey("stream_options"),
+                "Unsloth thinking on, its own tools said off out loud");
+        List<Object> messages = AssistantJson.array(body.get("messages"));
+        ok(messages.size() == 4
+                && String.valueOf(AssistantJson.object(messages.get(0))
+                        .get("content")).contains("Miso")
+                && "Second?".equals(AssistantJson.object(messages.get(3))
+                        .get("content")),
+                "memory in the system prompt, whole conversation, no empty reply");
+
+        AssistantCore.Request clean = AssistantCore.buildRequest(
+                config, unsloth, c, generating, false, false);
+        ok(!clean.hadOptional && !json(clean.body).containsKey("enable_thinking"),
+                "the clean retry carries no optional fields at all");
+
+        AssistantCore.Request voice = AssistantCore.buildRequest(
+                config, unsloth, c, generating, true, true);
+        Map<String, Object> voiceBody = json(voice.body);
+        ok(Boolean.FALSE.equals(voiceBody.get("enable_thinking"))
+                && Long.valueOf(800).equals(voiceBody.get("max_tokens"))
+                && voice.body.contains("read aloud"),
+                "live talk is fast, brief and spoken, as in the app");
+
+        // A refused reply between two questions must not make a
+        // request strict chat templates refuse.
+        AssistantCore.Chat merged = chat("m", "One?");
+        AssistantCore.Message failed = new AssistantCore.Message("assistant", "");
+        failed.error = "down";
+        merged.messages.add(failed);
+        merged.messages.add(new AssistantCore.Message("user", "Again?"));
+        AssistantCore.Message gen2 = new AssistantCore.Message("assistant", "");
+        merged.messages.add(gen2);
+        List<Object> mm = AssistantJson.array(json(AssistantCore.buildRequest(
+                new AssistantCore.Config(), conn("custom", "http://x/v1", ""),
+                merged, gen2, false, true).body).get("messages"));
+        ok(mm.size() == 1 && "One?\n\nAgain?".equals(
+                        AssistantJson.object(mm.get(0)).get("content")),
+                "error turns drop out and neighbours merge");
+
+        AssistantCore.Connection claude = conn("anthropic",
+                "https://api.anthropic.com/v1", "k");
+        AssistantCore.Request a = AssistantCore.buildRequest(
+                new AssistantCore.Config(), claude, chat("claude-example", "Hi"),
+                null, false, true);
+        ok("2023-06-01".equals(a.headers.get("anthropic-version"))
+                && "k".equals(a.headers.get("x-api-key"))
+                && !json(a.body).containsKey("reasoning_effort"),
+                "Anthropic's compatible endpoint, its headers, no forced thinking");
+        AssistantCore.Connection gemini = conn("gemini",
+                "https://generativelanguage.googleapis.com/v1beta/openai", "k");
+        ok(AssistantCore.buildRequest(new AssistantCore.Config(), gemini,
+                        chat("gemini-example", "Hi"), null, false, true)
+                        .url.endsWith("/v1beta/openai/chat/completions"),
+                "Gemini's compatible path is never tidied away");
+        ok("openrouter".equals(AssistantCore.detectProvider(
+                        conn("custom", "https://openrouter.ai/api/v1", ""), "m"))
+                && "custom".equals(AssistantCore.detectProvider(
+                        conn("custom", "http://localhost:11434/v1", ""), "m")),
+                "known hosts detected, a local port proves nothing");
+        ok(AssistantCore.thinkingFields("openai", "gpt-4o", "high").isEmpty()
+                && !AssistantCore.thinkingFields("openai", "gpt-5", "high").isEmpty()
+                && AssistantCore.thinkingFields("deepseek", "d", "medium").isEmpty(),
+                "thinking only where the app knows it is taken");
+    }
+
+    private static void sseTests() {
+        AssistantCore.SseParser p = new AssistantCore.SseParser();
+        List<AssistantCore.Event> events = new ArrayList<AssistantCore.Event>();
+        // Split mid-line and mid-word, reasoning first, a tool frame
+        // nobody asked for, then the reply and a finish.
+        events.addAll(p.push(": keepalive\n\ndata: {\"choices\":[{\"delta\":"
+                + "{\"reasoning_content\":\"hmm \"}}]}\n\nda"));
+        events.addAll(p.push("ta: {\"type\":\"tool_event\",\"name\":\"web_search\"}\n"));
+        events.addAll(p.push("data: {\"choices\":[{\"delta\":{\"content\":"
+                + "[{\"type\":\"text\",\"text\":\"Split \"}]}}]}\n"));
+        events.addAll(p.push("{\"choices\":[{\"delta\":{\"content\":\"light.\"},"
+                + "\"finish_reason\":\"length\"}]}\n"));
+        events.addAll(p.push("data: [DONE]\n"));
+        events.addAll(p.flush());
+        StringBuilder content = new StringBuilder();
+        String reasoning = "";
+        String finish = "";
+        for (AssistantCore.Event e : events) {
+            content.append(e.content);
+            reasoning += e.reasoning;
+            if (e.reason != null) {
+                finish = e.reason;
+            }
+        }
+        ok("Split light.".equals(content.toString()) && "hmm ".equals(reasoning)
+                && "length".equals(finish),
+                "any split point, parts and bare frames, tool frames passed over");
+
+        AssistantCore.SseParser bad = new AssistantCore.SseParser();
+        List<AssistantCore.Event> err = bad.push(
+                "data: {\"error\":{\"message\":\"bad key sk-abcdefghijklmnop\"}}\n");
+        ok(err.size() == 1 && err.get(0).message.contains("[key hidden]")
+                && !err.get(0).message.contains("abcdefghij"),
+                "a provider echoing a key gets it hidden before anyone sees it");
+        ok("One object.".equals(AssistantCore.nonStreamReply(
+                        "{\"choices\":[{\"message\":{\"content\":\"One object.\"},"
+                        + "\"finish_reason\":\"stop\"}]}")[0])
+                && AssistantCore.nonStreamReply("<html>hello</html>")[0].isEmpty()
+                && AssistantCore.nonStreamReply("{\"reply\":\"other shape\"}")[0].isEmpty(),
+                "a non-stream answer counts; an unknown shape is empty, not guessed");
+        ok(AssistantCore.isContextOverflow(400, "exceeds the available context size")
+                && AssistantCore.isContextOverflow(413, "")
+                && !AssistantCore.isContextOverflow(200, "context length is a topic")
+                && AssistantCore.isTruncatedFinish("length"),
+                "overflow and cut-off recognised, a reply about context is not");
+        ok(AssistantCore.friendlyHttpError(401,
+                        "{\"error\":{\"message\":\"no\"}}").contains("not accepted")
+                && AssistantCore.friendlyHttpError(429, "").contains("rate-limiting")
+                && AssistantCore.friendlyHttpError(302, "").contains("Nothing was sent"),
+                "failures in plain words, redirects included");
+        ok(AssistantCore.waitingHint(30000, true).contains("loading the model")
+                && AssistantCore.waitingHint(2000, true).isEmpty(),
+                "a slow local switch is explained, not silent");
+    }
+
+    private static void textTests() {
+        String html = AssistantCore.markdownHtml(
+                "# Title\n\nA **bold** <script>alert(1)</script> and `code*x*`.\n"
+                + "- one\n  - nested\n1. first\n> quoted\n"
+                + "[link](https://example.com/a_b) [no](javascript:evil)\n"
+                + "```js\nif (a < b) { go(); }\n```\nDone.");
+        ok(html.contains("<b><big>Title</big></b>")
+                && html.contains("<b>bold</b>")
+                && html.contains("&lt;script&gt;") && !html.contains("<script>")
+                && html.contains("<tt>code*x*</tt>"),
+                "markdown shape kept, model HTML escaped, code untouched");
+        ok(html.contains("\u2022") && html.contains("1.&nbsp;first")
+                && html.contains("href=\"https://example.com/a_b\"")
+                && !html.contains("href=\"javascript"),
+                "lists and real links; a javascript link stays words");
+        ok(html.contains("a &lt; b") && html.contains("Done."),
+                "code blocks escaped and the reply carries on");
+        ok(AssistantCore.markdownHtml("```\nstill streaming").contains("<tt>"),
+                "an unfinished fence still renders while streaming");
+
+        ok("Hello there. Code is in the chat.".equals(AssistantCore.stripForSpeech(
+                        "**Hello** there. ```js\nsecret()\n``` Code is in the chat. "
+                        + "https://example.com \ud83d\ude00")),
+                "nothing code-shaped, linked or emoji is read aloud");
+        AssistantCore.SpeechStreamer s = new AssistantCore.SpeechStreamer();
+        List<String> first = s.update(
+                "Well, the short answer is that it splits light into colours, "
+                + "and there is more coming after this clause for certain. ", false);
+        ok(!first.isEmpty() && first.get(0).length() <= 90,
+                "the first spoken clause is short, so the voice starts fast");
+        List<String> rest = s.update(
+                "Well, the short answer is that it splits light into colours, "
+                + "and there is more coming after this clause for certain. "
+                + "That is the whole of it.", true);
+        ok(!rest.isEmpty() && rest.get(rest.size() - 1).endsWith("whole of it."),
+                "and the end is spoken exactly once");
+        ok("silence".equals(AssistantCore.speechErrorKind(7))
+                && AssistantCore.speechRestartDelay("silence", 9) == 350
+                && AssistantCore.ttsWatchdogMs(100, 1) > 12000,
+                "silence restarts calmly; speaking has a finite watchdog");
+        ok(AssistantCore.titleFrom("  a   very long question ".repeat(5))
+                        .length() == 53,
+                "titles as the app names them");
+    }
+
+    // ------------------------------------------------------------------
+    // Simulated servers speaking what real ones speak. No sockets, so
+    // the suite runs anywhere a JDK does -- the redirect tests already
+    // proved that lesson.
+
+    private static String mode = "stream";
+    private static int requests;
+    private static String lastBody = "";
+    private static String lastAuth = "";
+
+    private static class Fake extends HttpURLConnection {
+        private final ByteArrayOutputStream sent = new ByteArrayOutputStream();
+        private int status = -1;
+        private String body = "";
+        volatile boolean closed;
+
+        Fake(URL url) { super(url); }
+
+        @Override public void connect() { }
+        @Override public void disconnect() { closed = true; }
+        @Override public boolean usingProxy() { return false; }
+        @Override public OutputStream getOutputStream() { return sent; }
+
+        @Override public int getResponseCode() throws IOException {
+            if (status >= 0) {
+                return status;
+            }
+            if ("gone".equals(mode)) {
+                throw new ConnectException("refused");
+            }
+            requests++;
+            lastBody = new String(sent.toByteArray(), UTF8);
+            lastAuth = String.valueOf(getRequestProperty("Authorization"));
+            if ("refuse-optional".equals(mode)
+                    && lastBody.contains("enable_thinking")) {
+                status = 400;
+                body = "{\"error\":{\"message\":\"unknown field\"}}";
+            } else if ("unauthorized".equals(mode)) {
+                status = 401;
+                body = "{\"error\":{\"message\":\"bad key "
+                        + "sk-unsloth-abcdefghijklmnop\"}}";
+            } else if ("overflow".equals(mode)) {
+                status = 400;
+                body = "{\"error\":{\"message\":"
+                        + "\"exceeds the available context size\"}}";
+            } else if ("nonsense".equals(mode)) {
+                status = 200;
+                body = "<html>not a model</html>";
+            } else if ("object".equals(mode)) {
+                status = 200;
+                body = "{\"choices\":[{\"message\":{\"content\":\"One object.\"},"
+                        + "\"finish_reason\":\"stop\"}]}";
+            } else if ("redirect-away".equals(mode)) {
+                status = 307;
+                body = "";
+            } else {
+                status = 200;
+                body = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n"
+                        + "data: {\"choices\":[{\"delta\":{\"content\":\"Glass \"}}]}\n\n"
+                        + "data: {\"choices\":[{\"delta\":{\"content\":\"splits light.\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            }
+            return status;
+        }
+
+        @Override public String getHeaderField(String name) {
+            try {
+                getResponseCode();
+            } catch (IOException ignored) { }
+            return "Location".equalsIgnoreCase(name)
+                    && "redirect-away".equals(mode)
+                    ? "https://somewhere-else.example/v1/chat/completions" : null;
+        }
+
+        @Override public InputStream getInputStream() throws IOException {
+            getResponseCode();
+            if ("slow".equals(mode)) {
+                // One token, then a model thinking for a very long
+                // time -- until Stop disconnects it.
+                final byte[] first = ("data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"Starting \"}}]}\n\n").getBytes(UTF8);
+                return new InputStream() {
+                    private int at;
+
+                    @Override public int read() throws IOException {
+                        byte[] one = new byte[1];
+                        int n = read(one, 0, 1);
+                        return n < 0 ? -1 : one[0] & 0xFF;
+                    }
+
+                    @Override public int read(byte[] b, int off, int len)
+                            throws IOException {
+                        if (at < first.length) {
+                            int n = Math.min(len, first.length - at);
+                            System.arraycopy(first, at, b, off, n);
+                            at += n;
+                            return n;
+                        }
+                        while (!closed) {
+                            try {
+                                Thread.sleep(20);
+                            } catch (InterruptedException ignored) { }
+                        }
+                        throw new IOException("disconnected");
+                    }
+                };
+            }
+            return new ByteArrayInputStream(body.getBytes(UTF8));
+        }
+
+        @Override public InputStream getErrorStream() {
+            try {
+                getResponseCode();
+            } catch (IOException ignored) { }
+            return new ByteArrayInputStream(body.getBytes(UTF8));
+        }
+    }
+
+    private static AssistantModelClient client() {
+        AssistantModelClient client = new AssistantModelClient();
+        client.opener = new HttpRedirects.Opener() {
+            @Override public HttpURLConnection open(URL url) {
+                return new Fake(url);
+            }
+        };
+        return client;
+    }
+
+    private static void serverTests() throws Exception {
+        AssistantCore.Config config = new AssistantCore.Config();
+        AssistantCore.Connection home = conn("custom",
+                "https://pc.example.ts.net/v1", "sk-unsloth-testkey");
+        config.connections.add(home);
+
+        mode = "stream";
+        AssistantCore.Chat c = chat("unsloth/qwen-example", "What is a prism?");
+        AssistantCore.Message msg = new AssistantCore.Message("assistant", "");
+        c.messages.add(msg);
+        final int[] deltas = {0};
+        AssistantModelClient.Result r = client().send(
+                config, home, c, msg, false,
+                new AssistantModelClient.Listener() {
+                    @Override public void onDelta() { deltas[0]++; }
+                });
+        ok(r.error == null && "Glass splits light.".equals(msg.content)
+                && "hmm".equals(msg.reasoning) && deltas[0] > 0,
+                "a home Unsloth streams into the dialog, thinking and all");
+        ok("Bearer sk-unsloth-testkey".equals(lastAuth)
+                && lastBody.contains("enable_tools\":false"),
+                "with its key and tools off, exactly as the app sends");
+
+        c.messages.add(new AssistantCore.Message("user", "And a rainbow?"));
+        AssistantCore.Message second = new AssistantCore.Message("assistant", "");
+        c.messages.add(second);
+        client().send(config, home, c, second, false, null);
+        ok(lastBody.contains("What is a prism?")
+                && lastBody.contains("Glass splits light.")
+                && lastBody.contains("And a rainbow?"),
+                "a reply in the dialog is a conversation, not a fresh ask");
+
+        mode = "refuse-optional";
+        requests = 0;
+        AssistantCore.Chat c2 = chat("unsloth/qwen-example", "Hi");
+        AssistantCore.Message m2 = new AssistantCore.Message("assistant", "");
+        c2.messages.add(m2);
+        AssistantModelClient.Result r2 =
+                client().send(config, home, c2, m2, false, null);
+        ok(requests == 2 && m2.content.length() > 0
+                && r2.note != null && r2.note.contains("retried without"),
+                "a refused thinking field gets one clean retry, and says so");
+
+        mode = "overflow";
+        requests = 0;
+        AssistantCore.Chat c3 = chat("m", "Long");
+        AssistantCore.Message m3 = new AssistantCore.Message("assistant", "");
+        c3.messages.add(m3);
+        AssistantModelClient.Result r3 =
+                client().send(config, home, c3, m3, false, null);
+        ok(requests == 1 && r3.error != null
+                && r3.error.contains("too long for this model"),
+                "overflow is final at once, never retried doomed");
+
+        mode = "unauthorized";
+        AssistantCore.Chat c4 = chat("m", "Hi");
+        AssistantCore.Message m4 = new AssistantCore.Message("assistant", "");
+        c4.messages.add(m4);
+        AssistantModelClient.Result r4 =
+                client().send(config, home, c4, m4, false, null);
+        ok(r4.error != null && !r4.error.contains("abcdefghij")
+                && r4.error.contains("not accepted"),
+                "a refused key is plain, and the key is never in it");
+
+        mode = "redirect-away";
+        requests = 0;
+        AssistantCore.Chat c8 = chat("m", "Hi");
+        AssistantCore.Message m8 = new AssistantCore.Message("assistant", "");
+        c8.messages.add(m8);
+        AssistantModelClient.Result r8 =
+                client().send(config, home, c8, m8, false, null);
+        ok(requests == 1 && r8.error != null
+                && r8.error.contains("Nothing was sent there"),
+                "a redirect to another server carries neither key nor chat");
+
+        mode = "object";
+        AssistantCore.Chat c5 = chat("m", "Hi");
+        AssistantCore.Message m5 = new AssistantCore.Message("assistant", "");
+        c5.messages.add(m5);
+        ok(client().send(config, home, c5, m5, false, null).error == null
+                && "One object.".equals(m5.content),
+                "a server that does not stream still answers");
+
+        mode = "nonsense";
+        AssistantCore.Chat c6 = chat("m", "Hi");
+        AssistantCore.Message m6 = new AssistantCore.Message("assistant", "");
+        c6.messages.add(m6);
+        AssistantModelClient.Result r6 =
+                client().send(config, home, c6, m6, false, null);
+        ok(r6.error != null && r6.error.contains("open this chat in Prizora"),
+                "an unknown shape is a plain error with the way out");
+
+        mode = "slow";
+        final AssistantCore.Chat c7 = chat("m", "Hi");
+        final AssistantCore.Message m7 = new AssistantCore.Message("assistant", "");
+        c7.messages.add(m7);
+        final AssistantModelClient slow = client();
+        final AssistantModelClient.Result[] stopped =
+                new AssistantModelClient.Result[1];
+        Thread thread = new Thread(new Runnable() {
+            @Override public void run() {
+                stopped[0] = slow.send(config, home, c7, m7, false, null);
+            }
+        });
+        long began = System.currentTimeMillis();
+        thread.start();
+        Thread.sleep(400);
+        slow.cancel();
+        thread.join(4000);
+        ok(!thread.isAlive() && stopped[0] != null && stopped[0].cancelled
+                && System.currentTimeMillis() - began < 4000
+                && m7.content.contains("Starting"),
+                "Stop disconnects at once and keeps the reply so far");
+
+        mode = "gone";
+        AssistantCore.Chat c9 = chat("unsloth/qwen-example", "Hi");
+        AssistantCore.Message m9 = new AssistantCore.Message("assistant", "");
+        c9.messages.add(m9);
+        AssistantModelClient.Result r9 =
+                client().send(config, home, c9, m9, false, null);
+        ok(r9.error != null && r9.error.contains("Could not reach")
+                && r9.error.contains("Tailscale"),
+                "offline says what to check, Unsloth included");
+    }
+}

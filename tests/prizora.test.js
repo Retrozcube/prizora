@@ -4172,8 +4172,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
   ok(/sessionService="com\.retrozcube\.prizora\.PrizoraAssistantSessionService"/.test(config) &&
      /recognitionService="com\.retrozcube\.prizora\.PrizoraRecognitionService"/.test(config) &&
      /supportsAssist="true"/.test(config) &&
-     /supportsLaunchVoiceAssistFromKeyguard="false"/.test(config),
-     "config names real classes, qualifies for the list, refuses the lock screen");
+     /supportsLaunchVoiceAssistFromKeyguard="true"/.test(config),
+     "config names real classes, qualifies for the list, and is called from the lock screen");
   /* The fully-qualified names are strings the compiler never checks */
   ["PrizoraAssistantSessionService","PrizoraRecognitionService",
    "PrizoraAssistantService","PrizoraAssistantSession"].forEach(n=>
@@ -4183,8 +4183,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /SHOW_WITH_ASSIST/.test(session) && /SHOW_WITH_SCREENSHOT/.test(session) &&
      /onHandleScreenshot\(Bitmap screenshot\) \{ \}/.test(session),
      "screen structure and screenshot are disabled twice and dropped unread");
-  ok(!/SYSTEM_ALERT_WINDOW/.test(manifest) && !/SpeechRecognizer|MediaRecorder|Camera/.test(session),
-     "no overlay permission, and no microphone or camera in the pill");
+  ok(!/SYSTEM_ALERT_WINDOW/.test(manifest) && !/MediaRecorder|CameraManager|getUserMedia/.test(session),
+     "no overlay permission, and no camera in the dialog");
   ok(/isKeyguardLocked/.test(session) && /Unlock to ask Prizora/.test(session) &&
      /onLockscreenShown/.test(session),
      "the lock screen gets an unlock note and nothing else");
@@ -4196,8 +4196,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="25"/.test(manifest) && /versionName="0\.8\.1"/.test(manifest),
-     "0.8.1, versionCode 25");
+  ok(/versionCode="26"/.test(manifest) && /versionName="0\.9\.0"/.test(manifest),
+     "0.9.0, versionCode 26");
   ok(/setDecorFitsSystemWindows\(false\)/.test(session) &&
      /Type\.systemBars\(\)/.test(session) && /Type\.ime\(\)/.test(session) &&
      /WindowInsetsAnimation/.test(session) && /navigation_bar_height/.test(session) &&
@@ -4215,7 +4215,13 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantHandoff.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/AssistantHandoffTest.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/PillLayout.java"),
-      path.join(__dirname,"java/com/retrozcube/prizora/PillLayoutTest.java")],
+      path.join(__dirname,"java/com/retrozcube/prizora/PillLayoutTest.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/AssistantJson.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/AssistantCore.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/AssistantStore.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/AssistantModelClient.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/HttpRedirects.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/AssistantDialogTest.java")],
       {stdio:"pipe"});
     const said=cp.execFileSync(java,["-cp",out,
       "com.retrozcube.prizora.AssistantHandoffTest"],{encoding:"utf8"});
@@ -4225,10 +4231,132 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       "com.retrozcube.prizora.PillLayoutTest"],{encoding:"utf8"});
     console.log(placed.trimEnd());
     n += +placed.match(/PillLayout: (\d+) checks/)[1];
+    const dialog=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.AssistantDialogTest"],{encoding:"utf8"});
+    console.log(dialog.trimEnd());
+    n += +dialog.match(/AssistantDialog: (\d+) checks/)[1];
   }catch(e){
     if(e.code==="ENOENT") console.log("  skip - no JDK here, handoff tests not run");
     else throw e;
   }
+}
+
+
+console.log("0.9.0 pure: dialog chat adoption, wake, session agreement");
+{
+  const wrap=(id,rev,msgs,extra)=>({file:id+".json",wrapper:{
+    format:"prizora-assistant-chat",version:1,revision:rev,
+    chat:Object.assign({id,title:"Prism",connId:"c1",model:"qwen-example",
+      messages:msgs,thinking:null,fast:false,search:false,plugins:null,
+      pluginGrants:[],pinned:false,draft:"",created:1,updated:2,
+      assistantRevision:rev},extra||{})}});
+  const db=P.migrateDB({connections:[{id:"c1",provider:"custom",name:"Home",
+      baseUrl:"https://pc.example/v1",apiKey:"k"}],
+    chats:[{id:"chat1",title:"Existing",connId:"c1",model:"qwen-example",
+      messages:[{role:"user",content:"earlier"}],draft:"keep me",
+      created:1,updated:1}],
+    activeChatId:"chat1",settings:{}});
+  let got=P.adoptAssistantChats(db,[wrap("a1",2,[
+    {role:"user",content:"What is a prism?"},
+    {role:"assistant",content:"Glass.",model:"qwen-example"}])],[]);
+  ok(got.changed && got.adopted[0]==="a1" && got.settled[0]==="a1.json" &&
+     db.chats.length===2 && db.chats[0].id==="a1" &&
+     db.chats.find(c=>c.id==="chat1").draft==="keep me",
+     "a waiting dialog chat becomes a real chat, drafts untouched");
+  got=P.adoptAssistantChats(db,[wrap("a1",2,[{role:"user",content:"stale"}])],[]);
+  ok(!got.changed && got.settled.length===1 &&
+     db.chats[0].messages.length===2,
+     "the same revision again changes nothing and settles");
+  db.chats[0].pinned=true; db.chats[0].draft="typed in the app";
+  got=P.adoptAssistantChats(db,[wrap("a1",5,[
+    {role:"user",content:"What is a prism?"},
+    {role:"assistant",content:"Glass."},
+    {role:"user",content:"And a rainbow?"},
+    {role:"assistant",content:"Rain.",pending:true}])],[]);
+  ok(got.changed && db.chats.length===2 && db.chats[0].messages.length===4 &&
+     db.chats[0].pinned && db.chats[0].draft==="typed in the app" &&
+     db.chats[0].messages[3].interrupted && !db.chats[0].messages[3].pending,
+     "a newer revision wins, app marks kept, a dead reply interrupted");
+  got=P.adoptAssistantChats(db,[wrap("a2",1,[{role:"user",content:"live"}])],["a2"]);
+  ok(!got.changed && !got.settled.length && !db.chats.some(c=>c.id==="a2"),
+     "a chat a dialog still has open is left strictly alone");
+  got=P.adoptAssistantChats(db,[
+    {file:"x.json",wrapper:{format:"other",chat:{id:"x",messages:[]}}},
+    {file:"y.json",wrapper:null},
+    wrap("../core",1,[])],[]);
+  ok(!got.changed && !got.settled.length,
+     "anything not recognisably a dialog chat is neither taken nor deleted");
+
+  /* The background-save case the inbox exists for: the app saves in
+     full while a dialog chat waits, and the waiting chat survives
+     because it was never in chats/ for the sweep to delete. */
+  const files=new Map();
+  const backend={
+    read:p=>files.has(p)?files.get(p):null,
+    write:(p,t)=>{ files.set(p,String(t)); return true; },
+    del:p=>{ files.delete(p); return true; },
+    list:d=>[...files.keys()].filter(p=>p.startsWith(d+"/"))
+      .map(p=>p.slice(d.length+1)).filter(n=>!n.includes("/")),
+    readB64:()=>null, writeB64:()=>true,
+    size:p=>files.has(p)?Buffer.byteLength(files.get(p)):-1};
+  const cache={hashes:{},texts:{}};
+  ok(P.writeDbFiles(backend,db,cache).ok,"the app saves as usual");
+  backend.write("assistant/a9.json",JSON.stringify(
+    wrap("a9",1,[{role:"user",content:"over another app"}]).wrapper));
+  db.chats[1].messages.push({role:"assistant",content:"streamed meanwhile"});
+  ok(P.writeDbFiles(backend,db,cache).ok &&
+     backend.read("assistant/a9.json")!==null,
+     "a full save mid-stream cannot sweep the dialog's inbox away");
+  got=P.adoptAssistantChats(db,[{file:"a9.json",
+    wrapper:JSON.parse(backend.read("assistant/a9.json"))}],[]);
+  ok(got.changed && P.writeDbFiles(backend,db,cache).ok &&
+     backend.read("chats/a9.json")!==null &&
+     JSON.parse(backend.read("core.json")).chatOrder.includes("a9"),
+     "and adoption makes it an ordinary chat file, named in core");
+
+  const read=n=>fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/"+n),"utf8");
+  const session=read("PrizoraAssistantSession.java"),
+        core=read("AssistantCore.java"), store=read("AssistantStore.java"),
+        client=read("AssistantModelClient.java"), main=read("MainActivity.java");
+  ok(/Reply to Prizora/.test(session) && /Thinking/.test(session) &&
+     /Open this chat in Prizora/.test(session) && /Try again/.test(session) &&
+     /modelChoices/.test(session) && /MaxHeightScrollView/.test(session),
+     "the dialog: reply box, thinking, expand, retry, switch, capped scroll");
+  ok(/Listening/.test(session) && /Done talking/.test(session) &&
+     /Camera in app/.test(session) && /LIVE_SPEAKING/.test(session) &&
+     /ttsWatchdogMs/.test(session) && /AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK/.test(session) &&
+     /prismTapped/.test(session),
+     "live in the dialog: states, captions, done, camera honest, watchdog, focus");
+  ok(/SpeechRecognizer\.createSpeechRecognizer/.test(session) &&
+     /RECORD_AUDIO/.test(session) && /stopListening\(true\)/.test(session) &&
+     !/Log\.|System\.out|printStackTrace/.test(session+core+store+client),
+     "the phone's recognizer on a tap, stopped on exit, and nothing logged");
+  ok(/assistant"/.test(store) && !/core\.json"\)\s*,\s*AssistantJson/.test(store) &&
+     /HttpRedirects\.execute/.test(client) && /redactSecrets/.test(core),
+     "inbox only, redirect policy reused, errors redacted");
+  ok(/SHOW_WITH_ASSIST/.test(session) && /SHOW_WITH_SCREENSHOT/.test(session) &&
+     /Unlock to ask Prizora/.test(session) && /if \(!locked\) \{\s*loadConfig/.test(session),
+     "screen context still off; locked does not even read the setup");
+  /* First press from a dark screen */
+  const config=fs.readFileSync(path.join(__dirname,
+    "../res/xml/voice_interaction.xml"),"utf8");
+  ok(/supportsLaunchVoiceAssistFromKeyguard="true"/.test(config) &&
+     /FLAG_TURN_SCREEN_ON/.test(session) && /FLAG_SHOW_WHEN_LOCKED/.test(session) &&
+     /setKeepAwake\(true\)/.test(session) && /onPrepareShow/.test(session),
+     "the system calls it from the lock screen, and the window wakes for it");
+  ok(/ui\.postDelayed\(rise, 400\)/.test(session) &&
+     /pill\.setAlpha\(1f\)/.test(session) &&
+     /A cold start can show the session before its window/.test(session),
+     "a timer behind the rise frame, and late views get the invocation's state");
+  const lock=session.slice(session.indexOf("public void onLockscreenShown"));
+  ok(/mode != MODE_PILL \|\| chat != null/.test(lock.slice(0,1400)) &&
+     /locked = true/.test(lock.slice(0,1400)) &&
+     !/^\s*hide\(\);\s*\}/m.test(lock.slice(0,300)),
+     "the lock screen arriving no longer hides a fresh pill; a chat still goes");
+  ok(/watchUnlock/.test(session) && /assistantActiveChats/.test(main) &&
+     /assistant-sync/.test(main),
+     "unlocking makes the pill usable; the app knows what a dialog owns");
 }
 
 console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
@@ -4251,7 +4379,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     };
     ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
       const e=new El("div"); e.id=id; registry.set(id,e); });
-    const reqs=[], speech=[], shares=[], pins=[]; let ctx=null, ready=0, picks=0, assistantOpens=0, assistantState={state:"other",current:"Google"};
+    const reqs=[], speech=[], shares=[], pins=[]; let ctx=null, ready=0, picks=0, assistantOpens=0, assistantState={state:"other",current:"Google"}, assistantActive=[];
     const native={
       request(id,method,url,headersJson,body,stream){
         const req={id,method,url,headers:JSON.parse(headersJson),
@@ -4277,7 +4405,8 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
       incomingReady:()=>{ ready++; }, pickFiles:()=>{ picks++; },
       pinShortcut:k=>{ pins.push(k); return "asked"; },
       assistantStatus:()=>JSON.stringify(assistantState),
-      openAssistantSettings:()=>{ assistantOpens++; return "default-apps"; }
+      openAssistantSettings:()=>{ assistantOpens++; return "default-apps"; },
+      assistantActiveChats:()=>JSON.stringify(assistantActive)
     };
     ctx=vm.createContext({
       console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,TextEncoder,
@@ -4298,6 +4427,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     return {ctx,reqs,speech,shares,pins,backend,waitFor,
       ready:()=>ready, picks:()=>picks, assistantOpens:()=>assistantOpens,
       setAssistantState:v=>{ assistantState=v; },
+      setAssistantActive:v=>{ assistantActive=v; },
       emit:(ch,type,obj)=>ctx.window.__prizoraNativeEvent(ch,type,b64(JSON.stringify(obj||{}))),
       db:()=>{ const core=JSON.parse(backend.read("core.json"));
         core.chats=(core.chatOrder||[]).map(id=>JSON.parse(backend.read("chats/"+id+".json")));
@@ -4530,6 +4660,72 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
   ok(/Prizora is your default digital assistant/.test(A.app()),
      "and says so once Prizora holds it");
 
+  /* ---- 0.9.0: chats the dialog had, through the UI ---- */
+  console.log("0.9.0 through the UI: adopt, expand, live, setup");
+  const inbox=(id,rev,msgs,extra)=>A.backend.write("assistant/"+id+".json",
+    JSON.stringify({format:"prizora-assistant-chat",version:1,revision:rev,
+      chat:Object.assign({id,title:"Over another app",connId:"c1",
+        model:"qwen-example",messages:msgs,thinking:null,fast:false,
+        search:false,plugins:null,pluginGrants:[],pinned:false,draft:"",
+        created:5,updated:6,assistantRevision:rev},extra||{})}));
+  inbox("adialog1",3,[{role:"user",content:"What is a prism?"},
+    {role:"assistant",content:"Glass that splits light.",model:"qwen-example"},
+    {role:"user",content:"And a rainbow?"},
+    {role:"assistant",content:"Rain doing the same.",model:"qwen-example"}]);
+  A.emit("incoming","assistant-sync",{});
+  await sleep(40);
+  ok(A.db().chats.some(c=>c.id==="adialog1" && c.messages.length===4) &&
+     A.backend.read("assistant/adialog1.json")===null &&
+     A.backend.read("chats/adialog1.json")!==null,
+     "returning to the app adopts the dialog chat into the drawer");
+
+  /* A dialog still open keeps its chat */
+  inbox("adialog2",1,[{role:"user",content:"still talking"}]);
+  A.setAssistantActive(["adialog2"]);
+  A.emit("incoming","assistant-sync",{});
+  await sleep(40);
+  ok(!A.db().chats.some(c=>c.id==="adialog2") &&
+     A.backend.read("assistant/adialog2.json")!==null,
+     "a chat mid-conversation in the dialog is not taken");
+  A.setAssistantActive([]);
+
+  /* Expand opens exactly that chat */
+  A.emit("incoming","assistant",{action:"open-chat",chatId:"adialog2"});
+  await sleep(60);
+  eq(A.db().activeChatId,"adialog2","expand opens the same chat, not a copy");
+  ok(/still talking/.test(A.app()),"with its words on screen");
+
+  /* A named chat that does not exist changes nothing else */
+  const chatsBefore2=A.db().chats.length;
+  A.emit("incoming","assistant",{action:"open-chat",chatId:"nope123"});
+  await sleep(40);
+  eq(A.db().chats.length,chatsBefore2,"a missing chat is said, nothing invented");
+
+  /* Camera in app: full live talk in the dialog's chat */
+  const liveSpeech=A.speech.length;
+  A.emit("incoming","assistant",{action:"open-live",chatId:"adialog1"});
+  await A.waitFor(()=>A.speech.length>liveSpeech,"full live listening");
+  eq(A.db().activeChatId,"adialog1","the camera button lands in the same chat");
+  click({"data-act":"live-end"});
+  await sleep(40);
+
+  /* Setup keeps the question */
+  inbox("adialog3",1,[{role:"user",content:"question with no model"}],
+        {model:null});
+  A.emit("incoming","assistant",{action:"setup",chatId:"adialog3"});
+  await sleep(80);
+  ok(A.db().activeChatId==="adialog3" &&
+     /question with no model/.test(JSON.stringify(A.db())),
+     "setup opens the chat that was missing a model, question kept");
+  click({"data-act":"close-overlay"});
+
+  /* Settings tells the new truth */
+  click({"data-act":"open-settings","data-id":"assistant"});
+  ok(/small dialog/.test(A.app()) && /live talk right there/.test(A.app()) &&
+     /live camera stay in the full app/.test(A.app()) &&
+     /does not see your screen/.test(A.app()),
+     "settings describes the dialog, live talk and the honest limits");
+
   /* No connection: setup, with the question kept */
   const B=makeCtx({connections:[],chats:[],memories:[],activeChatId:null,
     skippedSetup:true,settings:{thinking:"medium",updates:{autoCheck:false}}});
@@ -4541,6 +4737,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
   B.emit("incoming","assistant",{action:"voice"});
   await sleep(60);
   eq(B.speech.length,0,"no model means no microphone either");
+
 }
 
 

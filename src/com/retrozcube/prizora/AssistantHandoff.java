@@ -9,8 +9,9 @@ import java.security.SecureRandom;
  * shortcut target), so any app on the phone could send it an intent
  * that merely looks like the assistant pill's. That matters here in a
  * way it does not for a shortcut: the pill can send a typed question
- * straight to a model and can open the microphone, and no other app
- * gets to do either on the user's behalf.
+ * straight to a model, can open the microphone, and since 0.9.0 can
+ * hand over a chat it just had -- and no other app gets to do any
+ * of those on the user's behalf, or to name a chat to open.
  *
  * So the pill mints a one-time random token in this process, puts it
  * in the intent it launches, and MainActivity spends it. The session
@@ -28,6 +29,7 @@ final class AssistantHandoff {
     static final String EXTRA_KIND = "prizora.assistant.kind";
     static final String EXTRA_TEXT = "prizora.assistant.text";
     static final String EXTRA_TOKEN = "prizora.assistant.token";
+    static final String EXTRA_CHAT = "prizora.assistant.chat";
 
     /** A question typed in a pill, not a document. */
     static final int MAX_TEXT = 8000;
@@ -59,7 +61,8 @@ final class AssistantHandoff {
     static boolean isKind(String kind) {
         return "ask".equals(kind) || "voice".equals(kind)
                 || "live".equals(kind) || "attach".equals(kind)
-                || "new-chat".equals(kind);
+                || "new-chat".equals(kind) || "open-chat".equals(kind)
+                || "open-live".equals(kind) || "setup".equals(kind);
     }
 
     /**
@@ -67,7 +70,7 @@ final class AssistantHandoff {
      * Trusted (the user's own tap in the pill): exactly what was
      * tapped. Untrusted: words may be staged unsent for the user to
      * look at, like a share, and everything else -- microphone, live
-     * talk, file picker -- is refused outright.
+     * talk, file picker, a named chat, setup -- is refused outright.
      */
     static String decide(String kind, String text, boolean trusted) {
         if (!isKind(kind)) {
@@ -80,6 +83,17 @@ final class AssistantHandoff {
             return kind;
         }
         return "ask".equals(kind) ? "staged" : null;
+    }
+
+    /** A chat id the dialog could have minted, or null. The id is
+     *  only ever looked up among the user's own chats, but a path
+     *  or a paragraph in an intent is not an id and is not carried. */
+    static String chatId(String value) {
+        if (value == null) {
+            return null;
+        }
+        String id = value.trim();
+        return id.matches("[A-Za-z0-9_-]{1,80}") ? id : null;
     }
 
     static String capText(String text) {

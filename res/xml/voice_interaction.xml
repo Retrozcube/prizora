@@ -8,10 +8,16 @@
      and screenshot before anything is shown, so the system is told
      not to collect them. No screen context in this version.
 
-     supportsLaunchVoiceAssistFromKeyguard is false on purpose: no
-     chats, no microphone and no model from the lock screen. -->
+     supportsLaunchVoiceAssistFromKeyguard is true since 0.9.0, and
+     only so the system actually calls Prizora on the first press
+     from a dark screen: with it false, that press could wake the
+     phone and swallow the assistant, and only the second try
+     showed anything. What shows on the lock screen is still only
+     a locked pill saying to unlock: no chats, no microphone, no
+     model, and the setup is not even read until the phone is
+     unlocked. -->
 <voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:sessionService="com.retrozcube.prizora.PrizoraAssistantSessionService"
     android:recognitionService="com.retrozcube.prizora.PrizoraRecognitionService"
     android:supportsAssist="true"
-    android:supportsLaunchVoiceAssistFromKeyguard="false" />
+    android:supportsLaunchVoiceAssistFromKeyguard="true" />

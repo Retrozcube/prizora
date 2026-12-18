@@ -266,12 +266,26 @@ Prizora.
 
 Then the assistant gesture — long-press the home button, or swipe in
 from a bottom corner with gesture navigation — raises a small dark
-prism pill over whatever app you are in. Type a question and send it,
-tap the mic and ask one question by voice, tap the sound bars for
-live talk, or use **+** to attach a photo or file or start a new
-chat. The pill asks; Prizora answers in the app, in a fresh chat on
-the model you last used, so the chat you were in keeps its draft.
-Tap anywhere else and the pill goes away.
+prism pill over whatever app you are in. **Type a question and the
+pill grows into a small dialog right there**: the reply streams in
+over the app underneath, and you can reply back, keep the
+conversation going, switch model from the top, stop or copy a
+reply, or tap expand to open the same chat in Prizora. The mic asks
+by voice in the dialog. **The sound bars are live talk in the dialog
+too** — listening, thinking and speaking, captions both ways,
+spoken replies, Done talking, mute and end, and a tap on the prism
+to interrupt — without opening the app. It uses the model you last
+used, including one on your own computer, in a fresh chat that lands
+in your drawer, so the chat you were in keeps its draft. Tap
+anywhere else, close, or end, and you are back in the app you were
+in.
+
+The dialog is deliberately the quick version: web search, plugins,
+photos, files and the live camera stay in the full app, and its
+buttons ("Attach in Prizora", "Camera in app") open the same chat
+there rather than pretending. A server that is off, a refused key
+or an answer in a shape Prizora does not know is a plain message in
+the dialog with Try again and Open in Prizora, never silence.
 
 The honest limits, also in the app:
 
@@ -288,8 +302,10 @@ The honest limits, also in the app:
   long-press calls the default assistant, and which gesture you get,
   varies by phone; on a Samsung, Settings → Advanced features →
   Side button decides, and it may only offer Samsung's own choices.
-- **Nothing on the lock screen:** no chats, microphone or model
-  until you unlock.
+- **Nothing on the lock screen but a locked pill:** a first press
+  from a dark screen should show it, saying to unlock — no chats,
+  microphone or model, and the setup is not even read, until you
+  unlock. Unlock with it up and it simply becomes the pill.
 
 Switching back is the same screen: Default apps → Digital assistant
 app → Google, or None.

@@ -1,17 +1,39 @@
 package com.retrozcube.prizora;
 
+import android.Manifest;
 import android.app.KeyguardManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.service.voice.VoiceInteractionSession;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.text.Editable;
+import android.text.Html;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.method.LinkMovementMethod;
+import android.transition.AutoTransition;
+import android.transition.TransitionManager;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -20,32 +42,55 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
- * The floating pill over whatever app the user is in.
+ * The pill over whatever app the user is in, and the small dialog
+ * it becomes.
  *
- * Native views only, and deliberately thin: the pill asks, the app
- * answers. Chat, streaming, models, attachments, dictation and live
- * talk already exist in one place with the user's chats and keys,
- * and a second copy of any of them inside an overlay window would be
- * a second thing to keep honest and a far likelier thing to wedge on
- * a real phone. So every button here is a clean, fast handoff into
- * the app -- the typed question is the only thing that happens in
- * the pill itself, and it is sent only because the user pressed
- * send in the pill.
+ * 0.8.0 asked here and answered in the app, and a real phone said
+ * what was wanted instead: a dialog over the app underneath, the
+ * reply in it, and a way to reply back -- and live talk that stays
+ * there too. So the pill now expands in place. Typed and spoken
+ * questions stream from the model last used (AssistantCore sends
+ * what the app would send; AssistantModelClient carries it the way
+ * the app's bridge does), the conversation scrolls under a capped
+ * height, the model can be switched from the header, and the
+ * expand button opens the same chat in the full app. Live talk is
+ * the phone's own recognizer and voice in this window: listening,
+ * thinking, speaking, captions both ways, Done talking, mute, end,
+ * and a tap on the prism to interrupt. The camera stays in full
+ * live talk in the app, said plainly on its button -- a camera in
+ * an assistant window is the fragile, permission-heavy part, and
+ * reliability comes first.
  *
- * Nothing about the app underneath is read. Assist structure and
- * screenshot are disabled, and the callbacks below discard anything
- * a phone sends anyway without looking at it. On the lock screen the
- * pill says to unlock and does nothing else: no chats, no
- * microphone, no model.
+ * The chat is a real Prizora chat, saved to the dialog's own inbox
+ * and adopted by the app (AssistantStore says why it never writes
+ * the app's files itself). Web search, plugins, photos and files
+ * stay in the app; a fresh pill chat had them off anyway. Nothing
+ * about the app underneath is read: assist structure and
+ * screenshot are disabled, and the callbacks below discard
+ * anything a phone sends anyway. On the lock screen the pill says
+ * to unlock and does nothing else: no chats, no microphone, no
+ * model. The microphone opens only on a tap, and every exit --
+ * end, close, tap outside, back, lock -- stops recognizer, voice
+ * and request before the window goes.
+ *
+ * Placement is 0.8.1's, untouched: insets decide the ground, the
+ * keyboard is followed frame by frame, and the dialog's height is
+ * capped to what is actually left above both.
  */
 public class PrizoraAssistantSession extends VoiceInteractionSession {
 
@@ -55,6 +100,26 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private static final int FAINT = Color.rgb(0x9B, 0x97, 0xB5);
     private static final int VIOLET = Color.rgb(0x7C, 0x5C, 0xFF);
     private static final int CHIP = Color.rgb(0x22, 0x22, 0x38);
+    private static final int USER = Color.rgb(0x2C, 0x24, 0x5E);
+    private static final int BAD = Color.rgb(0xFB, 0xA5, 0xB5);
+
+    private static final int MODE_PILL = 0;
+    private static final int MODE_CHAT = 1;
+    private static final int MODE_LIVE = 2;
+
+    private static final int SPEECH_NONE = 0;
+    private static final int SPEECH_MIC = 1;
+    private static final int SPEECH_LIVE = 2;
+
+    // Live phases. Muted and fault are places to be, not errors to
+    // fall through: the dialog says where it is and what a tap does.
+    private static final int LIVE_LISTENING = 0;
+    private static final int LIVE_THINKING = 1;
+    private static final int LIVE_SPEAKING = 2;
+    private static final int LIVE_MUTED = 3;
+    private static final int LIVE_WAITING = 4; // tap the prism to talk
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
 
     private FrameLayout root;
     private LinearLayout pill;
@@ -62,14 +127,89 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     // around between invocations, and remembering the navigation
     // bar means the next rise starts in the right place even if
     // the phone is slow handing over fresh insets.
-    private int systemLeft, systemRight, systemBottom = -1, keyboardBottom;
+    private int systemLeft, systemRight, systemTop, systemBottom = -1,
+            keyboardBottom;
+    private LinearLayout header;
+    private TextView modelChip;
+    private MaxHeightScrollView scroll;
+    private LinearLayout messagesLayout;
+    private MaxHeightScrollView switchScroll;
+    private LinearLayout switchLayout;
+    private MaxHeightScrollView liveScroll;
+    private LinearLayout livePanel;
+    private TextView liveState;
+    private TextView userCaption;
+    private TextView modelCaption;
+    private final List<View> bars = new ArrayList<View>();
+    private TextView doneButton;
+    private TextView muteButton;
+    private LinearLayout notice;
+    private TextView noticeText;
+    private LinearLayout noticeButtons;
+    private LinearLayout inputRow;
     private EditText input;
     private View micButton;
     private View sendButton;
+    private View stopButton;
     private View plusButton;
     private View liveButton;
     private LinearLayout actions;
     private boolean locked;
+    private boolean shown;
+    private boolean pinnedToBottom = true;
+
+    private int mode = MODE_PILL;
+    private boolean switchOpen;
+    private AssistantStore store;
+    private AssistantCore.Config config;
+    private boolean configLoading;
+    private int invocation;
+    private final List<Runnable> whenConfig = new ArrayList<Runnable>();
+    private AssistantCore.Chat chat;
+    private boolean awaitingAnswer;
+    private final Map<AssistantCore.Message, Holder> holders =
+            new IdentityHashMap<AssistantCore.Message, Holder>();
+
+    private static final class Turn {
+        AssistantCore.Chat chat;
+        AssistantCore.Message msg;
+        boolean voice;
+        boolean live;
+        boolean uiLive = true;      // false once the window went away
+        boolean interrupt;          // the user tapped to talk over it
+        String handoffKind;         // open this chat once the reply settles
+        long startedAt;
+        long lastSaveAt;
+        AssistantCore.SpeechStreamer speech;
+        AssistantModelClient client;
+    }
+
+    private Turn turn;
+    private boolean deltaQueued;
+
+    // Speech recognition, UI thread, one session at a time.
+    private SpeechRecognizer recognizer;
+    private int speechPurpose = SPEECH_NONE;
+    private int speechGeneration;
+    private boolean listening;
+    private boolean doneRequested;
+    private String partial = "";
+    private long speechDestroyedAt;
+    private float rmsLevel;
+    private int liveFaults;
+    private int livePhase = LIVE_WAITING;
+    private String liveNote = "";
+
+    // Text to speech for live talk.
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private boolean ttsFailed;
+    private final List<String> pendingClauses = new ArrayList<String>();
+    private int utterancesOut;
+    private int utteranceSeq;
+    private long lastTtsProgressAt;
+    private AudioFocusRequest focusRequest;
+    private boolean focusHeld;
 
     public PrizoraAssistantSession(Context context) {
         super(context);
@@ -81,6 +221,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         setTheme(R.style.AssistantTheme);
         setDisabledShowContext(SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT);
         setUiEnabled(true);
+        store = new AssistantStore(getContext().getFilesDir());
     }
 
     // Screen context is not a feature here. If a phone hands any of
@@ -91,6 +232,39 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
     @Override
     public void onHandleScreenshot(Bitmap screenshot) { }
+
+    /** A scroll that knows when to stop: the dialog is capped, the
+     *  conversation is not. */
+    private static final class MaxHeightScrollView extends ScrollView {
+        int maxHeight;
+
+        MaxHeightScrollView(Context context) {
+            super(context);
+            setFillViewport(false);
+            setVerticalScrollBarEnabled(false);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            if (maxHeight > 0) {
+                int mode = MeasureSpec.getMode(heightSpec);
+                int size = MeasureSpec.getSize(heightSpec);
+                int cap = mode == MeasureSpec.UNSPECIFIED
+                        ? maxHeight : Math.min(size, maxHeight);
+                heightSpec = MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
+    }
+
+    private static final class Holder {
+        LinearLayout container;
+        TextView who;
+        TextView body;
+        TextView status;
+        TextView meta;
+        LinearLayout actions;
+    }
 
     @Override
     public View onCreateContentView() {
@@ -134,9 +308,296 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         lineParams.bottomMargin = dp(6);
         pill.addView(spectrum, lineParams);
 
+        pill.addView(buildHeader(context));
+
+        switchLayout = new LinearLayout(context);
+        switchLayout.setOrientation(LinearLayout.VERTICAL);
+        switchLayout.setPadding(dp(4), dp(4), dp(4), dp(8));
+        switchScroll = new MaxHeightScrollView(context);
+        switchScroll.addView(switchLayout);
+        switchScroll.setVisibility(View.GONE);
+        pill.addView(switchScroll);
+
+        messagesLayout = new LinearLayout(context);
+        messagesLayout.setOrientation(LinearLayout.VERTICAL);
+        messagesLayout.setPadding(dp(6), dp(4), dp(6), dp(8));
+        scroll = new MaxHeightScrollView(context);
+        scroll.addView(messagesLayout);
+        scroll.setVisibility(View.GONE);
+        scroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            @Override
+            public void onScrollChange(View v, int x, int y, int oldX, int oldY) {
+                // Following a stream is the reader's choice: scrolled
+                // up to read means never yanked back down.
+                View child = scroll.getChildAt(0);
+                if (child != null) {
+                    pinnedToBottom = y + scroll.getHeight()
+                            >= child.getHeight() - dp(48);
+                }
+            }
+        });
+        pill.addView(scroll);
+
+        liveScroll = new MaxHeightScrollView(context);
+        liveScroll.addView(buildLivePanel(context));
+        liveScroll.setVisibility(View.GONE);
+        pill.addView(liveScroll);
+        pill.addView(buildNotice(context));
+        pill.addView(buildInputRow(context));
+
+        actions = new LinearLayout(context);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setVisibility(View.GONE);
+        actions.setPadding(dp(4), dp(8), dp(4), dp(2));
+        actions.addView(chip(context, "Attach in Prizora", false,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        // Photos and files are the app's pipeline, said
+                        // on the button. A chat already started here is
+                        // the chat that opens; otherwise the attach
+                        // sheet in a fresh one, as before.
+                        if (chat != null && !chat.messages.isEmpty()) {
+                            handOff("open-chat", null, chat.id);
+                        } else {
+                            handOff("attach", null, null);
+                        }
+                    }
+                }));
+        View gap = new View(context);
+        actions.addView(gap, new LinearLayout.LayoutParams(dp(8), dp(1)));
+        actions.addView(chip(context, "New chat", false,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { freshChat(); }
+                }));
+        pill.addView(actions);
+
+        FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        root.addView(pill, pillParams);
+        // Above the navigation bar from the very first frame, on
+        // the bar's own declared height, then exactly once the
+        // phone hands over real insets. The session window is the
+        // whole screen behind the bars -- a fixed small margin
+        // left half the pill under a button navigation bar.
+        if (systemBottom < 0) {
+            systemBottom = navigationBarHeight();
+        }
+        placePill();
+        watchInsets();
+        if (shown) {
+            // A cold start can show the session before its window
+            // exists. The view that arrives late still gets the
+            // state of the invocation that asked for it, locked
+            // included, instead of a blank pill nobody set up.
+            input.setEnabled(!locked);
+            input.setHint(locked ? "Unlock to ask Prizora" : "Ask Prizora");
+            renderMode(false);
+            syncButtons();
+        }
+        return root;
+    }
+
+    private View buildHeader(Context context) {
+        header = new LinearLayout(context);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(4), 0, dp(2), dp(4));
+        header.setVisibility(View.GONE);
+
+        ImageView prism = new ImageView(context);
+        prism.setImageResource(R.mipmap.ic_launcher_foreground);
+        prism.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        header.addView(prism, new LinearLayout.LayoutParams(dp(30), dp(30)));
+
+        modelChip = new TextView(context);
+        modelChip.setText("Prizora");
+        modelChip.setTextColor(INK);
+        modelChip.setTextSize(14);
+        modelChip.setSingleLine(true);
+        modelChip.setEllipsize(TextUtils.TruncateAt.END);
+        modelChip.setGravity(Gravity.CENTER_VERTICAL);
+        modelChip.setPadding(dp(12), dp(7), dp(12), dp(7));
+        modelChip.setBackground(rounded(CHIP, EDGE, dp(18)));
+        modelChip.setContentDescription("Model. Tap to switch.");
+        modelChip.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleSwitch(); }
+        });
+        LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        chipParams.leftMargin = dp(6);
+        chipParams.rightMargin = dp(6);
+        header.addView(modelChip, chipParams);
+
+        ImageView expand = new ImageView(context);
+        expand.setImageResource(R.drawable.ic_assistant_expand);
+        expand.setPadding(dp(10), dp(10), dp(10), dp(10));
+        expand.setContentDescription("Open this chat in Prizora");
+        expand.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (chat != null && !chat.messages.isEmpty()) {
+                    handOff("open-chat", null, chat.id);
+                } else {
+                    handOff("new-chat", null, null);
+                }
+            }
+        });
+        header.addView(expand, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        TextView close = new TextView(context);
+        close.setText("\u00d7");
+        close.setTextColor(FAINT);
+        close.setTextSize(24);
+        close.setGravity(Gravity.CENTER);
+        close.setContentDescription("Close");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { hide(); }
+        });
+        header.addView(close, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        return header;
+    }
+
+    private View buildLivePanel(Context context) {
+        livePanel = new LinearLayout(context);
+        livePanel.setOrientation(LinearLayout.VERTICAL);
+        livePanel.setGravity(Gravity.CENTER_HORIZONTAL);
+        livePanel.setPadding(dp(10), dp(6), dp(10), dp(8));
+
+        ImageView prism = new ImageView(context);
+        prism.setImageResource(R.mipmap.ic_launcher_foreground);
+        prism.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        prism.setContentDescription("Prism. Tap to interrupt or talk.");
+        prism.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { prismTapped(); }
+        });
+        LinearLayout.LayoutParams prismParams =
+                new LinearLayout.LayoutParams(dp(92), dp(72));
+        prismParams.gravity = Gravity.CENTER_HORIZONTAL;
+        livePanel.addView(prism, prismParams);
+
+        LinearLayout barRow = new LinearLayout(context);
+        barRow.setOrientation(LinearLayout.HORIZONTAL);
+        barRow.setGravity(Gravity.CENTER);
+        int[] colours = {Color.rgb(0x7C, 0x5C, 0xFF), Color.rgb(0x38, 0xBD, 0xF8),
+                Color.rgb(0x34, 0xD3, 0x99), Color.rgb(0xFB, 0xBF, 0x24),
+                Color.rgb(0xF4, 0x72, 0xB6), Color.rgb(0x38, 0xBD, 0xF8),
+                Color.rgb(0x7C, 0x5C, 0xFF)};
+        bars.clear();
+        for (int colour : colours) {
+            View bar = new View(context);
+            bar.setBackground(rounded(colour, 0, dp(3)));
+            LinearLayout.LayoutParams p =
+                    new LinearLayout.LayoutParams(dp(6), dp(34));
+            p.leftMargin = dp(3);
+            p.rightMargin = dp(3);
+            p.gravity = Gravity.CENTER_VERTICAL;
+            bar.setScaleY(0.25f);
+            barRow.addView(bar, p);
+            bars.add(bar);
+        }
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        livePanel.addView(barRow, barParams);
+
+        liveState = new TextView(context);
+        liveState.setTextColor(INK);
+        liveState.setTextSize(17);
+        liveState.setTypeface(Typeface.DEFAULT_BOLD);
+        liveState.setGravity(Gravity.CENTER);
+        livePanel.addView(liveState);
+
+        userCaption = new TextView(context);
+        userCaption.setTextColor(FAINT);
+        userCaption.setTextSize(14);
+        userCaption.setGravity(Gravity.CENTER);
+        userCaption.setMaxLines(3);
+        userCaption.setEllipsize(TextUtils.TruncateAt.END);
+        userCaption.setPadding(dp(6), dp(8), dp(6), 0);
+        livePanel.addView(userCaption);
+
+        modelCaption = new TextView(context);
+        modelCaption.setTextColor(INK);
+        modelCaption.setTextSize(16);
+        modelCaption.setGravity(Gravity.CENTER);
+        modelCaption.setMaxLines(7);
+        modelCaption.setEllipsize(TextUtils.TruncateAt.END);
+        modelCaption.setPadding(dp(6), dp(6), dp(6), dp(10));
+        livePanel.addView(modelCaption);
+
+        doneButton = chip(context, "Done talking", true,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { doneTalking(); }
+                });
+        LinearLayout.LayoutParams doneParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        doneParams.gravity = Gravity.CENTER_HORIZONTAL;
+        doneParams.bottomMargin = dp(10);
+        livePanel.addView(doneButton, doneParams);
+
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setGravity(Gravity.CENTER);
+        muteButton = chip(context, "Mute", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleMute(); }
+        });
+        row.addView(muteButton);
+        row.addView(gap(context));
+        row.addView(chip(context, "Camera in app", false,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        // Voice stays here; the camera is full live
+                        // talk's, in the same chat when there is one.
+                        if (chat != null && !chat.messages.isEmpty()) {
+                            handOff("open-live", null, chat.id);
+                        } else {
+                            handOff("live", null, null);
+                        }
+                    }
+                }));
+        row.addView(gap(context));
+        row.addView(chip(context, "End", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { hide(); }
+        }));
+        livePanel.addView(row);
+        return livePanel;
+    }
+
+    private View gap(Context context) {
+        View gap = new View(context);
+        gap.setLayoutParams(new LinearLayout.LayoutParams(dp(8), dp(1)));
+        return gap;
+    }
+
+    private View buildNotice(Context context) {
+        notice = new LinearLayout(context);
+        notice.setOrientation(LinearLayout.VERTICAL);
+        notice.setPadding(dp(12), dp(8), dp(12), dp(10));
+        notice.setBackground(rounded(CHIP, EDGE, dp(18)));
+        notice.setVisibility(View.GONE);
+        noticeText = new TextView(context);
+        noticeText.setTextColor(INK);
+        noticeText.setTextSize(14);
+        notice.addView(noticeText);
+        noticeButtons = new LinearLayout(context);
+        noticeButtons.setOrientation(LinearLayout.VERTICAL);
+        noticeButtons.setPadding(0, dp(10), 0, 0);
+        notice.addView(noticeButtons);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.leftMargin = dp(6);
+        p.rightMargin = dp(6);
+        p.bottomMargin = dp(8);
+        notice.setLayoutParams(p);
+        return notice;
+    }
+
+    private View buildInputRow(Context context) {
+        inputRow = new LinearLayout(context);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView plus = new TextView(context);
         plus.setText("+");
@@ -152,12 +613,12 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                         ? View.GONE : View.VISIBLE);
             }
         });
-        row.addView(plus, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        inputRow.addView(plus, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         ImageView prism = new ImageView(context);
         prism.setImageResource(R.mipmap.ic_launcher_foreground);
         prism.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        row.addView(prism, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        inputRow.addView(prism, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         input = new EditText(context);
         input.setHint("Ask Prizora");
@@ -188,22 +649,42 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
             @Override public void afterTextChanged(Editable s) { syncButtons(); }
         });
-        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        row.addView(input, inputParams);
+        inputRow.addView(input, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         micButton = circle(context, R.drawable.ic_assistant_mic, VIOLET,
                 "Ask by voice", new View.OnClickListener() {
-                    @Override public void onClick(View v) { handOff("voice", null); }
+                    @Override public void onClick(View v) { micTapped(); }
                 });
-        row.addView(micButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        inputRow.addView(micButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         sendButton = circle(context, R.drawable.ic_assistant_send, VIOLET,
                 "Send", new View.OnClickListener() {
                     @Override public void onClick(View v) { ask(); }
                 });
         sendButton.setVisibility(View.GONE);
-        row.addView(sendButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        inputRow.addView(sendButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        TextView stop = new TextView(context);
+        stop.setText("\u25a0");
+        stop.setTextColor(Color.WHITE);
+        stop.setTextSize(15);
+        stop.setGravity(Gravity.CENTER);
+        GradientDrawable stopBg = new GradientDrawable();
+        stopBg.setShape(GradientDrawable.OVAL);
+        stopBg.setColor(VIOLET);
+        stop.setBackground(stopBg);
+        stop.setContentDescription("Stop");
+        stop.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (turn != null && turn.client != null) {
+                    turn.client.cancel();
+                }
+            }
+        });
+        stopButton = stop;
+        stopButton.setVisibility(View.GONE);
+        inputRow.addView(stopButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         ImageView live = new ImageView(context);
         live.setImageResource(R.drawable.ic_assistant_live);
@@ -211,43 +692,14 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         live.setContentDescription("Live talk");
         liveButton = live;
         live.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { handOff("live", null); }
+            @Override public void onClick(View v) { startLive(); }
         });
-        row.addView(live, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        pill.addView(row);
-
-        actions = new LinearLayout(context);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setVisibility(View.GONE);
-        actions.setPadding(dp(4), dp(8), dp(4), dp(2));
-        actions.addView(chip(context, "Attach photo or file",
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { handOff("attach", null); }
-                }));
-        View gap = new View(context);
-        actions.addView(gap, new LinearLayout.LayoutParams(dp(8), dp(1)));
-        actions.addView(chip(context, "New chat", new View.OnClickListener() {
-            @Override public void onClick(View v) { handOff("new-chat", null); }
-        }));
-        pill.addView(actions);
-
-        FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        root.addView(pill, pillParams);
-        // Above the navigation bar from the very first frame, on
-        // the bar's own declared height, then exactly once the
-        // phone hands over real insets. The session window is the
-        // whole screen behind the bars -- a fixed small margin
-        // left half the pill under a button navigation bar.
-        if (systemBottom < 0) {
-            systemBottom = navigationBarHeight();
-        }
-        placePill();
-        watchInsets();
-        return root;
+        inputRow.addView(live, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        return inputRow;
     }
+
+    // ------------------------------------------------------------------
+    // Placement: 0.8.1's ground, and a height that fits what is left
 
     /** Put the pill on the ground the insets describe. */
     private void placePill() {
@@ -273,6 +725,38 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             params.bottomMargin = place[2];
             params.width = place[3];
             pill.setLayoutParams(params);
+        }
+        // The dialog may use what is really left above the bars or
+        // the keyboard, and no more: a capped sheet with a scrolling
+        // conversation, never a reply disappearing under the status
+        // bar or the input under the keyboard. The chrome around the
+        // scroll (handle, spectrum, header, input, margins) is held
+        // back first, and a tall keyboard simply gets a shorter
+        // window onto the same chat.
+        int height = root.getHeight();
+        if (height <= 0) {
+            height = getContext().getResources()
+                    .getDisplayMetrics().heightPixels;
+        }
+        int available = height - place[2] - Math.max(0, systemTop) - dp(14);
+        int cap = Math.min(dp(480), available - dp(176));
+        cap = Math.max(dp(96), cap);
+        if (scroll != null && scroll.maxHeight != cap) {
+            scroll.maxHeight = cap;
+            scroll.requestLayout();
+        }
+        if (switchScroll != null && switchScroll.maxHeight != cap) {
+            switchScroll.maxHeight = cap;
+            switchScroll.requestLayout();
+        }
+        if (liveScroll != null) {
+            // Live has no input row, but landscape is short: the
+            // panel scrolls rather than losing End off the top.
+            int liveCap = Math.max(dp(160), available - dp(92));
+            if (liveScroll.maxHeight != liveCap) {
+                liveScroll.maxHeight = liveCap;
+                liveScroll.requestLayout();
+            }
         }
     }
 
@@ -318,7 +802,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             @Override
             public void onLayoutChange(View v, int l, int t, int r, int b,
                                        int ol, int ot, int or, int ob) {
-                if (r - l != or - ol) {
+                if (r - l != or - ol || b - t != ob - ot) {
                     placePill();
                 }
             }
@@ -333,11 +817,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             android.graphics.Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
             systemLeft = bars.left;
             systemRight = bars.right;
+            systemTop = bars.top;
             systemBottom = bars.bottom;
             keyboardBottom = keyboard.bottom;
         } else {
             systemLeft = insets.getSystemWindowInsetLeft();
             systemRight = insets.getSystemWindowInsetRight();
+            systemTop = insets.getSystemWindowInsetTop();
             systemBottom = PillLayout.legacySystemBottom(
                     insets.getSystemWindowInsetBottom(),
                     navigationBarHeight());
@@ -351,12 +837,28 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         super.onConfigurationChanged(newConfig);
         if (root != null) {
             root.requestApplyInsets();
+            placePill();
         }
+    }
+
+    @Override
+    public void onPrepareShow(Bundle args, int showFlags) {
+        super.onPrepareShow(args, showFlags);
+        // Cold start, dark screen included: the window is wanted,
+        // and the screen is to stay awake for it. Nothing heavy
+        // happens here -- the setup is read on a thread after the
+        // pill is already up, so a first press never waits on files.
+        setUiEnabled(true);
+        try {
+            setKeepAwake(true);
+        } catch (Exception ignored) { }
     }
 
     @Override
     public void onShow(Bundle args, int showFlags) {
         super.onShow(args, showFlags);
+        invocation++;
+        shown = true;
         KeyguardManager keyguard = (KeyguardManager)
                 getContext().getSystemService(Context.KEYGUARD_SERVICE);
         locked = keyguard != null && keyguard.isKeyguardLocked();
@@ -366,6 +868,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT);
                 window.setGravity(Gravity.BOTTOM);
+                // A first press from a dark screen: wake for this
+                // window and let it be the locked pill over the lock
+                // screen, rather than a session shown to nobody
+                // behind it. Locked still means locked below.
+                window.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 if (Build.VERSION.SDK_INT >= 30) {
                     // The whole screen, insets ours to honour: the
                     // pill is placed above the bars and rides the
@@ -384,9 +893,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         } catch (Exception ignored) {
             // The pill still shows in the window Android gave it.
         }
+        // Every invocation starts clean: a conversation from an hour
+        // ago in another app is in Prizora's drawer, not here, and
+        // the setup is read fresh in case it changed.
+        resetDialog();
         if (input != null) {
-            // Every invocation starts clean: a question half-typed
-            // an hour ago in another app is not this question.
             input.setText("");
             input.setEnabled(!locked);
             input.setHint(locked ? "Unlock to ask Prizora" : "Ask Prizora");
@@ -401,27 +912,105 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (root != null) {
             root.requestApplyInsets();
         }
+        if (!locked) {
+            loadConfig();
+        }
         if (pill != null) {
             pill.setAlpha(0f);
             pill.setTranslationY(dp(36));
             // Rise a frame later, once fresh insets have had their
             // chance to land, so the pill arrives at its real
             // place instead of rising and then jumping to it.
-            pill.post(new Runnable() {
+            final int mine = invocation;
+            final boolean[] risen = {false};
+            Runnable rise = new Runnable() {
                 @Override public void run() {
+                    if (risen[0] || mine != invocation || !shown) {
+                        return;
+                    }
+                    risen[0] = true;
                     placePill();
                     pill.animate().alpha(1f).translationY(0f)
                             .setDuration(220).start();
                 }
-            });
+            };
+            pill.post(rise);
+            // And a plain timer behind it (0.9.0). A screen that has
+            // only just woken, a window not attached yet, insets
+            // that never come: any of those can leave a posted frame
+            // waiting with the pill at alpha zero, which is an
+            // assistant that did not appear. Four hundred
+            // milliseconds is longer than a frame and shorter than
+            // a person pressing again.
+            ui.postDelayed(rise, 400);
+            ui.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (mine == invocation && shown && pill.getAlpha() < 1f) {
+                        pill.animate().cancel();
+                        pill.setAlpha(1f);
+                        pill.setTranslationY(0f);
+                        placePill();
+                    }
+                }
+            }, 900);
         }
+        if (locked) {
+            watchUnlock(invocation);
+        }
+    }
+
+    /**
+     * Locked is a state, not a dead end: unlock with the pill up
+     * and it simply becomes the pill. The setup is read only then.
+     */
+    private void watchUnlock(final int mine) {
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (mine != invocation || !shown || !locked) {
+                    return;
+                }
+                KeyguardManager keyguard = (KeyguardManager)
+                        getContext().getSystemService(Context.KEYGUARD_SERVICE);
+                if (keyguard != null && keyguard.isKeyguardLocked()) {
+                    watchUnlock(mine);
+                    return;
+                }
+                locked = false;
+                if (input != null) {
+                    input.setEnabled(true);
+                    input.setHint("Ask Prizora");
+                }
+                syncButtons();
+                placePill();
+                if (root != null) {
+                    root.requestApplyInsets();
+                }
+                loadConfig();
+            }
+        }, 500);
     }
 
     @Override
     public void onHide() {
-        // Nothing to release -- no microphone, camera or recognizer
-        // is ever opened in the pill -- but typed words do not linger
-        // in a session Android may keep around.
+        shown = false;
+        try {
+            setKeepAwake(false);
+        } catch (Exception ignored) { }
+        // Every exit stops the microphone, the voice and the
+        // request. A reply cut off this way is saved as the reply
+        // so far when its thread settles, a moment later; typed
+        // words do not linger in a session Android may keep around.
+        stopListening(true);
+        stopTts();
+        if (turn != null) {
+            turn.uiLive = false;
+            if (turn.client != null) {
+                turn.client.cancel();
+            }
+            turn = null;
+        } else if (chat != null) {
+            AssistantStore.markDone(chat.id);
+        }
         if (input != null) {
             input.setText("");
         }
@@ -429,32 +1018,1677 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     @Override
-    public void onLockscreenShown() {
-        hide();
+    public void onDestroy() {
+        stopListening(true);
+        stopTts();
+        if (tts != null) {
+            try {
+                tts.shutdown();
+            } catch (Exception ignored) { }
+            tts = null;
+        }
+        super.onDestroy();
     }
 
+    @Override
+    public void onLockscreenShown() {
+        // The first-press bug, in one callback. Pressing for the
+        // assistant with the screen off wakes the phone, so the
+        // lock screen being shown is part of that very invocation
+        // -- and hiding here put the pill away as it arrived,
+        // while a second press, with the lock screen already up,
+        // got no such callback and worked. A fresh pill therefore
+        // stays, locked. A conversation is different: a chat, a
+        // reply or a microphone never survives into the lock
+        // screen, whatever order the phone reports things in.
+        if (mode != MODE_PILL || chat != null || turn != null || listening) {
+            hide();
+            return;
+        }
+        locked = true;
+        stopListening(true);
+        stopTts();
+        if (input != null) {
+            input.setText("");
+            input.setEnabled(false);
+            input.setHint("Unlock to ask Prizora");
+            input.clearFocus();
+        }
+        syncButtons();
+        placePill();
+        if (pill != null && shown) {
+            pill.setVisibility(View.VISIBLE);
+        }
+        watchUnlock(invocation);
+    }
+
+    private void resetDialog() {
+        mode = MODE_PILL;
+        switchOpen = false;
+        chat = null;
+        config = null;
+        configLoading = false;
+        whenConfig.clear();
+        awaitingAnswer = false;
+        holders.clear();
+        livePhase = LIVE_WAITING;
+        liveFaults = 0;
+        liveNote = "";
+        partial = "";
+        pinnedToBottom = true;
+        if (messagesLayout != null) {
+            messagesLayout.removeAllViews();
+        }
+        if (userCaption != null) {
+            userCaption.setText("");
+            modelCaption.setText("");
+        }
+        hideNotice();
+        renderMode(false);
+        updateModelChip();
+    }
+
+    private void freshChat() {
+        if (locked || turn != null) {
+            return;
+        }
+        if (chat != null) {
+            AssistantStore.markDone(chat.id);
+        }
+        stopListening(true);
+        stopTts();
+        chat = null;
+        awaitingAnswer = false;
+        holders.clear();
+        messagesLayout.removeAllViews();
+        mode = MODE_PILL;
+        switchOpen = false;
+        actions.setVisibility(View.GONE);
+        hideNotice();
+        input.setText("");
+        input.setHint("Ask Prizora");
+        renderMode(true);
+        input.requestFocus();
+        showKeyboard();
+    }
+
+    // ------------------------------------------------------------------
+    // Showing the right shape
+
+    private void renderMode(boolean animate) {
+        if (animate && root != null) {
+            AutoTransition transition = new AutoTransition();
+            transition.setDuration(220);
+            TransitionManager.beginDelayedTransition(root, transition);
+        }
+        boolean expanded = mode != MODE_PILL;
+        header.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        switchScroll.setVisibility(expanded && switchOpen
+                ? View.VISIBLE : View.GONE);
+        scroll.setVisibility(mode == MODE_CHAT && !switchOpen
+                ? View.VISIBLE : View.GONE);
+        liveScroll.setVisibility(mode == MODE_LIVE && !switchOpen
+                ? View.VISIBLE : View.GONE);
+        inputRow.setVisibility(mode == MODE_LIVE ? View.GONE : View.VISIBLE);
+        if (mode == MODE_LIVE) {
+            actions.setVisibility(View.GONE);
+        }
+        if (mode == MODE_CHAT) {
+            input.setHint("Reply to Prizora");
+        }
+        placePill();
+        syncButtons();
+    }
+
+    private void syncButtons() {
+        if (micButton == null) {
+            return;
+        }
+        boolean typed = input != null
+                && String.valueOf(input.getText()).trim().length() > 0;
+        boolean streaming = turn != null;
+        stopButton.setVisibility(streaming && mode != MODE_LIVE
+                ? View.VISIBLE : View.GONE);
+        micButton.setVisibility(!streaming && !typed
+                ? View.VISIBLE : View.GONE);
+        sendButton.setVisibility(!streaming && typed
+                ? View.VISIBLE : View.GONE);
+        float alpha = locked ? 0.35f : 1f;
+        micButton.setAlpha(alpha);
+        liveButton.setAlpha(streaming ? 0.35f : alpha);
+        plusButton.setAlpha(alpha);
+    }
+
+    private void showNotice(String text, String[] labels,
+                            View.OnClickListener[] taps) {
+        noticeText.setText(text);
+        noticeButtons.removeAllViews();
+        if (labels != null) {
+            for (int i = 0; i < labels.length; i++) {
+                if (i > 0) {
+                    noticeButtons.addView(gap(getContext()));
+                }
+                TextView button = chip(getContext(), labels[i], i == 0, taps[i]);
+                LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                bp.topMargin = i == 0 ? 0 : dp(8);
+                noticeButtons.addView(button, bp);
+            }
+        }
+        noticeButtons.setVisibility(labels != null && labels.length > 0
+                ? View.VISIBLE : View.GONE);
+        notice.setVisibility(View.VISIBLE);
+    }
+
+    private void hideNotice() {
+        if (notice != null) {
+            notice.setVisibility(View.GONE);
+        }
+    }
+
+    private void hideKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager)
+                    getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && input != null) {
+                imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+            }
+            if (input != null) {
+                input.clearFocus();
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void showKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager)
+                    getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && input != null) {
+                imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    // ------------------------------------------------------------------
+    // The setup and the chat
+
+    private void loadConfig() {
+        if (config != null || configLoading) {
+            return;
+        }
+        configLoading = true;
+        final int mine = invocation;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final AssistantCore.Config loaded = store.load();
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (mine != invocation) {
+                            return; // a later invocation reads its own
+                        }
+                        config = loaded;
+                        configLoading = false;
+                        if (chat != null) {
+                            applySelection();
+                        }
+                        updateModelChip();
+                        List<Runnable> waiting =
+                                new ArrayList<Runnable>(whenConfig);
+                        whenConfig.clear();
+                        for (Runnable r : waiting) {
+                            r.run();
+                        }
+                    }
+                });
+            }
+        }, "prizora-assistant-load").start();
+    }
+
+    private void withConfig(Runnable r) {
+        if (config != null) {
+            r.run();
+            return;
+        }
+        whenConfig.add(r);
+        loadConfig();
+    }
+
+    private AssistantCore.Chat ensureChat() {
+        if (chat == null) {
+            chat = new AssistantCore.Chat();
+            chat.id = AssistantStore.newChatId();
+            chat.created = System.currentTimeMillis();
+            chat.updated = chat.created;
+            AssistantStore.markActive(chat.id);
+            applySelection();
+        }
+        return chat;
+    }
+
+    private void applySelection() {
+        if (chat == null || config == null || chat.connId != null) {
+            return;
+        }
+        String[] selection = config.initialSelection();
+        chat.connId = selection[0];
+        chat.model = selection[1];
+    }
+
+    private void updateModelChip() {
+        if (modelChip == null) {
+            return;
+        }
+        if (chat == null || config == null || chat.model == null) {
+            modelChip.setText(config != null && chat != null
+                    && chat.connId != null ? "Choose a model  \u25be" : "Prizora");
+            return;
+        }
+        AssistantCore.Connection conn = config.connection(chat.connId);
+        String label = AssistantCore.modelDisplayName(conn, chat.model);
+        modelChip.setText(label + "  \u25be");
+        modelChip.setContentDescription("Model " + label
+                + (conn == null ? "" : " on " + conn.name) + ". Tap to switch.");
+    }
+
+    private void saveChat() {
+        if (chat != null && !chat.messages.isEmpty()) {
+            store.save(chat);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Asking
+
     private void ask() {
-        if (locked || input == null) {
+        if (locked || input == null || turn != null) {
             return;
         }
         String text = AssistantHandoff.capText(String.valueOf(input.getText()));
         if (text.length() == 0) {
             return;
         }
-        handOff("ask", text);
+        stopListening(true);
+        input.setText("");
+        submit(text, false);
     }
 
-    /** Into the app, with a one-time token proving the pill sent it. */
-    private void handOff(String kind, String text) {
+    /** A question in the dialog, typed or spoken into the mic. */
+    private void submit(String text, final boolean voice) {
+        if (locked || turn != null) {
+            return;
+        }
+        boolean wasPill = mode == MODE_PILL;
+        mode = MODE_CHAT;
+        switchOpen = false;
+        actions.setVisibility(View.GONE);
+        hideNotice();
+        ensureChat();
+        addUserMessage(text);
+        awaitingAnswer = true;
+        pinnedToBottom = true;
+        renderMode(wasPill);
+        // The answer gets the room the keyboard was using; tapping
+        // the reply box brings it back above the same dialog.
+        hideKeyboard();
+        scrollToBottom();
+        saveChat();
+        if (config == null) {
+            showNotice("Thinking\u2026", null, null);
+        }
+        withConfig(new Runnable() {
+            @Override public void run() {
+                if (awaitingAnswer && mode == MODE_CHAT) {
+                    answerIfReady(voice, false);
+                }
+            }
+        });
+    }
+
+    private void addUserMessage(String text) {
+        AssistantCore.Message msg = new AssistantCore.Message("user", text);
+        chat.messages.add(msg);
+        if (chat.messages.size() == 1 || "New chat".equals(chat.title)) {
+            chat.title = AssistantCore.titleFrom(text);
+        }
+        chat.updated = System.currentTimeMillis();
+        if (mode == MODE_CHAT) {
+            messagesLayout.addView(messageView(msg));
+        }
+    }
+
+    /**
+     * A model to answer with, or a plain notice with the way out.
+     * The question is already saved either way, so setup opens the
+     * same chat and nothing typed is ever thrown away.
+     */
+    private boolean answerIfReady(boolean voice, boolean live) {
+        applySelection();
+        updateModelChip();
+        if (config.problem != null) {
+            setupNotice(config.problem, "Open Prizora");
+            return false;
+        }
+        AssistantCore.Connection conn = config.connection(chat.connId);
+        if (conn == null) {
+            setupNotice("No connection is set up yet, so there is no model "
+                    + "to answer. Your question is kept in this chat \u2014 set "
+                    + "one up in Prizora and it is right there.", "Open setup");
+            return false;
+        }
+        if (chat.model == null) {
+            final List<AssistantCore.Choice> choices =
+                    AssistantCore.modelChoices(config, chat);
+            if (!choices.isEmpty()) {
+                showNotice("Choose a model for this chat first. Your question "
+                        + "is kept either way.",
+                        new String[]{"Pick a model", "Choose in Prizora"},
+                        new View.OnClickListener[]{
+                                new View.OnClickListener() {
+                                    @Override public void onClick(View v) {
+                                        hideNotice();
+                                        openSwitch();
+                                    }
+                                },
+                                new View.OnClickListener() {
+                                    @Override public void onClick(View v) {
+                                        handOff("setup", null, chat.id);
+                                    }
+                                }});
+            } else {
+                setupNotice("This connection has no model chosen yet. Fetch or "
+                        + "name one in Prizora \u2014 your question is kept in "
+                        + "this chat.", "Choose in Prizora");
+            }
+            return false;
+        }
+        runTurn(conn, voice, live);
+        return true;
+    }
+
+    private void setupNotice(String text, String label) {
+        if (mode == MODE_LIVE) {
+            livePhase = LIVE_WAITING;
+            liveNote = text;
+            renderLive();
+        }
+        showNotice(text, new String[]{label},
+                new View.OnClickListener[]{new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        handOff("setup", null, chat == null ? null : chat.id);
+                    }
+                }});
+    }
+
+    private void runTurn(final AssistantCore.Connection conn,
+                         boolean voice, boolean live) {
+        awaitingAnswer = false;
+        switchOpen = false;
+        hideNotice();
+        renderMode(false);
+        final Turn t = new Turn();
+        t.chat = chat;
+        t.voice = voice;
+        t.live = live;
+        t.startedAt = SystemClock.elapsedRealtime();
+        t.lastSaveAt = t.startedAt;
+        t.msg = new AssistantCore.Message("assistant", "");
+        t.msg.model = chat.model;
+        t.msg.pending = true;
+        t.speech = new AssistantCore.SpeechStreamer();
+        t.client = new AssistantModelClient();
+        chat.messages.add(t.msg);
+        turn = t;
+        if (mode == MODE_CHAT) {
+            messagesLayout.addView(messageView(t.msg));
+            pinnedToBottom = true;
+            scrollToBottom();
+        }
+        if (live) {
+            livePhase = LIVE_THINKING;
+            liveNote = "";
+            modelCaption.setText("");
+            renderLive();
+        }
+        saveChat();
+        syncButtons();
+        startWaitingTicker(t);
+        final AssistantCore.Config used = config;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final AssistantModelClient.Result result = t.client.send(
+                        used, conn, t.chat, t.msg, t.voice,
+                        new AssistantModelClient.Listener() {
+                            @Override public void onDelta() { deltaArrived(t); }
+                        });
+                ui.post(new Runnable() {
+                    @Override public void run() { finishTurn(t, result); }
+                });
+            }
+        }, "prizora-assistant-reply").start();
+    }
+
+    private void startWaitingTicker(final Turn t) {
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (turn != t || !t.uiLive) {
+                    return;
+                }
+                if (t.msg.content.length() == 0) {
+                    String hint = AssistantCore.waitingHint(
+                            SystemClock.elapsedRealtime() - t.startedAt,
+                            config != null && AssistantCore.isLocal(
+                                    AssistantCore.detectProvider(
+                                            config.connection(t.chat.connId),
+                                            t.chat.model)));
+                    Holder holder = holders.get(t.msg);
+                    if (holder != null && hint.length() > 0) {
+                        holder.status.setText(hint);
+                    }
+                    if (t.live && hint.length() > 0) {
+                        liveNote = hint;
+                        renderLive();
+                    }
+                }
+                startWaitingTicker(t);
+            }
+        }, 1000);
+    }
+
+    private void deltaArrived(final Turn t) {
+        if (deltaQueued) {
+            return;
+        }
+        deltaQueued = true;
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                deltaQueued = false;
+                if (!t.uiLive) {
+                    return;
+                }
+                if (SystemClock.elapsedRealtime() - t.lastSaveAt > 1500) {
+                    t.lastSaveAt = SystemClock.elapsedRealtime();
+                    store.save(t.chat); // mid-reply, like the app
+                }
+                if (t.live) {
+                    String content = t.msg.content;
+                    for (String clause : t.speech.update(content, false)) {
+                        speakClause(clause);
+                    }
+                    if (content.length() > 0) {
+                        liveNote = "";
+                        livePhase = utterancesOut > 0 || !pendingClauses.isEmpty()
+                                ? LIVE_SPEAKING : LIVE_THINKING;
+                        modelCaption.setText(tail(
+                                AssistantCore.stripForSpeech(content), 700));
+                        renderLive();
+                    }
+                } else {
+                    updateMessage(t.msg);
+                    if (pinnedToBottom) {
+                        scrollToBottom();
+                    }
+                }
+            }
+        }, 80);
+    }
+
+    private static String tail(String s, int max) {
+        return s.length() <= max ? s : "\u2026" + s.substring(s.length() - max);
+    }
+
+    private void finishTurn(final Turn t, AssistantModelClient.Result result) {
+        t.msg.pending = false;
+        if (result.cancelled) {
+            t.msg.interrupted = true;
+            t.msg.note = t.msg.content.length() > 0
+                    ? "Stopped \u2014 this is the reply so far."
+                    : "Stopped before the reply started.";
+        }
+        if (result.error != null) {
+            t.msg.error = result.error;
+        }
+        if (result.note != null) {
+            t.msg.note = t.msg.note == null
+                    ? result.note : t.msg.note + " " + result.note;
+        }
+        t.chat.updated = System.currentTimeMillis();
+        store.save(t.chat);
+        boolean wasCurrent = turn == t;
+        if (wasCurrent) {
+            turn = null;
+        }
+        if (!t.uiLive || !wasCurrent) {
+            // The window went away mid-reply: the chat is saved and
+            // no longer owned here, so the app can adopt it.
+            AssistantStore.markDone(t.chat.id);
+            return;
+        }
+        syncButtons();
+        if (t.handoffKind != null) {
+            String kind = t.handoffKind;
+            t.handoffKind = null;
+            doHandOff(kind, null, t.chat.id);
+            return;
+        }
+        if (t.live) {
+            finishLiveTurn(t, result);
+            return;
+        }
+        updateMessage(t.msg);
+        if (pinnedToBottom) {
+            scrollToBottom();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Messages on screen
+
+    private View messageView(final AssistantCore.Message msg) {
+        Context context = getContext();
+        Holder holder = new Holder();
+        holders.put(msg, holder);
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        holder.container = box;
+        LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        boxParams.topMargin = dp(6);
+        boxParams.bottomMargin = dp(6);
+        box.setLayoutParams(boxParams);
+
+        if ("user".equals(msg.role)) {
+            TextView body = new TextView(context);
+            body.setText(msg.content);
+            body.setTextColor(INK);
+            body.setTextSize(16);
+            body.setTextIsSelectable(true);
+            body.setPadding(dp(14), dp(10), dp(14), dp(10));
+            body.setBackground(rounded(USER, 0, dp(20)));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.gravity = Gravity.END;
+            p.leftMargin = dp(44);
+            box.addView(body, p);
+            holder.body = body;
+            return box;
+        }
+
+        holder.who = new TextView(context);
+        holder.who.setTextColor(FAINT);
+        holder.who.setTextSize(12);
+        holder.who.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(holder.who);
+
+        holder.status = new TextView(context);
+        holder.status.setTextColor(FAINT);
+        holder.status.setTextSize(14);
+        holder.status.setPadding(0, dp(4), 0, dp(4));
+        box.addView(holder.status);
+
+        holder.body = new TextView(context);
+        holder.body.setTextColor(INK);
+        holder.body.setTextSize(16);
+        holder.body.setLineSpacing(0, 1.12f);
+        holder.body.setTextIsSelectable(true);
+        holder.body.setMovementMethod(LinkMovementMethod.getInstance());
+        holder.body.setLinkTextColor(Color.rgb(0x8E, 0xD8, 0xFF));
+        holder.body.setPadding(0, dp(3), 0, 0);
+        box.addView(holder.body);
+
+        holder.meta = new TextView(context);
+        holder.meta.setTextSize(13);
+        holder.meta.setPadding(0, dp(6), 0, 0);
+        box.addView(holder.meta);
+
+        holder.actions = new LinearLayout(context);
+        holder.actions.setOrientation(LinearLayout.HORIZONTAL);
+        holder.actions.setPadding(0, dp(8), 0, 0);
+        box.addView(holder.actions);
+
+        updateMessage(msg);
+        return box;
+    }
+
+    private void updateMessage(final AssistantCore.Message msg) {
+        Holder holder = holders.get(msg);
+        if (holder == null || "user".equals(msg.role)) {
+            return;
+        }
+        AssistantCore.Connection conn = config == null || chat == null
+                ? null : config.connection(chat.connId);
+        holder.who.setText(AssistantCore.modelDisplayName(conn,
+                msg.model == null ? "Assistant" : msg.model));
+        boolean thinking = msg.pending && msg.content.length() == 0;
+        holder.status.setVisibility(thinking ? View.VISIBLE : View.GONE);
+        if (thinking && holder.status.getText().length() == 0) {
+            holder.status.setText("Thinking\u2026");
+        }
+        if (!thinking) {
+            holder.status.setText("");
+        }
+        holder.body.setVisibility(msg.content.length() > 0
+                ? View.VISIBLE : View.GONE);
+        if (msg.content.length() > 0) {
+            String html = AssistantCore.markdownHtml(msg.content);
+            holder.body.setText(Build.VERSION.SDK_INT >= 24
+                    ? Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY)
+                    : Html.fromHtml(html));
+        }
+        String meta = msg.error != null ? msg.error
+                : msg.note != null ? msg.note : "";
+        if (msg.error != null && msg.note != null) {
+            meta = msg.error + " " + msg.note;
+        }
+        holder.meta.setText(meta);
+        holder.meta.setTextColor(msg.error != null ? BAD : FAINT);
+        holder.meta.setVisibility(meta.length() > 0 ? View.VISIBLE : View.GONE);
+
+        holder.actions.removeAllViews();
+        if (msg.pending) {
+            holder.actions.setVisibility(View.GONE);
+            return;
+        }
+        holder.actions.setVisibility(View.VISIBLE);
+        if (msg.content.length() > 0) {
+            final TextView copy = chip(getContext(), "Copy", false, null);
+            copy.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    try {
+                        ClipboardManager clipboard = (ClipboardManager)
+                                getContext().getSystemService(
+                                        Context.CLIPBOARD_SERVICE);
+                        if (clipboard != null) {
+                            clipboard.setPrimaryClip(
+                                    ClipData.newPlainText("Prizora", msg.content));
+                            copy.setText("Copied");
+                        }
+                    } catch (Exception ignored) { }
+                }
+            });
+            holder.actions.addView(copy);
+        }
+        if (msg.error != null) {
+            if (holder.actions.getChildCount() > 0) {
+                holder.actions.addView(gap(getContext()));
+            }
+            holder.actions.addView(chip(getContext(), "Try again", true,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) { retry(msg); }
+                    }));
+            holder.actions.addView(gap(getContext()));
+            holder.actions.addView(chip(getContext(), "Open in Prizora", false,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (chat != null) {
+                                handOff("open-chat", null, chat.id);
+                            }
+                        }
+                    }));
+        }
+    }
+
+    private void retry(AssistantCore.Message failed) {
+        if (turn != null || chat == null || chat.lastUser() == null) {
+            return;
+        }
+        chat.messages.remove(failed);
+        Holder holder = holders.remove(failed);
+        if (holder != null && holder.container != null) {
+            messagesLayout.removeView(holder.container);
+        }
+        awaitingAnswer = true;
+        saveChat();
+        withConfig(new Runnable() {
+            @Override public void run() {
+                if (awaitingAnswer) {
+                    answerIfReady(false, false);
+                }
+            }
+        });
+    }
+
+    private void scrollToBottom() {
+        if (scroll == null) {
+            return;
+        }
+        scroll.post(new Runnable() {
+            @Override public void run() {
+                View child = scroll.getChildAt(0);
+                if (child != null) {
+                    scroll.scrollTo(0, Math.max(0,
+                            child.getHeight() - scroll.getHeight()));
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // The quick model switch
+
+    private void toggleSwitch() {
+        if (locked || turn != null) {
+            return;
+        }
+        if (switchOpen) {
+            switchOpen = false;
+            renderMode(true);
+            if (mode == MODE_LIVE && livePhase == LIVE_WAITING
+                    && chat != null && chat.model != null && micAllowed()) {
+                startListening(SPEECH_LIVE, 250);
+            }
+            return;
+        }
+        withConfig(new Runnable() {
+            @Override public void run() { openSwitch(); }
+        });
+    }
+
+    private void openSwitch() {
+        if (mode == MODE_LIVE && listening) {
+            // Picking a model is not a turn: the microphone waits,
+            // and opens again on the model chosen.
+            stopListening(true);
+            livePhase = LIVE_WAITING;
+        }
+        ensureChat();
+        applySelection();
+        final List<AssistantCore.Choice> choices =
+                AssistantCore.modelChoices(config, chat);
+        switchLayout.removeAllViews();
+        Context context = getContext();
+        if (choices.isEmpty()) {
+            TextView empty = new TextView(context);
+            empty.setText("No models are known yet. Fetch or name one in "
+                    + "Prizora, and it will be here.");
+            empty.setTextColor(FAINT);
+            empty.setTextSize(14);
+            empty.setPadding(dp(8), dp(8), dp(8), dp(10));
+            switchLayout.addView(empty);
+            switchLayout.addView(chip(context, "Open Prizora", true,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            handOff("setup", null, chat.id);
+                        }
+                    }));
+        }
+        String lastConn = null;
+        boolean many = config.connections.size() > 1;
+        for (final AssistantCore.Choice choice : choices) {
+            if (many && !choice.connId.equals(lastConn)) {
+                lastConn = choice.connId;
+                TextView head = new TextView(context);
+                head.setText(choice.connName);
+                head.setTextColor(FAINT);
+                head.setTextSize(12);
+                head.setTypeface(Typeface.DEFAULT_BOLD);
+                head.setPadding(dp(8), dp(10), dp(8), dp(4));
+                switchLayout.addView(head);
+            }
+            boolean current = choice.connId.equals(chat.connId)
+                    && choice.model.equals(chat.model);
+            TextView row = new TextView(context);
+            row.setText((current ? "\u2713  " : "") + choice.label);
+            row.setTextColor(current ? INK : Color.rgb(0xC9, 0xC4, 0xE4));
+            row.setTextSize(15);
+            row.setSingleLine(true);
+            row.setEllipsize(TextUtils.TruncateAt.END);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(11), dp(14), dp(11));
+            row.setBackground(rounded(current ? USER : CHIP, EDGE, dp(16)));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.bottomMargin = dp(6);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    chat.connId = choice.connId;
+                    chat.model = choice.model;
+                    switchOpen = false;
+                    updateModelChip();
+                    saveChat();
+                    renderMode(true);
+                    if (awaitingAnswer && turn == null) {
+                        answerIfReady(mode == MODE_LIVE, mode == MODE_LIVE);
+                    } else if (mode == MODE_LIVE
+                            && livePhase == LIVE_WAITING) {
+                        startListening(SPEECH_LIVE, 250);
+                    }
+                }
+            });
+            switchLayout.addView(row, p);
+        }
+        switchOpen = true;
+        renderMode(true);
+    }
+
+    // ------------------------------------------------------------------
+    // The microphone, only ever on a tap
+
+    private boolean micAllowed() {
+        return getContext().checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void micTapped() {
+        if (locked || turn != null) {
+            return;
+        }
+        if (listening && speechPurpose == SPEECH_MIC) {
+            doneTalking();
+            return;
+        }
+        if (!micAllowed()) {
+            mode = mode == MODE_PILL ? MODE_CHAT : mode;
+            renderMode(true);
+            showNotice("Prizora does not have microphone permission yet. "
+                    + "Allow it in Prizora once, and the mic here will work.",
+                    new String[]{"Open Prizora"},
+                    new View.OnClickListener[]{new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            handOff("voice", null, null);
+                        }
+                    }});
+            return;
+        }
+        hideNotice();
+        hideKeyboard();
+        input.setHint("Listening\u2026");
+        startListening(SPEECH_MIC, 0);
+    }
+
+    private void startListening(final int purpose, long delay) {
+        if (locked || !shown) {
+            return;
+        }
+        stopListening(true);
+        final int generation = ++speechGeneration;
+        speechPurpose = purpose;
+        partial = "";
+        doneRequested = false;
+        rmsLevel = 0;
+        if (purpose == SPEECH_LIVE) {
+            livePhase = LIVE_LISTENING;
+            renderLive();
+        }
+        long sinceDestroy = SystemClock.elapsedRealtime() - speechDestroyedAt;
+        long settle = speechDestroyedAt == 0 ? 0
+                : Math.max(0, 250 - sinceDestroy);
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (generation == speechGeneration && shown && !locked) {
+                    beginListening(generation, purpose);
+                }
+            }
+        }, Math.max(delay, settle));
+    }
+
+    private void beginListening(final int generation, final int purpose) {
+        boolean available;
+        try {
+            available = SpeechRecognizer.isRecognitionAvailable(getContext());
+        } catch (Exception e) {
+            available = false;
+        }
+        if (!micAllowed() || !available) {
+            speechFailed(purpose, !micAllowed()
+                    ? "Microphone permission is not granted."
+                    : "This phone has no speech recognition service.", false);
+            return;
+        }
+        try {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
+        } catch (Exception e) {
+            recognizer = null;
+        }
+        if (recognizer == null) {
+            speechFailed(purpose,
+                    "Speech recognition could not start on this phone.", false);
+            return;
+        }
+        listening = true;
+        recognizer.setRecognitionListener(new RecognitionListener() {
+            private boolean stale() {
+                return generation != speechGeneration || !listening;
+            }
+
+            @Override public void onReadyForSpeech(Bundle params) { }
+            @Override public void onBeginningOfSpeech() { }
+
+            @Override public void onRmsChanged(float rmsdB) {
+                if (!stale() && !Float.isNaN(rmsdB)) {
+                    rmsLevel = rmsdB;
+                }
+            }
+
+            @Override public void onBufferReceived(byte[] buffer) { }
+            @Override public void onEndOfSpeech() { }
+
+            @Override public void onError(int error) {
+                if (stale()) {
+                    return;
+                }
+                String heard = partial;
+                listening = false;
+                destroyRecognizer(false);
+                // Done talking owns the turn: words heard are words
+                // sent, even when the service ends in no-match.
+                if (doneRequested && heard.trim().length() > 0) {
+                    heardText(purpose, heard);
+                    return;
+                }
+                if (purpose == SPEECH_LIVE) {
+                    liveSpeechError(error);
+                } else {
+                    input.setHint(mode == MODE_CHAT
+                            ? "Reply to Prizora" : "Ask Prizora");
+                    if ("silence".equals(AssistantCore.speechErrorKind(error))) {
+                        showNotice("I didn't hear that. Tap the mic to try "
+                                + "again, or type it.", null, null);
+                    } else {
+                        speechFailed(purpose, speechErrorMessage(error), true);
+                    }
+                }
+            }
+
+            @Override public void onResults(Bundle results) {
+                if (stale()) {
+                    return;
+                }
+                String text = firstSpeechResult(results);
+                if (text.trim().length() == 0) {
+                    text = partial;
+                }
+                listening = false;
+                destroyRecognizer(false);
+                if (text.trim().length() > 0) {
+                    heardText(purpose, text);
+                } else if (purpose == SPEECH_LIVE) {
+                    liveSpeechError(SpeechRecognizer.ERROR_NO_MATCH);
+                } else {
+                    input.setHint(mode == MODE_CHAT
+                            ? "Reply to Prizora" : "Ask Prizora");
+                    showNotice("I didn't hear that. Tap the mic to try "
+                            + "again, or type it.", null, null);
+                }
+            }
+
+            @Override public void onPartialResults(Bundle results) {
+                if (stale()) {
+                    return;
+                }
+                String text = firstSpeechResult(results);
+                if (text.length() == 0 || text.equals(partial)) {
+                    return;
+                }
+                partial = text;
+                if (purpose == SPEECH_LIVE) {
+                    userCaption.setText(text);
+                } else {
+                    input.setText(text);
+                    input.setSelection(input.getText().length());
+                }
+            }
+
+            @Override public void onEvent(int eventType, Bundle params) { }
+        });
+
+        Locale def = Locale.getDefault();
+        Locale locale = def != null && "en".equals(def.getLanguage())
+                ? def : Locale.US;
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag());
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,
+                locale.toLanguageTag());
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE,
+                getContext().getPackageName());
+        try {
+            recognizer.startListening(intent);
+        } catch (Exception e) {
+            listening = false;
+            destroyRecognizer(false);
+            if (purpose == SPEECH_LIVE) {
+                liveSpeechError(SpeechRecognizer.ERROR_CLIENT);
+            } else {
+                speechFailed(purpose, "Could not start the microphone.", true);
+            }
+        }
+    }
+
+    private void speechFailed(int purpose, String message, boolean retryable) {
+        if (purpose == SPEECH_LIVE) {
+            livePhase = LIVE_WAITING;
+            liveNote = message + (retryable ? " Tap the prism to try again." : "");
+            renderLive();
+            return;
+        }
+        input.setHint(mode == MODE_CHAT ? "Reply to Prizora" : "Ask Prizora");
+        showNotice(message, null, null);
+    }
+
+    private void liveSpeechError(int code) {
+        if (mode != MODE_LIVE || !shown || livePhase == LIVE_MUTED) {
+            return;
+        }
+        String kind = AssistantCore.speechErrorKind(code);
+        if ("fault".equals(kind)) {
+            liveFaults++;
+            if (liveFaults >= 5) {
+                livePhase = LIVE_WAITING;
+                liveNote = speechErrorMessage(code)
+                        + " Tap the prism to try again.";
+                renderLive();
+                return;
+            }
+        } else {
+            // A quiet room is not a fault, however long it lasts.
+            liveFaults = 0;
+        }
+        startListening(SPEECH_LIVE,
+                AssistantCore.speechRestartDelay(kind, liveFaults));
+    }
+
+    private void heardText(int purpose, String text) {
+        String clean = AssistantHandoff.capText(text);
+        partial = "";
+        doneRequested = false;
+        if (clean.length() == 0) {
+            return;
+        }
+        if (purpose == SPEECH_LIVE) {
+            liveFaults = 0;
+            liveTurn(clean);
+        } else {
+            input.setText("");
+            submit(clean, false);
+        }
+    }
+
+    /** Done talking: the service still gets its chance to finish,
+     *  and silence from it -- Samsung may say nothing -- falls back
+     *  to the words already heard. */
+    private void doneTalking() {
+        if (!listening || recognizer == null) {
+            return;
+        }
+        doneRequested = true;
+        final int generation = speechGeneration;
+        final int purpose = speechPurpose;
+        try {
+            recognizer.stopListening();
+        } catch (Exception ignored) { }
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (generation != speechGeneration || !listening) {
+                    return;
+                }
+                String heard = partial;
+                listening = false;
+                speechGeneration++;
+                destroyRecognizer(true);
+                if (heard.trim().length() > 0) {
+                    heardText(purpose, heard);
+                } else if (purpose == SPEECH_LIVE) {
+                    liveNote = "I didn't hear that \u2014 listening again.";
+                    renderLive();
+                    startListening(SPEECH_LIVE, 350);
+                } else {
+                    showNotice("I didn't hear that. Tap the mic to try "
+                            + "again, or type it.", null, null);
+                }
+            }
+        }, 900);
+    }
+
+    private void stopListening(boolean cancel) {
+        speechGeneration++;
+        listening = false;
+        doneRequested = false;
+        destroyRecognizer(cancel);
+    }
+
+    private void destroyRecognizer(boolean cancelFirst) {
+        if (recognizer != null) {
+            try {
+                if (cancelFirst) {
+                    recognizer.cancel();
+                }
+            } catch (Exception ignored) { }
+            try {
+                recognizer.destroy();
+            } catch (Exception ignored) { }
+            recognizer = null;
+            speechDestroyedAt = SystemClock.elapsedRealtime();
+        }
+    }
+
+    private static String firstSpeechResult(Bundle results) {
+        if (results == null) {
+            return "";
+        }
+        String stable = firstNonEmpty(
+                results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION));
+        // Samsung/Google partials often put the newest words only in
+        // the unstable tail; without it there may be nothing to fall
+        // back on when stopListening ends in no-match.
+        String unstable = firstNonEmpty(
+                results.getStringArrayList("android.speech.extra.UNSTABLE_TEXT"));
+        if (unstable.length() == 0 || stable.endsWith(unstable)) {
+            return stable;
+        }
+        return (stable + " " + unstable).trim();
+    }
+
+    private static String firstNonEmpty(ArrayList<String> list) {
+        if (list != null) {
+            for (String s : list) {
+                if (s != null && s.trim().length() > 0) {
+                    return s.trim();
+                }
+            }
+        }
+        return "";
+    }
+
+    private static String speechErrorMessage(int code) {
+        switch (code) {
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+                return "The speech service timed out. Check the connection.";
+            case SpeechRecognizer.ERROR_NETWORK:
+                return "The speech service could not reach the network.";
+            case SpeechRecognizer.ERROR_AUDIO:
+                return "There was a microphone audio problem.";
+            case SpeechRecognizer.ERROR_SERVER:
+                return "The speech service had a server problem.";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                return "The speech recognizer is busy.";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                return "Microphone permission is not granted.";
+            case 10:
+                return "Too many speech requests. Wait a moment.";
+            case 11:
+                return "The speech service disconnected.";
+            case 12:
+                return "This language is not supported for speech recognition.";
+            case 13:
+                return "This speech language is not available on this phone yet.";
+            default:
+                return "Speech recognition stopped unexpectedly.";
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Live talk in the dialog
+
+    private void startLive() {
+        if (locked || turn != null) {
+            return;
+        }
+        stopListening(true);
+        hideKeyboard();
+        hideNotice();
+        actions.setVisibility(View.GONE);
+        boolean wasPill = mode == MODE_PILL;
+        mode = MODE_LIVE;
+        switchOpen = false;
+        ensureChat();
+        livePhase = LIVE_WAITING;
+        liveNote = "";
+        userCaption.setText("");
+        modelCaption.setText("");
+        renderMode(wasPill);
+        renderLive();
+        startBars();
+        withConfig(new Runnable() {
+            @Override public void run() {
+                if (mode != MODE_LIVE || !shown) {
+                    return;
+                }
+                applySelection();
+                updateModelChip();
+                initTts();
+                if (config.problem != null) {
+                    setupNotice(config.problem, "Open Prizora");
+                    return;
+                }
+                if (config.connection(chat.connId) == null) {
+                    setupNotice("No connection is set up yet, so there is "
+                            + "no model to talk to. Set one up in Prizora "
+                            + "first.", "Open setup");
+                    return;
+                }
+                if (chat.model == null) {
+                    setupNotice("Choose a model first \u2014 tap the model "
+                            + "name above, or choose in Prizora.",
+                            "Choose in Prizora");
+                    return;
+                }
+                if (!micAllowed()) {
+                    livePhase = LIVE_WAITING;
+                    liveNote = "Prizora does not have microphone permission "
+                            + "yet. Allow it in Prizora once, and live talk "
+                            + "here will work.";
+                    renderLive();
+                    showNotice(liveNote, new String[]{"Open Prizora"},
+                            new View.OnClickListener[]{
+                                    new View.OnClickListener() {
+                                        @Override public void onClick(View v) {
+                                            handOff("live", null, null);
+                                        }
+                                    }});
+                    return;
+                }
+                startListening(SPEECH_LIVE, 0);
+            }
+        });
+    }
+
+    private void liveTurn(final String text) {
+        if (turn != null || mode != MODE_LIVE) {
+            return;
+        }
+        ensureChat();
+        userCaption.setText(text);
+        modelCaption.setText("");
+        addUserMessage(text);
+        awaitingAnswer = true;
+        saveChat();
+        livePhase = LIVE_THINKING;
+        renderLive();
+        withConfig(new Runnable() {
+            @Override public void run() {
+                if (awaitingAnswer && mode == MODE_LIVE) {
+                    answerIfReady(true, true);
+                }
+            }
+        });
+    }
+
+    private void finishLiveTurn(Turn t, AssistantModelClient.Result result) {
+        if (mode != MODE_LIVE) {
+            return;
+        }
+        if (t.interrupt) {
+            stopTts();
+            startListening(SPEECH_LIVE, 250);
+            return;
+        }
+        if (result.error != null) {
+            // Shown, not read aloud at length, and no listening loop
+            // against a server that is down: a tap starts again.
+            stopTts();
+            livePhase = LIVE_WAITING;
+            liveNote = result.error;
+            modelCaption.setText(AssistantCore.stripForSpeech(t.msg.content));
+            renderLive();
+            return;
+        }
+        for (String clause : t.speech.update(t.msg.content, true)) {
+            speakClause(clause);
+        }
+        modelCaption.setText(tail(
+                AssistantCore.stripForSpeech(t.msg.content), 700));
+        if (result.cancelled || ttsFailed
+                || (utterancesOut == 0 && pendingClauses.isEmpty())) {
+            startListening(SPEECH_LIVE, 300);
+        } else {
+            livePhase = LIVE_SPEAKING;
+            renderLive();
+            startTtsWatchdog();
+        }
+    }
+
+    private void prismTapped() {
+        if (locked || mode != MODE_LIVE) {
+            return;
+        }
+        if (turn != null) {
+            // Talk over it: the request stops, the reply so far is
+            // kept, and the microphone opens when it settles.
+            turn.interrupt = true;
+            stopTts();
+            if (turn.client != null) {
+                turn.client.cancel();
+            }
+            return;
+        }
+        if (livePhase == LIVE_SPEAKING) {
+            stopTts();
+            startListening(SPEECH_LIVE, 250);
+        } else if (livePhase == LIVE_MUTED) {
+            toggleMute();
+        } else if (livePhase == LIVE_WAITING) {
+            hideNotice();
+            liveFaults = 0;
+            liveNote = "";
+            if (config != null && chat != null && chat.model != null
+                    && micAllowed()) {
+                startListening(SPEECH_LIVE, 0);
+            } else {
+                startLive();
+            }
+        }
+    }
+
+    private void toggleMute() {
+        if (mode != MODE_LIVE) {
+            return;
+        }
+        if (livePhase == LIVE_MUTED) {
+            liveNote = "";
+            startListening(SPEECH_LIVE, 0);
+            return;
+        }
+        if (turn != null || livePhase == LIVE_SPEAKING) {
+            return; // mute is about the microphone, not the reply
+        }
+        stopListening(true);
+        livePhase = LIVE_MUTED;
+        renderLive();
+    }
+
+    private void renderLive() {
+        if (liveState == null) {
+            return;
+        }
+        String state;
+        switch (livePhase) {
+            case LIVE_LISTENING: state = "Listening\u2026"; break;
+            case LIVE_THINKING: state = "Thinking\u2026"; break;
+            case LIVE_SPEAKING: state = "Speaking"; break;
+            case LIVE_MUTED: state = "Muted"; break;
+            default: state = "Tap the prism to talk"; break;
+        }
+        liveState.setText(state);
+        if (liveNote.length() > 0 && livePhase != LIVE_SPEAKING) {
+            modelCaption.setText(liveNote);
+        }
+        doneButton.setVisibility(livePhase == LIVE_LISTENING
+                ? View.VISIBLE : View.GONE);
+        muteButton.setText(livePhase == LIVE_MUTED ? "Unmute" : "Mute");
+    }
+
+    private boolean barsRunning;
+
+    private void startBars() {
+        if (barsRunning) {
+            return;
+        }
+        barsRunning = true;
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (!shown || mode != MODE_LIVE) {
+                    barsRunning = false;
+                    return;
+                }
+                long now = SystemClock.elapsedRealtime();
+                for (int i = 0; i < bars.size(); i++) {
+                    float scale;
+                    if (livePhase == LIVE_LISTENING) {
+                        float level = Math.max(0f, Math.min(1f,
+                                (rmsLevel + 2f) / 12f));
+                        scale = 0.18f + level * (0.45f + 0.4f
+                                * (float) Math.abs(Math.sin(now / 130.0 + i * 1.1)));
+                    } else if (livePhase == LIVE_SPEAKING) {
+                        scale = 0.3f + 0.65f * (float) Math.abs(
+                                Math.sin(now / 150.0 + i * 0.9));
+                    } else if (livePhase == LIVE_THINKING) {
+                        scale = 0.2f + 0.25f * (float) (0.5 + 0.5
+                                * Math.sin(now / 420.0 + i * 0.6));
+                    } else {
+                        scale = 0.16f;
+                    }
+                    bars.get(i).setScaleY(Math.max(0.1f, Math.min(1f, scale)));
+                }
+                ui.postDelayed(this, 120);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // The voice
+
+    private void initTts() {
+        if (tts != null || ttsFailed) {
+            if (ttsReady) {
+                applyVoice(); // the chosen voice may have changed
+            }
+            return;
+        }
+        try {
+            tts = new TextToSpeech(getContext(),
+                    new TextToSpeech.OnInitListener() {
+                        @Override public void onInit(final int status) {
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    if (status != TextToSpeech.SUCCESS
+                                            || tts == null) {
+                                        ttsFailed = true;
+                                        pendingClauses.clear();
+                                        return;
+                                    }
+                                    ttsReady = true;
+                                    applyVoice();
+                                    List<String> queued = new ArrayList<String>(
+                                            pendingClauses);
+                                    pendingClauses.clear();
+                                    for (String clause : queued) {
+                                        speakClause(clause);
+                                    }
+                                }
+                            });
+                        }
+                    });
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String id) {
+                    lastTtsProgressAt = SystemClock.elapsedRealtime();
+                }
+
+                @Override public void onDone(String id) {
+                    utteranceSettled();
+                }
+
+                @Override public void onError(String id) {
+                    utteranceSettled();
+                }
+
+                @Override public void onStop(String id, boolean interrupted) {
+                    // stopTts already settled the count itself.
+                }
+            });
+        } catch (Exception e) {
+            tts = null;
+            ttsFailed = true; // captions still carry the conversation
+        }
+    }
+
+    private void applyVoice() {
+        if (tts == null || config == null) {
+            return;
+        }
+        try {
+            tts.setSpeechRate((float) config.voiceRate);
+            if (config.voiceName != null && config.voiceName.length() > 0
+                    && tts.getVoices() != null) {
+                for (Voice voice : tts.getVoices()) {
+                    if (config.voiceName.equals(voice.getName())) {
+                        tts.setVoice(voice);
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // The phone's default voice is a fine voice.
+        }
+    }
+
+    private void speakClause(String clause) {
+        if (clause == null || clause.trim().length() == 0 || ttsFailed) {
+            return;
+        }
+        initTts();
+        if (!ttsReady || tts == null) {
+            if (!ttsFailed) {
+                pendingClauses.add(clause);
+            }
+            return;
+        }
+        requestFocus();
+        String id = "prizora-assistant-" + (++utteranceSeq);
+        utterancesOut++;
+        lastTtsProgressAt = SystemClock.elapsedRealtime();
+        int said;
+        try {
+            said = tts.speak(clause, TextToSpeech.QUEUE_ADD, null, id);
+        } catch (Exception e) {
+            said = TextToSpeech.ERROR;
+        }
+        if (said == TextToSpeech.ERROR) {
+            utterancesOut = Math.max(0, utterancesOut - 1);
+        }
+    }
+
+    private void utteranceSettled() {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                lastTtsProgressAt = SystemClock.elapsedRealtime();
+                utterancesOut = Math.max(0, utterancesOut - 1);
+                if (utterancesOut == 0 && pendingClauses.isEmpty()) {
+                    abandonFocus();
+                    if (shown && mode == MODE_LIVE && turn == null
+                            && livePhase == LIVE_SPEAKING) {
+                        startListening(SPEECH_LIVE, 300);
+                    }
+                }
+            }
+        });
+    }
+
+    /** Generous, but finite: never stuck on Speaking. */
+    private void startTtsWatchdog() {
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!shown || mode != MODE_LIVE
+                        || livePhase != LIVE_SPEAKING || turn != null) {
+                    return;
+                }
+                long idle = SystemClock.elapsedRealtime() - lastTtsProgressAt;
+                double rate = config == null ? 1.0 : config.voiceRate;
+                if (utterancesOut > 0
+                        && idle > AssistantCore.ttsWatchdogMs(160, rate)) {
+                    stopTts();
+                    startListening(SPEECH_LIVE, 300);
+                    return;
+                }
+                if (utterancesOut == 0 && pendingClauses.isEmpty()) {
+                    startListening(SPEECH_LIVE, 300);
+                    return;
+                }
+                startTtsWatchdog();
+            }
+        }, 2000);
+    }
+
+    private void stopTts() {
+        pendingClauses.clear();
+        utterancesOut = 0;
+        if (tts != null) {
+            try {
+                tts.stop();
+            } catch (Exception ignored) { }
+        }
+        abandonFocus();
+    }
+
+    private void requestFocus() {
+        if (focusHeld) {
+            return;
+        }
+        try {
+            AudioManager audio = (AudioManager)
+                    getContext().getSystemService(Context.AUDIO_SERVICE);
+            if (audio == null) {
+                return;
+            }
+            // Duck whatever is playing underneath for the reply,
+            // then give it back: the app under the dialog was in
+            // the middle of something.
+            focusRequest = new AudioFocusRequest.Builder(
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build())
+                    .build();
+            focusHeld = audio.requestAudioFocus(focusRequest)
+                    == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        } catch (Exception ignored) { }
+    }
+
+    private void abandonFocus() {
+        if (!focusHeld || focusRequest == null) {
+            focusHeld = false;
+            return;
+        }
+        try {
+            AudioManager audio = (AudioManager)
+                    getContext().getSystemService(Context.AUDIO_SERVICE);
+            if (audio != null) {
+                audio.abandonAudioFocusRequest(focusRequest);
+            }
+        } catch (Exception ignored) { }
+        focusHeld = false;
+    }
+
+    // ------------------------------------------------------------------
+    // Into the app, when the app is really what is wanted
+
+    private void handOff(String kind, String text, String chatId) {
         if (locked) {
             hide();
             return;
         }
+        if (turn != null && chatId != null) {
+            // A reply is streaming into this chat. Stop it, let it
+            // save as the reply so far, and open exactly that --
+            // never a copy the app adopts while this window is
+            // still writing to it.
+            turn.handoffKind = kind;
+            stopTts();
+            if (turn.client != null) {
+                turn.client.cancel();
+            }
+            return;
+        }
+        doHandOff(kind, text, chatId);
+    }
+
+    /** With a one-time token proving the dialog sent it. */
+    private void doHandOff(String kind, String text, String chatId) {
+        stopListening(true);
+        stopTts();
+        if (chat != null && !chat.messages.isEmpty()) {
+            store.save(chat);
+        }
+        if (chatId != null) {
+            // No longer owned here, so the app may adopt it at once.
+            AssistantStore.markDone(chatId);
+        }
+        chat = null;
         Intent intent = new Intent(getContext(), MainActivity.class);
         intent.setAction(AssistantHandoff.ACTION);
         intent.putExtra(AssistantHandoff.EXTRA_KIND, kind);
         if (text != null) {
             intent.putExtra(AssistantHandoff.EXTRA_TEXT, text);
+        }
+        if (chatId != null) {
+            intent.putExtra(AssistantHandoff.EXTRA_CHAT, chatId);
         }
         intent.putExtra(AssistantHandoff.EXTRA_TOKEN,
                 AssistantHandoff.issueToken());
@@ -466,25 +2700,14 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             try {
                 getContext().startActivity(intent);
             } catch (Exception ignored) {
-                // Nothing sensible left to do but put the pill away.
+                // Nothing sensible left to do but put the dialog away.
             }
         }
         hide();
     }
 
-    private void syncButtons() {
-        if (micButton == null) {
-            return;
-        }
-        boolean typed = input != null
-                && String.valueOf(input.getText()).trim().length() > 0;
-        micButton.setVisibility(typed ? View.GONE : View.VISIBLE);
-        sendButton.setVisibility(typed ? View.VISIBLE : View.GONE);
-        float alpha = locked ? 0.35f : 1f;
-        micButton.setAlpha(alpha);
-        liveButton.setAlpha(alpha);
-        plusButton.setAlpha(alpha);
-    }
+    // ------------------------------------------------------------------
+    // Small shared pieces
 
     private View circle(Context context, int icon, int colour, String label,
                         View.OnClickListener onClick) {
@@ -500,16 +2723,19 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         return button;
     }
 
-    private TextView chip(Context context, String label,
+    private TextView chip(Context context, String label, boolean primary,
                           View.OnClickListener onClick) {
         TextView chip = new TextView(context);
         chip.setText(label);
-        chip.setTextColor(INK);
+        chip.setTextColor(primary ? Color.WHITE : INK);
         chip.setTextSize(14);
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(dp(16), dp(10), dp(16), dp(10));
-        chip.setBackground(rounded(CHIP, EDGE, dp(20)));
-        chip.setOnClickListener(onClick);
+        chip.setBackground(rounded(primary ? VIOLET : CHIP,
+                primary ? 0 : EDGE, dp(20)));
+        if (onClick != null) {
+            chip.setOnClickListener(onClick);
+        }
         return chip;
     }
 

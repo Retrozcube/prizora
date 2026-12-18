@@ -794,3 +794,83 @@ never under it.
 
 Layout cases (buttons, gestures, nothing, keyboard, side bar, cutout,
 nonsense) run on a plain JVM. Same signing key, no data change.
+
+## 0.9.0 (versionCode 26) -- the dialog answers where you are
+
+0.8.0 asked in the pill and answered in the app, and a real phone
+said what was wanted instead: a small dialog over the app
+underneath, the reply in it, a way to reply back -- and live talk
+that stays there too. So the pill now expands in place, on 0.8.1's
+inset ground untouched: button, gesture, hidden and side bars, the
+keyboard followed frame by frame, and the dialog capped to what is
+actually left above both, with the conversation scrolling inside it.
+
+Typed: the question, a thinking indicator (with the app's "your
+computer may be loading the model" after a few seconds), the reply
+streaming in with basic markdown, an input at the bottom for as many
+turns as the conversation takes, stop, copy, try again, the model in
+the header with a quick switch over each connection's own list, and
+expand to open the same chat in the full app. The mic asks one voice
+question into the same dialog through the phone's recognizer. Live
+talk is in the dialog as well: prism and spectrum bars, listening,
+thinking and speaking, captions both ways, replies spoken clause by
+clause in the chosen voice, Done talking, mute, end, a tap on the
+prism to interrupt, audio focus that ducks the app underneath and
+gives it back, silence that restarts calmly, and a watchdog so it
+can never sit on Speaking. The camera stays in full live talk in the
+app, said on its button, which opens the same chat there; web
+search, plugins, photos and files stay in the app too, because a
+fresh pill chat had them off anyway.
+
+Underneath, one native model client for typed, mic and live, sending
+what the app would send: every Prizora connection is
+OpenAI-compatible chat completions, Anthropic and Gemini included,
+with provider detection (a custom-added home Unsloth is still
+Unsloth, tools said off), thinking fields, fast voice replies,
+memory, the clean retry after a refusal, context overflow final at
+once, the redirect policy that never carries a key or a chat to
+another server, bounded replies, and errors in plain words with
+key-shaped text hidden. Keys are read from the phone's own storage,
+sent only to their own server, and never logged. No connection, no
+model, offline, a refused key or an unknown answer shape is a plain
+dialog with the way out, and the question is kept either way.
+
+The chat is a real Prizora chat, and the storage rule is the part
+that matters: the dialog never writes core.json or chats/, because
+the app owns those in memory and a full save deletes chat files core
+does not name. It writes its own inbox, assistant/<id>.json,
+atomically with a revision, mid-reply included; the app adopts
+waiting chats on load, on coming back to the front, and when the
+dialog hands one over, never one a dialog still has open, and the
+inbox file goes only after the save that took it landed. Handoffs
+still need the one-time token, now including which chat to open, so
+no other app can name one. Screen context is still off, and the
+microphone opens only on a tap.
+
+First press from a dark screen, also reported from a real phone:
+sometimes nothing appeared and the second try worked. Two causes
+were in the code. The config said the assistant could not be
+launched from the keyguard, so the system could wake the phone and
+swallow that press; and onLockscreenShown hid the session
+unconditionally -- but waking the phone is part of that very
+invocation, so the lock screen arriving put a fresh pill away,
+while a second press got no such callback. Now the system may call
+Prizora from the keyguard and what shows is only a locked pill (no
+chats, microphone or model, setup unread), a conversation still
+never survives into the lock screen, the window asks to turn the
+screen on and keep it awake, a plain timer sits behind the rise
+animation in case a just-woken frame never comes, a view created
+late on a cold start gets the invocation's state, and unlocking
+with the pill up makes it usable. Whether Samsung routes every
+long-press to the default assistant at all remains the phone's
+call, and that part needs the phone.
+
+1231 checks: the dialog's JSON, storage, request building, SSE,
+multi-turn, refusals, overflow, nonsense, stop and offline against
+simulated servers on a plain JVM; adoption, revisions, the
+background-save case, expand, live and setup through the real UI;
+insets and handoff as before. Same signing key, no new permissions,
+existing chats, connections, keys and everything else untouched.
+Not yet verified on a physical phone: the dialog and live talk in a
+real assistant window, recognizer and voice behaviour over other
+apps on One UI, and the first press from a dark screen.
