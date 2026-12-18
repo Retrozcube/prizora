@@ -4219,8 +4219,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="37"/.test(manifest) && /versionName="0\.10\.7"/.test(manifest),
-     "0.10.7, versionCode 37");
+  ok(/versionCode="38"/.test(manifest) && /versionName="0\.10\.8"/.test(manifest),
+     "0.10.8, versionCode 38");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5039,6 +5039,43 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
          "../src/com/retrozcube/prizora/CircleCaptureService.java")),
        "one frame through the system dialog, then the service stops");
   }
+
+  /* Add & options organised like Settings (0.10.8): grouped cards,
+     single lines, nothing lost */
+  console.log("0.10.8 through the UI: the + sheet, organised");
+  A.emit("incoming","shortcut",{action:"new-chat"});
+  await sleep(40);
+  click({"data-act":"options"});
+  {
+    const ov=A.ov();
+    const at=x=>ov.indexOf('>'+x+'<');
+    ok(at("Add")>-1 && at("Add")<at("Tools") && at("Tools")<at("Answer") &&
+       at("Answer")<at("This chat"),
+       "Add, Tools, Answer, This chat -- most-used first");
+    ok((ov.match(/class="setlist"/g)||[]).length===4 && !/menuitem/.test(ov),
+       "one compact card per group, the tall rows gone");
+    ["add-photos","add-files","asst-picker","toggle-search","toggle-fast",
+     "condense","export-chat"].forEach(a=>{
+       if(!ov.includes('data-act="'+a+'"')) throw new Error("+ sheet lost "+a); });
+    ok(/data-act="toggle-plugins"|data-id="plugins"/.test(ov),
+       "every control is still there, plugins included");
+    ok((ov.match(/data-act="chat-thinking"/g)||[]).length===5 &&
+       /aria-label="No thinking">None</.test(ov) && /optthink/.test(ov),
+       "five thinking levels in one row, full name for a screen reader");
+    ok(/Needs at least four messages/.test(ov) &&
+       /data-act="condense" disabled/.test(ov),
+       "a chat too short to condense still says so, and stays disabled");
+    ok(!/quietly retries without them/.test(ov) && !/shrunk on this phone\. Sent/.test(ov),
+       "the paragraphs are gone from the rows");
+  }
+  click({"data-act":"toggle-fast"});
+  ok(/Fast answer is on, so thinking is skipped/.test(A.ov()),
+     "fast answer still explains the dimmed levels");
+  click({"data-act":"toggle-fast"});
+  click({"data-act":"chat-thinking","data-v":"high"});
+  ok(/class="choice on" data-act="chat-thinking" data-v="high"/.test(A.ov()),
+     "and a level tap still takes");
+  click({"data-act":"close-overlay"});
 
   /* No connection: setup, with the question kept */
   const B=makeCtx({connections:[],chats:[],memories:[],activeChatId:null,

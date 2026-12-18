@@ -418,6 +418,28 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .setitem .brand{width:34px;height:34px;flex:none}
 .setquick .brand{width:34px;height:34px;flex:none}
+/* Add & options, organised the same way (0.10.8): the + sheet was
+   one long list of tall rows, each with a paragraph under it. Now it
+   is the Settings treatment -- one card per group, single-line rows,
+   the state on the right, and a subtitle only where the state needs
+   saying (a model that cannot see, search not set up, a chat too
+   short to condense). Same thumb-sized rows, far less scrolling. */
+.opt .groupt{margin:15px 4px 7px}
+.opt .groupt:first-child{margin-top:2px}
+.setitem .d{font-size:12.5px;color:var(--faint);line-height:1.35;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.setitem .d.wrap{white-space:normal}
+.setitem.static:active{background:none}
+.setitem[disabled]{opacity:.45}
+.setitem .minibtn{flex:none;min-height:42px}
+.setlist .optnote{padding:0 13px 12px 59px}
+.setlist .optnote .hint{margin:0 0 7px}
+.setlist .optnote+.setitem{border-top:1px solid var(--line)}
+.setlist .optthink{border-top:1px solid var(--line);padding:11px 13px 13px}
+.optthink .t{font-weight:620;margin-bottom:9px}
+.optthink .choices{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.optthink .choice{min-height:44px;padding:8px 2px;font-size:13px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .searchbox{margin:4px 0 14px}
 .chatrow .pinmark{color:var(--amber);font-size:12px;flex:none}
 .drawer .dsearch{padding:0 14px 10px}
@@ -10076,14 +10098,18 @@ async function addCatalogPlugin(e){
 }
 function pluginsOptionHtml(c){
   if(!(DB.plugins||[]).length)
-    return '<button class="menuitem" data-act="open-settings" data-id="plugins"><span class="brand">'+
-      ICON.blocks+'</span><span class="grow"><div class="t">Plugins & MCP tools</div>'+
-      '<div class="d">Give the AI live docs, your GitHub or your computer — it asks you first, every time</div></span>'+
+    return '<button class="setitem" data-act="open-settings" data-id="plugins" '+
+      'aria-label="Plugins and MCP tools — give the AI live docs, your GitHub or your computer; it asks you first, every time">'+
+      '<span class="brand">'+ICON.blocks+'</span><span class="grow">'+
+      '<div class="t">Plugins &amp; MCP tools</div>'+
+      '<div class="d">Docs, GitHub, your computer — asks first</div></span>'+
       '<span class="faint">&#8250;</span></button>';
   var active=pluginsForChat(c), on=c.plugins===true;
-  var desc=!on ? "Off in this chat — plugins are only offered where you switch them on"
-    : active.length ? active.map(p=>p.name).join(", ")+" — Prizora asks before every call"
-    : "On here, but every plugin or tool is switched off";
+  /* A subtitle only when there is a state to say: which plugins this
+     chat can use, or that none of them can run. Off is the switch. */
+  var desc=!on ? ""
+    : active.length ? active.map(p=>p.name).join(", ")
+    : "Every plugin or tool is switched off";
   /* The one real conflict, shown where the choice is made instead of
      nagged under every reply: Unsloth's own search and plugin tools
      cannot share a request. A search service of the user's own in
@@ -10096,24 +10122,23 @@ function pluginsOptionHtml(c){
     searchServiceConfigured(DB.settings.searchService);
   var prio = c.searchPluginPriority==="plugins" ? "plugins" : "search";
   var choice = !conflict ? ""
-    : coexist ? '<p class="hint" style="margin:0 10px 8px 56px">Web search runs through '+
+    : coexist ? '<div class="optnote"><p class="hint">Web search runs through '+
         esc(SEARCH_SERVICE_NAMES[DB.settings.searchService.kind]||"your search service")+
-        ' in this chat, so search and plugins can both work. Unsloth\'s own search cannot share a request with plugin tools.</p>'
-    : '<div style="margin:0 10px 8px 56px"><p class="hint" style="margin:0 0 7px">'+
+        ' in this chat, so search and plugins can both work. Unsloth\'s own search cannot share a request with plugin tools.</p></div>'
+    : '<div class="optnote"><p class="hint">'+
         "Unsloth's own web search and plugins cannot run in one request. In this chat, which one runs?</p>"+
         '<div class="choices" style="padding:0">'+
         '<button class="choice'+(prio==="search"?" on":"")+'" data-act="search-plugin-priority" data-v="search">Web search</button>'+
         '<button class="choice'+(prio==="plugins"?" on":"")+'" data-act="search-plugin-priority" data-v="plugins">Plugins</button>'+
         "</div></div>";
-  return '<div class="menuitem"><span class="brand">'+ICON.blocks+'</span><span class="grow">'+
-      '<div class="t">Plugins</div><div class="d">'+esc(desc)+"</div></span>"+
+  return '<div class="setitem static"><span class="brand">'+ICON.blocks+'</span><span class="grow">'+
+      '<div class="t">Plugins</div>'+(desc?'<div class="d">'+esc(desc)+"</div>":"")+"</span>"+
+      '<button class="minibtn" data-act="open-settings" data-id="plugins" aria-label="Manage plugins">Manage</button>'+
       '<button class="switch'+(on?" on":"")+'" data-act="toggle-plugins" aria-label="Plugins in this chat"></button></div>'+
     choice+
-    '<div style="display:flex;gap:8px;padding:0 10px 6px 56px;flex-wrap:wrap">'+
-      '<button class="minibtn" data-act="open-settings" data-id="plugins">Manage plugins</button>'+
-      ((c.pluginGrants||[]).length
-        ? '<button class="minibtn" data-act="plugin-grants-reset">Forget allowed tools ('+c.pluginGrants.length+")</button>" : "")+
-    "</div>";
+    ((c.pluginGrants||[]).length
+      ? '<div class="optnote"><button class="minibtn" data-act="plugin-grants-reset">Forget allowed tools ('+
+        c.pluginGrants.length+")</button></div>" : "");
 }
 function askToolPermission(info){
   return new Promise(function(resolve){
@@ -10381,66 +10406,93 @@ function renderOverlay(){
   }
   if(k==="models") return renderModels();
   if(k==="options"){
+    /* Organised like Settings (0.10.8): Add, Tools, Answer, This
+       chat -- most-used first, one card each, the state on the right
+       of a single line. The paragraphs moved to aria-labels, where a
+       screen reader still gets them; a visible subtitle is only for
+       a state the user needs (cannot see pictures, not set up, too
+       short to condense). Every control, toggle and note is still
+       here, and the thinking levels are one row of five instead of
+       wrapping to two. */
     var c=ensureChat(), conn=connById(c.connId), level=c.thinking||DB.settings.thinking||"medium";
     var route = conn ? routeSearch({mode:DB.settings.searchMode, provider:detectProvider(conn,c.model),
                                     service:DB.settings.searchService}) : {kind:"none"};
-    var searchDesc = route.kind==="unavailable" ? "Not set up for this connection — answers are from the model alone"
-      : route.kind==="unsloth" ? "Let your Unsloth model search the web and cite sources"
-      : route.kind==="openrouter" ? "OpenRouter's web search, with sources"
-      : route.label.replace("Searched with","Search with")+", with sources";
+    var searchDesc = route.kind==="none" ? "Pick a model first"
+      : route.kind==="unavailable" ? "Not set up for this connection"
+      : route.kind==="unsloth" ? "Via Unsloth, with sources"
+      : route.kind==="openrouter" ? "Via OpenRouter, with sources"
+      : route.label.replace("Searched with","Via")+", with sources";
     var real=realMessages(c).length;
     var oa=chatAssistant(c);
-    $ov.innerHTML = sheet("Add & options",
-      '<button class="menuitem" data-act="asst-picker">'+
-        (oa ? assistantAvatar(oa) : '<span class="brand">'+ICON.brain+"</span>")+
-        '<span class="grow"><div class="t">Assistant</div><div class="d">'+
-        esc(oa ? oa.name+(oa.deleted?" (deleted — its instructions are kept on this chat)":"")+" — tap to switch or remove"
-               : DB.assistants.length ? "None — tap to use one of yours"
-               : "None yet — tap to set one up")+
-        '</div></span><span class="faint">&#8250;</span></button>'+
-      '<button class="menuitem" data-act="add-photos"><span class="brand">'+ICON.photo+'</span><span class="grow">'+
-        '<div class="t">Photos</div><div class="d">Up to three, shrunk on this phone. '+
-        (c.model && !looksVisionCapable(c.model)
-          ? esc(modelDisplayName(conn,c.model))+" may not be able to see pictures — a vision model is needed."
-          : "Sent with your next message.")+"</div></span>"+
-        (pendingPhotos.length?'<span class="check">'+pendingPhotos.length+"</span>":"")+"</button>"+
-      '<button class="menuitem" data-act="add-files"><span class="brand">'+ICON.file+'</span><span class="grow">'+
-        '<div class="t">PDFs &amp; files</div><div class="d">'+
+    var visionWarn = !!(c.model && !looksVisionCapable(c.model));
+    var tn = conn && !c.fast
+      ? thinkingSupportNote(detectProvider(conn,c.model), c.model, level) : null;
+    $ov.innerHTML = sheet("Add & options", '<div class="opt">'+
+      '<div class="groupt">Add</div><div class="setlist">'+
+      '<button class="setitem" data-act="add-photos" '+
+        'aria-label="Photos — up to three, shrunk on this phone, sent with your next message">'+
+        '<span class="brand">'+ICON.photo+'</span><span class="grow">'+
+        '<div class="t">Photos</div>'+
+        (visionWarn ? '<div class="d wrap">'+esc(modelDisplayName(conn,c.model))+
+          " may not be able to see pictures — a vision model is needed.</div>" : "")+
+        '</span><span class="val">'+
+        (pendingPhotos.length ? pendingPhotos.length+" added" : "Up to 3")+"</span></button>"+
+      '<button class="setitem" data-act="add-files" aria-label="'+
         (nativeHas("pickFiles")
-          ? "PDF, Word, PowerPoint, Excel, text, code, CSV, JSON — read on this phone, sent to the model you pick."
-          : "Text, code, CSV and JSON here; PDFs and Office documents need the Android app.")+
-        "</div></span>"+
-        (pendingFiles.length?'<span class="check">'+pendingFiles.length+"</span>":"")+"</button>"+
-      '<div class="menuitem"><span class="brand">'+ICON.globe+'</span><span class="grow">'+
+          ? "PDFs and files — PDF, Word, PowerPoint, Excel, text, code, CSV, JSON, read on this phone, sent to the model you pick"
+          : "PDFs and files — text, code, CSV and JSON here; PDFs and Office documents need the Android app")+'">'+
+        '<span class="brand">'+ICON.file+'</span><span class="grow">'+
+        '<div class="t">PDFs &amp; files</div>'+
+        (nativeHas("pickFiles") ? ""
+          : '<div class="d wrap">Text &amp; code here — PDFs need the Android app</div>')+
+        '</span><span class="val">'+
+        (pendingFiles.length ? pendingFiles.length+" added"
+          : nativeHas("pickFiles") ? "PDF · Word · code" : "")+"</span></button>"+
+      '<button class="setitem" data-act="asst-picker">'+
+        (oa ? assistantAvatar(oa) : '<span class="brand">'+ICON.brain+"</span>")+
+        '<span class="grow"><div class="t">Assistant</div>'+
+        (oa && oa.deleted
+          ? '<div class="d wrap">Deleted — its instructions are kept on this chat</div>' : "")+
+        '</span><span class="val">'+
+        esc(oa ? oa.name : DB.assistants.length ? "None" : "Set one up")+
+        '</span><span class="faint">&#8250;</span></button>'+
+      "</div>"+
+      '<div class="groupt">Tools</div><div class="setlist">'+
+      '<div class="setitem static"><span class="brand">'+ICON.globe+'</span><span class="grow">'+
         '<div class="t">Web search</div><div class="d">'+esc(searchDesc)+"</div></span>"+
         '<button class="switch'+(c.search?" on":"")+'" data-act="toggle-search" aria-label="Web search"></button></div>'+
       pluginsOptionHtml(c)+
-      '<div class="menuitem"><span class="brand">'+ICON.bolt+'</span><span class="grow">'+
-        '<div class="t">Fast answer</div><div class="d">Skip thinking and reply straight away</div></span>'+
+      "</div>"+
+      '<div class="groupt">Answer</div><div class="setlist">'+
+      '<div class="setitem static"><span class="brand">'+ICON.bolt+'</span><span class="grow">'+
+        '<div class="t">Fast answer</div><div class="d">Skip thinking</div></span>'+
         '<button class="switch'+(c.fast?" on":"")+'" data-act="toggle-fast" aria-label="Fast answer"></button></div>'+
-      '<div class="groupt">Thinking effort</div>'+
-      (c.fast ? '<p class="small" style="margin:0 4px 10px">Fast answer is on, so thinking is skipped. Turn it off to choose a level.</p>' : "")+
-      '<div class="choices" style="padding:2px 2px 4px;'+(c.fast?"opacity:.4;pointer-events:none":"")+'">'+
-        THINKING.map(t=>'<button class="choice'+(level===t.id?" on":"")+'" data-act="chat-thinking" data-v="'+t.id+'">'+t.label+"</button>").join("")+"</div>"+
-      '<div class="groupt">This chat</div>'+
-      '<button class="menuitem" data-act="condense" '+(real<4||stream||busyTask?"disabled style='opacity:.45'":"")+'>'+
+      '<div class="optthink"><div class="t">Thinking effort</div>'+
+      (c.fast ? '<p class="hint" style="margin:0 0 8px">Fast answer is on, so thinking is skipped. Turn it off to choose a level.</p>' : "")+
+      '<div class="choices"'+(c.fast?' style="opacity:.4;pointer-events:none"':"")+'>'+
+        THINKING.map(t=>'<button class="choice'+(level===t.id?" on":"")+'" data-act="chat-thinking" data-v="'+t.id+
+          '" aria-label="'+t.label+'">'+(t.id==="none"?"None":t.label)+"</button>").join("")+"</div></div>"+
+      "</div>"+
+      (tn ? '<p class="hint" style="margin:8px 4px 0">'+esc(tn)+"</p>" : "")+
+      '<div class="groupt">This chat</div><div class="setlist">'+
+      '<button class="setitem" data-act="condense" '+(real<4||stream||busyTask?"disabled":"")+
+        ' aria-label="Condense chat — summarize the earlier part to free up context; originals are archived first, so it can be undone">'+
         '<span class="brand">'+ICON.compress+'</span><span class="grow"><div class="t">Condense chat</div>'+
-        '<div class="d">'+(real<4 ? "Needs at least four messages — this chat is still short."
-          : "Summarize the earlier part to free up context. Originals are archived first, so it can be undone.")+
+        '<div class="d">'+(real<4 ? "Needs at least four messages"
+          : stream||busyTask ? "Wait for this reply first"
+          : "Free up context — can be undone")+
         "</div></span></button>"+
       ((c.condenseArchives||[]).length
-        ? '<button class="menuitem" data-act="archives-open"><span class="brand">'+ICON.compress+'</span><span class="grow">'+
-          '<div class="t">Condensed originals ('+c.condenseArchives.length+')</div>'+
-          '<div class="d">Undo, view or delete what a condense replaced</div></span><span class="faint">&#8250;</span></button>'
+        ? '<button class="setitem" data-act="archives-open" '+
+          'aria-label="Condensed originals — undo, view or delete what a condense replaced">'+
+          '<span class="brand">'+ICON.compress+'</span><span class="grow">'+
+          '<div class="t">Condensed originals</div></span>'+
+          '<span class="val">'+c.condenseArchives.length+'</span><span class="faint">&#8250;</span></button>'
         : "")+
-      '<button class="menuitem" data-act="export-chat" data-id="'+c.id+'"><span class="brand">'+ICON.copy.replace("<svg",'<svg width="20" height="20"')+
-        '</span><span class="grow"><div class="t">Export chat</div><div class="d">Share or save it as markdown</div></span></button>'+
-      (function(){
-        var tn = conn && !c.fast
-          ? thinkingSupportNote(detectProvider(conn,c.model), c.model, level) : null;
-        return '<p class="hint" style="margin-top:12px">'+
-          esc(tn || "Prizora only sends thinking levels where they are understood, and quietly retries without them if a provider objects.")+"</p>";
-      })());
+      '<button class="setitem" data-act="export-chat" data-id="'+c.id+'"><span class="brand">'+ICON.copy.replace("<svg",'<svg width="20" height="20"')+
+        '</span><span class="grow"><div class="t">Export chat</div></span>'+
+        '<span class="val">Markdown</span></button>'+
+      "</div></div>");
     return;
   }
   if(k==="attachmentErrors"){

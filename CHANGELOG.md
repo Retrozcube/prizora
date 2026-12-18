@@ -1157,3 +1157,22 @@ the chat straight back instead of pretending.
 Same signing key, no new permissions. Needs the phone: swipe a chat
 each way, half-swipe one and let go, scroll the list, tap the 3 dots,
 and Undo one.
+
+## 0.10.8 (versionCode 38) -- the + sheet, organised
+
+Add & options gets the Settings treatment: four grouped cards --
+Add (Photos, PDFs & files, Assistant), Tools (Web search, Plugins),
+Answer (Fast answer, Thinking effort), This chat (Condense, Export) --
+most-used first, single-line rows with the state on the right
+("Up to 3", "2 added", the assistant's name, Markdown), and a
+subtitle only where the state needs saying: a model that may not see
+pictures, search not set up, a chat too short to condense, a thinking
+level this connection does not take. The paragraphs moved to
+screen-reader labels. Thinking levels are one row of five (None, Low,
+Medium, High, Extra) instead of wrapping, Manage rides on the Plugins
+row, and the search/plugins conflict choice, allowed-tools reset,
+condensed originals and every toggle are exactly where they were.
+
+Same signing key, no new permissions, data untouched. Needs the
+phone: open the + sheet (how much scrolling is left), flip web search
+and fast answer, pick a thinking level.
