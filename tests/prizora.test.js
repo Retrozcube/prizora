@@ -1578,7 +1578,7 @@ console.log("plugins through the UI: catalog, permission, loop");
   click({"data-act":"back-chat"});
   ok(!app5().includes("Plugins: Context7"),
      "0.4.2: adding a plugin does NOT switch it on in an existing chat");
-  click({"data-act":"options"});
+  click({"data-act":"chat-menu","data-id":db5().activeChatId});
   click({"data-act":"toggle-plugins"});
   click({"data-act":"close-overlay"});
   ok(app5().includes("Plugins: Context7"),"opted in: the chat pill shows plugins are on");
@@ -1667,17 +1667,17 @@ console.log("plugins through the UI: catalog, permission, loop");
   ok(/didn't accept plugin tools/.test(lastMsg().note||""),
      "a tools refusal is a plain note, one retry, no loop");
 
-  /* 0.4.2: the conflict is a choice in the + menu, never a silent
+  /* 0.4.2: the conflict is a choice in the chat's 3-dots menu, never a silent
      loss and never a note under every reply. Search just switched
      on runs; choosing Plugins runs the tools instead. */
   modelScript=req=>({status:200,chunks:[sse("Just an answer."),"data: [DONE]\n"]});
-  click({"data-act":"options"});
+  click({"data-act":"chat-menu","data-id":db5().activeChatId});
   /* search starts on now (0.10.5): off, then on again, so "just
      switched on" is still what is being tested */
   click({"data-act":"toggle-search"});
   click({"data-act":"toggle-search"});
   ok(ov5().includes("cannot run in one request") && ov5().includes("search-plugin-priority"),
-     "the + menu shows the choice where it is made");
+     "the 3-dots menu shows the choice where it is made");
   click({"data-act":"close-overlay"});
   await send5("Search and plugins together?");
   await waitFor(()=>/Just an answer/.test(lastMsg().content||"") && !lastMsg().pending,"search runs (verify redo included)");
@@ -1685,7 +1685,7 @@ console.log("plugins through the UI: catalog, permission, loop");
   eq([yieldReq.body.enable_tools,!!yieldReq.body.tools],[true,false],
      "Unsloth search works again by default, plugins sit out");
   ok(!/sat this reply out/.test(lastMsg().note||""),"no nagging note under the reply");
-  click({"data-act":"options"});
+  click({"data-act":"chat-menu","data-id":db5().activeChatId});
   click({"data-act":"search-plugin-priority","data-v":"plugins"});
   click({"data-act":"close-overlay"});
   await send5("Plugins this time?");
@@ -1694,8 +1694,8 @@ console.log("plugins through the UI: catalog, permission, loop");
   eq([prioReq.body.enable_tools,!!prioReq.body.tools,prioReq.headers["X-Unsloth-Events"]],
      [false,true,undefined],"chosen plugins: no Unsloth server tools in the request");
   ok(!/sat this reply out/.test(lastMsg().note||""),"still no note every reply");
-  click({"data-act":"options"});
-  ok(ov5().includes("Forget allowed tools"),"grants can be forgotten from the + menu");
+  click({"data-act":"chat-menu","data-id":db5().activeChatId});
+  ok(ov5().includes("Forget allowed tools"),"grants can be forgotten from the 3-dots menu");
   click({"data-act":"toggle-search"});
   click({"data-act":"close-overlay"});
 
@@ -4219,8 +4219,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="39"/.test(manifest) && /versionName="0\.10\.9"/.test(manifest),
-     "0.10.9, versionCode 39");
+  ok(/versionCode="40"/.test(manifest) && /versionName="0\.10\.10"/.test(manifest),
+     "0.10.10, versionCode 40");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -4276,7 +4276,7 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
     ok(/toggle-websearch/.test(script) && !/ctl\("", "live-search"/.test(script) &&
        !/data-act="pill-search" aria-label/.test(script) &&
        /data-act="toggle-search"/.test(script),
-       "Settings switch; no live chip or composer pill; + sheet keeps per-chat");
+       "Settings switch; no live chip or composer pill; the 3-dots menu keeps per-chat");
     ok(/searchUnavailableNoted/.test(script) &&
        /searchUnavailableNoted/.test(read("AssistantModelClient.java")),
        "no search route is noted once per chat, in app and assistant alike");
@@ -5040,31 +5040,25 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
        "one frame through the system dialog, then the service stops");
   }
 
-  /* Add & options organised like Settings (0.10.8): grouped cards,
-     single lines, nothing lost */
-  console.log("0.10.8 through the UI: the + sheet, organised");
+  /* Quick things only (0.10.10): the + sheet is photos, documents
+     and thinking strength; everything per-chat moved to the chat's
+     3-dots menu, nothing lost */
+  console.log("0.10.10 through the UI: a quick + sheet, the rest in 3 dots");
   A.emit("incoming","shortcut",{action:"new-chat"});
   await sleep(40);
   click({"data-act":"options"});
   {
     const ov=A.ov();
-    const at=x=>ov.indexOf('>'+x+'<');
-    ok(at("Add")>-1 && at("Add")<at("Tools") && at("Tools")<at("Answer") &&
-       at("Answer")<at("This chat"),
-       "Add, Tools, Answer, This chat -- most-used first");
-    ok((ov.match(/class="setlist"/g)||[]).length===4 && !/menuitem/.test(ov),
-       "one compact card per group, the tall rows gone");
-    ["add-photos","add-files","asst-picker","toggle-search","toggle-fast",
-     "condense","export-chat"].forEach(a=>{
+    ["add-photos","add-files","toggle-fast"].forEach(a=>{
        if(!ov.includes('data-act="'+a+'"')) throw new Error("+ sheet lost "+a); });
-    ok(/data-act="toggle-plugins"|data-id="plugins"/.test(ov),
-       "every control is still there, plugins included");
+    ["asst-picker","toggle-search","toggle-plugins","condense",
+     "archives-open","export-chat"].forEach(a=>{
+       if(ov.includes('data-act="'+a+'"')) throw new Error("+ sheet still carries "+a); });
+    ok((ov.match(/class="setlist"/g)||[]).length===2 && !/groupt/.test(ov),
+       "two small cards, no group labels, no scrolling menu of settings");
     ok((ov.match(/data-act="chat-thinking"/g)||[]).length===5 &&
        /aria-label="No thinking">None</.test(ov) && /optthink/.test(ov),
        "five thinking levels in one row, full name for a screen reader");
-    ok(/Needs at least four messages/.test(ov) &&
-       /data-act="condense" disabled/.test(ov),
-       "a chat too short to condense still says so, and stays disabled");
     ok(!/quietly retries without them/.test(ov) && !/shrunk on this phone\. Sent/.test(ov),
        "the paragraphs are gone from the rows");
   }
@@ -5076,6 +5070,35 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
   ok(/class="choice on" data-act="chat-thinking" data-v="high"/.test(A.ov()),
      "and a level tap still takes");
   click({"data-act":"close-overlay"});
+  {
+    const mine=A.db().activeChatId;
+    click({"data-act":"chat-menu","data-id":mine});
+    const ov=A.ov();
+    ["toggle-search","asst-picker","condense","export-chat","pin-chat",
+     "rename-chat","ask-delete-chat"].forEach(a=>{
+       if(!ov.includes('data-act="'+a+'"')) throw new Error("3-dots menu lost "+a); });
+    ok(/data-act="toggle-plugins"|data-id="plugins"/.test(ov),
+       "the 3-dots menu holds web, plugins, assistant, condense, export, pin, rename, delete");
+    ok(/Needs at least four messages/.test(ov) &&
+       new RegExp('data-act="condense" data-id="'+mine+'" disabled').test(ov),
+       "a chat too short to condense still says so, and stays disabled");
+    /* A menu opened on another chat changes that chat, not this one */
+    const other=A.db().chats.find(c=>c.id!==mine);
+    const otherWas=!!other.search, mineWas=!!A.db().chats.find(c=>c.id===mine).search;
+    click({"data-act":"chat-menu","data-id":other.id});
+    ok(A.ov().includes('data-act="toggle-search" data-id="'+other.id+'"'),
+       "per-chat rows carry the chat they belong to");
+    click({"data-act":"toggle-search","data-id":other.id});
+    ok(!!A.db().chats.find(c=>c.id===other.id).search===!otherWas &&
+       !!A.db().chats.find(c=>c.id===mine).search===mineWas &&
+       A.db().activeChatId===mine,
+       "toggling another chat's web search touches only that chat");
+    click({"data-act":"close-overlay"});
+    click({"data-act":"drawer"});
+    ok(/Assistants|Custom assistants/.test(A.ov()),
+       "assistants are still reachable from the drawer");
+    click({"data-act":"close-overlay"});
+  }
 
   /* Search first, memory second (0.10.9) */
   {

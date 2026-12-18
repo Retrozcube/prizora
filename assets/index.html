@@ -7597,10 +7597,11 @@ function pillsHtml(c){
     pills += '<span class="pill" data-act="options">Thinking: '+esc(thinkingLabel(c.thinking))+
              '<button data-act="pill-thinking" aria-label="Reset thinking">&times;</button></span>';
   /* 0.10.6: no Web search pill above the composer -- on is the
-     normal state, Settings and the + sheet control it. */
+     normal state. Settings holds the switch, the chat's 3-dots
+     menu its own (0.10.10); the plugins pill opens that menu. */
   var activePlugins=pluginsForChat(c);
   if(activePlugins.length)
-    pills += '<span class="pill" data-act="options">Plugins: '+
+    pills += '<span class="pill" data-act="chat-menu" data-id="'+c.id+'">Plugins: '+
       esc(activePlugins.length===1 ? activePlugins[0].name : activePlugins.length+" on")+
       '<button data-act="pill-plugins" aria-label="Turn off plugins in this chat">&times;</button></span>';
   return pills;
@@ -7701,7 +7702,7 @@ function renderChat(keepScroll){
       '<div id="pendingfiles">'+pendingFilesHtml(c)+"</div>"+
       '<div class="pills" id="pills">'+pillsHtml(c)+"</div>"+
       '<div class="composer">'+
-        '<button class="plus" data-act="options" aria-label="Add photos and chat options">+</button>'+
+        '<button class="plus" data-act="options" aria-label="Add photos, files, or set thinking">+</button>'+
         '<textarea id="composer" rows="1" placeholder="'+
           (dictation ? "Listening… tap the mic to stop" :
            DB.connections.length ? "Message Prizora…" : "Add a connection to start…")+
@@ -8862,7 +8863,7 @@ function storageSectionHtml(){
     row("Chats", DB.chats.length+" chats", fmtSize(u.chats))+
     row("Photos", storageMode==="native" ? u.photoFiles+" photo files" : "inside the chats, in browser storage", fmtSize(u.photos))+
     row("Attached files", storageMode==="native" ? u.attachmentFiles+" documents, as text — originals are not kept" : "inside the chats, in browser storage", fmtSize(u.attachments))+
-    row("Condensed originals", DB.chats.reduce(function(n,c){ return n+(c.condenseArchives||[]).length; },0)+" archives — delete them from a chat's + sheet", fmtSize(u.archives))+
+    row("Condensed originals", DB.chats.reduce(function(n,c){ return n+(c.condenseArchives||[]).length; },0)+" archives — delete them from a chat's 3-dots menu", fmtSize(u.archives))+
     row("Connections, assistants, memory, settings", DB.connections.length+" connections · "+DB.assistants.length+" assistants · "+DB.memories.length+" memories", fmtSize(u.core))+
     row("Plugins & MCP tools", (DB.plugins||[]).length+" plugins, tool lists included", "~"+fmtSize(u.plugins))+
     (storageMode==="native" ? row("Backup & recovery copies", "previous save of each file, pre-import safety copy", fmtSize(u.recovery)) : "")+
@@ -9201,7 +9202,7 @@ function renderSettingsSection(id){
       (ctx2.limit ? '<div class="card small" style="margin-top:16px">This chat: ~'+fmtTokens(ctx2.tokens)+
           " of "+fmtTokens(ctx2.limit)+" tokens ("+Math.round(ctx2.tokens/ctx2.limit*100)+"%).</div>"
         : '<div class="notice info">This model\'s context limit is unknown, so auto-compact is inactive for it. '+
-          'Set a limit in Model &amp; context to switch it on. Manual condense in the + sheet works either way.</div>'));
+          'Set a limit in Model &amp; context to switch it on. Manual condense in a chat\'s 3-dots menu works either way.</div>'));
     var r=el("compact-pct");
     r.addEventListener("input", ()=>{ el("compact-val").textContent=r.value+"%"; });
     r.addEventListener("change", ()=>{ s.autoCompactPct=+r.value; save(); toast("Auto-compact at "+r.value+"%"); });
@@ -9215,7 +9216,7 @@ function renderSettingsSection(id){
       {id:"service",t:"My search service",d:"Always your Tavily, Brave, Serper or SearXNG, with sources handed to the model."}];
     sectionPage("Web search",
       '<p class="sub">Prizora has no search server of its own — that is the point of it. Search is either your provider\'s, or a service you bring. Every searched reply says which one ran. One switch controls it — no globe in the pill.</p>'+
-      switchRow("Web search","On: the assistant searches, and new chats start searching. A single chat can still be changed in its + menu; chats you already have keep their own choice.", s.webSearch!==false, "toggle-websearch")+
+      switchRow("Web search","On: the assistant searches, and new chats start searching. A single chat can still be changed in its 3-dots menu in the drawer; chats you already have keep their own choice.", s.webSearch!==false, "toggle-websearch")+
       "<h2>How it searches</h2>"+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+
@@ -9997,7 +9998,7 @@ function renderPlugins(){
     '<p class="hint">'+(mode==="ask"
       ? "Prizora asks before every single tool call, harmless-looking ones included. Each sheet also offers “Allow for this chat” for that one tool."
       : "The first time a tool runs in a chat, Prizora asks; after your yes, that tool runs in that chat without asking again. A new chat asks fresh.")+
-    " There is no silent always-allow in Prizora, on purpose. An allowance is tied to that server, that tool as last discovered, and the model and assistant it was given for — change any of them and Prizora asks again, saying what changed. Allowed tools can be forgotten from the + menu in the chat.</p>"+
+    " There is no silent always-allow in Prizora, on purpose. An allowance is tied to that server, that tool as last discovered, and the model and assistant it was given for — change any of them and Prizora asks again, saying what changed. Allowed tools can be forgotten from the chat's 3-dots menu.</p>"+
     '<div class="card small" style="margin-top:18px"><b>Honest limits.</b> Plugins work in typed chat only — '+
     "a permission sheet mid-sentence would wreck live talk. Services that need a browser sign-in (OAuth) "+
     "are not supported yet. Servers that only speak stdio, or the older HTTP+SSE transport, cannot run on the "+
@@ -10061,7 +10062,7 @@ function renderPluginForm(){
       "</div></div>"+
     (e && e.notes ? '<div class="card small" style="margin-top:12px">'+esc(e.notes)+"</div>" : "")+
     switchRow("Available",
-      "You switch plugins on in each chat's + menu, and Prizora asks your permission for every call",
+      "You switch plugins on in each chat's 3-dots menu in the drawer, and Prizora asks your permission for every call",
       f.enabled!==false, "plugin-toggle-enabled")+
     '<label class="fl" for="pl-name">NAME</label>'+
     '<input class="field" id="pl-name" value="'+esc(f.name)+'" placeholder="My MCP server" autocomplete="off" maxlength="60">'+
@@ -10185,7 +10186,7 @@ function savePluginForm(alreadyTested){
   if(!f.id && !(f.tools||[]).length && !alreadyTested) return testPluginForm(true);
   var isNew=!f.id, saved=persistPluginForm();
   pluginForm=null; screen="settings"; settingsSection="plugins"; render();
-  toast(isNew ? saved.name+" added — switch plugins on in a chat's + menu to use it" : saved.name+" saved");
+  toast(isNew ? saved.name+" added — switch plugins on in a chat's 3-dots menu to use it" : saved.name+" saved");
 }
 async function addCatalogPlugin(e){
   if(e.auth==="token" || e.auth==="custom") return openPluginForm(pluginDraftFromCatalog(e));
@@ -10201,17 +10202,46 @@ async function addCatalogPlugin(e){
     draft.tools=got.tools; draft.serverInfo=got.serverInfo;
     draft.protocolVersion=got.protocolVersion; draft.lastChecked=Date.now();
     draft.result={ok:true, msg:"Added — "+got.tools.length+
-      (got.tools.length===1?" tool":" tools")+" discovered. Switch plugins on in a chat's + menu to use it; "+
+      (got.tools.length===1?" tool":" tools")+" discovered. Switch plugins on in a chat's 3-dots menu to use it; "+
       "Prizora will ask before every call."};
     persistPluginDraft(draft);
     if(stillHere()) openPluginForm(draft);
-    toast(e.name+" added — switch plugins on in a chat's + menu");
+    toast(e.name+" added — switch plugins on in a chat's 3-dots menu");
   }catch(err){
     if(pluginBusy===e.id) pluginBusy=null;
     draft.result={ok:false, msg:err.message||String(err)};
     if(stillHere()) openPluginForm(draft);
     else toast(e.name+" couldn't be added: "+(err.message||err));
   }
+}
+/* The + sheet is quick things only (0.10.10). Everything per-chat
+   that is not a photo, a file or thinking strength lives in the
+   chat's own 3-dots menu in the drawer, so these rows carry the
+   chat they belong to -- a menu opened on another chat changes
+   that chat, never whichever one happens to be on screen. */
+function webOptionHtml(c){
+  var conn=connById(c.connId);
+  var route = conn ? routeSearch({mode:DB.settings.searchMode,
+      provider:detectProvider(conn,c.model), service:DB.settings.searchService})
+    : {kind:"none"};
+  var desc = route.kind==="none" ? "Pick a model first"
+    : route.kind==="unavailable" ? "Not set up for this connection"
+    : route.kind==="unsloth" ? "Via Unsloth, with sources"
+    : route.kind==="openrouter" ? "Via OpenRouter, with sources"
+    : route.label.replace("Searched with","Via")+", with sources";
+  return '<div class="setitem static"><span class="brand">'+ICON.globe+'</span><span class="grow">'+
+    '<div class="t">Web search</div><div class="d">'+esc(desc)+'</div></span>'+
+    '<button class="switch'+(c.search?" on":"")+'" data-act="toggle-search" data-id="'+c.id+'" aria-label="Web search in this chat"></button></div>';
+}
+/* Flows built around the chat on screen -- condense, its archives,
+   the assistant picker -- open that chat first when they are asked
+   for from another chat's menu. Tapping Condense on a chat is
+   asking to be in it. */
+function activateChat(ch){
+  if(ch && DB.activeChatId!==ch.id){
+    DB.activeChatId=ch.id; screen="chat"; save(); renderChat(true);
+  }
+  return ch;
 }
 function pluginsOptionHtml(c){
   if(!(DB.plugins||[]).length)
@@ -10245,16 +10275,16 @@ function pluginsOptionHtml(c){
     : '<div class="optnote"><p class="hint">'+
         "Unsloth's own web search and plugins cannot run in one request. In this chat, which one runs?</p>"+
         '<div class="choices" style="padding:0">'+
-        '<button class="choice'+(prio==="search"?" on":"")+'" data-act="search-plugin-priority" data-v="search">Web search</button>'+
-        '<button class="choice'+(prio==="plugins"?" on":"")+'" data-act="search-plugin-priority" data-v="plugins">Plugins</button>'+
+        '<button class="choice'+(prio==="search"?" on":"")+'" data-act="search-plugin-priority" data-id="'+c.id+'" data-v="search">Web search</button>'+
+        '<button class="choice'+(prio==="plugins"?" on":"")+'" data-act="search-plugin-priority" data-id="'+c.id+'" data-v="plugins">Plugins</button>'+
         "</div></div>";
   return '<div class="setitem static"><span class="brand">'+ICON.blocks+'</span><span class="grow">'+
       '<div class="t">Plugins</div>'+(desc?'<div class="d">'+esc(desc)+"</div>":"")+"</span>"+
       '<button class="minibtn" data-act="open-settings" data-id="plugins" aria-label="Manage plugins">Manage</button>'+
-      '<button class="switch'+(on?" on":"")+'" data-act="toggle-plugins" aria-label="Plugins in this chat"></button></div>'+
+      '<button class="switch'+(on?" on":"")+'" data-act="toggle-plugins" data-id="'+c.id+'" aria-label="Plugins in this chat"></button></div>'+
     choice+
     ((c.pluginGrants||[]).length
-      ? '<div class="optnote"><button class="minibtn" data-act="plugin-grants-reset">Forget allowed tools ('+
+      ? '<div class="optnote"><button class="minibtn" data-act="plugin-grants-reset" data-id="'+c.id+'">Forget allowed tools ('+
         c.pluginGrants.length+")</button></div>" : "");
 }
 function askToolPermission(info){
@@ -10523,29 +10553,19 @@ function renderOverlay(){
   }
   if(k==="models") return renderModels();
   if(k==="options"){
-    /* Organised like Settings (0.10.8): Add, Tools, Answer, This
-       chat -- most-used first, one card each, the state on the right
-       of a single line. The paragraphs moved to aria-labels, where a
-       screen reader still gets them; a visible subtitle is only for
-       a state the user needs (cannot see pictures, not set up, too
-       short to condense). Every control, toggle and note is still
-       here, and the thinking levels are one row of five instead of
-       wrapping to two. */
+    /* Quick things only (0.10.10): photos, documents, thinking
+       strength. Organised cards (0.10.8) still left a scrolling
+       menu of settings, so the rest moved to where it belongs --
+       web search and plugins to Settings plus this chat's 3-dots
+       menu in the drawer, condense / originals / export / the
+       assistant picker to that same menu, assistants themselves
+       to the drawer. Two small cards, no scrolling. */
     var c=ensureChat(), conn=connById(c.connId), level=c.thinking||DB.settings.thinking||"medium";
-    var route = conn ? routeSearch({mode:DB.settings.searchMode, provider:detectProvider(conn,c.model),
-                                    service:DB.settings.searchService}) : {kind:"none"};
-    var searchDesc = route.kind==="none" ? "Pick a model first"
-      : route.kind==="unavailable" ? "Not set up for this connection"
-      : route.kind==="unsloth" ? "Via Unsloth, with sources"
-      : route.kind==="openrouter" ? "Via OpenRouter, with sources"
-      : route.label.replace("Searched with","Via")+", with sources";
-    var real=realMessages(c).length;
-    var oa=chatAssistant(c);
     var visionWarn = !!(c.model && !looksVisionCapable(c.model));
     var tn = conn && !c.fast
       ? thinkingSupportNote(detectProvider(conn,c.model), c.model, level) : null;
     $ov.innerHTML = sheet("Add & options", '<div class="opt">'+
-      '<div class="groupt">Add</div><div class="setlist">'+
+      '<div class="setlist">'+
       '<button class="setitem" data-act="add-photos" '+
         'aria-label="Photos — up to three, shrunk on this phone, sent with your next message">'+
         '<span class="brand">'+ICON.photo+'</span><span class="grow">'+
@@ -10565,22 +10585,8 @@ function renderOverlay(){
         '</span><span class="val">'+
         (pendingFiles.length ? pendingFiles.length+" added"
           : nativeHas("pickFiles") ? "PDF · Word · code" : "")+"</span></button>"+
-      '<button class="setitem" data-act="asst-picker">'+
-        (oa ? assistantAvatar(oa) : '<span class="brand">'+ICON.brain+"</span>")+
-        '<span class="grow"><div class="t">Assistant</div>'+
-        (oa && oa.deleted
-          ? '<div class="d wrap">Deleted — its instructions are kept on this chat</div>' : "")+
-        '</span><span class="val">'+
-        esc(oa ? oa.name : DB.assistants.length ? "None" : "Set one up")+
-        '</span><span class="faint">&#8250;</span></button>'+
       "</div>"+
-      '<div class="groupt">Tools</div><div class="setlist">'+
-      '<div class="setitem static"><span class="brand">'+ICON.globe+'</span><span class="grow">'+
-        '<div class="t">Web search</div><div class="d">'+esc(searchDesc)+"</div></span>"+
-        '<button class="switch'+(c.search?" on":"")+'" data-act="toggle-search" aria-label="Web search"></button></div>'+
-      pluginsOptionHtml(c)+
-      "</div>"+
-      '<div class="groupt">Answer</div><div class="setlist">'+
+      '<div class="setlist" style="margin-top:12px">'+
       '<div class="setitem static"><span class="brand">'+ICON.bolt+'</span><span class="grow">'+
         '<div class="t">Fast answer</div><div class="d">Skip thinking</div></span>'+
         '<button class="switch'+(c.fast?" on":"")+'" data-act="toggle-fast" aria-label="Fast answer"></button></div>'+
@@ -10591,25 +10597,7 @@ function renderOverlay(){
           '" aria-label="'+t.label+'">'+(t.id==="none"?"None":t.label)+"</button>").join("")+"</div></div>"+
       "</div>"+
       (tn ? '<p class="hint" style="margin:8px 4px 0">'+esc(tn)+"</p>" : "")+
-      '<div class="groupt">This chat</div><div class="setlist">'+
-      '<button class="setitem" data-act="condense" '+(real<4||stream||busyTask?"disabled":"")+
-        ' aria-label="Condense chat — summarize the earlier part to free up context; originals are archived first, so it can be undone">'+
-        '<span class="brand">'+ICON.compress+'</span><span class="grow"><div class="t">Condense chat</div>'+
-        '<div class="d">'+(real<4 ? "Needs at least four messages"
-          : stream||busyTask ? "Wait for this reply first"
-          : "Free up context — can be undone")+
-        "</div></span></button>"+
-      ((c.condenseArchives||[]).length
-        ? '<button class="setitem" data-act="archives-open" '+
-          'aria-label="Condensed originals — undo, view or delete what a condense replaced">'+
-          '<span class="brand">'+ICON.compress+'</span><span class="grow">'+
-          '<div class="t">Condensed originals</div></span>'+
-          '<span class="val">'+c.condenseArchives.length+'</span><span class="faint">&#8250;</span></button>'
-        : "")+
-      '<button class="setitem" data-act="export-chat" data-id="'+c.id+'"><span class="brand">'+ICON.copy.replace("<svg",'<svg width="20" height="20"')+
-        '</span><span class="grow"><div class="t">Export chat</div></span>'+
-        '<span class="val">Markdown</span></button>'+
-      "</div></div>");
+      "</div>");
     return;
   }
   if(k==="attachmentErrors"){
@@ -10727,13 +10715,52 @@ function renderOverlay(){
     return;
   }
   if(k==="chatMenu"){
+    /* One chat's own menu, and since 0.10.10 the home of everything
+       per-chat the + sheet gave up: its web search and plugins
+       switches (Settings holds the global ones), its assistant,
+       condense and the originals, export -- then pin, rename,
+       delete, exactly as before. Rows carry this chat's id, so a
+       menu opened from the drawer changes this chat even when
+       another is on screen. */
     var ch2=chatById(overlay.id); if(!ch2) return closeOverlay();
-    $ov.innerHTML = sheet(ch2.title||"Chat",
+    var ma=chatAssistant(ch2), mreal=realMessages(ch2).length;
+    $ov.innerHTML = sheet(ch2.title||"Chat", '<div class="opt">'+
+      '<div class="groupt">Tools</div><div class="setlist">'+
+      webOptionHtml(ch2)+
+      pluginsOptionHtml(ch2)+
+      "</div>"+
+      '<div class="groupt">This chat</div><div class="setlist">'+
+      '<button class="setitem" data-act="asst-picker" data-id="'+ch2.id+'">'+
+        (ma ? assistantAvatar(ma) : '<span class="brand">'+ICON.brain+"</span>")+
+        '<span class="grow"><div class="t">Assistant</div>'+
+        (ma && ma.deleted
+          ? '<div class="d wrap">Deleted — its instructions are kept on this chat</div>' : "")+
+        '</span><span class="val">'+
+        esc(ma ? ma.name : DB.assistants.length ? "None" : "Set one up")+
+        '</span><span class="faint">&#8250;</span></button>'+
+      '<button class="setitem" data-act="condense" data-id="'+ch2.id+'" '+(mreal<4||stream||busyTask?"disabled":"")+
+        ' aria-label="Condense chat — summarize the earlier part to free up context; originals are archived first, so it can be undone">'+
+        '<span class="brand">'+ICON.compress+'</span><span class="grow"><div class="t">Condense chat</div>'+
+        '<div class="d">'+(mreal<4 ? "Needs at least four messages"
+          : stream||busyTask ? "Wait for this reply first"
+          : "Free up context — can be undone")+
+        "</div></span></button>"+
+      ((ch2.condenseArchives||[]).length
+        ? '<button class="setitem" data-act="archives-open" data-id="'+ch2.id+'" '+
+          'aria-label="Condensed originals — undo, view or delete what a condense replaced">'+
+          '<span class="brand">'+ICON.compress+'</span><span class="grow">'+
+          '<div class="t">Condensed originals</div></span>'+
+          '<span class="val">'+ch2.condenseArchives.length+'</span><span class="faint">&#8250;</span></button>'
+        : "")+
+      '<button class="setitem" data-act="export-chat" data-id="'+ch2.id+'"><span class="brand">'+ICON.copy.replace("<svg",'<svg width="20" height="20"')+
+        '</span><span class="grow"><div class="t">Export chat</div></span>'+
+        '<span class="val">Markdown</span></button>'+
+      "</div>"+
       '<button class="menuitem" data-act="pin-chat" data-id="'+ch2.id+'"><span class="grow"><div class="t">'+
         (ch2.pinned?"Unpin":"Pin to the top")+'</div></span></button>'+
       '<button class="menuitem" data-act="rename-chat" data-id="'+ch2.id+'"><span class="grow"><div class="t">Rename</div></span></button>'+
-      '<button class="menuitem" data-act="export-chat" data-id="'+ch2.id+'"><span class="grow"><div class="t">Export chat</div><div class="d">Share or save as markdown</div></span></button>'+
-      '<button class="menuitem danger" data-act="ask-delete-chat" data-id="'+ch2.id+'"><span class="grow"><div class="t">Delete chat</div><div class="d">Removes it from this device</div></span></button>');
+      '<button class="menuitem danger" data-act="ask-delete-chat" data-id="'+ch2.id+'"><span class="grow"><div class="t">Delete chat</div><div class="d">Removes it from this device</div></span></button>'+
+      "</div>");
     return;
   }
   if(k==="rename"){
@@ -12425,16 +12452,16 @@ document.addEventListener("click", function(e){
       break; }
     case "toggle-fast": c.fast=!c.fast; save(); renderChat(true); renderOverlay(); break;
     case "toggle-search": {
-      var conn=connById(c.connId);
-      if(!c.search && conn){
-        var route=routeSearch({mode:s.searchMode, provider:detectProvider(conn,c.model), service:s.searchService});
+      var sc=chatById(id)||c, conn=connById(sc.connId);
+      if(!sc.search && conn){
+        var route=routeSearch({mode:s.searchMode, provider:detectProvider(conn,sc.model), service:s.searchService});
         if(route.kind==="unavailable"){
           overlay={kind:"searchPrompt", reason:route.reason, sending:false};
           return renderOverlay();
         }
       }
-      c.search=!c.search;
-      if(c.search) c.searchPluginPriority="search";   /* just switched on: it runs */
+      sc.search=!sc.search;
+      if(sc.search) sc.searchPluginPriority="search";   /* just switched on: it runs */
       save(); renderChat(true); renderOverlay(); break; }
     case "send-without-search":
       c.search=false; save(); overlay=null; renderOverlay(); sendCurrent(); break;
@@ -12443,15 +12470,16 @@ document.addEventListener("click", function(e){
     case "pill-search": c.search=false; save(); renderChat(true); break;
     case "pill-thinking": c.thinking=null; save(); renderChat(true); break;
     case "pill-plugins": e.stopPropagation(); c.plugins=false; save(); renderChat(true); break;
-    case "toggle-plugins":
-      c.plugins = c.plugins!==true;
-      if(c.plugins) c.searchPluginPriority="plugins"; /* just switched on: they run */
-      save(); renderChat(true); renderOverlay(); break;
+    case "toggle-plugins": {
+      var plc=chatById(id)||c;
+      plc.plugins = plc.plugins!==true;
+      if(plc.plugins) plc.searchPluginPriority="plugins"; /* just switched on: they run */
+      save(); renderChat(true); renderOverlay(); break; }
     case "search-plugin-priority":
-      c.searchPluginPriority = t.getAttribute("data-v")==="plugins" ? "plugins" : "search";
+      (chatById(id)||c).searchPluginPriority = t.getAttribute("data-v")==="plugins" ? "plugins" : "search";
       save(); renderChat(true); renderOverlay(); break;
     case "plugin-grants-reset":
-      c.pluginGrants=[]; save(); renderOverlay();
+      (chatById(id)||c).pluginGrants=[]; save(); renderOverlay();
       toast("Forgotten — Prizora will ask before every tool again"); break;
     case "tool-perm": {
       var permResolve=overlay && overlay.kind==="toolPermission" ? overlay.resolve : null;
@@ -12521,6 +12549,7 @@ document.addEventListener("click", function(e){
       renderOverlay(); break; }
     case "condense":
       if(stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
+      c=activateChat(chatById(id)||c);
       if(!condensePlan(c.messages)){
         toast(realMessages(c).length<4 ? "This chat is still too short to condense."
           : "There isn't enough older chat to condense without touching the last exchange or a cut-off reply.");
@@ -12531,7 +12560,9 @@ document.addEventListener("click", function(e){
       condenseChat(c).then(ok=>{ if(ok) toast("Chat condensed — originals archived, undo is in the chat"); });
       break;
     case "condense-cancel": if(busyTask && busyTask.cancel) busyTask.cancel(); break;
-    case "archives-open": overlay={kind:"archives"}; renderOverlay(); break;
+    case "archives-open":
+      if(id) activateChat(chatById(id));
+      overlay={kind:"archives"}; renderOverlay(); break;
     case "archive-view": overlay={kind:"archiveView", id:id}; renderOverlay(); break;
     case "archive-undo": undoArchiveUi(c, id); break;
     case "archive-delete":
@@ -12665,6 +12696,7 @@ document.addEventListener("click", function(e){
     case "asst-save": saveAssistantForm(); break;
     case "asst-start": { var as=assistantById(id); if(as){ assistantForm=null; startAssistantChat(as); } break; }
     case "asst-picker":
+      c=activateChat(chatById(id)||c);
       if(!DB.assistants.length && !chatAssistant(c)){
         overlay=null; screen="settings"; settingsSection="assistants"; render();
       } else { overlay={kind:"assistantPicker"}; renderOverlay(); }

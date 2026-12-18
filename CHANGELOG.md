@@ -1198,3 +1198,27 @@ writing, writing or fixing code, maths, chat-personal questions, and
 questions about an attached photo or file skip the web entirely, so
 they stay fast. The assistant also stops labelling a reply "Searched"
 without evidence.
+
+## 0.10.10 (versionCode 40) -- the + sheet, quick things only
+
+Organised cards still left a scrolling menu of settings behind the +.
+Now the + is only what you reach for mid-message: Photos, PDFs &
+files, Fast answer, and Thinking effort in one row of five -- two
+small cards, no group labels, no scrolling.
+
+Nothing was deleted, it moved. A chat's own 3-dots menu in the drawer
+now holds its web search and plugins switches (the search/plugins
+conflict choice and Forget allowed tools included; Settings still
+holds the global switches and the plugin catalog), its assistant,
+Condense and the condensed originals, and Export, above the pin,
+rename and delete that were always there. Assistants themselves are
+in the drawer as before, and the plugins pill above the composer
+opens that 3-dots menu. Rows carry the chat they belong to, so a menu
+opened on another chat changes that chat, not the one on screen;
+condense, archives and the assistant picker open that chat first.
+Every bit of copy that pointed at the old + menu points at the 3 dots
+now.
+
+Same signing key, no new permissions, data untouched. Needs the
+phone: tap + (small sheet, no scroll), then a chat's 3 dots in the
+drawer for web, plugins, condense and export.

@@ -187,7 +187,7 @@ refuses tools Prizora says so and answers without them. Plugins are
 **opt-in per chat** (or per assistant): adding one never changes a chat
 that already exists. With Unsloth, its own built-in web search and
 plugin tools cannot run in one request — your own search service in
-Auto mode runs alongside plugins, and otherwise the chat's + menu asks
+Auto mode runs alongside plugins, and otherwise the chat's 3-dots menu asks
 which one you want, with web search the default. Stop cannot take back
 a call that already finished at the server, a server can change what a
 tool *does* without changing its description between discoveries (the
