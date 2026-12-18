@@ -2059,6 +2059,76 @@ function searchContextText(query, results, label){
       return (i+1)+". "+r.title+"\n   "+r.url+(r.snippet?"\n   "+r.snippet:"");
     }).join("\n\n");
 }
+/* ---- search first, memory second (0.10.9) ---------------------------
+   A model with a search tool still answered from its training cutoff
+   ("that chip isn't released") and only searched after being told it
+   was wrong. Unsloth's tools are server-side (enable_tools), with no
+   documented safe way to force one call -- tool_choice:"required"
+   belongs to client tools and could make a server loop call tools
+   every step -- so Prizora does the honest strong thing instead:
+   the real date and search-first orders in the system prompt, its
+   own guaranteed pre-search for user services, and in typed chat a
+   reply that skipped the search it was ordered to do is redone once.
+   Greetings, creative writing, code writing, maths and chat-personal
+   asks don't need the web and don't pay for it. */
+function needsWebVerification(text){
+  var t = String(text==null?"":text).replace(/```[\s\S]*?(```|$)/g," ")
+    .replace(/\s+/g," ").trim();
+  if(!t) return false;
+  var low = t.toLowerCase();
+  if(/\b(don'?t|do not|without|no)\s+(search|searching|look(ing)?\s+(it\s+)?up|brows)/.test(low) ||
+     /\bfrom (your )?memory\b/.test(low)) return false;
+  if(/^(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|yes|no|yeah|yep|nope|lol|cool|nice|great|perfect|bye|good (morning|afternoon|evening|night)|how are you|what'?s up)[\s!.?,]*$/i.test(t))
+    return false;
+  if(/\b(search|look up|google|check online|browse)\b/.test(low) &&
+     /\b(web|online|internet|for|up)\b/.test(low)) return true;
+  /* Plainly current or checkable wins over the creative/code skips:
+     "write code for the latest API" really does need the web. */
+  if(/\b(latest|current(ly)?|newest|today|tonight|yesterday|tomorrow|now|news|price|prices|cost|release[ds]?|launch(ed|es)?|version|update[ds]?|score|weather|forecast|stock|benchmarks?|specs?|available|out yet|who won|when (is|does|did|was|will))\b/.test(low) ||
+     /\b20(2[4-9]|3\d)\b/.test(low)) return true;
+  if(/^(please\s+)?(write|make|create|generate|compose|draft|draw|design|build|code|fix|debug|refactor|translate|rewrite|reword|proofread|summari[sz]e|explain (this|the following)|brainstorm|give me (a|an|some|\d+)|tell me a (joke|story)|sing|roleplay|pretend)\b/.test(low))
+    return false;
+  if(/\b(poem|story|joke|song|rap|essay|haiku|limerick)\b/.test(low)) return false;
+  if(/^[\d\s+\-*/().,%=x×÷^]+$/.test(t) ||
+     /^(what is|what'?s|calculate|compute)?\s*[\d.,]+\s*(\+|-|\*|\/|x|×|÷|plus|minus|times|divided by|%)\s*[\d.,]+/.test(low))
+    return false;
+  if(/\b(what did i (say|ask|tell)|in this chat|you (just|already) said|my name|remember (that|when)|what do you remember)\b/.test(low))
+    return false;
+  return t.split(/\s+/).length >= 3;
+}
+function todayText(d){
+  d = d || new Date();
+  try{ return d.toLocaleDateString(undefined,
+    {weekday:"long", year:"numeric", month:"long", day:"numeric"}); }
+  catch(e){ return d.toDateString(); }
+}
+/* kind: unsloth (model holds the tool) | service/openrouter (results
+   arrive with the turn). Null when search isn't running. */
+function webVerifyInstruction(kind, dateText){
+  if(!kind || kind==="none") return "";
+  var head = "Today is "+(dateText||todayText())+". Your training data is "+
+    "older than today and is wrong about anything that changed since: "+
+    "products, chips, phones, models, versions, prices, people, scores, "+
+    "laws and events. ";
+  if(kind==="unsloth")
+    return head+"You have a web_search tool, and web search is switched on "+
+      "because the user wants checked answers. For any factual question — "+
+      "anything current, a product or version, a price, a date, news, specs, "+
+      "benchmarks, or whether something exists or was released — you MUST "+
+      "call web_search FIRST, before writing any of the answer, even when "+
+      "you think you already know. Never say something doesn't exist, isn't "+
+      "released, or hasn't happened without searching first; your memory "+
+      "not knowing it usually just means it is newer than you. Trust the "+
+      "search results over your memory whenever they disagree, and answer "+
+      "from them. Only greetings, creative writing, writing or fixing code, "+
+      "maths, and things about this conversation itself skip the search.";
+  return head+"Web search results are attached to the user's latest message "+
+    "because the user wants checked answers. Answer factual questions from "+
+    "those results, not from memory, and trust them over your training "+
+    "whenever they disagree — never say something doesn't exist or isn't "+
+    "released when the results show it does. If the results don't cover it, "+
+    "say so plainly instead of guessing from memory.";
+}
 /* Spoken trigger: "search the web for X", "look up X online", …
    Explicit only (0.6.0). "Search my memory", "check this chat" and
    "look for my keys" are not web searches, and sending them to a
@@ -5000,6 +5070,7 @@ if(typeof module!=="undefined" && module.exports){
     detectProvider:detectProvider,hostOf:hostOf,
     buildSearchRequest:buildSearchRequest,parseSearchResults:parseSearchResults,
     searchContextText:searchContextText,parseSearchTrigger:parseSearchTrigger,
+    needsWebVerification:needsWebVerification,webVerifyInstruction:webVerifyInstruction,todayText:todayText,
     stripForSpeech:stripForSpeech,extractClause:extractClause,createSpeechStreamer:createSpeechStreamer,
     initialCallState:initialCallState,callTransition:callTransition,codeBlocksIn:codeBlocksIn,
     newestCode:newestCode,codeFilename:codeFilename,codeMime:codeMime,
@@ -6180,6 +6251,15 @@ async function generate(c, opts){
                                       service:DB.settings.searchService}) : {kind:"none"};
   var lastUser = c.messages.slice().reverse().find(m=>m.role==="user");
   var query = searchQueryFrom(opts.searchQuery || (lastUser && lastUser.content) || "");
+  /* Search first (0.10.9), but only where the web can help: a hello,
+     a poem, code to write, or a question about the photo or file just
+     attached answers at once, tools off. Everything factual keeps
+     the route -- and the orders below. */
+  var verifyWeb = searchOn && route.kind!=="none" &&
+    needsWebVerification(lastUser && lastUser.content) &&
+    !(lastUser && lastUser.images && lastUser.images.length) &&
+    !opts.transientImage && !(lastUser && filesOf(lastUser).length);
+  if(searchOn && !verifyWeb) route = {kind:"none"};
   var notes = [], searchContext = "", serviceSources = [];
   /* Plugins are typed-chat only: a permission sheet mid-sentence
      would wreck live talk, and the Plugins screen says so. */
@@ -6310,7 +6390,11 @@ async function generate(c, opts){
                                   liveCamera:!!opts.liveCamera && !!opts.transientImage,
                                   assistant:chatAssistant(c),
                                   memories:DB.memories,
-                                  extra:toolset ? PLUGIN_SYSTEM_NOTE : ""});
+                                  extra:[webVerifyInstruction(
+                                           route.kind==="service" && !searchContext
+                                             ? "none" : route.kind),
+                                         toolset ? PLUGIN_SYSTEM_NOTE : ""]
+                                        .filter(Boolean).join("\n\n")});
   var hasImages = !!opts.transientImage || !!(opts.transientImages && opts.transientImages.length) ||
     !!(lastUser && lastUser.images && lastUser.images.length);
   var lastStreamSave = 0;
@@ -6834,6 +6918,38 @@ async function generate(c, opts){
       if(msg.content && !/\n\n$/.test(msg.content)) msg.content += "\n\n";
       setStatus("Thinking…", "thinking");
     }
+    /* The enforcement (0.10.9): typed chat, Unsloth search ordered,
+       and the reply came back with no search event and no sources --
+       the model answered from its cutoff anyway. Redo it once, told
+       plainly. Voice never redoes (the first answer may already be
+       spoken), plugins never redo (calls may have run), and a failed
+       or stopped redo keeps the original reply. */
+    if(verifyWeb && route.kind==="unsloth" && !opts.voice && !toolset &&
+       !droppedOptional && r && r.status>=200 && r.status<300 &&
+       !r.cancelled && !r.sseError && !r.sawSearch && msg.content &&
+       !(msg.sources && msg.sources.length)){
+      var unverified = {content:msg.content, reasoning:msg.reasoning, r:r};
+      setStatus("Verifying with the web…", "searching");
+      var redo = await attempt({withOptional:withOptional, noImages:noImages,
+        tools:null, preserve:false, extra:[{role:"user", content:
+          "[Prizora: you just answered that without calling web_search, "+
+          "so the answer was thrown away. Today is "+todayText()+" and "+
+          "your training data is older. Call web_search NOW for \""+query+
+          "\" before writing anything else, then answer from the results. "+
+          "Do not mention this note or the thrown-away answer.]"}]});
+      if(redo.cancelled || stopRequested || redo.status<200 ||
+         redo.status>=300 || redo.sseError || !msg.content){
+        msg.content = unverified.content; msg.reasoning = unverified.reasoning;
+        msg.sources = [];
+        r = unverified.r; if(stopRequested) r.cancelled = true;
+        if(!stopRequested)
+          notes.push("The model didn't search, and Prizora's one verify retry didn't land, so this answer is from the model alone.");
+      } else {
+        r = redo;
+        if(!r.sawSearch && !(msg.sources && msg.sources.length))
+          notes.push("Prizora asked twice and the model still wouldn't search, so this answer is from the model alone — treat anything current in it with care.");
+      }
+    }
     if(r && r.status>=200 && r.status<300 && !r.cancelled){
       if(droppedOptional){
         var nativeSearchWasOn = route.kind==="unsloth" || route.kind==="openrouter";
@@ -6876,7 +6992,8 @@ async function generate(c, opts){
        citation event, or sources that really arrived. OpenRouter
        used to get the label for merely being asked. */
     if(r.sawSearch || (msg.sources && msg.sources.length)) msg.searchLabel = route.label;
-    else notes.push(route.kind==="unsloth"
+    else if(!(verifyWeb && route.kind==="unsloth" && !opts.voice))
+      notes.push(route.kind==="unsloth"
       ? "Web search was on, but the model didn't search this time, so this answer is from the model alone."
       : "Web search was on, but OpenRouter showed no search or sources for this reply, so treat it as the model alone.");
   }

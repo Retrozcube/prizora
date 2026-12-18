@@ -1176,3 +1176,25 @@ condensed originals and every toggle are exactly where they were.
 Same signing key, no new permissions, data untouched. Needs the
 phone: open the + sheet (how much scrolling is left), flip web search
 and fast answer, pick a thinking level.
+
+## 0.10.9 (versionCode 39) -- search first, memory second
+
+A model with a search tool still answered from its training cutoff
+("that chip isn't released") and only searched after being told it was
+wrong. Unsloth's tools are server-side, with no documented safe way to
+force exactly one call, so Prizora does the strong honest thing:
+whenever web search runs, the model gets the real date and orders to
+call web_search FIRST for anything factual -- current things,
+products, versions, prices, dates, specs, benchmarks, whether
+something exists -- and never to say something isn't released without
+searching. User search services were already searched by Prizora
+itself before the model sees the question; now the model is also told
+the results outrank its training. In typed chat, an Unsloth reply
+that skipped the search it was ordered to do is thrown away and
+redone once ("Verifying with the web…"); if it still won't search,
+the reply says so plainly. Voice and the assistant don't redo a reply
+already being heard or read, they note it. Greetings, creative
+writing, writing or fixing code, maths, chat-personal questions, and
+questions about an attached photo or file skip the web entirely, so
+they stay fast. The assistant also stops labelling a reply "Searched"
+without evidence.

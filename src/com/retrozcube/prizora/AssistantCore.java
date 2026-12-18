@@ -524,6 +524,15 @@ final class AssistantCore {
         String provider = detectProvider(conn, chat.model);
         List<Object> messages = new ArrayList<Object>();
         String system = systemPrompt(config, voice);
+        // Search-first orders (0.10.9): a user service's results
+        // ride the turn as context, so context present means search
+        // ran even though the route itself is finished.
+        String verify = AssistantSearch.verifyInstruction(
+                searchContext != null && searchContext.length() > 0
+                        ? "service" : searchKind);
+        if (verify.length() > 0) {
+            system = system.length() > 0 ? system + "\n\n" + verify : verify;
+        }
         if (system.length() > 0) {
             messages.add(turn("system", system));
         }

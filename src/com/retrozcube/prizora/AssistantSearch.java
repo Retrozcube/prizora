@@ -7,6 +7,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -274,6 +276,65 @@ final class AssistantSearch {
             if (r.snippet.length() > 0) b.append("\n   ").append(r.snippet);
         }
         return b.toString();
+    }
+
+    // Search first, memory second (0.10.9), the app's rules in
+    // small: greetings, creative writing, code writing, maths and
+    // chat-personal asks skip the web; anything factual keeps it.
+    static boolean needsVerification(String text) {
+        String t = AssistantCore.orEmpty(text)
+                .replaceAll("(?s)```.*?(```|$)", " ")
+                .replaceAll("\\s+", " ").trim();
+        if (t.length() == 0) return false;
+        String low = t.toLowerCase(Locale.US);
+        if (low.matches(".*\\b(don'?t|do not|without|no)\\s+(search|searching|brows).*")
+                || low.contains("from memory")
+                || low.contains("from your memory")) return false;
+        if (low.matches("(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|yes|no|yeah|yep|nope|lol|cool|nice|great|perfect|bye|good (morning|afternoon|evening|night)|how are you|what'?s up)[\\s!.?,]*"))
+            return false;
+        if (low.matches(".*\\b(search|look up|google|check online|browse)\\b.*")) return true;
+        if (low.matches(".*\\b(latest|current(ly)?|newest|today|tonight|yesterday|tomorrow|now|news|price|prices|cost|release[ds]?|launch(ed|es)?|version|update[ds]?|score|weather|forecast|stock|benchmarks?|specs?|available|out yet|who won|when (is|does|did|was|will))\\b.*")
+                || low.matches(".*\\b20(2[4-9]|3\\d)\\b.*")) return true;
+        if (low.matches("(please\\s+)?(write|make|create|generate|compose|draft|draw|design|build|code|fix|debug|refactor|translate|rewrite|reword|proofread|summari[sz]e|brainstorm|tell me a (joke|story)|sing|roleplay|pretend)\\b.*"))
+            return false;
+        if (low.matches(".*\\b(poem|story|joke|song|rap|essay|haiku|limerick)\\b.*")) return false;
+        if (t.matches("[\\d\\s+\\-*/().,%=x\\u00d7\\u00f7^]+")) return false;
+        if (low.matches(".*\\b(what did i (say|ask|tell)|in this chat|my name|what do you remember)\\b.*"))
+            return false;
+        return t.split("\\s+").length >= 3;
+    }
+
+    static String todayText() {
+        return new SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US)
+                .format(new Date());
+    }
+
+    /** The search-first orders, or "" when search isn't running. */
+    static String verifyInstruction(String kind) {
+        if (kind == null || "none".equals(kind) || kind.length() == 0) return "";
+        String head = "Today is " + todayText() + ". Your training data is "
+                + "older than today and is wrong about anything that changed since: "
+                + "products, chips, phones, models, versions, prices, people, scores, "
+                + "laws and events. ";
+        if ("unsloth".equals(kind)) {
+            return head + "You have a web_search tool, and web search is switched on "
+                    + "because the user wants checked answers. For any factual question \u2014 "
+                    + "anything current, a product or version, a price, a date, news, specs, "
+                    + "benchmarks, or whether something exists or was released \u2014 you MUST "
+                    + "call web_search FIRST, before writing any of the answer, even when "
+                    + "you think you already know. Never say something doesn't exist, isn't "
+                    + "released, or hasn't happened without searching first; your memory "
+                    + "not knowing it usually just means it is newer than you. Trust the "
+                    + "search results over your memory whenever they disagree, and answer "
+                    + "from them. Only greetings, creative writing, writing or fixing code, "
+                    + "maths, and things about this conversation itself skip the search.";
+        }
+        return head + "Web search results are attached to the user's latest message "
+                + "because the user wants checked answers. Answer factual questions from "
+                + "those results, not from memory, and trust them over your training "
+                + "whenever they disagree \u2014 never say something doesn't exist or isn't "
+                + "released when the results show it does. If the results don't cover it, "
+                + "say so plainly instead of guessing from memory.";
     }
 
     /** URLs only from tool or search frames, never from prose. */

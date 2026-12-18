@@ -49,6 +49,7 @@ final class AssistantModelClient {
         String error;
         String note;
         String finishReason;
+        boolean sawSearch;
     }
 
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -96,6 +97,14 @@ final class AssistantModelClient {
             AssistantCore.Message last = chat.lastUser();
             String query = AssistantSearch.queryFrom(
                     last == null ? "" : last.content);
+            // A hello, a poem, or a question about the circled crop
+            // answers at once, tools off (0.10.9).
+            if (!AssistantSearch.needsVerification(
+                    last == null ? "" : last.content)
+                    || (last != null && last.image != null
+                            && last.image.length() > 0)) {
+                route = new AssistantSearch.Route();
+            }
             if ("unavailable".equals(route.kind)) {
                 // On by default (0.10.5), so no route is noted once
                 // per chat and route, never under every reply.
@@ -194,6 +203,7 @@ final class AssistantModelClient {
                 continue;
             }
             result.capped = attempt.capped;
+            result.sawSearch = attempt.sawSearch;
             result.finishReason = attempt.finishReason;
             if (attempt.status < 200 || attempt.status >= 300) {
                 result.error = (attempt.status == 400 || attempt.status == 422)
@@ -229,9 +239,20 @@ final class AssistantModelClient {
         if (searchNote != null && result.error == null && !result.cancelled) {
             result.note = join(result.note, searchNote);
         }
-        if (result.droppedOptional && ("unsloth".equals(searchKind)
-                || "openrouter".equals(searchKind))) {
-            msg.searchLabel = msg.sources.isEmpty() ? null : msg.searchLabel;
+        if (("unsloth".equals(searchKind)
+                || "openrouter".equals(searchKind))
+                && msg.sources.isEmpty() && !result.sawSearch && !result.cancelled
+                && result.error == null) {
+            // "Searched with" only with evidence (0.10.9, as in the
+            // app): ordered to search first, a model can still skip
+            // it here -- the dialog doesn't redo a reply the user
+            // may already be reading or hearing, it says so.
+            msg.searchLabel = null;
+            if (!result.droppedOptional && msg.content.length() > 0) {
+                result.note = join(result.note,
+                        "Web search was on, but the model didn't search "
+                                + "this time, so this answer is from the model alone.");
+            }
         }
         if (!result.cancelled && result.error == null
                 && AssistantCore.isTruncatedFinish(result.finishReason)
@@ -270,6 +291,7 @@ final class AssistantModelClient {
         String sseError;
         String finishReason;
         boolean sawDelta;
+        boolean sawSearch;
         boolean cancelled;
         boolean capped;
         String baseUrl;
@@ -393,6 +415,7 @@ final class AssistantModelClient {
                 }
                 changed = true;
             } else if ("tool".equals(e.type)) {
+                attempt.sawSearch = true;
                 for (AssistantSearch.Source src : e.sources) {
                     boolean seen = attempt.baseUrl != null
                             && src.url.startsWith(attempt.baseUrl);

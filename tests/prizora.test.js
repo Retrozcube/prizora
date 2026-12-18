@@ -512,7 +512,7 @@ click({"data-act":"send"}); await sleep(90);
 {
   const last=db().chats[0].messages[db().chats[0].messages.length-1];
   eq(last.searchLabel,undefined,"no Unsloth searched label when no tool ran");
-  ok(/didn't search/.test(last.note||""),"note says the model didn't search");
+  ok(/asked twice and the model still wouldn't search/.test(last.note||""),"skipped search is redone once, then noted plainly (0.10.9)");
   eq(last.pending,undefined,"pending flag cleared on finish");
 }
 click({"data-act":"toggle-search"});
@@ -1680,7 +1680,7 @@ console.log("plugins through the UI: catalog, permission, loop");
      "the + menu shows the choice where it is made");
   click({"data-act":"close-overlay"});
   await send5("Search and plugins together?");
-  await waitFor(()=>/Just an answer/.test(lastMsg().content||""),"search runs");
+  await waitFor(()=>/Just an answer/.test(lastMsg().content||"") && !lastMsg().pending,"search runs (verify redo included)");
   const yieldReq=reqs5.filter(r=>r.url.includes("/chat/completions")).pop();
   eq([yieldReq.body.enable_tools,!!yieldReq.body.tools],[true,false],
      "Unsloth search works again by default, plugins sit out");
@@ -1689,7 +1689,7 @@ console.log("plugins through the UI: catalog, permission, loop");
   click({"data-act":"search-plugin-priority","data-v":"plugins"});
   click({"data-act":"close-overlay"});
   await send5("Plugins this time?");
-  await waitFor(()=>/Just an answer/.test(lastMsg().content||""),"plugins chosen");
+  await waitFor(()=>/Just an answer/.test(lastMsg().content||"") && !lastMsg().pending,"plugins chosen");
   const prioReq=reqs5.filter(r=>r.url.includes("/chat/completions")).pop();
   eq([prioReq.body.enable_tools,!!prioReq.body.tools,prioReq.headers["X-Unsloth-Events"]],
      [false,true,undefined],"chosen plugins: no Unsloth server tools in the request");
@@ -4219,8 +4219,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="38"/.test(manifest) && /versionName="0\.10\.8"/.test(manifest),
-     "0.10.8, versionCode 38");
+  ok(/versionCode="39"/.test(manifest) && /versionName="0\.10\.9"/.test(manifest),
+     "0.10.9, versionCode 39");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5076,6 +5076,26 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
   ok(/class="choice on" data-act="chat-thinking" data-v="high"/.test(A.ov()),
      "and a level tap still takes");
   click({"data-act":"close-overlay"});
+
+  /* Search first, memory second (0.10.9) */
+  {
+    const N=P.needsWebVerification;
+    ok(N("What are the Snapdragon 8 Elite Gen 5 benchmarks?"),"chip benchmarks verify");
+    ok(N("The elite gen 5 is already released"),"a factual claim verifies");
+    ok(N("Who is the CEO of Nvidia"),"plain factual verifies");
+    ok(N("write code for the latest Unsloth API"),"current beats the code skip");
+    ok(!N("hello") && !N("thanks!") && !N("how are you"),"greetings skip the web");
+    ok(!N("Write a poem about rain") && !N("tell me a joke"),"creative skips");
+    ok(!N("Fix this function for me") && !N("translate hello to Spanish"),"code/translate skip");
+    ok(!N("12 * 9") && !N("what did I say earlier in this chat"),"maths and chat-personal skip");
+    ok(!N("Answer from memory, don't search"),"an explicit no is honoured");
+    const u=P.webVerifyInstruction("unsloth","Friday, December 18, 2026");
+    ok(/Today is Friday, December 18, 2026/.test(u) && /MUST call web_search FIRST/.test(u) &&
+       /Never say something doesn't exist/.test(u),"Unsloth gets the date and search-first orders");
+    ok(/trust them over your training/.test(P.webVerifyInstruction("service","x")),
+       "service results outrank memory");
+    eq(P.webVerifyInstruction("none"),"","no search, no orders");
+  }
 
   /* No connection: setup, with the question kept */
   const B=makeCtx({connections:[],chats:[],memories:[],activeChatId:null,
