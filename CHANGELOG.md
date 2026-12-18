@@ -1084,3 +1084,20 @@ lives in the + row for circle-on-open off or circling again.
 
 Same signing key, no new permissions, data untouched. Needs the
 phone: screen-off then press, and a web question from the pill.
+
+## 0.10.4 (versionCode 34) -- the pill first
+
+Circle on open was wrong on a real phone: a press should raise the
+pill, not a frozen screen. Now it does -- Ask Prizora, +, mic, web
+globe, live -- and circling still needs no button: draw a loop on
+the screen above the pill and that loop is the request, freezing
+this press's picture as the drawing starts, loop and all. A tap
+outside still dismisses; a drag that cannot circle (no picture,
+protected screen, consent off, live talk, a reply streaming) does
+nothing rather than dismiss by accident. Circle on open is off by
+default and flipped off once for phones that had it; its switch in
+Settings -> Default assistant stays for circle-first people, and
+Circle to Ask is still in the + row.
+
+Same signing key, no new permissions, data untouched. Needs the
+phone: press (pill), draw a loop above it (crop), tap outside.

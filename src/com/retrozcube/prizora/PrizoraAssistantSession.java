@@ -189,6 +189,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private boolean autoCaptureTried;
     private boolean circleDismissed;   // this invocation said no
     private BroadcastReceiver screenOff;
+    // Pill first, circle by drawing (0.10.4): a touch on the screen
+    // above the pill, tracked until it is plainly a loop and not a tap.
+    private float gestureDownX, gestureDownY;
+    private final List<Float> gesturePoints = new ArrayList<Float>();
+    private boolean gestureDrawing, gestureRefused;
     private String screenshotDelivered = "not called";
     private boolean pinnedToBottom = true;
 
@@ -340,6 +345,98 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             screenShot = null;
         }
         maybeAutoCircle();
+    }
+
+    /** Pill first (0.10.4). The press raises the pill over the
+     *  normal screen; circling needs no button and no frozen screen
+     *  up front, because a loop drawn on the screen above the pill
+     *  IS the request. A tap out there still dismisses, a drag that
+     *  cannot circle (no picture, protected, consent off, live talk,
+     *  a reply streaming) does nothing rather than dismiss by
+     *  accident, and the top bar only appears once drawing starts. */
+    private boolean rootTouch(MotionEvent e) {
+        float x = e.getX(), y = e.getY();
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                gestureDownX = x;
+                gestureDownY = y;
+                gesturePoints.clear();
+                gestureDrawing = false;
+                gestureRefused = false;
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (gestureDrawing) {
+                    forwardToCircle(e, MotionEvent.ACTION_MOVE, x, y);
+                    return true;
+                }
+                gesturePoints.add(x);
+                gesturePoints.add(y);
+                float dx = x - gestureDownX, dy = y - gestureDownY;
+                if (!gestureRefused
+                        && dx * dx + dy * dy > dp(16) * dp(16)) {
+                    if (!mayDrawCircle()) {
+                        gestureRefused = true;   // asked once a gesture
+                    } else {
+                        hideNotice();
+                        hideKeyboard();
+                        enterCircle();
+                        gestureDrawing = circleVisible();
+                        if (gestureDrawing) {
+                            // The loop from its real start, not from
+                            // where it crossed the threshold.
+                            forwardToCircle(e, MotionEvent.ACTION_DOWN,
+                                    gestureDownX, gestureDownY);
+                            for (int i = 0; i + 1 < gesturePoints.size();
+                                    i += 2) {
+                                forwardToCircle(e, MotionEvent.ACTION_MOVE,
+                                        gesturePoints.get(i),
+                                        gesturePoints.get(i + 1));
+                            }
+                        }
+                    }
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (gestureDrawing) {
+                    gestureDrawing = false;
+                    forwardToCircle(e, MotionEvent.ACTION_UP, x, y);
+                } else {
+                    float ux = x - gestureDownX, uy = y - gestureDownY;
+                    if (ux * ux + uy * uy <= dp(16) * dp(16)) {
+                        hide();   // a tap outside, as it always was
+                    }
+                }
+                gesturePoints.clear();
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                if (gestureDrawing && circleDraw != null) {
+                    circleDraw.clearLoop();
+                }
+                gestureDrawing = false;
+                gesturePoints.clear();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private boolean mayDrawCircle() {
+        return shown && !locked && turn == null && !listening
+                && mode != MODE_LIVE && !circleVisible()
+                && screenShot != null
+                && ScreenConsent.circleToAsk(getContext())
+                && !CircleCore.looksProtected(samplePixels(screenShot));
+    }
+
+    private void forwardToCircle(MotionEvent from, int action,
+                                 float x, float y) {
+        if (circleDraw == null) {
+            return;
+        }
+        MotionEvent e = MotionEvent.obtain(from.getDownTime(),
+                from.getEventTime(), action, x, y, 0);
+        circleDraw.onTouchEvent(e);
+        e.recycle();
     }
 
     /** Circle to Ask on open (0.10.2): the screen freezes ready to
@@ -565,8 +662,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // A whisper of shade so the pill reads over a white app, and
         // a tap anywhere else puts it away and gives the app back.
         root.setBackgroundColor(Color.argb(0x33, 0x05, 0x05, 0x0C));
-        root.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { hide(); }
+        // Children get their touches first, so this only ever sees
+        // the screen around the pill: a tap there puts Prizora away,
+        // a drawn loop there is Circle to Ask (0.10.4).
+        root.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                return rootTouch(e);
+            }
         });
 
         pill = new LinearLayout(context);
@@ -3545,8 +3647,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (screenShot == null || circleDraw == null) {
             return;
         }
-        int[] b = CircleCore.cropBounds(points, circleDraw.getWidth(),
-                circleDraw.getHeight(), screenShot.getWidth(),
+        int[] b = CircleCore.cropBounds(points,
+                circleDraw.getWidth() > 0 ? circleDraw.getWidth()
+                        : root.getWidth(),
+                circleDraw.getHeight() > 0 ? circleDraw.getHeight()
+                        : root.getHeight(), screenShot.getWidth(),
                 screenShot.getHeight(), dp(190));
         if (b == null) {
             return;

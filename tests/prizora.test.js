@@ -4212,8 +4212,18 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="33"/.test(manifest) && /versionName="0\.10\.3"/.test(manifest),
-     "0.10.3, versionCode 33");
+  ok(/versionCode="34"/.test(manifest) && /versionName="0\.10\.4"/.test(manifest),
+     "0.10.4, versionCode 34");
+  /* Pill first (0.10.4): a press raises the pill, a loop drawn above
+     it circles, a tap outside still dismisses. */
+  ok(/rootTouch/.test(session) && /mayDrawCircle/.test(session) &&
+     /forwardToCircle/.test(session) && /gestureDrawing/.test(session),
+     "drawing above the pill circles; tap outside dismisses");
+  const consent=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/ScreenConsent.java"),"utf8");
+  ok(/pill_first_0_10_4/.test(consent) &&
+     /getBoolean\(KEY_ON_OPEN, false\)/.test(consent),
+     "circle on open off by default, flipped off once for existing phones");
   /* The stale circle (0.10.3): screen off while circling, next press
      showed the old frozen screen. The layer is not a mode, so the
      lock screen kept it and onShow never put it down. */

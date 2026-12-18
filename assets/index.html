@@ -9103,10 +9103,10 @@ function renderSettingsSection(id){
       "<h2>Circle to Ask</h2>"+
       '<div class="card">'+
       switchRow("Circle to Ask",
-        "Call up the pill over any app, tap the circle, and draw a loop around anything — a score, a product, words in another language. The screen freezes, you preview exactly the part you circled, and only that crop goes to the model you chose, with your question. It is your model reading a photo, not Google's index: no shopping results or web matches unless your model knows them.",
+        "Call up the pill over any app and draw a loop on the screen above it around anything — a score, a product, words in another language. The screen freezes, you preview exactly the part you circled, and only that crop goes to the model you chose, with your question. It is your model reading a photo, not Google's index: no shopping results or web matches unless your model knows them.",
         !!nativeCall("circleToAsk"), "toggle-circle", !nativeHas("circleToAsk"))+
       switchRow("Circle to Ask on open",
-        "Skip the button: call up the assistant and the screen is already frozen, ready to circle. Cancel there is the normal pill, typing, mic and all. Only works while Circle to Ask above is on.",
+        "Off, a press raises the pill and a loop drawn above it circles — no button either way. On, the screen is already frozen ready to circle instead, and Cancel there is the normal pill. Only works while Circle to Ask above is on.",
         !!nativeCall("circleOnOpen"), "toggle-circle-open", !nativeHas("circleOnOpen"))+
       '<p class="small" style="margin:12px 0 0"><b>What Android needs too:</b> the screenshot arrives when the assistant is invoked, and only if Android\'s own screen-data choice allows it. If the circle button says no screenshot arrived, open Android Settings → Apps → Default apps → Digital assistant app, tap the gear by Prizora if there is one, and allow screen and app data — wording varies by phone. Then call the pill up again. If your phone still will not hand one over, the circle button offers <b>Capture my screen</b> instead: Android\'s own capture dialog, one picture, nothing recorded, then straight to circling. A vision model is needed (Gemma, Gemini, Qwen VL, Claude, GPT-4o); Prizora warns when the chosen model probably cannot see, and a protected screen like banking arrives black and is refused plainly. Never on the lock screen.</p></div>'+
       "<h2>The honest trade</h2>"+
@@ -12002,7 +12002,7 @@ document.addEventListener("click", function(e){
       var circleOn = !nativeCall("circleToAsk");
       nativeCall("setCircleToAsk", circleOn);
       renderSettings();
-      toast(circleOn ? "Circle to Ask on — call up the pill and tap the circle"
+      toast(circleOn ? "Circle to Ask on — call up the pill and draw a loop above it"
                      : "Circle to Ask off — no screenshot is collected");
       break; }
     case "toggle-circle-open": {
@@ -12010,7 +12010,7 @@ document.addEventListener("click", function(e){
       nativeCall("setCircleOnOpen", openOn);
       renderSettings();
       toast(openOn ? "Circle to Ask opens ready to circle"
-                   : "Circle to Ask waits for the circle button");
+                   : "Pill first — draw a loop above it to circle");
       break; }
     case "assistant-settings": {
       var opened=nativeCall("openAssistantSettings");

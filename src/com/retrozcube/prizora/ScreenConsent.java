@@ -15,6 +15,7 @@ final class ScreenConsent {
     private static final String PREFS = "prizora";
     private static final String KEY = "circle_to_ask";
     private static final String KEY_ON_OPEN = "circle_on_open";
+    private static final String KEY_PILL_FIRST = "pill_first_0_10_4";
 
     private ScreenConsent() { }
 
@@ -35,12 +36,21 @@ final class ScreenConsent {
     }
 
     /** Go straight to circling when the assistant is called up
-     *  (0.10.2), no button tap. On by default, but it only ever
-     *  acts while Circle to Ask itself is on above. */
+     *  (0.10.2). Off by default since 0.10.4, and flipped off once
+     *  for everyone who had it: on a real phone the pill is what a
+     *  press should raise, and a loop drawn above it circles with
+     *  no button anyway. The switch stays for circle-first people,
+     *  and only ever acts while Circle to Ask itself is on. */
     static boolean circleOnOpen(Context context) {
         try {
-            return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .getBoolean(KEY_ON_OPEN, true);
+            android.content.SharedPreferences prefs =
+                    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean(KEY_PILL_FIRST, false)) {
+                prefs.edit().putBoolean(KEY_PILL_FIRST, true)
+                        .putBoolean(KEY_ON_OPEN, false).apply();
+                return false;
+            }
+            return prefs.getBoolean(KEY_ON_OPEN, false);
         } catch (Exception e) {
             return false;
         }
