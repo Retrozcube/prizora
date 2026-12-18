@@ -394,11 +394,22 @@ left them blank). A bad file is refused by name and changes nothing,
 and every import takes a safety copy first, so it can be undone. That
 is also the way to a new phone: export, install Prizora, import.
 
+**Keys are encrypted on the phone** (0.11.0): API keys, search keys,
+plugin tokens and extra plugin headers are each locked with
+AES-256-GCM under a key in Android's keystore — StrongBox, the
+separate secure chip, where the phone has one — and that key can
+never be read out of it. Files copied off the phone, or a locked
+stolen phone, give up nothing usable. It is not magic: anyone
+holding your unlocked phone can open Prizora as you, and chats
+themselves live in Android's private app storage rather than under
+this encryption. There is no fingerprint gate on the key, on
+purpose, so the assistant still answers when summoned; your phone's
+lock is the gate, so keep a good one on it. Settings → Privacy &
+about says which kind of keystore your phone actually gave Prizora.
+
 Honest limits: there is no automatic or cloud backup — if the phone is
 gone and you never exported, the chats are gone with it. A very large
-backup is one large JSON file, photos included. And keys in app
-storage are protected by Android's app sandbox, not by a separate
-Prizora password.
+backup is one large JSON file, photos included.
 
 Prizora is an independent app. Provider and model names and marks are
 used only to identify the services you connect to; no provider

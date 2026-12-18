@@ -4173,6 +4173,201 @@ function cameraTransition(s, ev){
 }
 
 
+/* ---- secrets at rest (0.11.0) ----------------------------------------
+   API keys, search keys, MCP tokens and extra MCP headers were
+   plain text in Prizora's private files. Private meant other apps
+   could not read them, but a copy of the files was a copy of the
+   keys. Now each secret is AES-256-GCM under a key in Android's
+   keystore (StrongBox where the phone has it), a fresh random IV
+   per value, and the files hold only:
+
+     prizora-enc:v1:<base64 IV>.<base64 ciphertext+tag>
+
+   The shell owns the crypto (SecretBox/SecretKeyStore); this layer
+   owns which fields are secrets, and the rules that keep a key from
+   ever being lost to the feature meant to protect it:
+
+   - In memory the database is exactly what it always was, keys
+     included, because requests need them. Only the copy headed for
+     disk is encrypted, and only the secret-bearing records are
+     cloned to do it -- chats and tool lists are never re-copied.
+   - A ciphertext is accepted only after it has been decrypted
+     again and matched the original (the shell checks, and so does
+     this layer). Any failure keeps the plaintext and keeps working.
+   - A stored value that will not open is blank in memory and kept
+     aside, byte for byte: never sent to a provider as if it were a
+     key, never overwritten by a save, and replaced only when the
+     user pastes a new key over it.
+   - Decryption happens before migrateDB, always: migration bounds
+     fields like extra headers, and a bound must never trim a
+     ciphertext.
+   - The previous-save .bak is part of "at rest". The first clean
+     save after migration rewrites it clean too, or the plaintext
+     would simply have moved one file over.
+   - Ciphertext is stable per field (a decrypted value remembers
+     its stored form), so an unchanged core still costs no write,
+     and the same key in two connections is still two unrelated
+     blobs with two IVs.
+
+   A codec is {encrypt, decrypt} or null -- no bridge, or a keystore
+   that would not work. Null still behaves: plain values stay plain
+   and encrypted ones stay locked-and-preserved, so a bad keystore
+   day can never eat a setup. All pure over the injected codec, so
+   migration, failure and tampering are tested in node. */
+var SECRET_PREFIX = "prizora-enc:v1:";
+function isEncryptedSecret(v){
+  if(typeof v!=="string") return false;
+  var m = /^prizora-enc:v1:([A-Za-z0-9+/]{16})\.([A-Za-z0-9+/]+={0,2})$/.exec(v);
+  if(!m || m[2].length%4) return false;
+  /* At least the 16-byte GCM tag and one byte of secret. A key that
+     merely starts with similar text is a key, and stays one. */
+  var bytes = m[2].length/4*3 - (m[2].slice(-2)==="==" ? 2 : m[2].slice(-1)==="=" ? 1 : 0);
+  return bytes>=17;
+}
+/* Every secret Prizora stores, in one place. Extra MCP headers are
+   here because people put tokens in them; the search key that
+   mirrors the chosen service carries its service in its name, so a
+   locked Tavily key can never be restored as a Brave one. */
+function secretFields(db){
+  var fields = [];
+  if(!db || typeof db!=="object") return fields;
+  (Array.isArray(db.connections)?db.connections:[]).forEach(function(c,i){
+    if(c && typeof c==="object")
+      fields.push({id:"conn:"+(c.id||"#"+i)+":apiKey", obj:c, key:"apiKey"});
+  });
+  (Array.isArray(db.plugins)?db.plugins:[]).forEach(function(p,i){
+    if(!p || typeof p!=="object") return;
+    fields.push({id:"plugin:"+(p.id||"#"+i)+":token", obj:p, key:"token"});
+    fields.push({id:"plugin:"+(p.id||"#"+i)+":headersText", obj:p, key:"headersText"});
+  });
+  var svc = db.settings && db.settings.searchService;
+  if(svc && typeof svc==="object"){
+    fields.push({id:"search:apiKey:"+(svc.kind||""), obj:svc, key:"apiKey"});
+    if(svc.keys && typeof svc.keys==="object")
+      Object.keys(svc.keys).forEach(function(k){
+        fields.push({id:"search:keys:"+k, obj:svc.keys, key:k});
+      });
+  }
+  return fields;
+}
+function hasPlaintextSecrets(db){
+  return secretFields(db).some(function(f){
+    var v = f.obj[f.key];
+    return typeof v==="string" && !!v && !isEncryptedSecret(v);
+  });
+}
+function storedTextHasPlaintext(text, backupShape){
+  if(typeof text!=="string" || !text) return false;
+  var obj;
+  try{ obj = JSON.parse(text); }catch(e){ return false; }
+  return hasPlaintextSecrets(backupShape ? obj && obj.data : obj);
+}
+function createSecretVault(codec){
+  var cache = Object.create(null);    /* field -> {plain, stored} */
+  var locked = Object.create(null);   /* field -> ciphertext that won't open */
+  function decryptDb(db){
+    var out = {decrypted:0, locked:0, plaintext:0};
+    secretFields(db).forEach(function(f){
+      var v = f.obj[f.key];
+      if(typeof v!=="string" || !v) return;
+      if(!isEncryptedSecret(v)){ out.plaintext++; return; }
+      var plain = null;
+      try{ plain = codec ? codec.decrypt(v) : null; }catch(e){ plain = null; }
+      if(typeof plain==="string" && plain){
+        f.obj[f.key] = plain;
+        cache[f.id] = {plain:plain, stored:v};
+        delete locked[f.id];
+        out.decrypted++;
+      } else {
+        f.obj[f.key] = "";
+        locked[f.id] = v;
+        out.locked++;
+      }
+    });
+    return out;
+  }
+  function encryptedValue(f){
+    var v = f.obj[f.key];
+    if(typeof v!=="string") return v;
+    if(!v) return locked[f.id] || "";
+    /* A value in memory is a secret, whatever it looks like -- even
+       one that happens to read like our own format, because the
+       only way it got here is decryption or the user's own paste. */
+    delete locked[f.id];
+    if(!codec) return v;
+    var hit = cache[f.id];
+    if(hit && hit.plain===v) return hit.stored;
+    var stored = null, back = null;
+    try{
+      stored = codec.encrypt(v);
+      if(isEncryptedSecret(stored)) back = codec.decrypt(stored);
+    }catch(e){ stored = null; }
+    if(!isEncryptedSecret(stored) || back!==v) return v;  /* keep the key */
+    cache[f.id] = {plain:v, stored:stored};
+    return stored;
+  }
+  /* The copy headed for disk. Shallow everywhere a secret does not
+     live, so a save during a long chat clones a handful of small
+     records, not the database. */
+  function encryptedCopy(db){
+    if(!db || typeof db!=="object") return db;
+    var copy = Object.assign({}, db);
+    function records(list){
+      return Array.isArray(list) ? list.map(function(x){
+        return x && typeof x==="object" ? Object.assign({}, x) : x;
+      }) : list;
+    }
+    copy.connections = records(db.connections);
+    copy.plugins = records(db.plugins);
+    if(db.settings && typeof db.settings==="object"){
+      copy.settings = Object.assign({}, db.settings);
+      var svc = db.settings.searchService;
+      if(svc && typeof svc==="object"){
+        copy.settings.searchService = Object.assign({}, svc);
+        if(svc.keys && typeof svc.keys==="object")
+          copy.settings.searchService.keys = Object.assign({}, svc.keys);
+      }
+    }
+    secretFields(copy).forEach(function(f){ f.obj[f.key] = encryptedValue(f); });
+    return copy;
+  }
+  return {available:!!codec, decryptDb:decryptDb, encryptedCopy:encryptedCopy,
+          hasLocked:function(){ return Object.keys(locked).length>0; }};
+}
+/* The .bak a clean write rotated into being may be the plaintext
+   copy from before migration. When the current file is clean and
+   its .bak is not, the .bak goes and the same clean text is written
+   again, which rotates clean into .bak -- a crash anywhere in that
+   dance leaves a clean core, a clean .bak, or both. True when the
+   .bak is clean at the end, so callers can stop checking. */
+function scrubPlaintextBak(backend, path, currentText, backupShape){
+  try{
+    if(storedTextHasPlaintext(currentText, backupShape)) return false;
+    var bak = backend.read(path+".bak");
+    if(bak==null || !storedTextHasPlaintext(bak, backupShape)) return true;
+    backend.del(path+".bak");
+    return !!backend.write(path, currentText);
+  }catch(e){ return false; }
+}
+/* One stored copy -- the pre-0.5.0 blob, the pre-import safety copy
+   -- brought up to date, or null for "leave it exactly as it is":
+   nothing plain in it, no codec, unreadable, or a value that would
+   not encrypt cleanly. Its own vault, so a locked key in an old copy
+   is preserved there and can never wander into the live database. */
+function encryptStoredCopy(text, codec, backupShape){
+  if(!codec || typeof text!=="string" || !text) return null;
+  var obj;
+  try{ obj = JSON.parse(text); }catch(e){ return null; }
+  var db = backupShape ? obj && obj.data : obj;
+  if(!db || typeof db!=="object" || !hasPlaintextSecrets(db)) return null;
+  var vault = createSecretVault(codec);
+  vault.decryptDb(db);
+  var enc = vault.encryptedCopy(db);
+  if(hasPlaintextSecrets(enc)) return null;
+  if(backupShape) obj.data = enc; else obj = enc;
+  return JSON.stringify(obj);
+}
+
 /* ---- storage files, media and backups (0.5.0) -----------------------
    Up to 0.4.2 everything — chats, photos as data URLs, reasoning,
    tool results, keys, plugins, memory — lived in ONE localStorage
@@ -4470,8 +4665,15 @@ function writeDbFiles(backend, db, cache, opts){
   Object.keys(db).forEach(function(k){ if(k!=="chats") core[k]=db[k]; });
   core.storageSchema = STORAGE_SCHEMA;
   core.chatOrder = (db.chats||[]).map(function(c){ return c.id; });
-  if(!writeChanged("core.json", JSON.stringify(core)))
+  /* Secrets leave memory encrypted or not at all (0.11.0): the
+     database the app is using is never touched, only this copy. */
+  if(opts.secrets) core = opts.secrets.encryptedCopy(core);
+  var coreText = JSON.stringify(core);
+  if(!writeChanged("core.json", coreText))
     return {ok:false, stage:"core"};
+  if(opts.secrets && opts.secrets.available && !cache.secretsBakClean)
+    cache.secretsBakClean =
+      scrubPlaintextBak(backend, "core.json", coreText, false);
   /* Only now: chat files core no longer names are really deleted
      chats. Photos are never garbage-collected here — an edit in
      flight deliberately saves the previous messages, and its new
@@ -4502,7 +4704,7 @@ function readJsonWithBak(backend, path){
    file core does not name is an orphan from a crash mid-save and is
    kept — resurrecting a just-deleted chat in that same rare window
    is the better failure than losing a just-written one. */
-function readDbFiles(backend){
+function readDbFiles(backend, secrets){
   if(backend.size("core.json")<0 && backend.size("core.json.bak")<0) return null;
   var core = readJsonWithBak(backend, "core.json");
   if(!core.value || typeof core.value!=="object" || Array.isArray(core.value))
@@ -4528,14 +4730,18 @@ function readDbFiles(backend){
     }
   });
   db.chats = chats;
-  return {db:db, recovered:recovered, missingChats:missingChats};
+  /* Opened here, before migration can bound a field and trim a
+     ciphertext with it. What was found is reported, so the caller
+     can migrate plaintext on the spot and say so if a key is locked. */
+  var found = secrets ? secrets.decryptDb(db) : null;
+  return {db:db, recovered:recovered, missingChats:missingChats, secrets:found};
 }
 /* Migration proof, not hope: what was written is read back and must
    be the same data (key order aside), and every photo a message
    names must exist. Anything less and the caller removes core.json
    and stays on the old storage, untouched. */
-function verifyDbFiles(backend, db){
-  var got = readDbFiles(backend);
+function verifyDbFiles(backend, db, secrets){
+  var got = readDbFiles(backend, secrets);
   if(!got || got.error || got.missingChats) return false;
   if(canonicalJson(got.db)!==canonicalJson(db)) return false;
   var refs = referencedMedia(db);
@@ -5154,6 +5360,12 @@ if(typeof module!=="undefined" && module.exports){
     chatFileName:chatFileName, extractMedia:extractMedia,
     writeDbFiles:writeDbFiles, readDbFiles:readDbFiles,
     verifyDbFiles:verifyDbFiles, stripSecrets:stripSecrets,
+    SECRET_PREFIX:SECRET_PREFIX, isEncryptedSecret:isEncryptedSecret,
+    secretFields:secretFields, hasPlaintextSecrets:hasPlaintextSecrets,
+    storedTextHasPlaintext:storedTextHasPlaintext,
+    createSecretVault:createSecretVault,
+    scrubPlaintextBak:scrubPlaintextBak,
+    encryptStoredCopy:encryptStoredCopy,
     makeBackup:makeBackup, backupCounts:backupCounts,
     validateBackup:validateBackup, carryOverKeys:carryOverKeys,
     mergeDbs:mergeDbs, encryptBackup:encryptBackup,
@@ -5193,7 +5405,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.9.0";
+var VERSION = "0.11.0";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -5322,6 +5534,49 @@ var storageCache = {hashes:{}};
 var storageError = null;         /* a save failed: banner until one lands */
 var storageNotice = null;        /* recovery / fallback news, dismissible */
 var storageHealth = {recovered:[], missingChats:0, migrated:false, fallback:""};
+/* Secrets at rest (0.11.0): the codec is the shell's keystore, or
+   null in a browser or on a phone whose keystore would not work.
+   The vault behaves either way; Settings says which one this is. */
+var secretCodec = null;
+var secretVault = createSecretVault(null);
+var secretStatus = "";   /* strongbox | hardware | keystore | unavailable | browser */
+var secretsFound = null; /* what the load found: decrypted / locked / plaintext */
+var lockedNoted = false;
+function initSecrets(){
+  if(!nativeHas("secretEncrypt") || !nativeHas("secretDecrypt")){
+    secretStatus = "browser"; return;
+  }
+  var status = nativeCall("secretsStatus");
+  if(["strongbox","hardware","keystore"].indexOf(status)>=0){
+    secretStatus = status;
+    secretCodec = {
+      encrypt:function(v){ var r=nativeCall("secretEncrypt",v);
+        return r===undefined||r===null ? null : String(r); },
+      decrypt:function(v){ var r=nativeCall("secretDecrypt",v);
+        return r===undefined||r===null ? null : String(r); }
+    };
+  } else secretStatus = "unavailable";
+  secretVault = createSecretVault(secretCodec);
+}
+function noteSecrets(found){
+  if(found) secretsFound = found;
+  if(found && found.locked && !lockedNoted){
+    lockedNoted = true;
+    storageNotice = (storageNotice ? storageNotice+" " : "")+
+      "A saved key could not be unlocked on this phone. Nothing was "+
+      "deleted — paste that key again in Settings to replace it, "+
+      "and everything else works as before.";
+  }
+}
+/* A backup headed in: keys are plain in a real export, but a file
+   carrying this phone's ciphertext (a safety copy, say) opens, and
+   another phone's ciphertext becomes blank rather than a key
+   Prizora would send somewhere. Its own vault, always. */
+function openBackupSecrets(obj){
+  if(obj && obj.data && typeof obj.data==="object")
+    createSecretVault(secretCodec).decryptDb(obj.data);
+  return obj;
+}
 var mediaCache = {};
 var backupUi = {keys:"none", busy:"", error:"", done:"", preview:null,
                 envelope:null, importMode:"merge"};
@@ -5345,6 +5600,7 @@ function legacyRaw(){
   try{ return localStorage.getItem(LS_KEY); }catch(e){ return null; }
 }
 function load(){
+  initSecrets();
   var raw = legacyRaw(), legacy = null, legacyCorrupt = false;
   if(raw){
     try{ legacy = JSON.parse(raw); }
@@ -5356,9 +5612,12 @@ function load(){
     }
   }
   storageBackend = nativeStorageBackend();
-  if(!storageBackend) return migrateDB(legacy);
+  if(!storageBackend){
+    if(legacy) noteSecrets(secretVault.decryptDb(legacy));
+    return migrateDB(legacy);
+  }
   var got = null;
-  try{ got = readDbFiles(storageBackend); }catch(e){ got = {error:"read"}; }
+  try{ got = readDbFiles(storageBackend, secretVault); }catch(e){ got = {error:"read"}; }
   if(got && got.db){
     storageMode = "native";
     storageHealth.recovered = got.recovered||[];
@@ -5370,6 +5629,7 @@ function load(){
     else if(got.recovered && got.recovered.length)
       storageNotice = "Prizora recovered your data from its backup copies after an "+
         "interrupted save. Everything it could read is here.";
+    noteSecrets(got.secrets);
     return migrateDB(got.db);
   }
   if(got && got.error){
@@ -5381,6 +5641,7 @@ function load(){
       storageNotice = "Prizora's newer storage files could not be read, so it loaded "+
         "the older copy kept on this phone. Chats since the update may be missing. "+
         "Settings → Storage & backup has the recovery tools — export a backup first.";
+      noteSecrets(secretVault.decryptDb(legacy));
       return migrateDB(legacy);
     }
     try{
@@ -5401,11 +5662,14 @@ function load(){
        it stays as a fallback until the user deletes it in Settings.
        Any failure removes the new core and carries on with the old
        storage, untouched, saying so plainly. */
-    var db = migrateDB(JSON.parse(raw));
+    var parsed = JSON.parse(raw);
+    noteSecrets(secretVault.decryptDb(parsed));
+    var db = migrateDB(parsed);
     var moved = false;
     try{
-      moved = writeDbFiles(storageBackend, db, storageCache).ok &&
-              verifyDbFiles(storageBackend, db);
+      moved = writeDbFiles(storageBackend, db, storageCache,
+                           {secrets:secretVault}).ok &&
+              verifyDbFiles(storageBackend, db, secretVault);
     }catch(e){ moved = false; }
     if(moved){
       storageMode = "native";
@@ -5419,6 +5683,7 @@ function load(){
       "this time, so nothing was changed — you are still on the old storage, which "+
       "has a small size limit. Freeing some space on the phone and reopening Prizora "+
       "usually fixes it.";
+    secretVault.decryptDb(legacy);
     return migrateDB(legacy);
   }
   storageMode = "native";
@@ -5447,9 +5712,11 @@ function save(opts){
   if(guarded) guarded.messages = pendingReplacement.previous;
   try{
     var ok = false;
+    opts = Object.assign({}, opts||{}, {secrets:secretVault});
     if(storageMode==="native" && storageBackend)
       ok = writeDbFiles(storageBackend, DB, storageCache, opts).ok;
-    else { localStorage.setItem(LS_KEY, JSON.stringify(DB)); ok = true; }
+    else { localStorage.setItem(LS_KEY,
+             JSON.stringify(secretVault.encryptedCopy(DB))); ok = true; }
     if(ok){ setStorageError(null); return true; }
     setStorageError(storageMode==="native"
       ? "Prizora couldn't save — the phone's storage may be full. Your newest changes are only in memory until a save works."
@@ -5462,6 +5729,52 @@ function save(opts){
   } finally {
     if(guarded) guarded.messages = shown;
   }
+}
+/* First open of 0.11.0: keys found plain are saved encrypted on the
+   spot, previous-save copy included, rather than whenever the next
+   chat happens to change something. A save that fails leaves the
+   plaintext exactly where it was and says so in the banner, and
+   the next open tries again. The older copies Prizora keeps -- the
+   pre-0.5.0 blob, the pre-import safety copy -- get the same
+   treatment just after the chat is up, each replaced only by a
+   version whose every secret encrypted and verified. An unreadable
+   recovery copy cannot be parsed to find its keys, so it is left
+   for the recovery tools, as it always was. */
+function migrateSecretsAtRest(){
+  if(!secretCodec) return;
+  var plain = !!(secretsFound && secretsFound.plaintext);
+  var bakPlain = false;
+  try{ bakPlain = storageMode==="native" && !!storageBackend &&
+    storedTextHasPlaintext(storageBackend.read("core.json.bak"), false); }
+  catch(e){}
+  if(plain || bakPlain) save();
+  setTimeout(encryptOtherStoredCopies, 600);
+}
+function encryptOtherStoredCopies(){
+  if(!secretCodec) return;
+  function local(key, backupShape){
+    try{
+      var enc = encryptStoredCopy(localStorage.getItem(key),
+                                  secretCodec, backupShape);
+      if(enc) localStorage.setItem(key, enc);
+    }catch(e){}
+  }
+  if(storageMode==="native") local(LS_KEY, false);
+  local(LS_KEY+".corrupt", false);
+  local("prizora.preimport", true);
+  if(!storageBackend) return;
+  [["backups/pre-import.json",true],
+   ["recovery/core-corrupt.json",false]].forEach(function(pair){
+    try{
+      var text = storageBackend.read(pair[0]);
+      var enc = encryptStoredCopy(text, secretCodec, pair[1]);
+      if(enc){
+        if(storageBackend.write(pair[0], enc))
+          scrubPlaintextBak(storageBackend, pair[0], enc, pair[1]);
+      } else if(text && !storedTextHasPlaintext(text, pair[1]))
+        scrubPlaintextBak(storageBackend, pair[0], text, pair[1]);
+    }catch(e){}
+  });
 }
 function renderStorageBanner(){
   var bar = document.getElementById("storagebar");
@@ -8715,7 +9028,7 @@ function offerImport(obj){
     backupUi.envelope = obj; backupUi.preview=null; backupUi.error="";
     return renderSettings();
   }
-  var got = validateBackup(obj);
+  var got = validateBackup(openBackupSecrets(obj));
   if(!got.ok) return importError(got.error+" Nothing on this phone was changed.");
   backupUi.preview = got.backup; backupUi.envelope=null; backupUi.error="";
   backupUi.importMode = "merge";
@@ -8742,9 +9055,18 @@ function readImportFile(file){
   }
 }
 function safetySnapshot(){
-  var text = JSON.stringify(currentBackup(true));
-  if(storageBackend && storageMode==="native")
-    return storageBackend.write("backups/pre-import.json", text);
+  /* Keys included, because undo must put everything back -- and
+     encrypted like everywhere else on the phone (0.11.0), locked
+     ones preserved byte for byte. This copy never leaves the phone;
+     an exported backup is the one with choices. */
+  var backup = currentBackup(true);
+  backup.data = secretVault.encryptedCopy(backup.data);
+  var text = JSON.stringify(backup);
+  if(storageBackend && storageMode==="native"){
+    var ok = storageBackend.write("backups/pre-import.json", text);
+    if(ok) scrubPlaintextBak(storageBackend, "backups/pre-import.json", text, true);
+    return ok;
+  }
   try{ localStorage.setItem("prizora.preimport", text); return true; }
   catch(e){ return false; }
 }
@@ -9119,6 +9441,54 @@ function switchRow(t, d, on, act, disabled){
     '<button class="switch'+(on?" on":"")+'" data-act="'+act+'" '+(disabled?"disabled":"")+
     ' aria-label="'+esc(t)+'"></button></div>';
 }
+/* What the encryption really does, for the phone it is on (0.11.0).
+   Strong settings, said plainly, and the limits in the same breath:
+   a trust feature oversold is a trust feature lost. */
+function secretsPrivacyHtml(){
+  var where = secretStatus==="strongbox"
+      ? "On this phone that key lives in StrongBox, the separate secure chip, and it can never be read out of it — not by Prizora, not by anything else."
+    : secretStatus==="hardware"
+      ? "On this phone that key lives in the phone's secure hardware, and it can never be read out of it — not by Prizora, not by anything else."
+    : "That key stays in Android's keystore and can never be read out of it — not by Prizora, not by anything else.";
+  var body;
+  if(secretCodec)
+    body = "<b>Your keys are encrypted on this phone.</b> API keys, search "+
+      "keys, plugin tokens and extra plugin headers are locked with "+
+      "AES-256-GCM, each one separately, under a key in Android's keystore. "+
+      where+" If someone copies Prizora's files off the phone, gets the "+
+      "phone while it is locked, or goes looking from another app, the keys "+
+      "in those files are useless — there is no password to guess, and "+
+      "cracking AES-256 is not a thing anyone can do. Backups leave keys "+
+      "out unless you choose otherwise, and the password-protected option "+
+      "is the one to choose.";
+  else if(secretStatus==="unavailable")
+    body = "<b>This phone's keystore would not work</b>, so your keys are "+
+      "stored unencrypted in Prizora's private storage rather than risk "+
+      "losing them. Other apps still cannot read that storage, and Prizora "+
+      "tries the keystore again every time it opens — if it starts "+
+      "working, your keys are encrypted then, with nothing for you to do.";
+  else
+    body = "<b>Keys in this browser copy are not encrypted.</b> They live in "+
+      "the browser's local storage, like the chats. The Android app locks "+
+      "them with AES-256-GCM under a key in Android's keystore instead.";
+  var h = '<p class="small" style="margin:0 0 10px">'+body+"</p>";
+  if(secretCodec)
+    h += '<p class="small" style="margin:0 0 10px"><b>What it is not:</b> '+
+      "magic. Anyone holding your unlocked phone can open Prizora and use "+
+      "it as you, and malware with deep access — accessibility, root "+
+      "— while the phone is unlocked is in the same position. A key "+
+      "you paste into a chat goes to the model like any other words. The "+
+      "encryption guards the files at rest; your phone's lock guards the "+
+      "phone, so keep a good one on it. Chats themselves are in Prizora's "+
+      "private storage, which Android keeps from other apps, but they are "+
+      "not encrypted this way.</p>";
+  if(secretVault.hasLocked())
+    h += '<p class="small" style="margin:0 0 10px"><b>A saved key could not '+
+      "be unlocked on this phone.</b> It was not deleted or overwritten, and "+
+      "it is never sent anywhere — paste that key again where you first "+
+      "saved it, and the new one replaces it.</p>";
+  return h;
+}
 function renderSettingsSection(id){
   var s=DB.settings, c=ensureChat();
   if(id==="connections"){
@@ -9371,6 +9741,7 @@ function renderSettingsSection(id){
   sectionPage("Privacy & about",
     '<div class="card"><p style="margin:0 0 10px"><b>Your keys and chats stay on this device.</b></p>'+
     '<p class="small" style="margin:0 0 10px">Prizora has no account and no server of its own. A message goes directly from this phone to the provider you chose, with the key you saved for that provider — and nowhere else. Memory, drafts and photos in chats are stored only here. Deleting the app deletes everything in it, unless you exported a backup in Storage &amp; backup — that file is yours, and Prizora never sees it.</p>'+
+    secretsPrivacyHtml()+
     '<p class="small" style="margin:0 0 10px"><b>Voice:</b> your speech goes to Android\'s speech recognizer. Whether that happens on this phone or through Google depends on your phone\'s speech settings — Prizora doesn\'t choose, and never records or keeps audio. The words it hears go to your chosen model, like a typed message.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Camera:</b> only while you have it switched on in a call, and only one still photo is sent with each thing you say — to your model, not to us. Camera photos are not kept in the chat.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Updates:</b> Prizora asks GitHub for its latest release — once a day on open if you leave that on, or when you tap Check. The check sends nothing about you: no account, no device, no telemetry.</p>'+
@@ -12076,7 +12447,8 @@ document.addEventListener("click", function(e){
         catch(e){ storageBackend.write("recovery/core-corrupt.json", badCore); }
       }
       var cache2 = {hashes:{}};
-      if(writeDbFiles(storageBackend, DB, cache2).ok && verifyDbFiles(storageBackend, DB)){
+      if(writeDbFiles(storageBackend, DB, cache2, {secrets:secretVault}).ok &&
+         verifyDbFiles(storageBackend, DB, secretVault)){
         storageMode="native"; storageCache=cache2; storageNotice=null;
         setStorageError(null); renderStorageBanner();
         backupUi.done="Your chats now live in the bigger file storage, verified by reading them back. The old copy is kept below until you delete it.";
@@ -12139,7 +12511,7 @@ document.addEventListener("click", function(e){
       if(stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
       var snap = preImportText(), parsed = null;
       try{ parsed = JSON.parse(snap||"null"); }catch(e){}
-      var valid = parsed && validateBackup(parsed);
+      var valid = parsed && validateBackup(openBackupSecrets(parsed));
       if(!valid || !valid.ok){ backupUi.error="The safety copy couldn't be read, so nothing was changed."; renderSettings(); break; }
       overlay={kind:"confirm", title:"Undo the last import?", yes:"Put it back",
         msg:"Prizora will go back to the safety copy taken just before the last import. Changes made since the import will be lost.",
@@ -12169,7 +12541,15 @@ document.addEventListener("click", function(e){
       renderSettings(); break;
     case "storage-export-old": {
       var oldRaw = legacyRaw();
-      if(oldRaw) saveTextFileUi("prizora-old-storage.json", "application/json", oldRaw);
+      /* Asked for by name, so it leaves usable: this phone's
+         ciphertext would be dead weight in a file, and a key that
+         will not open leaves as blank, never as a blob. */
+      if(oldRaw){
+        try{ var oldDb = JSON.parse(oldRaw);
+             createSecretVault(secretCodec).decryptDb(oldDb);
+             oldRaw = JSON.stringify(oldDb); }catch(e){}
+        saveTextFileUi("prizora-old-storage.json", "application/json", oldRaw);
+      }
       break; }
     case "storage-delete-old":
       overlay={kind:"confirm", title:"Delete the old copy?", yes:"Delete",
@@ -12796,6 +13176,7 @@ if(window.visualViewport){
 }
 initTTS();
 syncAssistantChats({quiet:true});
+migrateSecretsAtRest();
 renderStorageBanner();
 screen = (!DB.connections.length && !DB.skippedSetup) ? "welcome" : "chat";
 render();

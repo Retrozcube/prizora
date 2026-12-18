@@ -3148,6 +3148,30 @@ public class MainActivity extends Activity {
             return storageInfoNative();
         }
 
+        // ---- Secrets at rest (0.11.0). The web app decides which
+        // fields are secrets; the shell owns the key, which lives
+        // in Android's keystore and can never be read out of it --
+        // not by JS, not by this class. One value at a time, both
+        // ways null on any failure, and an encryption is only ever
+        // handed back after it has been decrypted again and matched
+        // (SecretBox), so JS can keep the plaintext it had whenever
+        // the answer is null. Nothing here logs a value.
+
+        @JavascriptInterface
+        public String secretsStatus() {
+            return SecretKeyStore.status();
+        }
+
+        @JavascriptInterface
+        public String secretEncrypt(String plain) {
+            return SecretKeyStore.encrypt(plain);
+        }
+
+        @JavascriptInterface
+        public String secretDecrypt(String stored) {
+            return SecretKeyStore.decrypt(stored);
+        }
+
         @JavascriptInterface
         public void shareBackupFile(final String text) {
             runOnUiThread(new Runnable() {

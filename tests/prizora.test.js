@@ -4219,8 +4219,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="40"/.test(manifest) && /versionName="0\.10\.10"/.test(manifest),
-     "0.10.10, versionCode 40");
+  ok(/versionCode="41"/.test(manifest) && /versionName="0\.11\.0"/.test(manifest),
+     "0.11.0, versionCode 41");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -4336,6 +4336,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       path.join(__dirname,"../src/com/retrozcube/prizora/HttpRedirects.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/CircleCore.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantSearch.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/SecretBox.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/SecretBoxTest.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/AssistantDialogTest.java")],
       {stdio:"pipe"});
     const said=cp.execFileSync(java,["-cp",out,
@@ -4350,6 +4352,10 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       "com.retrozcube.prizora.AssistantDialogTest"],{encoding:"utf8"});
     console.log(dialog.trimEnd());
     n += +dialog.match(/AssistantDialog: (\d+) checks/)[1];
+    const secrets=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.SecretBoxTest"],{encoding:"utf8"});
+    console.log(secrets.trimEnd());
+    n += +secrets.match(/SecretBox: (\d+) checks/)[1];
   }catch(e){
     if(e.code==="ENOENT") console.log("  skip - no JDK here, handoff tests not run");
     else throw e;
@@ -5134,6 +5140,455 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
 
 }
 
+
+console.log("0.11.0 secrets at rest: migration, failure, backups, first open");
+{
+  /* A real AES-256-GCM codec in the shell's format, so these are
+     not tests of a mock agreeing with itself. */
+  const nodeCrypto=require("crypto");
+  const makeCodec=(key=nodeCrypto.randomBytes(32))=>({
+    encrypt(v){ const iv=nodeCrypto.randomBytes(12);
+      const c=nodeCrypto.createCipheriv("aes-256-gcm",key,iv);
+      c.setAAD(Buffer.from("prizora-secret-v1"));
+      const body=Buffer.concat([c.update(v,"utf8"),c.final(),c.getAuthTag()]);
+      return P.SECRET_PREFIX+iv.toString("base64")+"."+body.toString("base64"); },
+    decrypt(v){ try{ if(!P.isEncryptedSecret(v)) return null;
+      const [a,b]=v.slice(P.SECRET_PREFIX.length).split(".");
+      const body=Buffer.from(b,"base64");
+      const d=nodeCrypto.createDecipheriv("aes-256-gcm",key,Buffer.from(a,"base64"));
+      d.setAAD(Buffer.from("prizora-secret-v1")); d.setAuthTag(body.slice(-16));
+      return Buffer.concat([d.update(body.slice(0,-16)),d.final()]).toString("utf8");
+    }catch(e){ return null; } }
+  });
+  const makeBackend=()=>{
+    const files=new Map(); let writes=0;
+    return {files, get writes(){return writes;},
+      read:p=>files.has(p)?files.get(p):null,
+      write:(p,t)=>{ writes++; if(files.has(p)) files.set(p+".bak",files.get(p));
+                     files.set(p,String(t)); return true; },
+      del:p=>{ files.delete(p); return true; },
+      list:d=>[...files.keys()].filter(p=>p.startsWith(d+"/")&&!p.slice(d.length+1).includes("/"))
+        .map(p=>p.slice(d.length+1)),
+      readB64:p=>files.has(p)?files.get(p):null,
+      writeB64:(p,t)=>{ files.set(p,String(t)); return true; },
+      size:p=>files.has(p)?Buffer.byteLength(files.get(p)):-1};
+  };
+  const SECRETS=["sk-home-SECRET-1","sk-cloud-SECRET-2","ghp_PLUGIN-SECRET",
+                 "X-Custom: header-SECRET","tvly-SECRET","brave-SECRET"];
+  const seedDb=()=>P.migrateDB({
+    connections:[
+      {id:"c1",provider:"custom",name:"Home PC",baseUrl:"https://model.example/v1",
+       apiKey:SECRETS[0],knownModels:["qwen-example"]},
+      {id:"c2",provider:"openrouter",name:"OpenRouter",
+       baseUrl:"https://openrouter.ai/api/v1",apiKey:SECRETS[1]},
+      {id:"c3",provider:"custom",name:"No key local",
+       baseUrl:"https://local.example/v1",apiKey:""}],
+    plugins:[{id:"p1",name:"GitHub",url:"https://mcp.example/mcp",
+              token:SECRETS[2],headersText:SECRETS[3],tools:[]}],
+    chats:[{id:"chat1",title:"Existing",connId:"c1",model:"qwen-example",
+      messages:[{role:"user",content:"earlier"},{role:"assistant",content:"answer"}],
+      thinking:null,fast:false,search:false,plugins:null,draft:"",created:1,updated:2}],
+    memories:[],activeChatId:"chat1",skippedSetup:true,
+    settings:{thinking:"medium",defaultConnId:"c1",defaultModel:"qwen-example",
+      autoCompact:false,updates:{autoCheck:false},
+      searchService:{kind:"tavily",apiKey:SECRETS[4],url:"",
+        keys:{tavily:SECRETS[4],brave:SECRETS[5],serper:""}}}});
+
+  /* The format, and keys that merely look like it */
+  {
+    const codec=makeCodec(), enc=codec.encrypt("sk-example");
+    ok(P.isEncryptedSecret(enc),"a real ciphertext is recognised");
+    ok(!P.isEncryptedSecret("sk-example") &&
+       !P.isEncryptedSecret("prizora-enc:v1:") &&
+       !P.isEncryptedSecret("prizora-enc:v1:hello") &&
+       !P.isEncryptedSecret("prizora-enc:v1:not!base64!!.also-not") &&
+       !P.isEncryptedSecret(P.SECRET_PREFIX+Buffer.alloc(12).toString("base64")+"."+
+                            Buffer.alloc(16).toString("base64")) &&
+       !P.isEncryptedSecret("") && !P.isEncryptedSecret(null) && !P.isEncryptedSecret(7),
+       "the prefix alone proves nothing: shape, IV and tag are checked");
+    eq(codec.decrypt(enc),"sk-example","and it opens");
+  }
+
+  /* Migration: every secret, the .bak too, memory untouched */
+  {
+    const codec=makeCodec(), be=makeBackend(), db=seedDb();
+    ok(P.writeDbFiles(be,db,{hashes:{}}).ok &&
+       SECRETS.every(x=>be.read("core.json").includes(x)),
+       "the old world: every key plain in core.json");
+    /* A second plain save, so the .bak is plain as well */
+    db.settings.thinking="high";
+    P.writeDbFiles(be,db,{hashes:{}});
+    ok(be.read("core.json.bak").includes(SECRETS[0]),"and plain in the .bak");
+    const vault=P.createSecretVault(codec), cache={hashes:{}};
+    const found=vault.decryptDb(db);
+    eq([found.plaintext>0,found.locked],[true,0],"the load finds plaintext, nothing locked");
+    ok(P.writeDbFiles(be,db,cache,{secrets:vault}).ok,"the migration save lands");
+    const core=be.read("core.json"), bak=be.read("core.json.bak");
+    ok(SECRETS.every(x=>!core.includes(x) && !bak.includes(x)),
+       "no connection, search, plugin or header secret plain in core or its .bak");
+    ok([...be.files.values()].every(t=>SECRETS.every(x=>!String(t).includes(x))),
+       "nor in any other file the save touched");
+    eq(db.connections[0].apiKey,SECRETS[0],"memory keeps the key the requests need");
+    const stored=JSON.parse(core);
+    eq(stored.connections[2].apiKey,"","an empty key stays empty, not a blob");
+    eq(stored.settings.searchService.keys.serper,"","and an empty search key too");
+    ok(P.isEncryptedSecret(stored.connections[0].apiKey) &&
+       P.isEncryptedSecret(stored.plugins[0].token) &&
+       P.isEncryptedSecret(stored.plugins[0].headersText) &&
+       P.isEncryptedSecret(stored.settings.searchService.keys.brave),
+       "connections, tokens, headers and every search service are in the format");
+    ok(P.verifyDbFiles(be,db,vault),"migration proof reads back the same database");
+
+    /* Idempotent and stable: no re-encryption, no rewrite */
+    const writes=be.writes;
+    ok(P.writeDbFiles(be,db,cache,{secrets:vault}).ok && be.writes===writes,
+       "an unchanged core still costs no write");
+    const fresh=P.createSecretVault(codec);
+    const back=P.readDbFiles(be,fresh);
+    eq([back.secrets.plaintext,back.secrets.locked],[0,0],"a fresh open finds only ciphertext");
+    eq(back.db.connections.map(c=>c.apiKey),[SECRETS[0],SECRETS[1],""],
+       "and every connection key comes back exactly");
+    eq([back.db.plugins[0].token,back.db.plugins[0].headersText,
+        back.db.settings.searchService.keys.tavily,
+        back.db.settings.searchService.keys.brave],
+       [SECRETS[2],SECRETS[3],SECRETS[4],SECRETS[5]],"plugins and search too");
+    eq(JSON.stringify(fresh.encryptedCopy(back.db).connections),
+       JSON.stringify(stored.connections),
+       "decrypt then save is byte-stable, never double-encrypted");
+
+    /* A crash between the clean core and the clean .bak */
+    be.files.set("core.json.bak",JSON.stringify(seedDb()));
+    const v2=P.createSecretVault(codec);
+    const db2=P.migrateDB(P.readDbFiles(be,v2).db);
+    ok(P.writeDbFiles(be,db2,{hashes:{}},{secrets:v2}).ok &&
+       SECRETS.every(x=>!be.read("core.json.bak").includes(x)),
+       "a plain .bak left by a crash is scrubbed on the next save");
+  }
+
+  /* Partial migration, edited keys, IVs, odd keys */
+  {
+    const codec=makeCodec(), be=makeBackend(), db=seedDb();
+    const v=P.createSecretVault(codec);
+    const half=v.encryptedCopy(db);
+    half.connections[1].apiKey=SECRETS[1];      /* one still plain */
+    be.write("core.json",JSON.stringify(Object.assign({},half,
+      {chats:undefined,chatOrder:["chat1"],storageSchema:2})));
+    be.write("chats/chat1.json",JSON.stringify(db.chats[0]));
+    const was=half.connections[0].apiKey;
+    const v2=P.createSecretVault(codec);
+    const got=P.readDbFiles(be,v2);
+    eq([got.secrets.plaintext,got.db.connections[1].apiKey],[1,SECRETS[1]],
+       "half-migrated storage loads whole");
+    P.writeDbFiles(be,P.migrateDB(got.db),{hashes:{}},{secrets:v2});
+    const core=JSON.parse(be.read("core.json"));
+    ok(core.connections[0].apiKey===was && P.isEncryptedSecret(core.connections[1].apiKey),
+       "the plain one encrypts, the done one is not touched");
+
+    const same=seedDb(); same.connections[1].apiKey=SECRETS[0];
+    const enc=P.createSecretVault(codec).encryptedCopy(same);
+    ok(enc.connections[0].apiKey!==enc.connections[1].apiKey,
+       "the same key in two connections is two blobs, two IVs");
+    ok(P.createSecretVault(codec).encryptedCopy(seedDb()).connections[0].apiKey!==
+       P.createSecretVault(codec).encryptedCopy(seedDb()).connections[0].apiKey,
+       "and a fresh encryption never reuses an IV");
+
+    const odd=seedDb();
+    odd.connections[0].apiKey="sk-üñïçødé-🔐-"+"x".repeat(500);
+    odd.connections[1].apiKey="prizora-enc:v1:this-is-really-my-key";
+    odd.plugins[0].headersText=("X-Long: "+"h".repeat(90)+"\n").repeat(40).slice(0,4000);
+    const v3=P.createSecretVault(codec), be3=makeBackend();
+    P.writeDbFiles(be3,odd,{hashes:{}},{secrets:v3});
+    const back=P.migrateDB(P.readDbFiles(be3,P.createSecretVault(codec)).db);
+    eq(back.connections[0].apiKey,odd.connections[0].apiKey,
+       "unicode and long keys round-trip exactly");
+    eq(back.connections[1].apiKey,"prizora-enc:v1:this-is-really-my-key",
+       "a key that starts like the format is still a key");
+    eq(back.plugins[0].headersText,odd.plugins[0].headersText,
+       "4000 characters of headers survive: decrypted before migration can trim");
+
+    /* Even a pasted value in the exact format is a secret in memory */
+    const pasted=codec.encrypt("someone elses blob");
+    const db4=seedDb(); db4.connections[0].apiKey=pasted;
+    const v4=P.createSecretVault(codec);
+    const enc4=v4.encryptedCopy(db4);
+    ok(enc4.connections[0].apiKey!==pasted && P.isEncryptedSecret(enc4.connections[0].apiKey),
+       "a format-shaped paste is encrypted like any other key");
+    const v5=P.createSecretVault(codec); v5.decryptDb(enc4);
+    eq(enc4.connections[0].apiKey,pasted,"and comes back as what was pasted");
+
+    const edited=seedDb(), v6=P.createSecretVault(codec);
+    const before=v6.encryptedCopy(edited).connections[0].apiKey;
+    edited.connections[0].apiKey="sk-brand-new-key";
+    const after=v6.encryptedCopy(edited).connections[0].apiKey;
+    ok(after!==before && codec.decrypt(after)==="sk-brand-new-key",
+       "a key edited after the update is stored encrypted directly");
+    edited.connections[0].apiKey="";
+    eq(v6.encryptedCopy(edited).connections[0].apiKey,"",
+       "and a key the user clears is really cleared");
+  }
+
+  /* Failure keeps the key: bad codec, no codec, tampered bytes */
+  {
+    const codec=makeCodec();
+    const lying={encrypt:v=>codec.encrypt("not "+v),decrypt:codec.decrypt};
+    eq(P.createSecretVault(lying).encryptedCopy(seedDb()).connections[0].apiKey,
+       SECRETS[0],"a ciphertext that does not read back is refused, plaintext kept");
+    const broken={encrypt:()=>{ throw new Error("keystore"); },
+                  decrypt:()=>{ throw new Error("keystore"); }};
+    eq(P.createSecretVault(broken).encryptedCopy(seedDb()).connections[0].apiKey,
+       SECRETS[0],"a throwing keystore keeps the key and keeps working");
+    eq(P.createSecretVault({encrypt:()=>null,decrypt:()=>null})
+         .encryptedCopy(seedDb()).plugins[0].token,SECRETS[2],
+       "a silent one too");
+    eq(P.createSecretVault(null).encryptedCopy(seedDb()).connections[0].apiKey,
+       SECRETS[0],"no keystore at all: plain stays plain, as before");
+
+    const be=makeBackend(), db=seedDb(), v=P.createSecretVault(codec);
+    P.writeDbFiles(be,db,{hashes:{}},{secrets:v});
+    const core=JSON.parse(be.read("core.json"));
+    const good=core.connections[0].apiKey;
+    core.connections[0].apiKey=good.slice(0,-4)+
+      (good.slice(-4)==="AAAA"?"BBBB":"AAAA");   /* tampered tag */
+    be.files.set("core.json",JSON.stringify(core));
+    const tampered=core.connections[0].apiKey;
+    const v2=P.createSecretVault(codec);
+    const got=P.readDbFiles(be,v2);
+    eq([got.db.connections[0].apiKey,got.secrets.locked,got.db.connections[1].apiKey],
+       ["",1,SECRETS[1]],
+       "a tampered key is blank and locked; everything else loads");
+    const db2=P.migrateDB(got.db);
+    P.writeDbFiles(be,db2,{hashes:{}},{secrets:v2});
+    eq(JSON.parse(be.read("core.json")).connections[0].apiKey,tampered,
+       "saves preserve the locked bytes exactly, never overwrite them");
+    ok(v2.hasLocked(),"and the vault can say so plainly");
+    db2.connections[0].apiKey="sk-pasted-again";
+    P.writeDbFiles(be,db2,{hashes:{}},{secrets:v2});
+    const replaced=JSON.parse(be.read("core.json")).connections[0].apiKey;
+    ok(codec.decrypt(replaced)==="sk-pasted-again" && !v2.hasLocked(),
+       "pasting the key again is the one thing that replaces it");
+
+    /* Another phone's keystore, and none at all */
+    const foreign=P.createSecretVault(makeCodec());
+    const got2=P.readDbFiles(be,foreign);
+    ok(got2.db.connections.every(c=>!c.apiKey) && got2.secrets.locked>0,
+       "another phone's ciphertext opens nothing and is sent nowhere");
+    const none=P.createSecretVault(null);
+    const got3=P.readDbFiles(be,none);
+    eq(none.encryptedCopy(got3.db).connections[1].apiKey,
+       JSON.parse(be.read("core.json")).connections[1].apiKey,
+       "with no codec the ciphertext still survives a save byte for byte");
+
+    /* A locked search key cannot change services */
+    const db4=seedDb(), v4=P.createSecretVault(codec);
+    const enc4=v4.encryptedCopy(db4);
+    const tavily=enc4.settings.searchService.keys.tavily;
+    const v5=P.createSecretVault(makeCodec());   /* wrong key: all locked */
+    v5.decryptDb(enc4);
+    enc4.settings.searchService.kind="brave";
+    enc4.settings.searchService.keys.brave="";
+    const out=v5.encryptedCopy(enc4);
+    eq(out.settings.searchService.keys.tavily,tavily,
+       "the locked Tavily key is preserved under Tavily");
+    ok(out.settings.searchService.apiKey!==tavily,
+       "and never restored as the Brave key");
+  }
+
+  /* Backups: out by default, password as before, never ciphertext */
+  {
+    const codec=makeCodec(), db=seedDb(), v=P.createSecretVault(codec);
+    v.encryptedCopy(db);                          /* as a save would */
+    const keyless=P.makeBackup(db,{includeKeys:false});
+    ok(SECRETS.every(x=>!JSON.stringify(keyless).includes(x)) &&
+       !JSON.stringify(keyless).includes(P.SECRET_PREFIX),
+       "the default backup has no keys and no ciphertext");
+    const withKeys=P.makeBackup(db,{includeKeys:true});
+    ok(JSON.stringify(withKeys).includes(SECRETS[0]) &&
+       !JSON.stringify(withKeys).includes(P.SECRET_PREFIX),
+       "keys included means the keys, never this phone's ciphertext");
+    const envelope=await P.encryptBackup(withKeys,"a-good-password");
+    ok(SECRETS.every(x=>!JSON.stringify(envelope).includes(x)),
+       "the password file shows none of them");
+    const opened=await P.decryptBackup(envelope,"a-good-password");
+    eq(opened.data.connections[0].apiKey,SECRETS[0],
+       "and the password round trip is exactly as before");
+    const valid=P.validateBackup(opened);
+    ok(valid.ok,"the opened backup imports");
+    const be=makeBackend();
+    P.writeDbFiles(be,valid.backup.data,{hashes:{}},{secrets:P.createSecretVault(codec)});
+    ok(SECRETS.every(x=>!be.read("core.json").includes(x)),
+       "imported keys are keystore-encrypted on save, on the new phone too");
+
+    /* The older copies on the phone */
+    const legacy=JSON.stringify(seedDb());
+    const encLegacy=P.encryptStoredCopy(legacy,codec,false);
+    ok(encLegacy && SECRETS.every(x=>!encLegacy.includes(x)),
+       "the pre-0.5.0 blob is encrypted in place");
+    eq(P.encryptStoredCopy(encLegacy,codec,false),null,
+       "and a second run leaves it exactly as it is");
+    const snap=JSON.stringify(P.makeBackup(seedDb(),{includeKeys:true}));
+    const encSnap=P.encryptStoredCopy(snap,codec,true);
+    ok(encSnap && SECRETS.every(x=>!encSnap.includes(x)) &&
+       JSON.parse(encSnap).format===P.BACKUP_FORMAT,
+       "the pre-import safety copy too, shape intact");
+    eq(P.encryptStoredCopy("not json {",codec,false),null,
+       "an unreadable copy is left for the recovery tools");
+    eq(P.encryptStoredCopy(legacy,{encrypt:()=>null,decrypt:()=>null},false),null,
+       "a copy that will not encrypt cleanly is not half-replaced");
+    eq(P.encryptStoredCopy(legacy,null,false),null,"and no codec changes nothing");
+  }
+
+  /* The shell's half, in source: settings a phone must confirm */
+  {
+    const read=n=>fs.readFileSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora/"+n),"utf8");
+    const box=read("SecretBox.java"), ks=read("SecretKeyStore.java"),
+          main=read("MainActivity.java"), core=read("AssistantCore.java"),
+          session=read("PrizoraAssistantSession.java");
+    const manifest=fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
+    ok(/AES\/GCM\/NoPadding/.test(box) && /TAG_BITS = 128/.test(box) &&
+       /IV_BYTES = 12/.test(box) && /updateAAD/.test(box) &&
+       /plain\.equals\(decrypt\(key, stored\)\)/.test(box),
+       "AES-GCM, 128-bit tag, 12-byte IV, purpose bound in, read-back proved");
+    ok(/setKeySize\(256\)/.test(ks) && /BLOCK_MODE_GCM/.test(ks) &&
+       /PURPOSE_ENCRYPT \| KeyProperties\.PURPOSE_DECRYPT/.test(ks) &&
+       /setRandomizedEncryptionRequired\(true\)/.test(ks),
+       "a 256-bit keystore key, GCM only, the keystore chooses every IV");
+    ok(/setIsStrongBoxBacked\(true\)/.test(ks) && /create\(store, false\)/.test(ks) &&
+       /8192/.test(ks),
+       "StrongBox first, proved with a big secret, plain keystore behind it");
+    ok(/setUserAuthenticationRequired\(false\)/.test(ks) &&
+       /setInvalidatedByBiometricEnrollment\(false\)/.test(ks),
+       "no fingerprint gate: the assistant answers, re-enrolling costs nothing");
+    ok(/containsAlias\(ALIAS\)/.test(ks) && /never/.test(ks) &&
+       !/Log\.|System\.out|printStackTrace/.test(box+ks),
+       "an existing key is never regenerated, and nothing is logged");
+    ok(/secretEncrypt/.test(main) && /secretDecrypt/.test(main) &&
+       /secretsStatus/.test(main) && /SecretKeyStore\.opener\(\)/.test(session) &&
+       /keyLocked/.test(core) && /keyLocked/.test(session),
+       "bridge and assistant share the one keystore; a locked key is said plainly");
+    ok(/android:allowBackup="false"/.test(manifest),
+       "and Android backup still takes none of it");
+  }
+
+  /* Through the UI: the first open of the update */
+  const makeCtx=(opts)=>{
+    opts=opts||{};
+    const store=new Map(opts.local||[]), be=makeBackend();
+    (opts.files||[]).forEach(([p,t])=>be.files.set(p,t));
+    ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const reqs=[]; let ctx=null;
+    const native={
+      request(id,method,url,headersJson,body,stream){
+        const req={id,method,url,headers:JSON.parse(headersJson),
+                   body:body?JSON.parse(body):null,stream};
+        reqs.push(req);
+        setTimeout(()=>{
+          ctx.window.__prizoraEvent(id,"status",b64(JSON.stringify({status:200,headers:{}})));
+          ctx.window.__prizoraEvent(id,"data",b64(sse("Still here.")));
+          ctx.window.__prizoraEvent(id,"data",b64("data: [DONE]\n"));
+          ctx.window.__prizoraEvent(id,"end",b64("")); },5);
+      },
+      cancel(){}, appVersion:()=>"0.11.0", copyText:()=>true, notify(){},
+      hasPermission:()=>true, requestPermission(){}, keepAwake(){},
+      speechStart(){}, speechStop(){}, speechCancel(){},
+      ttsInit(){}, ttsSpeak(){}, ttsStop(){}, shareText(){},
+      storageRead:be.read, storageWrite:be.write, storageDelete:be.del,
+      storageList:p=>JSON.stringify(be.list(p)),
+      storageReadBase64:be.readB64, storageWriteBase64:be.writeB64,
+      storageSize:be.size,
+      storageInfo:()=>JSON.stringify({freeBytes:1e10,
+        files:[...be.files.keys()].map(p=>({path:p,bytes:be.size(p)}))}),
+      secretsStatus:()=>opts.status===undefined?"strongbox":opts.status,
+      secretEncrypt:v=>opts.codec?opts.codec.encrypt(v):null,
+      secretDecrypt:v=>opts.codec?opts.codec.decrypt(v):null,
+      incomingReady(){}, assistantActiveChats:()=>"[]",
+      assistantStatus:()=>JSON.stringify({state:"prizora"})
+    };
+    ctx=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,TextEncoder,
+      crypto:globalThis.crypto,URL,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store.has(k)?store.get(k):null,
+                    setItem:(k,v)=>store.set(k,String(v)),
+                    removeItem:k=>store.delete(k)},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx.window=ctx; ctx.window.PrizoraNative=native;
+    ctx.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx,{filename:"index.html"});
+    const waitFor=async(fn,what)=>{ for(let i=0;i<600;i++){ if(fn()) return; await sleep(10); }
+      throw new Error("timed out waiting for "+what); };
+    return {be,store,reqs,waitFor,
+      app:()=>registry.get("app").innerHTML,
+      bar:()=>registry.get("storagebar").innerHTML,
+      modelReqs:()=>reqs.filter(r=>r.url.includes("/chat/completions"))};
+  };
+  const plainFiles=()=>{
+    const be=makeBackend(); P.writeDbFiles(be,seedDb(),{hashes:{}});
+    be.files.set("core.json.bak",be.read("core.json"));
+    be.files.set("backups/pre-import.json",
+      JSON.stringify(P.makeBackup(seedDb(),{includeKeys:true})));
+    return [...be.files.entries()];
+  };
+  {
+    const codec=makeCodec();
+    const A=makeCtx({codec,files:plainFiles(),
+      local:[["prizora.v1",JSON.stringify(seedDb())]]});
+    ok(SECRETS.every(x=>!A.be.read("core.json").includes(x) &&
+                       !A.be.read("core.json.bak").includes(x)),
+       "first open: core and its .bak encrypted before anything else happens");
+    ok(/earlier/.test(A.app()) && /answer/.test(A.app()),"and the chat is simply there");
+    await A.waitFor(()=>SECRETS.every(x=>
+      !String(A.store.get("prizora.v1")).includes(x) &&
+      !A.be.read("backups/pre-import.json").includes(x)),"older copies");
+    ok(true,"the pre-0.5.0 blob and the safety copy follow just after");
+    registry.get("composer").value="are you still set up?";
+    fire("composer","input"); click({"data-act":"send"});
+    await A.waitFor(()=>A.modelReqs().length===1,"model request");
+    eq(A.modelReqs()[0].headers.Authorization,"Bearer "+SECRETS[0],
+       "the request carries the real key, decrypted in memory only");
+    await sleep(80);
+    ok(SECRETS.every(x=>[...A.be.files.values()].every(t=>!String(t).includes(x))),
+       "and after a reply and its saves, no file holds a plain secret");
+    click({"data-act":"settings"});
+    click({"data-act":"open-settings","data-id":"privacy"});
+    ok(/encrypted on this phone/.test(A.app()) && /AES-256-GCM/.test(A.app()) &&
+       /StrongBox/.test(A.app()),
+       "Settings says what is encrypted, and where the key lives");
+    ok(/unlocked phone can open Prizora/.test(A.app()) &&
+       /not.*magic|magic\./.test(A.app()) && /Chats themselves/.test(A.app()),
+       "and what it does not protect, in the same breath");
+  }
+  {
+    /* A phone whose keystore will not work */
+    const B=makeCtx({codec:null,status:"",files:plainFiles()});
+    ok(B.be.read("core.json").includes(SECRETS[0]) && /earlier/.test(B.app()),
+       "no keystore: nothing is lost and the app opens as before");
+    click({"data-act":"settings"});
+    click({"data-act":"open-settings","data-id":"privacy"});
+    ok(/keystore would not work/.test(B.app()) &&
+       /rather than risk/.test(B.app()),
+       "and Settings says so plainly instead of claiming encryption");
+  }
+  {
+    /* Encrypted by a key this phone no longer has */
+    const be=makeBackend();
+    P.writeDbFiles(be,seedDb(),{hashes:{}},
+      {secrets:P.createSecretVault(makeCodec())});
+    const was=be.read("core.json");
+    const C=makeCtx({codec:makeCodec(),files:[...be.files.entries()]});
+    ok(/could not be unlocked/.test(C.bar()),
+       "a locked key is a banner, not a mystery 401");
+    eq(C.be.read("core.json"),was,"and opening the app overwrote nothing");
+    click({"data-act":"settings"});
+    click({"data-act":"open-settings","data-id":"privacy"});
+    ok(/not deleted or overwritten/.test(C.app()),
+       "Settings repeats it where someone would look");
+  }
+}
 
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

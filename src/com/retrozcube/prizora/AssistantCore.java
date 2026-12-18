@@ -46,6 +46,8 @@ final class AssistantCore {
         String name;
         String baseUrl;
         String apiKey;
+        /** A key is saved but would not open (0.11.0): never sent. */
+        boolean keyLocked;
         boolean modelsCurated;
         final List<String> knownModels = new ArrayList<String>();
         /** id -> display name (null when the user never renamed it). */
@@ -68,6 +70,7 @@ final class AssistantCore {
         boolean webSearch = true;   // 0.10.6: Settings governs the assistant
         String searchKind = "tavily";
         String searchKey = "";
+        boolean searchKeyLocked;
         String searchUrl = "";
         /** Plain reason the setup could not be read, or null. */
         String problem;
@@ -112,9 +115,54 @@ final class AssistantCore {
         return s == null ? "" : s;
     }
 
+    /** One stored secret, opened: the value, or locked and blank. */
+    static final class Opened {
+        String value = "";
+        boolean locked;
+    }
+
+    /**
+     * Secrets at rest (0.11.0), the dialog's half. A plain value is
+     * a phone that has not opened the app since the update yet, and
+     * it works exactly as it always did -- the app encrypts on its
+     * first open, the dialog never writes core.json. An encrypted
+     * value is opened with the phone's keystore, and one that will
+     * not open becomes blank-and-locked: the ciphertext itself is
+     * never sent to a provider as if it were a key, and nothing
+     * here can overwrite it.
+     */
+    static Opened openSecret(String stored, SecretBox.Opener opener) {
+        Opened out = new Opened();
+        if (stored == null || stored.length() == 0) {
+            return out;
+        }
+        if (!SecretBox.isEncrypted(stored)) {
+            out.value = stored;
+            return out;
+        }
+        String plain = null;
+        try {
+            plain = opener == null ? null : opener.decrypt(stored);
+        } catch (Exception e) {
+            plain = null;
+        }
+        if (plain == null) {
+            out.locked = true;
+        } else {
+            out.value = plain;
+        }
+        return out;
+    }
+
     /** core.json (and the open chat, for last-used) into a Config. */
     static Config configFrom(Map<String, Object> core,
                              Map<String, Object> activeChat) {
+        return configFrom(core, activeChat, null);
+    }
+
+    static Config configFrom(Map<String, Object> core,
+                             Map<String, Object> activeChat,
+                             SecretBox.Opener opener) {
         Config config = new Config();
         if (core == null) {
             return config;
@@ -131,7 +179,10 @@ final class AssistantCore {
                 c.provider = AssistantJson.stringOr(m, "provider", "custom");
                 c.name = AssistantJson.stringOr(m, "name", "Connection");
                 c.baseUrl = AssistantJson.string(m, "baseUrl");
-                c.apiKey = AssistantJson.stringOr(m, "apiKey", "");
+                Opened key = openSecret(
+                        AssistantJson.stringOr(m, "apiKey", ""), opener);
+                c.apiKey = key.value;
+                c.keyLocked = key.locked;
                 c.modelsCurated = AssistantJson.bool(m, "modelsCurated", false);
                 if (c.id == null || c.baseUrl == null
                         || c.baseUrl.trim().length() == 0) {
@@ -202,8 +253,10 @@ final class AssistantCore {
                 Map<String, Object> keys = AssistantJson.object(svc.get("keys"));
                 String key = keys == null ? null
                         : AssistantJson.string(keys, config.searchKind);
-                config.searchKey = orEmpty(key != null ? key
-                        : AssistantJson.string(svc, "apiKey")).trim();
+                Opened search = openSecret(orEmpty(key != null ? key
+                        : AssistantJson.string(svc, "apiKey")), opener);
+                config.searchKey = search.value.trim();
+                config.searchKeyLocked = search.locked;
                 config.searchUrl = orEmpty(AssistantJson.string(svc, "url"));
             }
             config.defaultConnId = AssistantJson.string(settings, "defaultConnId");

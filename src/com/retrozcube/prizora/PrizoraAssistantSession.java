@@ -260,7 +260,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         setTheme(R.style.AssistantTheme);
         updateShowContext();
         setUiEnabled(true);
-        store = new AssistantStore(getContext().getFilesDir());
+        store = new AssistantStore(getContext().getFilesDir(),
+                SecretKeyStore.opener());
         // Shutting the screen off ends the invocation (0.10.3). A
         // session is kept around between invocations, and the lock
         // screen callback alone did not put the circle layer away:
@@ -1882,6 +1883,14 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             setupNotice("No connection is set up yet, so there is no model "
                     + "to answer. Your question is kept in this chat \u2014 set "
                     + "one up in Prizora and it is right there.", "Open setup");
+            return false;
+        }
+        if (conn.keyLocked) {
+            setupNotice("This connection's saved key could not be "
+                    + "unlocked on this phone, so Prizora will not send "
+                    + "anything with it. Nothing was deleted \u2014 open "
+                    + "Prizora and paste the key again to replace it. "
+                    + "Your question is kept in this chat.", "Open Prizora");
             return false;
         }
         if (chat.model == null) {

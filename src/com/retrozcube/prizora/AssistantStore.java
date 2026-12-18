@@ -43,9 +43,16 @@ final class AssistantStore {
             ConcurrentHashMap.newKeySet();
 
     private final File root;
+    private final SecretBox.Opener opener;
 
     AssistantStore(File filesDir) {
+        this(filesDir, null);
+    }
+
+    /** The opener is the phone's keystore (0.11.0); tests bring their own. */
+    AssistantStore(File filesDir, SecretBox.Opener opener) {
         this.root = new File(filesDir, "prizora-data");
+        this.opener = opener;
     }
 
     static void markActive(String chatId) {
@@ -106,7 +113,7 @@ final class AssistantStore {
             active = readJsonWithBak(
                     new File(new File(root, "chats"), activeId + ".json"));
         }
-        return AssistantCore.configFrom(core, active);
+        return AssistantCore.configFrom(core, active, opener);
     }
 
     /**

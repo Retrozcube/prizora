@@ -1222,3 +1222,42 @@ now.
 Same signing key, no new permissions, data untouched. Needs the
 phone: tap + (small sheet, no scroll), then a chat's 3 dots in the
 drawer for web, plugins, condense and export.
+
+## 0.11.0 (versionCode 41) -- keys encrypted on the phone
+
+API keys, search keys, MCP tokens and extra MCP headers were plain
+text in Prizora's private files. Private meant other apps could not
+read them, but a copy of the files was a copy of the keys. Now each
+secret is AES-256-GCM on its own -- a fresh random IV the keystore
+itself chooses, a 128-bit tag, a purpose string bound in -- under a
+256-bit key generated in Android's keystore, StrongBox first where
+the phone has the secure chip, the ordinary hardware keystore
+behind it, non-exportable either way. Settings -> Privacy & about
+says which one the phone gave, and what it does not protect: an
+unlocked phone in someone's hand is that person's phone, and chats
+are private storage, not this encryption. No fingerprint gate, on
+purpose, so the assistant answers when summoned and re-enrolling a
+fingerprint costs nothing.
+
+Migration is built to never lose the only copy of a setup. Keys
+found plain on the first open are encrypted on the spot, previous-
+save .bak, pre-0.5.0 blob and pre-import safety copy included; a
+ciphertext is accepted only after it decrypts back to the original,
+and any failure keeps the plaintext and keeps working. An existing
+keystore key is never regenerated, a new one must prove a small and
+an 8k round trip before anything trusts it, a stored value that
+will not open is blank-and-locked -- never sent as a key, never
+overwritten, replaced only by pasting the key again -- and a phone
+whose keystore will not work keeps its keys and says so in Settings
+instead of claiming encryption. Decryption runs before migration
+bounds any field, ciphertext is stable per field so unchanged saves
+stay free, and the assistant shares the one keystore (plain storage
+still works before the app's first open). Backups are unchanged
+from outside: keys out by default, password-encrypted if chosen,
+never this phone's ciphertext; imported keys encrypt on save.
+
+Same signing key, no new permissions, UI unchanged but the privacy
+words. 1426 checks, the crypto driven for real in node and on a
+plain JVM. Needs the phone: open it (chat works, keys still filled
+in), the assistant, and Settings -> Privacy & about for StrongBox
+or hardware.
