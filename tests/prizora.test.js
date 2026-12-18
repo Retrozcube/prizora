@@ -164,6 +164,21 @@ eq(P.parseSearchResults("brave",{web:{results:[{title:"T",url:"https://a.b",desc
 eq(P.parseSearchResults("serper",{organic:[{title:"T",link:"https://a.b",snippet:"s"}]}).length,1,"Serper shape");
 eq(P.parseSearchTrigger("search the web for the game score"),"the game score","spoken trigger");
 eq(P.parseSearchTrigger("what is a web browser"),null,"no false trigger");
+/* Sources said like a person (0.9.2), never the raw address */
+{
+  const e=P.sourceDisplay("https://www.espn.com/nba/story/_/id/12345678/blazers-win-at-home");
+  ok(e.site==="ESPN · espn.com" && /Blazers win at home/.test(e.title),
+     "a bare ESPN address becomes its story and site");
+  eq(P.sourceDisplay("https://www.nytimes.com/2026/12/17/sports/basketball/blazers-lillard.html").site,
+     "New York Times · nytimes.com","known sites get their real names");
+  const t=P.sourceDisplay({title:"Dame update",url:"https://www.si.com/nba/trailblazers/x"});
+  ok(t.title==="Dame update" && /Sports Illustrated/.test(t.site),
+     "a provider title wins, site underneath");
+  const bare=P.sourceDisplay("https://example.com/123456");
+  ok(bare.title==="Example" && bare.site==="example.com",
+     "an unreadable address is just the site, not clutter");
+  eq(P.sourceDisplay("not a url").title,"Source","garbage stays plain");
+}
 
 console.log("auto-compact thresholds / no loop");
 const base={enabled:true,limit:32000,pct:75,messageCount:20,lastAttemptTokens:null};
@@ -4196,8 +4211,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="27"/.test(manifest) && /versionName="0\.9\.1"/.test(manifest),
-     "0.9.1, versionCode 27");
+  ok(/versionCode="28"/.test(manifest) && /versionName="0\.9\.2"/.test(manifest),
+     "0.9.2, versionCode 28");
   ok(/setDecorFitsSystemWindows\(false\)/.test(session) &&
      /Type\.systemBars\(\)/.test(session) && /Type\.ime\(\)/.test(session) &&
      /WindowInsetsAnimation/.test(session) && /navigation_bar_height/.test(session) &&
@@ -4817,6 +4832,36 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
   ok(/App updates|updates/i.test(A.app()),"a quick tile opens its section");
   click({"data-act":"back-settings"});
   await sleep(20);
+
+
+  /* Sources as one chip (0.9.2): five raw addresses was the clutter */
+  inbox("asrc1",1,[{role:"user",content:"Blazers news?"},
+    {role:"assistant",content:"Here is the latest.",model:"qwen-example",
+     searchLabel:"Searched with Unsloth",
+     sources:["https://www.espn.com/nba/story/_/id/12345678/blazers-win-at-home",
+       "https://www.si.com/nba/trailblazers/news/dame-injury-update",
+       "https://www.vavel.com/en-us/nba/2026/12/17/blazers-recap.html",
+       {title:"CBS game recap",url:"https://www.cbssports.com/nba/news/blazers/"},
+       "https://www.nytimes.com/2026/12/17/sports/basketball/blazers-lillard.html"]}],
+    {title:"Blazers news"});
+  A.emit("incoming","assistant",{action:"open-chat",chatId:"asrc1"});
+  await sleep(60);
+  {
+    const app=A.app();
+    ok(/<details class="sources">/.test(app) && /5 sources/.test(app) &&
+       !/<details class="sources" open/.test(app),
+       "one closed chip under the reply, with the count");
+    ok(/Searched with Unsloth/.test(app) &&
+       (app.match(/Searched with Unsloth/g)||[]).length===1,
+       "the searched line rides on the chip, said once");
+    ok(/ESPN · espn\.com/.test(app) && /Sports Illustrated/.test(app) &&
+       /CBS game recap/.test(app) && /New York Times/.test(app),
+       "opened, it is clean site names and titles");
+    ok(!/>https:\/\/www\.espn\.com/.test(app) && !/SOURCES</.test(app),
+       "no raw addresses on screen, no tall sources block");
+    ok(/href="https:\/\/www\.espn\.com\/nba/.test(app),
+       "and the links themselves are exactly where they were");
+  }
 
   /* No connection: setup, with the question kept */
   const B=makeCtx({connections:[],chats:[],memories:[],activeChatId:null,

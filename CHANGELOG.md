@@ -922,3 +922,23 @@ appears with the typed words kept, the photo itself is in the model
 request, saved on the message, and shown in the bubble. Same
 signing key, no new permissions, existing data untouched. Needs
 the phone: pick the same Google Photos screenshot again and send.
+
+## 0.9.2 (versionCode 28) -- sources as one chip
+
+A searched reply on a real phone ended in five full raw addresses --
+ESPN, SI, Vavel, CBS, NYT, every character of every URL -- taller
+than the answer. Now a reply carries one small chip, "5 sources ·
+Searched with Unsloth", and the list exists only when it is tapped:
+numbered rows with the story title when the provider gave one (or a
+readable name from the page when it did not), the site and domain
+underneath in plain names (ESPN, Sports Illustrated, New York
+Times, Blazer's Edge), and the whole row tappable to the exact link
+that was always there. An unreadable address is just its site. The
+searched line rides on the chip and is said once; a searched reply
+with no sources still says which search ran. Archived originals get
+the same chip. The assistant dialog has no web search, so it has no
+sources to clutter -- a dialog chat opened in the app behaves like
+any other. Exports still carry the full links, because a file is
+where addresses belong.
+
+1256 checks. Same signing key, no new permissions, data untouched.

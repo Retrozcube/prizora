@@ -185,9 +185,30 @@ details.think{margin:0 0 10px;background:var(--bg2);border:1px solid var(--line)
 details.think summary{padding:11px 14px;cursor:pointer;color:var(--muted);font-size:13.5px;font-weight:680;list-style:none}
 details.think summary::-webkit-details-marker{display:none}
 details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white-space:pre-wrap;word-break:break-word}
-.sources{margin-top:12px;padding-top:11px;border-top:1px solid var(--line)}
-.sources .st{font-size:12px;font-weight:720;letter-spacing:.7px;color:var(--faint);margin-bottom:7px}
-.sources a{display:block;padding:7px 0;font-size:13.5px;word-break:break-all;text-decoration:none}
+/* Sources as one chip (0.9.2): the count under the reply, the list
+   only when asked for. */
+.sources{margin-top:10px}
+.sources summary{display:inline-flex;align-items:center;gap:7px;cursor:pointer;
+  list-style:none;background:var(--surface2);border:1px solid var(--line);
+  border-radius:999px;padding:7px 13px 7px 10px;min-height:38px;
+  font-size:13px;font-weight:650;color:var(--muted)}
+.sources summary::-webkit-details-marker{display:none}
+.sources summary svg{width:16px;height:16px;flex:none}
+.sources summary .searched{color:#7fe3c0;font-weight:600}
+.sources summary .chev{transition:transform .15s}
+.sources[open] summary .chev{transform:rotate(180deg)}
+.sources .slist{margin-top:8px;background:var(--bg2);border:1px solid var(--line);
+  border-radius:15px;overflow:hidden}
+.sources a{display:flex;align-items:center;gap:11px;padding:10px 13px;
+  min-height:52px;text-decoration:none;color:var(--text)}
+.sources a+a{border-top:1px solid var(--line)}
+.sources a:active{background:var(--surface2)}
+.sources .snum{width:24px;height:24px;flex:none;border-radius:8px;display:grid;
+  place-items:center;background:var(--surface3);color:var(--muted);
+  font-size:11.5px;font-weight:720}
+.sources .st2{font-size:14px;font-weight:600;line-height:1.35;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sources .sd{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .meta-note{font-size:12px;color:var(--faint);margin-top:6px}
 .statusline{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px;padding:2px 3px}
 .dots{display:inline-flex;gap:4px}
@@ -2600,6 +2621,52 @@ function sourceLabel(src){
   return src.title && src.title!==src.url ? src.title : (src.url||"");
 }
 function sourceUrl(src){ return typeof src==="string" ? src : (src && src.url) || ""; }
+/* One source, said like a person (0.9.2): a title when the provider
+   gave one, else a readable guess from the page name, and the site
+   underneath. Never the raw address -- five of those under a reply
+   was the clutter a real phone complained about. The link itself is
+   unchanged; only its label is. */
+var SOURCE_SITE_NAMES = {espn:"ESPN", si:"Sports Illustrated",
+  cbssports:"CBS Sports", cbsnews:"CBS News", nytimes:"New York Times",
+  washingtonpost:"Washington Post", theathletic:"The Athletic",
+  wikipedia:"Wikipedia", github:"GitHub", youtube:"YouTube",
+  nba:"NBA.com", nfl:"NFL.com", mlb:"MLB.com", bbc:"BBC", cnn:"CNN",
+  reuters:"Reuters", apnews:"AP News", bleacherreport:"Bleacher Report",
+  yahoo:"Yahoo", google:"Google", reddit:"Reddit", x:"X",
+  stackoverflow:"Stack Overflow", huggingface:"Hugging Face",
+  arxiv:"arXiv", nvidia:"NVIDIA", theverge:"The Verge",
+  arstechnica:"Ars Technica", ign:"IGN", polygon:"Polygon",
+  eurogamer:"Eurogamer", gamespot:"GameSpot", xbox:"Xbox",
+  playstation:"PlayStation", nintendo:"Nintendo", steam:"Steam",
+  oregonlive:"OregonLive", blazersedge:"Blazer's Edge", katu:"KATU"};
+function sourceDisplay(src){
+  var u = sourceUrl(src), t = sourceLabel(src), host = "", path = "";
+  try{ var p = new URL(u); host = p.hostname.replace(/^www\./,"");
+       path = p.pathname||""; }catch(e){}
+  if(!host) return {title:(t && t!==u) ? t : "Source", site:"", url:u};
+  var labels = host.split(".").filter(Boolean);
+  var main = labels.length>1 ? labels[labels.length-2] : labels[0];
+  var site = SOURCE_SITE_NAMES[main] ||
+    main.replace(/[-_]+/g," ").replace(/\b\w/g, function(ch){ return ch.toUpperCase(); });
+  var title = (t && t!==u && !/^https?:\/\//i.test(t)) ? t : "";
+  if(!title){
+    /* The last readable piece of the address: a story slug beats a
+       number, and anything unreadable just leaves the site name. */
+    var pieces = path.split("/").map(function(x){
+      try{ return decodeURIComponent(x); }catch(e){ return x; }
+    }).filter(function(x){
+      return x && !/^\d+$/.test(x) && !/^[0-9a-f]{16,}$/i.test(x) &&
+             !/^(index|story|article|articles|news|en|us|amp)$/i.test(x);
+    });
+    var slug = pieces.length ? pieces[pieces.length-1] : "";
+    slug = slug.replace(/\.(html?|php|aspx?)$/i,"")
+               .replace(/[-_]+/g," ").replace(/\s+\d{5,}$/,"").trim();
+    if(slug.length>=8 && /[a-z]{3}/i.test(slug))
+      title = slug.charAt(0).toUpperCase()+slug.slice(1);
+  }
+  if(title.length>110) title = title.slice(0,107).trim()+"…";
+  return {title:title || site, site:title ? site+" · "+host : host, url:u};
+}
 function exportChatMarkdown(chat, connName){
   var c = chat||{}, lines=[];
   lines.push("# "+(c.title||"Prizora chat"), "");
@@ -4840,7 +4907,7 @@ if(typeof module!=="undefined" && module.exports){
     undoCondenseInChat:undoCondenseInChat,
     chatMatches:chatMatches,sortChats:sortChats,computeTokPerSec:computeTokPerSec,
     looksVisionCapable:looksVisionCapable,codeWrapHtml:codeWrapHtml,previewDocument:previewDocument,
-    sourceUrl:sourceUrl,sourceLabel:sourceLabel,searchKey:searchKey,withGuessedScheme:withGuessedScheme,
+    sourceUrl:sourceUrl,sourceLabel:sourceLabel,sourceDisplay:sourceDisplay,searchKey:searchKey,withGuessedScheme:withGuessedScheme,
     scrollDistanceFromBottom:scrollDistanceFromBottom,nextPinnedToBottom:nextPinnedToBottom,
     normalizeSavedModels:normalizeSavedModels,savedModelOf:savedModelOf,
     modelDisplayName:modelDisplayName,addSavedModel:addSavedModel,
@@ -7091,14 +7158,21 @@ function cachedMarkdown(m){
 }
 function sourcesHtml(m){
   if(!m.sources || !m.sources.length) return "";
-  return '<div class="sources"><div class="st">SOURCES</div>'+
-    m.sources.map(s=>{
-      var u=sourceUrl(s), t=sourceLabel(s), host="";
-      try{ host=new URL(u).hostname.replace(/^www\./,""); }catch(e){}
-      var label = (t && t!==u) ? t+(host?" — "+host:"") : u;
-      return '<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(label)+"</a>";
-    }).join("")+"</div>";
+  var n = m.sources.length;
+  return '<details class="sources"><summary>'+ICON.globe+
+    n+(n===1?" source":" sources")+
+    (m.searchLabel ? ' <span class="searched">· '+esc(m.searchLabel)+"</span>" : "")+
+    ICON.chev+'</summary><div class="slist">'+
+    m.sources.map(function(src,i){
+      var d = sourceDisplay(src);
+      return '<a href="'+esc(d.url)+'" target="_blank" rel="noopener noreferrer">'+
+        '<span class="snum">'+(i+1)+'</span><span class="grow" style="flex:1;min-width:0">'+
+        '<div class="st2">'+esc(d.title)+'</div>'+
+        (d.site ? '<div class="sd">'+esc(d.site)+"</div>" : "")+
+        '</span><span class="faint">&#8250;</span></a>';
+    }).join("")+"</div></details>";
 }
+
 function messageHtml(c, m, idx){
   if(m.role==="note"){
     var arch = m.condenseId ? archiveById(c, m.condenseId) : null;
@@ -7147,7 +7221,8 @@ function messageHtml(c, m, idx){
   if(m.error) h += '<div class="notice err" style="margin:4px 0 0">'+esc(m.error)+"</div>";
   h += sourcesHtml(m);
   var stats = [];
-  if(m.searchLabel) stats.push('<span class="searched">'+esc(m.searchLabel)+"</span>");
+  if(m.searchLabel && !(m.sources && m.sources.length))
+    stats.push('<span class="searched">'+esc(m.searchLabel)+"</span>");
   if(m.stats && m.stats.rate)
     stats.push("<span>"+(m.stats.exact?"":"~")+m.stats.rate+" tokens/sec"+
       (m.stats.tokens?" · "+fmtTokens(m.stats.tokens)+" tokens":"")+"</span>");
