@@ -22,12 +22,13 @@ public class PrizoraAssistantService extends VoiceInteractionService {
     @Override
     public void onReady() {
         super.onReady();
-        // Assist structure never; the screenshot only while Circle
-        // to Ask is on in Settings (0.10.0). The session re-checks
-        // the switch before every invocation, so turning it off
-        // takes effect without waiting for a rebind.
-        setDisabledShowContext(VoiceInteractionSession.SHOW_WITH_ASSIST
-                | (ScreenConsent.circleToAsk(this)
-                        ? 0 : VoiceInteractionSession.SHOW_WITH_SCREENSHOT));
+        // Assist structure never. The screenshot is NOT disabled
+        // here (0.10.1): this runs once, at bind, so disabling it
+        // while Circle to Ask was still off meant turning the switch
+        // on later changed nothing until Android happened to rebind
+        // -- exactly the bug a real phone reported. The session
+        // decides before every invocation, from the switch as it is
+        // then, and keeps nothing without consent either way.
+        setDisabledShowContext(VoiceInteractionSession.SHOW_WITH_ASSIST);
     }
 }

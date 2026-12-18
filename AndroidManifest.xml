@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.retrozcube.prizora"
-    android:versionCode="30"
-    android:versionName="0.10.0">
+    android:versionCode="31"
+    android:versionName="0.10.1">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -22,6 +22,12 @@
          Install in the system prompt, and Android itself rejects anything
          not signed with this app's key. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Circle to Ask fallback (0.10.1): only when the phone will not
+         hand its assistant a screenshot, only after the system's own
+         capture dialog, one frame in a media-projection foreground
+         service that stops itself. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- No MODIFY_AUDIO_SETTINGS: SpeechRecognizer and TextToSpeech manage
          their own audio routing/focus, and the shell never changes audio mode. -->
 
@@ -165,5 +171,14 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+        <activity
+            android:name=".CircleCaptureActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".CircleCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

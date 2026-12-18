@@ -4194,7 +4194,7 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
    "PrizoraAssistantService","PrizoraAssistantSession"].forEach(n=>
     ok(fs.existsSync(path.join(__dirname,"../src/com/retrozcube/prizora/"+n+".java")),
        n+" really exists"));
-  ok(/SHOW_WITH_ASSIST/.test(service) && /SHOW_WITH_SCREENSHOT/.test(service) &&
+  ok(/SHOW_WITH_ASSIST/.test(service) &&
      /SHOW_WITH_ASSIST/.test(session) && /SHOW_WITH_SCREENSHOT/.test(session) &&
      /ScreenConsent\.circleToAsk/.test(session) &&
      /onHandleAssist\(Bundle data[\s\S]{0,160}?\{ \}/.test(session),
@@ -4212,8 +4212,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="30"/.test(manifest) && /versionName="0\.10\.0"/.test(manifest),
-     "0.10.0, versionCode 30");
+  ok(/versionCode="31"/.test(manifest) && /versionName="0\.10\.1"/.test(manifest),
+     "0.10.1, versionCode 31");
   ok(/setDecorFitsSystemWindows\(false\)/.test(session) &&
      /Type\.systemBars\(\)/.test(session) && /Type\.ime\(\)/.test(session) &&
      /WindowInsetsAnimation/.test(session) && /navigation_bar_height/.test(session) &&
@@ -4920,6 +4920,26 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
        /cancel discards/.test(session) && /discardScreenshot\(\);/.test(session) &&
        /looksProtected/.test(session) && /Ask about this/.test(session),
        "frozen screen, preview first, protected refused, exits discard");
+  }
+
+
+  {
+    const session=fs.readFileSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8");
+    const service=fs.readFileSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora/PrizoraAssistantService.java"),"utf8");
+    const manifest=fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
+    ok(!/SHOW_WITH_SCREENSHOT\);/.test(service.split("setDisabledShowContext")[1]||"") &&
+       /exactly the bug a real phone reported/.test(service),
+       "the service no longer disables the screenshot at bind time");
+    ok(/circleDiagnostics/.test(session) && /getUserDisabledShowContext/.test(session) &&
+       /Capture my screen/.test(session) && /captureReady/.test(session),
+       "the error says what Android delivered, and offers capture");
+    ok(/CircleCaptureActivity/.test(manifest) &&
+       /foregroundServiceType="mediaProjection"/.test(manifest) &&
+       fs.existsSync(path.join(__dirname,
+         "../src/com/retrozcube/prizora/CircleCaptureService.java")),
+       "one frame through the system dialog, then the service stops");
   }
 
   /* No connection: setup, with the question kept */

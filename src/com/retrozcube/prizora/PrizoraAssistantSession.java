@@ -179,6 +179,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private ImageView cropThumb;
     private TextView cropText;
     private View circleButton;
+    private long screenShotAt;
+    private int lastShowFlags;
+    private String screenshotDelivered = "not called";
     private boolean pinnedToBottom = true;
 
     private int mode = MODE_PILL;
@@ -269,11 +272,20 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // button is tapped, so with consent it waits in memory for
         // this invocation and is discarded on every exit. Without
         // consent, or locked, it is not kept at all.
+        screenshotDelivered = screenshot == null ? "called with nothing"
+                : "called with a " + screenshot.getWidth() + "x"
+                        + screenshot.getHeight() + " picture";
         discardScreenshot();
+        // The keyguard itself, not a field a previous invocation set:
+        // this can arrive before onShow updates anything.
+        KeyguardManager kg = (KeyguardManager)
+                getContext().getSystemService(Context.KEYGUARD_SERVICE);
         if (screenshot == null || !CircleCore.mayKeepScreenshot(
-                ScreenConsent.circleToAsk(getContext()), locked)) {
+                ScreenConsent.circleToAsk(getContext()),
+                kg != null && kg.isKeyguardLocked())) {
             return;
         }
+        screenShotAt = System.currentTimeMillis();
         try {
             screenShot = screenshot.copy(Bitmap.Config.ARGB_8888, false);
         } catch (Exception e) {
@@ -983,7 +995,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // happens here -- the setup is read on a thread after the
         // pill is already up, so a first press never waits on files.
         setUiEnabled(true);
-        discardScreenshot();
+        lastShowFlags = showFlags;
+        // Not discarded here (0.10.1): a phone may deliver the
+        // screenshot before this, and throwing it away as it arrived
+        // is the lock-screen bug all over again. Stale ones go in
+        // onShow, by age.
         updateShowContext();
         try {
             setKeepAwake(true);
@@ -998,8 +1014,19 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         KeyguardManager keyguard = (KeyguardManager)
                 getContext().getSystemService(Context.KEYGUARD_SERVICE);
         locked = keyguard != null && keyguard.isKeyguardLocked();
-        if (locked) {
+        if (locked || (screenShot != null
+                && System.currentTimeMillis() - screenShotAt > 60000)) {
             discardScreenshot();
+        }
+        if (!locked && screenShot == null) {
+            Bitmap captured = ScreenCapture.takeFresh();
+            if (captured != null
+                    && ScreenConsent.circleToAsk(getContext())) {
+                screenShot = captured;
+                screenShotAt = System.currentTimeMillis();
+            } else if (captured != null) {
+                captured.recycle();
+            }
         }
         try {
             Window window = getWindow() == null ? null : getWindow().getWindow();
@@ -1096,6 +1123,42 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (locked) {
             watchUnlock(invocation);
         }
+        if (!locked && ScreenCapture.wantCircle && screenShot != null) {
+            ScreenCapture.wantCircle = false;
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (shown && screenShot != null) {
+                        enterCircle();
+                    }
+                }
+            });
+        }
+    }
+
+    /** The capture service has a frame: come back up and circle it. */
+    void captureReady() {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    show(null, 0);
+                } catch (Exception ignored) {
+                    // The frame waits a minute; the next invocation
+                    // picks it up rather than losing it.
+                }
+            }
+        });
+    }
+
+    private String circleDiagnostics() {
+        int user = 0;
+        try {
+            user = getUserDisabledShowContext();
+        } catch (Exception ignored) { }
+        return "What Android delivered: screenshot " + screenshotDelivered
+                + "; screen data "
+                + ((user & SHOW_WITH_SCREENSHOT) != 0
+                        ? "blocked in Android settings" : "not blocked by you")
+                + "; invocation flags " + lastShowFlags + ".";
     }
 
     /**
@@ -3014,15 +3077,38 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             return;
         }
         if (screenShot == null) {
-            showNotice("Android did not hand Prizora a screenshot this time. "
-                    + "Check the assistant's screen data choice in Android "
-                    + "settings, then call Prizora up again \u2014 the screenshot "
-                    + "arrives when the assistant is invoked. Protected apps "
-                    + "(banking, some video) refuse screenshots altogether.",
-                    new String[]{"OK"},
-                    new View.OnClickListener[]{new View.OnClickListener() {
-                        @Override public void onClick(View v) { hideNotice(); }
-                    }});
+            // Some phones simply will not hand a third-party assistant
+            // a screenshot. The feature still works: Android's own
+            // capture dialog, one frame, then straight to circling.
+            showNotice("This phone did not hand Prizora a screenshot. "
+                    + circleDiagnostics() + " Prizora can ask Android to "
+                    + "capture the screen instead \u2014 its own dialog, "
+                    + "one picture, nothing recorded.",
+                    new String[]{"Capture my screen", "Not now"},
+                    new View.OnClickListener[]{
+                            new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    ScreenCapture.wantCircle = true;
+                                    ScreenCapture.session =
+                                            new java.lang.ref.WeakReference<
+                                                    PrizoraAssistantSession>(
+                                                    PrizoraAssistantSession.this);
+                                    Intent intent = new Intent(getContext(),
+                                            CircleCaptureActivity.class);
+                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    try {
+                                        startAssistantActivity(intent);
+                                    } catch (Exception e) {
+                                        getContext().startActivity(intent);
+                                    }
+                                    hide();   // the pill is not in the picture
+                                }
+                            },
+                            new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    hideNotice();
+                                }
+                            }});
             return;
         }
         if (CircleCore.looksProtected(samplePixels(screenShot))) {

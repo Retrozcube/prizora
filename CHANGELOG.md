@@ -1003,3 +1003,30 @@ chat, and the Settings switch through the real UI. Same signing
 key, no new permissions, data untouched. What needs a phone:
 whether One UI hands a third-party assistant the screenshot, its
 exact screen-data wording, and the drawing feel.
+
+## 0.10.1 (versionCode 31) -- Circle to Ask, working on a Samsung
+
+A real phone, first try: circle icon there, "Android did not hand
+Prizora a screenshot." Three causes were in the code. The assistant
+service disabled the screenshot at bind time if the switch was off
+then, so turning Circle to Ask on afterwards changed nothing until
+Android happened to rebind. A screenshot delivered before
+onPrepareShow was discarded as it arrived. And the lock check read
+a field a previous invocation had set. All three fixed: the session
+decides from the switch before every invocation, stale pictures go
+by age, and the keyguard is asked directly.
+
+And because some phones simply will not hand a third-party
+assistant a screenshot, the feature no longer depends on it. The
+notice now says what Android actually delivered -- whether the
+callback came, whether screen data is blocked in Android settings,
+the invocation flags -- and offers Capture my screen: Android's own
+capture dialog, one frame in a media-projection foreground service
+that stops itself, the pill out of the picture, then straight to
+circling. Nothing recorded, nothing written to disk, consent switch
+still governing all of it. Two new permissions, both foreground
+service declarations Android requires for that capture; no runtime
+permission, the system dialog is the consent.
+
+1278 checks. Same signing key, data untouched. Needs the phone:
+which path One UI takes, and the drawing feel either way.
