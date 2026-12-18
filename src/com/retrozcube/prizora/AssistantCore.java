@@ -256,7 +256,8 @@ final class AssistantCore {
         long created;
         long updated;
         long revision;
-        boolean search;
+        boolean search = true;   // 0.10.5: on unless this press turns it off
+        String searchUnavailableNoted;
 
         Message lastUser() {
             for (int i = messages.size() - 1; i >= 0; i--) {
@@ -344,6 +345,9 @@ final class AssistantCore {
         c.put("thinking", null);
         c.put("fast", Boolean.FALSE);
         c.put("search", Boolean.valueOf(chat.search));
+        if (chat.searchUnavailableNoted != null) {
+            c.put("searchUnavailableNoted", chat.searchUnavailableNoted);
+        }
         c.put("plugins", null);
         c.put("pluginGrants", new ArrayList<Object>());
         c.put("pinned", Boolean.FALSE);

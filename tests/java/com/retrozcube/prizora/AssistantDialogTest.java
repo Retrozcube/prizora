@@ -172,7 +172,7 @@ public class AssistantDialogTest {
         ok("prizora-assistant-chat".equals(wrapper.get("format"))
                 && AssistantJson.array(savedChat.get("messages")).size() == 3
                 && savedChat.containsKey("pluginGrants")
-                && Boolean.FALSE.equals(savedChat.get("search"))
+                && Boolean.TRUE.equals(savedChat.get("search")) // 0.10.5: on by default
                 && !saved.contains("sk-unsloth"),
                 "an ordinary chat shape, and no key anywhere in it");
 

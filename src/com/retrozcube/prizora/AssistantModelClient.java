@@ -91,15 +91,24 @@ final class AssistantModelClient {
         String searchContext = "";
         String searchNote = null;
         if (searchOn) {
-            route = AssistantSearch.route(config,
-                    AssistantCore.detectProvider(conn, chat.model));
+            String provider = AssistantCore.detectProvider(conn, chat.model);
+            route = AssistantSearch.route(config, provider);
             AssistantCore.Message last = chat.lastUser();
             String query = AssistantSearch.queryFrom(
                     last == null ? "" : last.content);
             if ("unavailable".equals(route.kind)) {
-                searchNote = "Web search didn't run. " + route.reason;
+                // On by default (0.10.5), so no route is noted once
+                // per chat and route, never under every reply.
+                String noteKey = conn.id + "|" + config.searchMode
+                        + "|" + provider;
+                if (!noteKey.equals(chat.searchUnavailableNoted)) {
+                    chat.searchUnavailableNoted = noteKey;
+                    searchNote = "Web search is on, but it didn't run. "
+                            + route.reason;
+                }
                 route = new AssistantSearch.Route();
             } else if ("service".equals(route.kind)) {
+                chat.searchUnavailableNoted = null;
                 try {
                     java.util.List<AssistantSearch.Source> found =
                             runSearchService(config, query);
@@ -128,6 +137,7 @@ final class AssistantModelClient {
                 }
                 route = new AssistantSearch.Route();
             } else {
+                chat.searchUnavailableNoted = null;
                 msg.searchLabel = route.label;
             }
         }

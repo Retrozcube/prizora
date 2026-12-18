@@ -183,7 +183,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private View circleButton;
     private ImageView webButton;
     private TextView webLiveButton;
-    private boolean webSearch;   // this invocation's dialog, off first
+    private boolean webSearch = true;   // 0.10.5: on at every press, globe lit
     private long screenShotAt;
     private int lastShowFlags;
     private boolean autoCaptureTried;
@@ -1291,7 +1291,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         shown = true;
         autoCaptureTried = false;
         circleDismissed = false;
-        webSearch = false;
+        webSearch = true;   // 0.10.5: always on first; the globe can turn this press off
         syncWeb();
         // Fresh, every time (0.10.3): no layer, loop or crop from a
         // previous invocation, and the pill is the thing that rises.

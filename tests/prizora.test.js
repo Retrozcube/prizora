@@ -249,6 +249,10 @@ console.log("export, code, chats, tok/s");
 }
 
 console.log("typed chat through the real UI");
+/* 0.10.5: the v1 chat was flipped on by the migration; switch it
+   off here so the tools-off request below is the one being tested. */
+ok(registry.get("app").innerHTML.includes("Web search"),"existing chat starts with web search on");
+click({"data-act":"toggle-search"});
 bridge.responder=req=>({status:200,chunks:[
   "data: "+JSON.stringify({choices:[{delta:{reasoning_content:"thinking hard"}}]})+"\n",
   sse("Hello there, "), sse("all good here."),
@@ -1668,6 +1672,9 @@ console.log("plugins through the UI: catalog, permission, loop");
      on runs; choosing Plugins runs the tools instead. */
   modelScript=req=>({status:200,chunks:[sse("Just an answer."),"data: [DONE]\n"]});
   click({"data-act":"options"});
+  /* search starts on now (0.10.5): off, then on again, so "just
+     switched on" is still what is being tested */
+  click({"data-act":"toggle-search"});
   click({"data-act":"toggle-search"});
   ok(ov5().includes("cannot run in one request") && ov5().includes("search-plugin-priority"),
      "the + menu shows the choice where it is made");
@@ -4212,8 +4219,33 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="34"/.test(manifest) && /versionName="0\.10\.4"/.test(manifest),
-     "0.10.4, versionCode 34");
+  ok(/versionCode="35"/.test(manifest) && /versionName="0\.10\.5"/.test(manifest),
+     "0.10.5, versionCode 35");
+  /* Web search on by default (0.10.5), everywhere general: a fresh
+     or existing general chat, and the assistant at every press. An
+     explicit off after the one-time migration stays off, and a
+     custom assistant's own switch still governs its chats. */
+  {
+    const old=P.migrateDB({connections:[],settings:{},chats:[
+      {id:"g",messages:[],search:false},
+      {id:"a",messages:[],search:false,assistantId:"as1"}]});
+    eq([old.chats[0].search,old.chats[1].search,old.settings.searchOnByDefaultMigrated],
+       [true,false,true],
+       "existing general chat flipped on once; assistant chat left to its assistant");
+    old.chats[0].search=false;
+    eq(P.migrateDB(JSON.parse(JSON.stringify(old))).chats[0].search,false,
+       "switched off after the migration stays off");
+    eq(P.migrateDB({connections:[],settings:{searchOnByDefaultMigrated:true},
+                    chats:[{id:"n",messages:[]}]}).chats[0].search,true,
+       "a chat with no stored choice starts on");
+    ok(/fast:false, search:true, plugins:null/.test(script),
+       "new chats start with web search on");
+    ok(/webSearch = true;/.test(session) && !/webSearch = false;/.test(session),
+       "the assistant globe starts lit at every press");
+    ok(/searchUnavailableNoted/.test(script) &&
+       /searchUnavailableNoted/.test(read("AssistantModelClient.java")),
+       "no search route is noted once per chat, in app and assistant alike");
+  }
   /* Pill first (0.10.4): a press raises the pill, a loop drawn above
      it circles, a tap outside still dismisses. */
   ok(/rootTouch/.test(session) && /mayDrawCircle/.test(session) &&

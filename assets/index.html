@@ -1401,6 +1401,10 @@ function defaultSettings(){
   return {thinking:"medium", defaultConnId:null, defaultModel:null,
     autoCompact:true, autoCompactPct:75,
     searchMode:"auto",                       /* auto | provider | service */
+    /* 0.10.5: web search starts on. Fresh installs are already
+       migrated; an older database is flipped once in migrateDB,
+       after which switching a chat off is respected. */
+    searchOnByDefaultMigrated:true,
     searchService:{kind:"tavily", apiKey:"", url:"", keys:{tavily:"",brave:"",serper:""}},
     voice:{name:"", rate:1, fastVoice:true},
     notifications:false,
@@ -1426,6 +1430,10 @@ function migrateDB(d){
   if(!Array.isArray(d.connections)) d.connections=[];
   if(!Array.isArray(d.chats)) d.chats=[];
   var def = defaultSettings();
+  /* Read before the defaults fill it in: no flag means a database
+     from before web search started on (0.10.5). */
+  var searchDefaultMigration = !(d.settings &&
+    typeof d.settings==="object" && d.settings.searchOnByDefaultMigrated===true);
   d.settings = (d.settings && typeof d.settings==="object") ? d.settings : {};
   Object.keys(def).forEach(function(k){
     if(d.settings[k]===undefined || d.settings[k]===null && def[k]!==null) d.settings[k]=def[k];
@@ -1513,7 +1521,8 @@ function migrateDB(d){
     if(typeof c.compactFailures!=="number" || c.compactFailures<0) c.compactFailures=0;
     if(typeof c.compactNotBefore!=="number") c.compactNotBefore=null;
     if(c.fast===undefined) c.fast=false;
-    if(c.search===undefined) c.search=false;
+    if(c.search===undefined) c.search=true;   /* 0.10.5: on unless switched off */
+    if(typeof c.searchUnavailableNoted!=="string") delete c.searchUnavailableNoted;
     if(c.thinking===undefined) c.thinking=null;
     /* 0.3.0 additive: which assistant a chat uses, plus a snapshot so
        the chat keeps working if that assistant is later deleted. */
@@ -1537,6 +1546,17 @@ function migrateDB(d){
       .filter(function(g){ return g && typeof g.s==="string" && typeof g.t==="string"; })
       .slice(0,200);
   });
+  if(searchDefaultMigration){
+    /* Once only (0.10.5): general chats that already exist get web
+       search on too, so the update is there without hunting through
+       settings. A custom assistant's chat is left alone -- that
+       assistant has its own web-search switch, and it governs its
+       chats. After this, switching any chat off stays off. A plugin
+       chat keeps its chosen search/plugins precedence, so turning
+       search on cannot silently take its tools away. */
+    d.chats.forEach(function(c){ if(!c.assistantId) c.search=true; });
+    d.settings.searchOnByDefaultMigrated=true;
+  }
   return d;
 }
 
@@ -4881,7 +4901,8 @@ function adoptAssistantChats(db, entries, activeIds){
        fields get their defaults, and nothing in the file is believed
        beyond being a chat. */
     var chat = migrateDB({connections:[], chats:[JSON.parse(JSON.stringify(w.chat))],
-                          settings:{}}).chats[0];
+                          /* the dialog already chose: never re-migrate it on */
+                          settings:{searchOnByDefaultMigrated:true}}).chats[0];
     if(!chat) return;
     chat.id = id;
     chat.assistantRevision = revision;
@@ -5344,7 +5365,7 @@ function activeChat(){ return chatById(DB.activeChatId); }
 function newChat(){
   var c = {id:uid(), title:"New chat", connId:DB.settings.defaultConnId,
            model:DB.settings.defaultModel, messages:[], thinking:null,
-           fast:false, search:false, plugins:null, pluginGrants:[], pinned:false, draft:"",
+           fast:false, search:true, plugins:null, pluginGrants:[], pinned:false, draft:"",
            lastCompactAttemptTokens:null, created:Date.now(), updated:Date.now()};
   if(!connById(c.connId)){ c.connId = DB.connections[0] ? DB.connections[0].id : null; c.model=null; }
   DB.chats.unshift(c); DB.activeChatId=c.id; save(); return c;
@@ -6178,8 +6199,20 @@ async function generate(c, opts){
       if(opts.onWait) opts.onWait(""); }
   }
 
+  if(["service","unsloth","openrouter"].indexOf(route.kind)>=0)
+    delete c.searchUnavailableNoted;
   if(route.kind==="unavailable"){
-    notes.push("Web search didn't run. "+route.reason);
+    /* Search starts on now (0.10.5), so a connection with no search
+       route must not nag under every reply: say it once per chat and
+       route, then answer from the model alone in peace. Changing
+       connection or mode earns one fresh note; a route that works
+       clears it. */
+    var searchNoteKey = [c.connId||"", DB.settings.searchMode,
+                         detectProvider(conn,c.model)].join("|");
+    if(c.searchUnavailableNoted!==searchNoteKey){
+      c.searchUnavailableNoted = searchNoteKey;
+      notes.push("Web search is on, but it didn't run. "+route.reason);
+    }
     route = {kind:"none"};
   } else if(route.kind==="service"){
     setStatus("Searching the web…", "searching");
@@ -7615,13 +7648,9 @@ async function sendCurrent(){
   var conn = connById(c.connId);
   if(!conn){ overlay={kind:"providers"}; formReturn="chat"; renderOverlay(); return; }
   if(!c.model){ openModels(conn.id); toast("Choose a model first — your message is kept"); return; }
-  if(c.search){
-    var route = routeSearch({mode:DB.settings.searchMode, provider:detectProvider(conn,c.model),
-                             service:DB.settings.searchService});
-    if(route.kind==="unavailable"){
-      overlay={kind:"searchPrompt", reason:route.reason, sending:true}; renderOverlay(); return;
-    }
-  }
+  /* Search starts on (0.10.5): no search route is not a reason to
+     stop a message. generate() notes it once per chat and answers
+     from the model alone. */
   doSend(c, text);
 }
 async function doSend(c, text){
@@ -9000,7 +9029,7 @@ function renderSettingsSection(id){
       {id:"provider",t:"Provider's own",d:"Only Unsloth web search or OpenRouter's web plugin. Other connections will say so plainly."},
       {id:"service",t:"My search service",d:"Always your Tavily, Brave, Serper or SearXNG, with sources handed to the model."}];
     sectionPage("Web search",
-      '<p class="sub">Prizora has no search server of its own — that is the point of it. Search is either your provider\'s, or a service you bring. Every searched reply says which one ran.</p>'+
+      '<p class="sub">Prizora has no search server of its own — that is the point of it. Search is either your provider\'s, or a service you bring. Every searched reply says which one ran. Web search starts on in chats and in the assistant; switch it off in a chat, or tap the globe in the pill, whenever you would rather it did not.</p>'+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+
         '<div class="t">'+m.t+'</div><div class="d" style="white-space:normal">'+m.d+"</div></span>"+
@@ -10161,7 +10190,7 @@ function renderOverlay(){
     var c=ensureChat(), conn=connById(c.connId), level=c.thinking||DB.settings.thinking||"medium";
     var route = conn ? routeSearch({mode:DB.settings.searchMode, provider:detectProvider(conn,c.model),
                                     service:DB.settings.searchService}) : {kind:"none"};
-    var searchDesc = route.kind==="unavailable" ? "Not set up for this connection — tap to sort it out"
+    var searchDesc = route.kind==="unavailable" ? "Not set up for this connection — answers are from the model alone"
       : route.kind==="unsloth" ? "Let your Unsloth model search the web and cite sources"
       : route.kind==="openrouter" ? "OpenRouter's web search, with sources"
       : route.label.replace("Searched with","Search with")+", with sources";

@@ -1101,3 +1101,25 @@ Circle to Ask is still in the + row.
 
 Same signing key, no new permissions, data untouched. Needs the
 phone: press (pill), draw a loop above it (crop), tap outside.
+
+## 0.10.5 (versionCode 35) -- web search, always on first
+
+Web search starts on everywhere general: new chats, chats that
+already exist (flipped on once by the update, no settings to hunt),
+live talk in the app, and the assistant at every press -- the globe
+in the pill starts lit violet, typed, mic and live alike. It is
+still yours to switch off: in a chat the off stays off, in the pill
+the globe turns that press off and the next press starts on again.
+A custom assistant keeps its own web-search switch, and a plugin
+chat keeps its chosen search/plugins precedence, so this cannot
+silently take tools away.
+
+Same honest routing as always: Unsloth's own search or OpenRouter's
+where they are real, otherwise your Tavily, Brave, Serper or
+SearXNG, otherwise the model alone. With no search route set up, a
+message is never blocked and the note appears once per chat, not
+under every reply.
+
+Same signing key, no new permissions. Needs the phone: open a chat
+(Web search pill on), press-and-hold (globe lit), ask something
+current in both.
