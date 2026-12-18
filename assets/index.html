@@ -9099,10 +9099,16 @@ function renderSettingsSection(id){
       '<div class="card small">'+
       '<p style="margin:0 0 10px"><b>Buttons:</b> long-press the home button. <b>Gesture navigation:</b> swipe in from a bottom corner. Which one your phone offers, and whether a long-press of the side button calls the default assistant at all, is your phone maker\'s call — on a Samsung, Settings → Advanced features → Side button decides that, and it may only offer Samsung\'s own choices.</p>'+
       '<p style="margin:0 0 10px"><b>There is no wake word.</b> No \u201cHey Prizora\u201d: Prizora is not listening in the background, ever. The microphone opens only when you tap the mic or live talk.</p>'+
-      '<p style="margin:0"><b>It does not see your screen.</b> Android offers assistants the contents and a screenshot of the app underneath; Prizora turns both off before the pill shows, so nothing is collected. To ask about something on screen, share it to Prizora or attach a photo.</p></div>'+
+      '<p style="margin:0"><b>Your screen stays yours.</b> Android offers assistants the words and layout of the app underneath; Prizora turns that off always. A screenshot is collected only if you turn Circle to Ask on below — and even then it waits in memory for that one invocation, only the part you circle and preview can be sent, and cancel discards it.</p></div>'+
+      "<h2>Circle to Ask</h2>"+
+      '<div class="card">'+
+      switchRow("Circle to Ask",
+        "Call up the pill over any app, tap the circle, and draw a loop around anything — a score, a product, words in another language. The screen freezes, you preview exactly the part you circled, and only that crop goes to the model you chose, with your question. It is your model reading a photo, not Google's index: no shopping results or web matches unless your model knows them.",
+        !!nativeCall("circleToAsk"), "toggle-circle", !nativeHas("circleToAsk"))+
+      '<p class="small" style="margin:12px 0 0"><b>What Android needs too:</b> the screenshot arrives when the assistant is invoked, and only if Android\'s own screen-data choice allows it. If the circle button says no screenshot arrived, open Android Settings → Apps → Default apps → Digital assistant app, tap the gear by Prizora if there is one, and allow screen and app data — wording varies by phone. Then call the pill up again. A vision model is needed (Gemma, Gemini, Qwen VL, Claude, GPT-4o); Prizora warns when the chosen model probably cannot see, and a protected screen like banking arrives black and is refused plainly. Never on the lock screen.</p></div>'+
       "<h2>The honest trade</h2>"+
       '<div class="card small">'+
-      '<p style="margin:0 0 10px">Replacing Google or Gemini here loses what they do from that gesture: timers, calls, smart-home controls, what\'s-on-my-screen answers, and their wake word. Prizora does none of those — it asks your models, including the one on your own computer. Google\'s app still works when you open it yourself.</p>'+
+      '<p style="margin:0 0 10px">Replacing Google or Gemini here loses what they do from that gesture: timers, calls, smart-home controls, and their wake word. Circle to Ask covers the what\'s-on-my-screen part with your own model; the rest Prizora does not do — it asks your models, including the one on your own computer. Google\'s app still works when you open it yourself.</p>'+
       '<p style="margin:0 0 10px">The pill does nothing on the lock screen: no chats, no microphone, no model until you unlock. And it needs a connection and a model set up here first; without them the dialog says so plainly and offers setup, with your question kept. The microphone opens only when you tap the mic or live talk, and ending, closing or tapping away stops it.</p>'+
       '<p style="margin:0"><b>Switching back</b> is the same screen: the button above, <b>Digital assistant app</b>, then Google (or None). Nothing in Prizora changes either way.</p></div>');
   }
@@ -11988,6 +11994,13 @@ document.addEventListener("click", function(e){
       var sm2=c.messages[+t.getAttribute("data-i")];
       if(sm2 && sm2.content)
         shareOrCopy(c.title || "Prizora", sm2.content);
+      break; }
+    case "toggle-circle": {
+      var circleOn = !nativeCall("circleToAsk");
+      nativeCall("setCircleToAsk", circleOn);
+      renderSettings();
+      toast(circleOn ? "Circle to Ask on — call up the pill and tap the circle"
+                     : "Circle to Ask off — no screenshot is collected");
       break; }
     case "assistant-settings": {
       var opened=nativeCall("openAssistantSettings");

@@ -291,13 +291,21 @@ The honest limits, also in the app:
 
 - **No wake word.** There is no "Hey Prizora" and Prizora never
   listens in the background. The microphone opens only on your tap.
-- **It does not see your screen.** Android offers assistants the
-  contents and a screenshot of the app underneath; Prizora turns
-  both off before the pill shows, so nothing is collected. Share
-  something to Prizora, or attach a photo, to ask about it.
+- **Circle to Ask, only if you turn it on** (Settings → Default
+  assistant). Tap the circle in the pill, the screen freezes, and
+  you loop anything with a finger — a score, a product, words in
+  another language — preview exactly that crop, and ask your model
+  about it, typed or by voice, follow-ups included. It is your
+  model reading a photo, not Google's index: no shopping results
+  or web matches. Android's assist structure (the words and layout
+  underneath) stays off always; with the switch on, a screenshot
+  waits in memory for that one invocation, only the previewed crop
+  can leave, cancel discards it, protected screens arrive black
+  and are refused, and the lock screen gets none of it. A vision
+  model is needed.
 - **Replacing Google loses Google's tricks** from that gesture:
-  timers, calls, smart-home controls, what's-on-my-screen answers.
-  Prizora asks your models, including one on your own computer.
+  timers, calls, smart-home controls. Prizora asks your models,
+  including one on your own computer.
 - **The side button is your phone maker's call.** Whether a
   long-press calls the default assistant, and which gesture you get,
   varies by phone; on a Samsung, Settings → Advanced features →

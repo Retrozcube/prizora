@@ -130,8 +130,15 @@ final class AssistantModelClient {
             result.capped = attempt.capped;
             result.finishReason = attempt.finishReason;
             if (attempt.status < 200 || attempt.status >= 300) {
-                result.error = AssistantCore.friendlyHttpError(
-                        attempt.status, attempt.text);
+                result.error = (attempt.status == 400 || attempt.status == 422)
+                        && AssistantCore.chatHasImage(chat)
+                        ? "This model rejected the circled photo \u2014 it probably "
+                                + "cannot see pictures. Switch to a vision model "
+                                + "(Gemma, Gemini, Qwen VL, Claude, GPT-4o) from "
+                                + "the top of this dialog and try again. The crop "
+                                + "is kept in this chat either way."
+                        : AssistantCore.friendlyHttpError(
+                                attempt.status, attempt.text);
                 return result;
             }
             if (attempt.sseError != null) {

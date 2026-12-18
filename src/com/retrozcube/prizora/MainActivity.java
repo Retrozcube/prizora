@@ -3208,6 +3208,18 @@ public class MainActivity extends Activity {
             return AssistantStore.activeIdsJson();
         }
 
+        /** Circle to Ask consent (0.10.0): native, so the assistant
+         *  service can answer before any page exists. */
+        @JavascriptInterface
+        public boolean circleToAsk() {
+            return ScreenConsent.circleToAsk(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void setCircleToAsk(boolean on) {
+            ScreenConsent.setCircleToAsk(MainActivity.this, on);
+        }
+
         void shutdown() {
             for (HttpURLConnection c : active.values()) {
                 try { c.disconnect(); } catch (Exception ignored) { }

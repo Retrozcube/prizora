@@ -13,6 +13,9 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.util.Base64;
+import android.view.MotionEvent;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -161,6 +164,21 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private LinearLayout actions;
     private boolean locked;
     private boolean shown;
+    // Circle to Ask (0.10.0). The screenshot lives in memory for one
+    // invocation only, with consent, unlocked; the crop is the only
+    // thing that may leave, and only after its preview is approved.
+    private Bitmap screenShot;
+    private Bitmap pendingCrop;
+    private String pendingCropUrl;
+    private FrameLayout circleLayer;
+    private CircleDrawView circleDraw;
+    private LinearLayout circlePanel;
+    private ImageView circlePreview;
+    private Bitmap chosenCrop;
+    private LinearLayout cropRow;
+    private ImageView cropThumb;
+    private TextView cropText;
+    private View circleButton;
     private boolean pinnedToBottom = true;
 
     private int mode = MODE_PILL;
@@ -224,19 +242,53 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     public void onCreate() {
         super.onCreate();
         setTheme(R.style.AssistantTheme);
-        setDisabledShowContext(SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT);
+        updateShowContext();
         setUiEnabled(true);
         store = new AssistantStore(getContext().getFilesDir());
     }
 
-    // Screen context is not a feature here. If a phone hands any of
-    // this over despite being told not to, it is dropped unread.
+    /**
+     * Assist structure -- the words and layout underneath -- is off,
+     * always. The screenshot is on only while Circle to Ask is, in
+     * Settings, by the user's own switch; Android has its own screen
+     * data choice on top of that.
+     */
+    private void updateShowContext() {
+        setDisabledShowContext(SHOW_WITH_ASSIST
+                | (ScreenConsent.circleToAsk(getContext())
+                        ? 0 : SHOW_WITH_SCREENSHOT));
+    }
+
     @Override
     public void onHandleAssist(Bundle data, android.app.assist.AssistStructure structure,
                                android.app.assist.AssistContent content) { }
 
     @Override
-    public void onHandleScreenshot(Bitmap screenshot) { }
+    public void onHandleScreenshot(Bitmap screenshot) {
+        // Android hands this over at invocation, not when the circle
+        // button is tapped, so with consent it waits in memory for
+        // this invocation and is discarded on every exit. Without
+        // consent, or locked, it is not kept at all.
+        discardScreenshot();
+        if (screenshot == null || !CircleCore.mayKeepScreenshot(
+                ScreenConsent.circleToAsk(getContext()), locked)) {
+            return;
+        }
+        try {
+            screenShot = screenshot.copy(Bitmap.Config.ARGB_8888, false);
+        } catch (Exception e) {
+            screenShot = null;
+        } catch (OutOfMemoryError e) {
+            screenShot = null;
+        }
+    }
+
+    private void discardScreenshot() {
+        if (screenShot != null) {
+            screenShot.recycle();
+            screenShot = null;
+        }
+    }
 
     /** A scroll that knows when to stop: the dialog is capped, the
      *  conversation is not. */
@@ -414,6 +466,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         liveScroll.setVisibility(View.GONE);
         pill.addView(liveScroll);
         pill.addView(buildNotice(context));
+        pill.addView(buildCropRow(context));
         pill.addView(buildInputRow(context));
 
         actions = new LinearLayout(context);
@@ -757,6 +810,16 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         stopButton.setVisibility(View.GONE);
         inputRow.addView(stopButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
+        ImageView circ = new ImageView(context);
+        circ.setImageResource(R.drawable.ic_assistant_circle);
+        circ.setPadding(dp(9), dp(9), dp(9), dp(9));
+        circ.setContentDescription("Circle to Ask: circle part of the screen");
+        circleButton = circ;
+        circ.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { circleTapped(); }
+        });
+        inputRow.addView(circ, new LinearLayout.LayoutParams(dp(46), dp(48)));
+
         ImageView live = new ImageView(context);
         live.setImageResource(R.drawable.ic_assistant_live);
         live.setPadding(dp(8), dp(8), dp(8), dp(8));
@@ -920,6 +983,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // happens here -- the setup is read on a thread after the
         // pill is already up, so a first press never waits on files.
         setUiEnabled(true);
+        discardScreenshot();
+        updateShowContext();
         try {
             setKeepAwake(true);
         } catch (Exception ignored) { }
@@ -933,6 +998,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         KeyguardManager keyguard = (KeyguardManager)
                 getContext().getSystemService(Context.KEYGUARD_SERVICE);
         locked = keyguard != null && keyguard.isKeyguardLocked();
+        if (locked) {
+            discardScreenshot();
+        }
         try {
             Window window = getWindow() == null ? null : getWindow().getWindow();
             if (window != null) {
@@ -1073,6 +1141,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // words do not linger in a session Android may keep around.
         stopListening(true);
         stopTts();
+        discardScreenshot();
+        pendingCrop = null;
+        pendingCropUrl = null;
+        chosenCrop = null;
+        if (circleLayer != null) {
+            circleLayer.setVisibility(View.GONE);
+        }
         if (turn != null) {
             turn.uiLive = false;
             if (turn.client != null) {
@@ -1215,8 +1290,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (micButton == null) {
             return;
         }
-        boolean typed = input != null
-                && String.valueOf(input.getText()).trim().length() > 0;
+        boolean typed = (input != null
+                && String.valueOf(input.getText()).trim().length() > 0)
+                || pendingCropUrl != null;
         boolean streaming = turn != null;
         stopButton.setVisibility(streaming && mode != MODE_LIVE
                 ? View.VISIBLE : View.GONE);
@@ -1228,6 +1304,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         micButton.setAlpha(alpha);
         liveButton.setAlpha(streaming ? 0.35f : alpha);
         plusButton.setAlpha(alpha);
+        if (circleButton != null) {
+            circleButton.setAlpha(streaming ? 0.35f : alpha);
+        }
     }
 
     private void showNotice(String text, String[] labels,
@@ -1376,6 +1455,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             return;
         }
         String text = AssistantHandoff.capText(String.valueOf(input.getText()));
+        if (text.length() == 0 && pendingCropUrl != null) {
+            text = CircleCore.DEFAULT_QUESTION;
+        }
         if (text.length() == 0) {
             return;
         }
@@ -1418,6 +1500,12 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
     private void addUserMessage(String text) {
         AssistantCore.Message msg = new AssistantCore.Message("user", text);
+        if (pendingCropUrl != null) {
+            msg.image = pendingCropUrl;
+            pendingCropUrl = null;
+            pendingCrop = null;
+            syncCropRow();
+        }
         chat.messages.add(msg);
         if (chat.messages.size() == 1 || "New chat".equals(chat.title)) {
             chat.title = AssistantCore.titleFrom(text);
@@ -1682,6 +1770,21 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             p.gravity = Gravity.END;
             p.leftMargin = dp(44);
+            if (msg.image != null) {
+                ImageView photo = new ImageView(context);
+                Bitmap bmp = decodeDataUrl(msg.image);
+                if (bmp != null) {
+                    photo.setImageBitmap(bmp);
+                }
+                photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                photo.setContentDescription("The part of the screen you circled");
+                photo.setBackground(rounded(CHIP, EDGE, dp(16)));
+                LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                        dp(190), dp(140));
+                pp.gravity = Gravity.END;
+                pp.bottomMargin = dp(6);
+                box.addView(photo, pp);
+            }
             box.addView(body, p);
             holder.body = body;
             return box;
@@ -2818,6 +2921,415 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             drawable.setStroke(Math.max(1, dp(1)), stroke);
         }
         return drawable;
+    }
+
+    // ------------------------------------------------------------------
+    // Circle to Ask (0.10.0): your model, not Google's index. The
+    // screen freezes, a finger loops the thing, only that crop --
+    // previewed first -- goes to the model the user chose.
+
+    private View buildCropRow(Context context) {
+        cropRow = new LinearLayout(context);
+        cropRow.setOrientation(LinearLayout.HORIZONTAL);
+        cropRow.setGravity(Gravity.CENTER_VERTICAL);
+        cropRow.setPadding(dp(8), dp(6), dp(8), dp(6));
+        cropRow.setBackground(rounded(CHIP, EDGE, dp(16)));
+        cropRow.setVisibility(View.GONE);
+        cropThumb = new ImageView(context);
+        cropThumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        cropRow.addView(cropThumb, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        cropText = new TextView(context);
+        cropText.setTextColor(INK);
+        cropText.setTextSize(13);
+        cropText.setPadding(dp(10), 0, dp(6), 0);
+        cropRow.addView(cropText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView x = new TextView(context);
+        x.setText("\u00d7");
+        x.setTextColor(FAINT);
+        x.setTextSize(22);
+        x.setGravity(Gravity.CENTER);
+        x.setContentDescription("Remove the circled photo");
+        x.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                pendingCrop = null;
+                pendingCropUrl = null;
+                syncCropRow();
+                syncButtons();
+                if (input != null) {
+                    input.setHint(mode == MODE_CHAT
+                            ? "Reply to Prizora" : "Ask Prizora");
+                }
+            }
+        });
+        cropRow.addView(x, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.leftMargin = dp(6);
+        p.rightMargin = dp(6);
+        p.bottomMargin = dp(6);
+        cropRow.setLayoutParams(p);
+        return cropRow;
+    }
+
+    private void syncCropRow() {
+        if (cropRow == null) {
+            return;
+        }
+        cropRow.setVisibility(pendingCropUrl == null ? View.GONE : View.VISIBLE);
+        if (pendingCrop != null) {
+            cropThumb.setImageBitmap(pendingCrop);
+        }
+        String model = chat == null ? null : chat.model;
+        cropText.setText(model != null && !CircleCore.looksVisionCapable(model)
+                ? "Circled. This model may not see photos \u2014 a vision model "
+                        + "like Gemma works best. Only this part is sent."
+                : "Circled. Only this part is sent to your model.");
+    }
+
+    private void circleTapped() {
+        if (locked || turn != null) {
+            return;
+        }
+        actions.setVisibility(View.GONE);
+        if (!ScreenConsent.circleToAsk(getContext())) {
+            showNotice("Circle to Ask is off. Turn it on in Prizora under "
+                    + "Settings \u2192 Default assistant, and Android may also ask "
+                    + "about screen data. Nothing about your screen is "
+                    + "collected until you do.",
+                    new String[]{"Open Prizora", "Not now"},
+                    new View.OnClickListener[]{
+                            new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    handOff("setup", null,
+                                            chat == null ? null : chat.id);
+                                }
+                            },
+                            new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    hideNotice();
+                                }
+                            }});
+            return;
+        }
+        if (screenShot == null) {
+            showNotice("Android did not hand Prizora a screenshot this time. "
+                    + "Check the assistant's screen data choice in Android "
+                    + "settings, then call Prizora up again \u2014 the screenshot "
+                    + "arrives when the assistant is invoked. Protected apps "
+                    + "(banking, some video) refuse screenshots altogether.",
+                    new String[]{"OK"},
+                    new View.OnClickListener[]{new View.OnClickListener() {
+                        @Override public void onClick(View v) { hideNotice(); }
+                    }});
+            return;
+        }
+        if (CircleCore.looksProtected(samplePixels(screenShot))) {
+            showNotice("That screen is protected, so Android gave Prizora a "
+                    + "black picture. Banking and some video apps do this on "
+                    + "purpose, and there is no honest way around it.",
+                    new String[]{"OK"},
+                    new View.OnClickListener[]{new View.OnClickListener() {
+                        @Override public void onClick(View v) { hideNotice(); }
+                    }});
+            return;
+        }
+        hideNotice();
+        hideKeyboard();
+        enterCircle();
+    }
+
+    private static int[] samplePixels(Bitmap bmp) {
+        int[] out = new int[81];
+        int n = 0;
+        for (int i = 0; i < 9; i++) {
+            for (int k = 0; k < 9; k++) {
+                int x = Math.min(bmp.getWidth() - 1,
+                        (int) (bmp.getWidth() * (i + 0.5f) / 9f));
+                int y = Math.min(bmp.getHeight() - 1,
+                        (int) (bmp.getHeight() * (k + 0.5f) / 9f));
+                out[n++] = bmp.getPixel(Math.max(0, x), Math.max(0, y));
+            }
+        }
+        return out;
+    }
+
+    private void enterCircle() {
+        Context context = getContext();
+        if (circleLayer == null) {
+            buildCircleLayer(context);
+            root.addView(circleLayer, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        ImageView frozen = (ImageView) circleLayer.getChildAt(0);
+        frozen.setImageBitmap(screenShot);
+        chosenCrop = null;
+        circlePanel.setVisibility(View.GONE);
+        circleDraw.clearLoop();
+        circleLayer.setVisibility(View.VISIBLE);
+        pill.setVisibility(View.GONE);
+    }
+
+    private void exitCircle() {
+        if (circleLayer != null) {
+            circleLayer.setVisibility(View.GONE);
+        }
+        pill.setVisibility(View.VISIBLE);
+        placePill();
+    }
+
+    private void buildCircleLayer(final Context context) {
+        circleLayer = new FrameLayout(context);
+        circleLayer.setClickable(true);   // taps never dismiss under it
+        ImageView frozen = new ImageView(context);
+        frozen.setScaleType(ImageView.ScaleType.FIT_XY);
+        circleLayer.addView(frozen, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        circleDraw = new CircleDrawView(context);
+        circleLayer.addView(circleDraw, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout top = new LinearLayout(context);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(16), dp(10), dp(10), dp(10));
+        top.setBackground(rounded(Color.argb(0xE6, 0x15, 0x15, 0x24),
+                EDGE, dp(22)));
+        TextView say = new TextView(context);
+        say.setText("Circle anything \u2014 or tap it");
+        say.setTextColor(INK);
+        say.setTextSize(15);
+        say.setTypeface(Typeface.DEFAULT_BOLD);
+        top.addView(say, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(chip(context, "Cancel", false, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                chosenCrop = null;      // cancel discards, always
+                exitCircle();
+            }
+        }));
+        FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        topParams.leftMargin = dp(14);
+        topParams.rightMargin = dp(14);
+        topParams.topMargin = Math.max(dp(14), systemTop + dp(8));
+        circleLayer.addView(top, topParams);
+
+        circlePanel = new LinearLayout(context);
+        circlePanel.setOrientation(LinearLayout.VERTICAL);
+        circlePanel.setPadding(dp(14), dp(12), dp(14), dp(14));
+        circlePanel.setBackground(rounded(PILL, EDGE, dp(26)));
+        circlePanel.setVisibility(View.GONE);
+        circlePreview = new ImageView(context);
+        circlePreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        circlePreview.setBackground(rounded(CHIP, EDGE, dp(14)));
+        circlePanel.addView(circlePreview, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(150)));
+        TextView note = new TextView(context);
+        note.setText("Only this part will be sent, to your model. "
+                + "The rest of the screen stays on the phone and is discarded.");
+        note.setTextColor(FAINT);
+        note.setTextSize(12);
+        note.setPadding(dp(2), dp(8), dp(2), dp(10));
+        circlePanel.addView(note);
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.addView(chip(context, "Redo", false, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                chosenCrop = null;
+                circlePanel.setVisibility(View.GONE);
+                circleDraw.clearLoop();
+            }
+        }));
+        View gap = new View(context);
+        row.addView(gap, new LinearLayout.LayoutParams(dp(8), dp(1)));
+        row.addView(chip(context, "Ask Prizora", true,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { useCrop(); }
+                }));
+        circlePanel.addView(row);
+        FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        panelParams.leftMargin = dp(14);
+        panelParams.rightMargin = dp(14);
+        panelParams.bottomMargin = Math.max(dp(14),
+                (systemBottom < 0 ? 0 : systemBottom) + dp(10));
+        circleLayer.addView(circlePanel, panelParams);
+    }
+
+    private void selectionDone(List<Float> points) {
+        if (screenShot == null || circleDraw == null) {
+            return;
+        }
+        int[] b = CircleCore.cropBounds(points, circleDraw.getWidth(),
+                circleDraw.getHeight(), screenShot.getWidth(),
+                screenShot.getHeight(), dp(190));
+        if (b == null) {
+            return;
+        }
+        try {
+            chosenCrop = Bitmap.createBitmap(screenShot, b[0], b[1], b[2], b[3]);
+        } catch (Exception e) {
+            chosenCrop = null;
+            return;
+        }
+        circlePreview.setImageBitmap(chosenCrop);
+        circlePanel.setVisibility(View.VISIBLE);
+    }
+
+    private void useCrop() {
+        if (chosenCrop == null) {
+            return;
+        }
+        pendingCrop = chosenCrop;
+        chosenCrop = null;
+        pendingCropUrl = encodeCrop(pendingCrop);
+        if (pendingCropUrl == null) {
+            pendingCrop = null;
+            exitCircle();
+            showNotice("That crop could not be prepared. Circle it again, "
+                    + "a little smaller.", new String[]{"OK"},
+                    new View.OnClickListener[]{new View.OnClickListener() {
+                        @Override public void onClick(View v) { hideNotice(); }
+                    }});
+            return;
+        }
+        exitCircle();
+        ensureChat();
+        withConfig(new Runnable() {
+            @Override public void run() { syncCropRow(); }
+        });
+        syncCropRow();
+        syncButtons();
+        input.setHint("Ask about this\u2026");
+        input.requestFocus();
+        showKeyboard();
+    }
+
+    /** A crop at a size a vision model can read, JPEG, bounded. */
+    private static String encodeCrop(Bitmap bmp) {
+        try {
+            Bitmap out = bmp;
+            int biggest = Math.max(bmp.getWidth(), bmp.getHeight());
+            if (biggest > 1280) {
+                float f = 1280f / biggest;
+                out = Bitmap.createScaledBitmap(bmp,
+                        Math.max(1, Math.round(bmp.getWidth() * f)),
+                        Math.max(1, Math.round(bmp.getHeight() * f)), true);
+            }
+            java.io.ByteArrayOutputStream bytes =
+                    new java.io.ByteArrayOutputStream();
+            if (!out.compress(Bitmap.CompressFormat.JPEG, 88, bytes)) {
+                return null;
+            }
+            if (bytes.size() > 1500000) {
+                bytes.reset();
+                out.compress(Bitmap.CompressFormat.JPEG, 76, bytes);
+            }
+            return "data:image/jpeg;base64,"
+                    + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return null;
+        } catch (OutOfMemoryError e) {
+            return null;
+        }
+    }
+
+    private static Bitmap decodeDataUrl(String url) {
+        try {
+            int comma = url.indexOf(',');
+            byte[] bytes = Base64.decode(url.substring(comma + 1), Base64.NO_WRAP);
+            return android.graphics.BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.length);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The frozen screen's dim and the rainbow loop a finger draws. */
+    private final class CircleDrawView extends View {
+        private final Path path = new Path();
+        private final List<Float> points = new ArrayList<Float>();
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        CircleDrawView(Context context) {
+            super(context);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(dp(4));
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            glow.setStyle(Paint.Style.STROKE);
+            glow.setStrokeWidth(dp(10));
+            glow.setStrokeCap(Paint.Cap.ROUND);
+            glow.setStrokeJoin(Paint.Join.ROUND);
+            glow.setColor(Color.argb(0x55, 0x7C, 0x5C, 0xFF));
+        }
+
+        void clearLoop() {
+            path.reset();
+            points.clear();
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawColor(Color.argb(0x59, 0x05, 0x05, 0x0C));
+            if (points.isEmpty()) {
+                return;
+            }
+            if (stroke.getShader() == null && getWidth() > 0) {
+                stroke.setShader(new LinearGradient(0, 0, getWidth(), 0,
+                        new int[]{Color.rgb(0xFF, 0x5A, 0x5A),
+                                Color.rgb(0xFF, 0xB2, 0x24),
+                                Color.rgb(0x34, 0xD3, 0x99),
+                                Color.rgb(0x4D, 0xA3, 0xFF),
+                                Color.rgb(0x7C, 0x5C, 0xFF),
+                                Color.rgb(0xF4, 0x72, 0xB6)},
+                        null, Shader.TileMode.CLAMP));
+            }
+            canvas.drawPath(path, glow);
+            canvas.drawPath(path, stroke);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            float x = e.getX(), y = e.getY();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    path.reset();
+                    points.clear();
+                    path.moveTo(x, y);
+                    points.add(x);
+                    points.add(y);
+                    if (circlePanel != null) {
+                        circlePanel.setVisibility(View.GONE);
+                    }
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    path.lineTo(x, y);
+                    points.add(x);
+                    points.add(y);
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    points.add(x);
+                    points.add(y);
+                    path.close();
+                    invalidate();
+                    selectionDone(new ArrayList<Float>(points));
+                    return true;
+                default:
+                    return true;
+            }
+        }
     }
 
     private int dp(int value) {

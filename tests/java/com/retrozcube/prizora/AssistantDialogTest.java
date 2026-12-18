@@ -72,6 +72,7 @@ public class AssistantDialogTest {
         sseTests();
         textTests();
         serverTests();
+        circleTests();
         System.out.println("AssistantDialog: " + checks + " checks");
     }
 
@@ -637,5 +638,60 @@ public class AssistantDialogTest {
         ok(r9.error != null && r9.error.contains("Could not reach")
                 && r9.error.contains("Tailscale"),
                 "offline says what to check, Unsloth included");
+    }
+
+    private static void circleTests() {
+        java.util.List<Float> loop = new ArrayList<Float>();
+        float[][] pts = {{100,200},{300,180},{340,400},{120,430},{100,200}};
+        for (float[] p : pts) { loop.add(p[0]); loop.add(p[1]); }
+        int[] b = CircleCore.cropBounds(loop, 400, 800, 1200, 2400, 190);
+        ok(b != null && b[0] < 300 && b[0] > 200 && b[1] < 540
+                && b[0] + b[2] > 1020 && b[1] + b[3] > 1290
+                && b[0] + b[2] <= 1200 && b[1] + b[3] <= 2400,
+                "a loop becomes its bounds, padded, in bitmap pixels");
+        java.util.List<Float> tap = new ArrayList<Float>();
+        tap.add(200f); tap.add(400f);
+        int[] t = CircleCore.cropBounds(tap, 400, 800, 400, 800, 190);
+        ok(t != null && t[2] == 190 && t[3] == 190 && t[0] == 105,
+                "a tap becomes a sensible box around the spot");
+        java.util.List<Float> edge = new ArrayList<Float>();
+        edge.add(0f); edge.add(0f); edge.add(399f); edge.add(799f);
+        int[] e = CircleCore.cropBounds(edge, 400, 800, 800, 1600, 190);
+        ok(e[0] == 0 && e[1] == 0 && e[2] == 800 && e[3] == 1600,
+                "a whole-screen loop never leaves the picture");
+        ok(CircleCore.cropBounds(null, 1, 1, 1, 1, 10) == null,
+                "no points, no crop");
+        ok(CircleCore.mayKeepScreenshot(true, false)
+                && !CircleCore.mayKeepScreenshot(false, false)
+                && !CircleCore.mayKeepScreenshot(true, true),
+                "consent and unlocked, both, or no screenshot is kept");
+        int[] black = new int[81];
+        java.util.Arrays.fill(black, 0xFF000000);
+        int[] real = black.clone();
+        for (int i = 0; i < real.length; i += 2) real[i] = 0xFF7C5CFF;
+        ok(CircleCore.looksProtected(black) && !CircleCore.looksProtected(real),
+                "a protected black screen is named, a real one is not");
+        ok(CircleCore.looksVisionCapable("unsloth/gemma-4-e4b")
+                && CircleCore.looksVisionCapable("qwen3-vl-8b")
+                && !CircleCore.looksVisionCapable("unsloth/qwen3-coder"),
+                "vision models recognised, a coder warned about");
+
+        // The crop in the request, on its turn, follow-ups included,
+        // and saved as the app's own images field.
+        AssistantCore.Config config = new AssistantCore.Config();
+        AssistantCore.Chat c = chat("unsloth/gemma-4", "What is the score?");
+        c.messages.get(0).image = "data:image/jpeg;base64,Q1JPUA==";
+        c.messages.add(new AssistantCore.Message("assistant", "Blazers by 4."));
+        c.messages.add(new AssistantCore.Message("user", "And the quarter?"));
+        AssistantCore.Message gen = new AssistantCore.Message("assistant", "");
+        c.messages.add(gen);
+        AssistantCore.Request r = AssistantCore.buildRequest(config,
+                conn("custom", "https://pc.example/v1", "k"), c, gen, false, true);
+        ok(r.body.contains("image_url") && r.body.contains("Q1JPUA==")
+                && r.body.contains("And the quarter?"),
+                "a follow-up still has the circled crop, only the crop");
+        ok(AssistantJson.write(AssistantCore.chatToMap(c))
+                .contains("\"images\":[\"data:image/jpeg"),
+                "and the saved chat carries it as a photo");
     }
 }

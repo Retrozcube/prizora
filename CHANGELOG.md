@@ -966,3 +966,40 @@ animator scale, and a three-pixel line redrawn twenty times a
 second costs a battery nothing worth naming.
 
 1262 checks. Same signing key, no new permissions, data untouched.
+
+## 0.10.0 (versionCode 30) -- Circle to Ask
+
+"U know how with Google gemini u can do circle to search and thr AI
+will read the information and u can ask a question about the photo.
+Can we make our app do the same." The honest version of yes: Circle
+to Ask. Your model reading a photo, not Google's index -- no
+shopping results, no web matches, and the settings page says so.
+
+Off by default, one switch in Settings -> Default assistant, with
+Android's own screen-data choice on top of it. Assist structure,
+the words and layout of the app underneath, stays off always. With
+the switch on, Android hands a screenshot when the assistant is
+invoked; it waits in memory for that invocation only and is
+discarded on every exit, locked included. Tap the circle in the
+pill and the screen freezes under a dim; a finger draws a rainbow
+loop around anything, or taps it for a sensible box. The crop is
+previewed -- "Only this part will be sent, to your model" -- with
+Redo and Cancel, and cancel discards. Ask Prizora puts the crop in
+the dialog as a chip you can remove, typed or mic or just Send for
+"What is this?", the answer streams in the overlay, follow-ups keep
+the crop on its turn, and the saved chat carries it as a photo like
+any other, drawer and backup included.
+
+A model that probably cannot see is warned about before sending,
+never blocked on a guess; a model that rejects the photo gets a
+plain sentence naming vision models, crop kept. A protected screen
+arrives black and is refused plainly rather than sent; no
+screenshot at all says where Android's screen-data choice lives and
+to invoke again. Never on the lock screen.
+
+1275 checks: crop bounds, tap box, clamping, consent, protected
+detection, vision heuristic, the crop in the request and the saved
+chat, and the Settings switch through the real UI. Same signing
+key, no new permissions, data untouched. What needs a phone:
+whether One UI hands a third-party assistant the screenshot, its
+exact screen-data wording, and the drawing feel.

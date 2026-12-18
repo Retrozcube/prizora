@@ -4196,8 +4196,9 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
        n+" really exists"));
   ok(/SHOW_WITH_ASSIST/.test(service) && /SHOW_WITH_SCREENSHOT/.test(service) &&
      /SHOW_WITH_ASSIST/.test(session) && /SHOW_WITH_SCREENSHOT/.test(session) &&
-     /onHandleScreenshot\(Bitmap screenshot\) \{ \}/.test(session),
-     "screen structure and screenshot are disabled twice and dropped unread");
+     /ScreenConsent\.circleToAsk/.test(session) &&
+     /onHandleAssist\(Bundle data[\s\S]{0,160}?\{ \}/.test(session),
+     "assist structure off always; a screenshot only with Circle consent");
   ok(!/SYSTEM_ALERT_WINDOW/.test(manifest) && !/MediaRecorder|CameraManager|getUserMedia/.test(session),
      "no overlay permission, and no camera in the dialog");
   ok(/isKeyguardLocked/.test(session) && /Unlock to ask Prizora/.test(session) &&
@@ -4211,8 +4212,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="29"/.test(manifest) && /versionName="0\.9\.3"/.test(manifest),
-     "0.9.3, versionCode 29");
+  ok(/versionCode="30"/.test(manifest) && /versionName="0\.10\.0"/.test(manifest),
+     "0.10.0, versionCode 30");
   ok(/setDecorFitsSystemWindows\(false\)/.test(session) &&
      /Type\.systemBars\(\)/.test(session) && /Type\.ime\(\)/.test(session) &&
      /WindowInsetsAnimation/.test(session) && /navigation_bar_height/.test(session) &&
@@ -4236,6 +4237,7 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantStore.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantModelClient.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/HttpRedirects.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/CircleCore.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/AssistantDialogTest.java")],
       {stdio:"pipe"});
     const said=cp.execFileSync(java,["-cp",out,
@@ -4394,7 +4396,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     };
     ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
       const e=new El("div"); e.id=id; registry.set(id,e); });
-    const reqs=[], speech=[], shares=[], pins=[]; let ctx=null, ready=0, picks=0, photoPicks=0, assistantOpens=0, assistantState={state:"other",current:"Google"}, assistantActive=[];
+    const reqs=[], speech=[], shares=[], pins=[]; let ctx=null, ready=0, picks=0, photoPicks=0, circle=false, assistantOpens=0, assistantState={state:"other",current:"Google"}, assistantActive=[];
     const native={
       request(id,method,url,headersJson,body,stream){
         const req={id,method,url,headers:JSON.parse(headersJson),
@@ -4422,7 +4424,8 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
       pinShortcut:k=>{ pins.push(k); return "asked"; },
       assistantStatus:()=>JSON.stringify(assistantState),
       openAssistantSettings:()=>{ assistantOpens++; return "default-apps"; },
-      assistantActiveChats:()=>JSON.stringify(assistantActive)
+      assistantActiveChats:()=>JSON.stringify(assistantActive),
+      circleToAsk:()=>circle, setCircleToAsk:v=>{ circle=!!v; }
     };
     ctx=vm.createContext({
       console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,TextEncoder,
@@ -4441,7 +4444,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     const waitFor=async(fn,what)=>{ for(let i=0;i<600;i++){ if(fn()) return; await sleep(10); }
       throw new Error("timed out waiting for "+what); };
     return {ctx,reqs,speech,shares,pins,backend,waitFor,
-      ready:()=>ready, picks:()=>picks, photoPicks:()=>photoPicks, assistantOpens:()=>assistantOpens,
+      ready:()=>ready, picks:()=>picks, photoPicks:()=>photoPicks, circle:()=>circle, assistantOpens:()=>assistantOpens,
       setAssistantState:v=>{ assistantState=v; },
       setAssistantActive:v=>{ assistantActive=v; },
       emit:(ch,type,obj)=>ctx.window.__prizoraNativeEvent(ch,type,b64(JSON.stringify(obj||{}))),
@@ -4665,7 +4668,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
   /* Settings: status, the button, the honest trade, switching back */
   click({"data-act":"open-settings","data-id":"assistant"});
   ok(/Google is your default digital assistant/.test(A.app()) &&
-     /no wake word/i.test(A.app()) && /does not see your screen/.test(A.app()) &&
+     /no wake word/i.test(A.app()) && /Your screen stays yours/.test(A.app()) &&
      /Switching back/.test(A.app()) && /lock screen/.test(A.app()) &&
      /side button/.test(A.app()),
      "settings says who holds the job and what the trade really is");
@@ -4739,7 +4742,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
   click({"data-act":"open-settings","data-id":"assistant"});
   ok(/small dialog/.test(A.app()) && /live talk right there/.test(A.app()) &&
      /live camera stay in the full app/.test(A.app()) &&
-     /does not see your screen/.test(A.app()),
+     /Your screen stays yours/.test(A.app()),
      "settings describes the dialog, live talk and the honest limits");
 
 
@@ -4897,6 +4900,26 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
        /prefers-reduced-motion/.test(html) &&
        /body\.hidden \.spectrum/.test(html),
        "and the app header wears the same slow cycle");
+  }
+
+
+  /* Circle to Ask consent (0.10.0), through Settings */
+  click({"data-act":"open-settings","data-id":"assistant"});
+  await sleep(30);
+  ok(/Circle to Ask/.test(A.app()) && /not Google/.test(A.app()) &&
+     /only that crop/.test(A.app()) && /Never on the lock screen/.test(A.app()),
+     "settings offers the circle and says whose model and what leaves");
+  eq(A.circle(),false,"off until he turns it on");
+  click({"data-act":"toggle-circle"});
+  await sleep(20);
+  eq(A.circle(),true,"one switch, native, so the assistant can read it");
+  {
+    const session=fs.readFileSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8");
+    ok(/CircleDrawView/.test(session) && /Only this part will be sent/.test(session) &&
+       /cancel discards/.test(session) && /discardScreenshot\(\);/.test(session) &&
+       /looksProtected/.test(session) && /Ask about this/.test(session),
+       "frozen screen, preview first, protected refused, exits discard");
   }
 
   /* No connection: setup, with the question kept */

@@ -211,6 +211,7 @@ final class AssistantCore {
         boolean interrupted;
         boolean truncated;
         boolean pending;
+        String image;   // a circled crop, data URL (0.10.0)
 
         Message(String role, String content) {
             this.role = role;
@@ -285,6 +286,14 @@ final class AssistantCore {
             }
             if (m.pending) {
                 mm.put("pending", Boolean.TRUE);
+            }
+            if (m.image != null && m.image.length() > 0) {
+                // Exactly the app's own field: its save moves the
+                // pixels into media/ and leaves a reference, so the
+                // crop is a photo in the chat like any other.
+                List<Object> images = new ArrayList<Object>();
+                images.add(m.image);
+                mm.put("images", images);
             }
             messages.add(mm);
         }
@@ -454,7 +463,17 @@ final class AssistantCore {
                     || m.content == null || m.content.length() == 0) {
                 continue;
             }
-            if (m.role.equals(lastRole) && last != null) {
+            if (m.image != null && m.image.length() > 0
+                    && "user".equals(m.role)) {
+                // The circled crop rides its own turn on every request
+                // (0.10.0), so a follow-up is still about the thing
+                // circled -- these APIs remember nothing. Only the
+                // crop, never the screen it came from.
+                last = imageTurn(m.content, m.image);
+                lastRole = m.role;
+                messages.add(last);
+            } else if (m.role.equals(lastRole) && last != null
+                    && last.get("content") instanceof String) {
                 last.put("content", last.get("content") + "\n\n" + m.content);
             } else {
                 last = turn(m.role, m.content);
@@ -505,6 +524,33 @@ final class AssistantCore {
         request.body = AssistantJson.write(body);
         request.hadOptional = !optional.isEmpty();
         return request;
+    }
+
+    static boolean chatHasImage(Chat chat) {
+        for (Message m : chat.messages) {
+            if (m.image != null && m.image.length() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Map<String, Object> imageTurn(String text, String dataUrl) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("role", "user");
+        List<Object> parts = new ArrayList<Object>();
+        Map<String, Object> t = new LinkedHashMap<String, Object>();
+        t.put("type", "text");
+        t.put("text", text);
+        parts.add(t);
+        Map<String, Object> url = new LinkedHashMap<String, Object>();
+        url.put("url", dataUrl);
+        Map<String, Object> img = new LinkedHashMap<String, Object>();
+        img.put("type", "image_url");
+        img.put("image_url", url);
+        parts.add(img);
+        m.put("content", parts);
+        return m;
     }
 
     private static Map<String, Object> turn(String role, String content) {

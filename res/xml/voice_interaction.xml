@@ -4,9 +4,9 @@
      supportsAssist has to be true or Android's assistant-role check
      refuses the service and Prizora never appears in the digital
      assistant list at all. It does not mean Prizora looks at the
-     screen: the service and every session disable assist structure
-     and screenshot before anything is shown, so the system is told
-     not to collect them. No screen context in this version.
+     screen: assist structure is disabled always, and a screenshot
+     is collected only while the user has Circle to Ask on in
+     Settings (0.10.0), kept in memory for one invocation.
 
      supportsLaunchVoiceAssistFromKeyguard is true since 0.9.0, and
      only so the system actually calls Prizora on the first press
