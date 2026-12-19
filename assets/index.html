@@ -5586,7 +5586,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.11.2";
+var VERSION = "0.11.3";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -5993,27 +5993,6 @@ function connectionLabel(c){
   var nick = connNickname(c), type = providerOf(detectProvider(c)).name;
   if(!type || type===nick || type.replace(/^Remote /,"")===nick) return nick;
   return nick+" · "+type;
-}
-/* One connection as a settings row: nickname first, then what it is
-   and what is on it. Used on the Settings home (0.11.2) so a saved
-   connection is right there, one tap from its own screen. */
-function connectionRowHtml(x){
-  var type = providerOf(detectProvider(x)).name+
-    (detectProvider(x)!==x.provider ? " (detected)" : "");
-  var saved = normalizeSavedModels(x.savedModels).length;
-  var known = (x.knownModels||[]).length;
-  var count = x.modelsCurated ? saved : known;
-  var bits = [type,
-    count ? count+(count===1?" model":" models") : null,
-    DB.settings.defaultConnId===x.id && DB.settings.defaultModel
-      ? "default "+modelDisplayName(x,DB.settings.defaultModel)
-      : DB.settings.defaultConnId===x.id ? "default" : null].filter(Boolean);
-  return '<button class="setitem" data-act="edit-conn" data-id="'+x.id+
-    '" aria-label="'+esc(connNickname(x))+" — "+esc(bits.join(" · "))+'">'+
-    brandChip(detectProvider(x)==="unsloth"?"":connNickname(x))+
-    '<span class="grow"><div class="t">'+esc(connNickname(x))+"</div>"+
-    '<div class="d">'+esc(bits.join(" · "))+"</div></span>"+
-    '<span class="faint">&#8250;</span></button>';
 }
 function chatById(id){ return DB.chats.find(c=>c.id===id) || null; }
 function activeChat(){ return chatById(DB.activeChatId); }
@@ -9733,37 +9712,15 @@ function renderSettings(){
     '<span class="brand">'+s.icon+'</span><span class="grow"><div class="t">'+esc(s.t)+
     '</div></span><span class="val">'+esc(s.v)+'</span>'+
     '<span class="faint">&#8250;</span></button>';
-  /* Saved connections, right here (0.11.2): Tyler had to open
-     Connections just to see the one connection he has. The first
-     three sit on the Settings home by nickname, one tap from their
-     own screen; searching a nickname finds its connection too.
-     While they show, the plain Connections tile and row step aside
-     so nothing says the same thing twice. */
-  var shownConns = DB.connections.filter(x=>!q ||
-    (connNickname(x)+" "+providerOf(detectProvider(x)).name).toLowerCase().includes(q));
-  var connCard = shownConns.length
-    ? '<div class="groupt">Your connections</div><div class="setlist">'+
-      shownConns.slice(0,3).map(connectionRowHtml).join("")+
-      (shownConns.length>3
-        ? '<button class="setitem" data-act="open-settings" data-id="connections">'+
-          '<span class="brand">'+ICON.plug+'</span><span class="grow"><div class="t">See all '+
-          DB.connections.length+' connections</div></span><span class="faint">&#8250;</span></button>'
-        : "")+
-      (!q ? '<button class="setitem" data-act="add-conn" data-from="settings">'+
-          '<span class="brand">'+ICON.plug+'</span><span class="grow"><div class="t">+ Add a connection</div></span></button>'
-        : "")+"</div>"
-    : "";
   var quick = q ? "" :
-    '<div class="setquick">'+SETTINGS_QUICK.filter(id=>!(connCard && id==="connections"))
-      .map(id=>byId[id]).filter(Boolean).map(s=>
+    '<div class="setquick">'+SETTINGS_QUICK.map(id=>byId[id]).filter(Boolean).map(s=>
       '<button data-act="open-settings" data-id="'+s.id+'"><span class="brand">'+s.icon+
       '</span><span class="grow" style="min-width:0"><div class="t">'+
       esc({connections:"Connections",assistant:"Assistant",storage:"Backup",
            updates:"Updates"}[s.id]||s.t)+'</div><div class="d">'+esc(s.v)+
       "</div></span></button>").join("")+"</div>";
   var groups = SETTINGS_GROUPS.map(g=>{
-    var rows=g.ids.map(id=>byId[id])
-      .filter(s=>s && matches(s) && !(!q && connCard && s.id==="connections"));
+    var rows=g.ids.map(id=>byId[id]).filter(s=>s && matches(s));
     return rows.length
       ? '<div class="groupt">'+esc(g.t)+'</div><div class="setlist">'+
         rows.map(item).join("")+"</div>" : "";
@@ -9779,8 +9736,8 @@ function renderSettings(){
     '<div class="wordmark" style="margin:4px 0 2px">'+prismSvg("")+"Prizora</div>"+
     '<p class="small faint" style="margin:0 0 12px">One app, every AI model · Version '+esc(appVersion())+"</p>"+
     '<input class="field searchbox" id="set-search" placeholder="Search settings…" value="'+esc(settingsQuery)+'" autocomplete="off">'+
-    connCard+quick+groups+
-    (groups||connCard?"":'<p class="small faint">Nothing in settings matches that.</p>')+
+    quick+groups+
+    (groups?"":'<p class="small faint">Nothing in settings matches that.</p>')+
     '<p class="small faint" style="text-align:center;margin-top:26px">Prizora '+esc(appVersion())+" · Bring your own model</p>"+
   "</div></main>";
   var sc=el("setscroll");

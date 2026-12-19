@@ -425,9 +425,9 @@ console.log("connection nicknames (0.11.2)");
   eq(mig.connections[0].name,"Unsloth",
      "migration renames the placeholder so the overlay agrees");
   eq(mig.connections[1].name,"Gaming rig","migration never overwrites a real nickname");
-  ok(/Your connections/.test(html) && /connectionRowHtml/.test(html) &&
-     /See all /.test(html) && /NICKNAME/.test(html),
-     "Settings home shows connections by nickname, form asks for one first");
+  ok(!/Your connections/.test(html) && !/connectionRowHtml/.test(html) &&
+     /NICKNAME/.test(html),
+     "0.11.3: no split-out Settings card, form still asks for a nickname first");
   ok(!/for="f-name">NAME</.test(html),"the old NAME field is gone");
 }
 
@@ -4246,8 +4246,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="43"/.test(manifest) && /versionName="0\.11\.2"/.test(manifest),
-     "0.11.2, versionCode 43");
+  ok(/versionCode="44"/.test(manifest) && /versionName="0\.11\.3"/.test(manifest),
+     "0.11.3, versionCode 44");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -4951,15 +4951,15 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     ok(/Models &amp; connections/.test(app) && /Voice &amp; assistant/.test(app) &&
        /Data &amp; app/.test(app) && /setlist/.test(app),
        "the rest is grouped in compact cards, not tall ones");
-    /* 0.11.2: connections themselves are the card, so the plain
-       Connections row steps aside; every other section stays. */
-    ok(/Your connections/.test(app) && /data-act="edit-conn"/.test(app),
-       "connections are on the Settings home themselves");
-    ["assistants","plugins","memory","context","thinking",
+    /* 0.11.3: Settings back as it was -- Connections tile and row,
+       the connections themselves inside that screen. */
+    ok(!/Your connections/.test(app) && !/data-act="edit-conn"/.test(app),
+       "connections are not split out onto the Settings home");
+    ["connections","assistants","plugins","memory","context","thinking",
      "compact","search","voice","textsize","notifications","assistant",
      "sharing","storage","updates","privacy"].forEach(id=>{
        if(!app.includes('data-id="'+id+'"')) throw new Error("settings lost "+id); });
-    ok(true,"every other section is still there");
+    ok(true,"every one of the 16 sections is still there");
     ok(!/class="row setrow"/.test(app),"and the tall cards are gone");
   }
   registry.get("set-search").value="backup";
@@ -5822,15 +5822,21 @@ console.log("your own voice server (0.11.1, mocked -- no Kokoro here)");
      "the assistant dialog speaks the same way, with the same fallback");
 }
 
-console.log("settings home connections card (0.11.2, driven)");
+console.log("connections back inside Connections (0.11.3, driven)");
 {
   click({"data-act":"settings"}); await sleep(30);
   const h=registry.get("app").innerHTML;
+  ok(!/Your connections/.test(h) && !/data-act="edit-conn"/.test(h),
+     "no split-out connections card on the Settings home");
+  ok(/data-id="connections"/.test(h),"Connections tile/row back where it was");
   if(db().connections.length){
-    ok(/Your connections/.test(h),"saved connections right on the Settings home");
-    ok(/data-act="edit-conn"/.test(h),"one tap from Settings to the connection itself");
-    ok(/\+ Add a connection/.test(h),"add path kept on the card");
-    ok(!/Add your own provider/.test(h),"no button label posing as a connection name");
+    click({"data-act":"open-settings","data-id":"connections"}); await sleep(30);
+    const c=registry.get("app").innerHTML;
+    ok(/data-act="edit-conn"/.test(c),"connections live inside the Connections screen");
+    ok(/\+ Add a connection/.test(c),"add a connection inside there too");
+    ok(c.includes(P.connNickname(db().connections[0])) &&
+       !/Add your own provider/.test(c),
+       "the list shows the nickname, no button label posing as a name");
   }
 }
 

@@ -1319,3 +1319,13 @@ name, and a custom one with no nickname takes its host. Same signing
 key, no new permissions.
 
 1508 checks passed.
+
+## 0.11.3 (versionCode 44)
+Settings back the way it was. The split-out "Your connections" card
+from 0.11.2 is gone: the Connections tile and row are back where they
+were, and connections live inside the Connections screen again, with
++ Add a connection in there. Nicknames stay in full -- the field, the
+Unsloth default fix, and the nickname used everywhere, shown clearly
+in the Connections list. Same signing key, no new permissions.
+
+1509 checks passed.
