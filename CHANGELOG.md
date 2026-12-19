@@ -1329,3 +1329,9 @@ Unsloth default fix, and the nickname used everywhere, shown clearly
 in the Connections list. Same signing key, no new permissions.
 
 1509 checks passed.
+
+## 0.11.4 (versionCode 45)
+The delete-chat Undo bar gets out of the way faster: two seconds
+instead of six. Undo still restores the whole chat inside that
+window; when it passes, the chat's condensed archives are cleaned
+up as before. Same signing key, no new permissions.

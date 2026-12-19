@@ -4246,8 +4246,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="44"/.test(manifest) && /versionName="0\.11\.3"/.test(manifest),
-     "0.11.3, versionCode 44");
+  ok(/versionCode="45"/.test(manifest) && /versionName="0\.11\.4"/.test(manifest),
+     "0.11.4, versionCode 45");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -4267,9 +4267,9 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
        /data-act="chat-menu"/.test(script) && /ask-delete-chat/.test(script),
        "list scrolls vertically; a swipe never starts on the 3 dots; menu kept");
     ok(/undo-chat-delete/.test(script) && /pendingChatDelete/.test(script) &&
-       /commitPendingChatDelete, 6000/.test(script) &&
+       /commitPendingChatDelete, 2000/.test(script) &&
        /chatSwipeSuppressClickUntil/.test(script),
-       "six seconds of Undo, and the swipe's leftover click opens nothing");
+       "two seconds of Undo, and the swipe's leftover click opens nothing");
     const del=script.slice(script.indexOf("function swipeDeleteChat"),
                            script.indexOf("function undoChatDelete"));
     ok(!/deleteCondenseArchiveFile/.test(del) && /if\(!save\(\)\)/.test(del),
