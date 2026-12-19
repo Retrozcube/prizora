@@ -1297,3 +1297,25 @@ the request and queue driven against simulated servers -- no real
 Kokoro ran in the tests, so it needs a real computer and phone:
 run the Docker line, Get voices, Test voice, then a live call in
 the app and from the pill.
+
+## 0.11.2 (versionCode 43)
+Your connections, right in Settings. Saved connections sit on the
+Settings home by nickname -- what each one really is, how many models
+are on it, and the default -- one tap from their own screen, with Add
+a connection on the same card and See all when there are more than
+three. Searching Settings for a nickname finds its connection too,
+and the plain Connections tile and row step aside while the card
+shows, so nothing says the same thing twice.
+
+Connections get nicknames. The connection screen asks for one first
+-- "My PC", "Work", anything -- and Prizora uses it everywhere: the
+chat header, model picker, assistants, live talk and the assistant
+dialog. Leave it empty and the provider's own name is used. A
+connection saved under the button it was added with, literally "Add
+your own provider", now shows what it really is (Unsloth, say), and
+that gentle rename is saved so the overlay agrees; a nickname you
+chose is never overwritten. New connections start with the provider's
+name, and a custom one with no nickname takes its host. Same signing
+key, no new permissions.
+
+1508 checks passed.

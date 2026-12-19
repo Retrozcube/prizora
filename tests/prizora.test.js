@@ -404,6 +404,33 @@ console.log("provider detection (Unsloth added as custom)");
   eq(P.detectProvider({provider:"custom",baseUrl:"http://localhost:11434/v1"}),"custom","local port alone proves nothing");
 }
 
+console.log("connection nicknames (0.11.2)");
+{
+  eq(P.connNickname({name:"Add your own provider",provider:"custom",
+    baseUrl:"https://pc.example.ts.net/v1",apiKey:"sk-unsloth-test"}),"Unsloth",
+    "the button it was added with is not a name -- detected Unsloth shows");
+  eq(P.connNickname({name:"My PC",provider:"custom",
+    baseUrl:"https://pc.example/v1",apiKey:"sk-unsloth-test"}),"My PC",
+    "a nickname the user chose wins");
+  eq(P.connNickname({name:"  Work  ",provider:"openai"}),"Work","nickname trimmed");
+  eq(P.connNickname({name:"",provider:"custom",baseUrl:"https://ai.example.com/v1"}),
+    "ai.example.com","plain custom falls back to its host, not a button label");
+  eq(P.connectionAutoName({provider:"unsloth"}),"Unsloth","new Unsloth default nickname");
+  eq(P.connectionAutoName({provider:"ollama"}),"Ollama","new Ollama default nickname");
+  const mig=P.migrateDB({connections:[
+    {id:"a",name:"Add your own provider",provider:"custom",
+     baseUrl:"https://pc.example.ts.net/v1",apiKey:"sk-unsloth-test"},
+    {id:"b",name:"Gaming rig",provider:"custom",
+     baseUrl:"https://pc2.example/v1",apiKey:"sk-unsloth-test"}],chats:[],settings:{}});
+  eq(mig.connections[0].name,"Unsloth",
+     "migration renames the placeholder so the overlay agrees");
+  eq(mig.connections[1].name,"Gaming rig","migration never overwrites a real nickname");
+  ok(/Your connections/.test(html) && /connectionRowHtml/.test(html) &&
+     /See all /.test(html) && /NICKNAME/.test(html),
+     "Settings home shows connections by nickname, form asks for one first");
+  ok(!/for="f-name">NAME</.test(html),"the old NAME field is gone");
+}
+
 console.log("Done talking: Samsung terminal-event shapes");
 bridge.responder=req=>({status:200,chunks:[sse("Got it, here is the answer."),"data: [DONE]\n"]});
 async function finishVoice(){
@@ -1273,7 +1300,7 @@ console.log("assistant provider kept");
 
   click({"data-act":"open-settings","data-id":"assistants"});
   click({"data-act":"asst-template","data-i":"1"});
-  ok(app4().includes("Add your own provider · Remote Unsloth"),
+  ok((app4().includes("Unsloth") && !app4().includes("Add your own provider")),
      "a new assistant starts on the current provider, detected type shown");
   ok(app4().includes("Gemma") && !app4().includes('<select class="field" id="asst-conn">'),
      "current model is prefilled and no native select can lose it");
@@ -1295,7 +1322,7 @@ console.log("assistant provider kept");
      "create persists provider, model and typed text");
 
   click({"data-act":"asst-edit","data-id":a4.id});
-  ok(app4().includes("Add your own provider · Remote Unsloth") && app4().includes("Qwen 4"),
+  ok((app4().includes("Unsloth") && !app4().includes("Add your own provider")) && app4().includes("Qwen 4"),
      "edit shows the saved provider and model");
   registry.get("asst-name").value="My helper";
   registry.get("asst-instructions").value="Typed instructions must survive.";
@@ -4219,8 +4246,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="42"/.test(manifest) && /versionName="0\.11\.1"/.test(manifest),
-     "0.11.1, versionCode 42");
+  ok(/versionCode="43"/.test(manifest) && /versionName="0\.11\.2"/.test(manifest),
+     "0.11.2, versionCode 43");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -4924,11 +4951,15 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     ok(/Models &amp; connections/.test(app) && /Voice &amp; assistant/.test(app) &&
        /Data &amp; app/.test(app) && /setlist/.test(app),
        "the rest is grouped in compact cards, not tall ones");
-    ["connections","assistants","plugins","memory","context","thinking",
+    /* 0.11.2: connections themselves are the card, so the plain
+       Connections row steps aside; every other section stays. */
+    ok(/Your connections/.test(app) && /data-act="edit-conn"/.test(app),
+       "connections are on the Settings home themselves");
+    ["assistants","plugins","memory","context","thinking",
      "compact","search","voice","textsize","notifications","assistant",
      "sharing","storage","updates","privacy"].forEach(id=>{
        if(!app.includes('data-id="'+id+'"')) throw new Error("settings lost "+id); });
-    ok(true,"every one of the 16 sections is still there");
+    ok(true,"every other section is still there");
     ok(!/class="row setrow"/.test(app),"and the tall cards are gone");
   }
   registry.get("set-search").value="backup";
@@ -5789,6 +5820,18 @@ console.log("your own voice server (0.11.1, mocked -- no Kokoro here)");
      "audio played from memory, never written to disk");
   ok(/voiceServerFailed/.test(session) && /config\.voiceServer/.test(session),
      "the assistant dialog speaks the same way, with the same fallback");
+}
+
+console.log("settings home connections card (0.11.2, driven)");
+{
+  click({"data-act":"settings"}); await sleep(30);
+  const h=registry.get("app").innerHTML;
+  if(db().connections.length){
+    ok(/Your connections/.test(h),"saved connections right on the Settings home");
+    ok(/data-act="edit-conn"/.test(h),"one tap from Settings to the connection itself");
+    ok(/\+ Add a connection/.test(h),"add path kept on the card");
+    ok(!/Add your own provider/.test(h),"no button label posing as a connection name");
+  }
 }
 
 console.log(`\n${n} checks passed`);

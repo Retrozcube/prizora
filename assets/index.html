@@ -1538,6 +1538,11 @@ function migrateDB(d){
     if(c.savedModels!==undefined) c.savedModels=normalizeSavedModels(c.savedModels);
     if(c.modelsCurated!==undefined) c.modelsCurated=!!c.modelsCurated;
     if(c.knownModels!==undefined && !Array.isArray(c.knownModels)) c.knownModels=[];
+    /* 0.11.2 gentle: a connection saved as "Add your own provider"
+       takes the name of what it really is (Unsloth, say), so the
+       assistant overlay -- which reads the saved name -- agrees
+       with the app. A nickname the user chose is never overwritten. */
+    if(isPlaceholderConnectionName(c.name)) c.name=connectionAutoName(c);
   });
   var svc = d.settings.searchService;
   if(["tavily","brave","serper","searxng"].indexOf(svc.kind)<0) svc.kind="tavily";
@@ -1874,6 +1879,29 @@ function detectProvider(conn, model){
   if(chosen==="custom" && models.some(function(m){ return /^unsloth\//i.test(String(m||"")); }))
     return "unsloth";
   return chosen;
+}
+/* A connection's nickname (0.11.2). The saved name is the nickname,
+   but older connections could be saved under the button they were
+   added with -- literally "Add your own provider" -- which tells
+   nobody anything. A placeholder like that shows what the connection
+   really is instead, until the user nicknames it; a real name the
+   user chose is never touched. */
+var CONNECTION_AUTO_NAMES = {openai:"OpenAI", anthropic:"Anthropic",
+  gemini:"Google Gemini", openrouter:"OpenRouter", deepseek:"DeepSeek",
+  unsloth:"Unsloth", llamacpp:"llama.cpp", ollama:"Ollama"};
+function isPlaceholderConnectionName(name){
+  var n=String(name||"").trim().toLowerCase();
+  return !n || n==="add your own provider";
+}
+function connectionAutoName(conn){
+  var type=detectProvider(conn||{});
+  if(CONNECTION_AUTO_NAMES[type]) return CONNECTION_AUTO_NAMES[type];
+  return hostOf(conn && conn.baseUrl) || "Custom provider";
+}
+function connNickname(conn){
+  if(!conn) return "";
+  return isPlaceholderConnectionName(conn.name)
+    ? connectionAutoName(conn) : String(conn.name).trim();
 }
 function nativeSearch(provider){
   if(provider==="unsloth") return {kind:"unsloth", label:"Searched with Unsloth"};
@@ -2563,7 +2591,7 @@ function applyAssistantToChat(chat, a, connections){
       note = "\""+a.name+"\" pointed at a connection that is gone, so this chat kept its current model.";
     } else if(!a.model){
       if(chat.connId!==conn.id){ chat.connId=conn.id; chat.model=null;
-        note = "Choose a model on "+(conn.name||"that connection")+" for this chat."; }
+        note = "Choose a model on "+(connNickname(conn)||"that connection")+" for this chat."; }
     } else { chat.connId = conn.id; chat.model = a.model; }
   }
   return {note:note};
@@ -5417,7 +5445,8 @@ if(typeof module!=="undefined" && module.exports){
     contextLimitFromModel:contextLimitFromModel,parseModelMeta:parseModelMeta,
     shouldAutoCompact:shouldAutoCompact,memoryBlock:memoryBlock,buildSystemPrompt:buildSystemPrompt,
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
-    detectProvider:detectProvider,hostOf:hostOf,
+    detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
+    connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
     buildSearchRequest:buildSearchRequest,parseSearchResults:parseSearchResults,
     searchContextText:searchContextText,parseSearchTrigger:parseSearchTrigger,
     needsWebVerification:needsWebVerification,webVerifyInstruction:webVerifyInstruction,todayText:todayText,
@@ -5557,7 +5586,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.11.1";
+var VERSION = "0.11.2";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -5956,13 +5985,35 @@ function mediaDataUrl(u){
   return mediaCache[name] = "data:"+mimeForMediaName(name)+";base64,"+b64;
 }
 function connById(id){ return DB.connections.find(c=>c.id===id) || null; }
-/* A connection's own name plus what it really is, when they differ —
-   "Add your own provider · Remote Unsloth" is recognisable; either
-   half alone may not be. */
+/* A connection's nickname plus what it really is, when they differ —
+   "My PC · Remote Unsloth" is recognisable; either half alone may
+   not be. A nickname that already says it ("Unsloth") stands alone. */
 function connectionLabel(c){
   if(!c) return "";
-  var type = providerOf(detectProvider(c)).name;
-  return type && type!==c.name ? c.name+" · "+type : c.name;
+  var nick = connNickname(c), type = providerOf(detectProvider(c)).name;
+  if(!type || type===nick || type.replace(/^Remote /,"")===nick) return nick;
+  return nick+" · "+type;
+}
+/* One connection as a settings row: nickname first, then what it is
+   and what is on it. Used on the Settings home (0.11.2) so a saved
+   connection is right there, one tap from its own screen. */
+function connectionRowHtml(x){
+  var type = providerOf(detectProvider(x)).name+
+    (detectProvider(x)!==x.provider ? " (detected)" : "");
+  var saved = normalizeSavedModels(x.savedModels).length;
+  var known = (x.knownModels||[]).length;
+  var count = x.modelsCurated ? saved : known;
+  var bits = [type,
+    count ? count+(count===1?" model":" models") : null,
+    DB.settings.defaultConnId===x.id && DB.settings.defaultModel
+      ? "default "+modelDisplayName(x,DB.settings.defaultModel)
+      : DB.settings.defaultConnId===x.id ? "default" : null].filter(Boolean);
+  return '<button class="setitem" data-act="edit-conn" data-id="'+x.id+
+    '" aria-label="'+esc(connNickname(x))+" — "+esc(bits.join(" · "))+'">'+
+    brandChip(detectProvider(x)==="unsloth"?"":connNickname(x))+
+    '<span class="grow"><div class="t">'+esc(connNickname(x))+"</div>"+
+    '<div class="d">'+esc(bits.join(" · "))+"</div></span>"+
+    '<span class="faint">&#8250;</span></button>';
 }
 function chatById(id){ return DB.chats.find(c=>c.id===id) || null; }
 function activeChat(){ return chatById(DB.activeChatId); }
@@ -7267,7 +7318,7 @@ async function generate(c, opts){
               argsSummary:card.argsSummary,
               annotations:toolAnnotationNotes(toolDef),
               reask:pluginReaskText(grant.reason),
-              destination:modelDisplayName(conn, c.model)+" on "+(conn.name||"this connection")});
+              destination:modelDisplayName(conn, c.model)+" on "+(connNickname(conn)||"this connection")});
           }
           if(decision==="stop" || stopRequested){
             card.state="denied"; card.resultText="Stopped before this call ran.";
@@ -8252,13 +8303,13 @@ function renderChat(keepScroll){
       ? (function(){
           var a=chatAssistant(c);
           return '<button class="modelbtn" data-act="models">'+
-            (a ? assistantAvatar(a) : brandChip(c.model||conn.name))+
+            (a ? assistantAvatar(a) : brandChip(c.model||connNickname(conn)))+
             '<span class="names"><div class="mname">'+
             esc(a ? a.name : c.model?modelDisplayName(conn,c.model):"Choose a model")+"</div>"+
             '<div class="cname">'+esc(a
-              ? [c.model?modelDisplayName(conn,c.model):"no model yet", conn.name,
+              ? [c.model?modelDisplayName(conn,c.model):"no model yet", connNickname(conn),
                  a.deleted?"assistant deleted, instructions kept":null].filter(Boolean).join(" · ")
-              : conn.name)+(c.pinned?" · pinned":"")+"</div></span>"+ICON.chev+"</button>";
+              : connNickname(conn))+(c.pinned?" · pinned":"")+"</div></span>"+ICON.chev+"</button>";
         })()
       : '<div class="modelbtn"><span class="wordmark">'+prismSvg("")+"Prizora</span></div>")+
     '<button class="iconbtn" data-act="new-chat" aria-label="New chat">'+ICON.edit+"</button></header>";
@@ -8287,7 +8338,7 @@ function renderChat(keepScroll){
               '<button data-act="asst-start" data-id="'+a.id+'" aria-label="Start with '+
               esc(a.name)+'">'+assistantAvatar(a,true)+esc(a.name)+"</button>").join("")+"</div>"
           : "")
-        : '<p>Pick a model for '+esc(conn?conn.name:"this connection")+" and you are ready.</p>"+
+        : '<p>Pick a model for '+esc(conn?connNickname(conn):"this connection")+" and you are ready.</p>"+
           '<button class="btn primary" data-act="models" style="margin-top:16px">Choose a model</button>')+
       "</div>";
   } else {
@@ -9682,15 +9733,37 @@ function renderSettings(){
     '<span class="brand">'+s.icon+'</span><span class="grow"><div class="t">'+esc(s.t)+
     '</div></span><span class="val">'+esc(s.v)+'</span>'+
     '<span class="faint">&#8250;</span></button>';
+  /* Saved connections, right here (0.11.2): Tyler had to open
+     Connections just to see the one connection he has. The first
+     three sit on the Settings home by nickname, one tap from their
+     own screen; searching a nickname finds its connection too.
+     While they show, the plain Connections tile and row step aside
+     so nothing says the same thing twice. */
+  var shownConns = DB.connections.filter(x=>!q ||
+    (connNickname(x)+" "+providerOf(detectProvider(x)).name).toLowerCase().includes(q));
+  var connCard = shownConns.length
+    ? '<div class="groupt">Your connections</div><div class="setlist">'+
+      shownConns.slice(0,3).map(connectionRowHtml).join("")+
+      (shownConns.length>3
+        ? '<button class="setitem" data-act="open-settings" data-id="connections">'+
+          '<span class="brand">'+ICON.plug+'</span><span class="grow"><div class="t">See all '+
+          DB.connections.length+' connections</div></span><span class="faint">&#8250;</span></button>'
+        : "")+
+      (!q ? '<button class="setitem" data-act="add-conn" data-from="settings">'+
+          '<span class="brand">'+ICON.plug+'</span><span class="grow"><div class="t">+ Add a connection</div></span></button>'
+        : "")+"</div>"
+    : "";
   var quick = q ? "" :
-    '<div class="setquick">'+SETTINGS_QUICK.map(id=>byId[id]).filter(Boolean).map(s=>
+    '<div class="setquick">'+SETTINGS_QUICK.filter(id=>!(connCard && id==="connections"))
+      .map(id=>byId[id]).filter(Boolean).map(s=>
       '<button data-act="open-settings" data-id="'+s.id+'"><span class="brand">'+s.icon+
       '</span><span class="grow" style="min-width:0"><div class="t">'+
       esc({connections:"Connections",assistant:"Assistant",storage:"Backup",
            updates:"Updates"}[s.id]||s.t)+'</div><div class="d">'+esc(s.v)+
       "</div></span></button>").join("")+"</div>";
   var groups = SETTINGS_GROUPS.map(g=>{
-    var rows=g.ids.map(id=>byId[id]).filter(s=>s && matches(s));
+    var rows=g.ids.map(id=>byId[id])
+      .filter(s=>s && matches(s) && !(!q && connCard && s.id==="connections"));
     return rows.length
       ? '<div class="groupt">'+esc(g.t)+'</div><div class="setlist">'+
         rows.map(item).join("")+"</div>" : "";
@@ -9706,8 +9779,8 @@ function renderSettings(){
     '<div class="wordmark" style="margin:4px 0 2px">'+prismSvg("")+"Prizora</div>"+
     '<p class="small faint" style="margin:0 0 12px">One app, every AI model · Version '+esc(appVersion())+"</p>"+
     '<input class="field searchbox" id="set-search" placeholder="Search settings…" value="'+esc(settingsQuery)+'" autocomplete="off">'+
-    quick+groups+
-    (groups?"":'<p class="small faint">Nothing in settings matches that.</p>')+
+    connCard+quick+groups+
+    (groups||connCard?"":'<p class="small faint">Nothing in settings matches that.</p>')+
     '<p class="small faint" style="text-align:center;margin-top:26px">Prizora '+esc(appVersion())+" · Bring your own model</p>"+
   "</div></main>";
   var sc=el("setscroll");
@@ -9786,8 +9859,8 @@ function renderSettingsSection(id){
     var conns = DB.connections.length
       ? '<div class="stack">'+DB.connections.map(x=>
           '<button class="row" data-act="edit-conn" data-id="'+x.id+'">'+
-          brandChip(detectProvider(x)==="unsloth"?"":x.name)+
-          '<span class="grow"><div class="t">'+esc(x.name)+"</div>"+
+          brandChip(detectProvider(x)==="unsloth"?"":connNickname(x))+
+          '<span class="grow"><div class="t">'+esc(connNickname(x))+"</div>"+
           '<div class="d">'+esc(providerOf(detectProvider(x)).name)+(detectProvider(x)!==x.provider?" (detected)":"")+" · "+esc(x.baseUrl)+"</div></span>"+
           '<span class="faint">&#8250;</span></button>').join("")+"</div>"
       : '<div class="card small">No connections yet. Add a cloud provider, or your own computer running Unsloth, llama.cpp or Ollama.</div>';
@@ -9818,7 +9891,7 @@ function renderSettingsSection(id){
     sectionPage("Model & context",
       '<div class="card"><div style="display:flex;gap:11px;align-items:center">'+brandChip(c.model)+
       '<div style="min-width:0"><b style="word-break:break-all">'+esc(modelDisplayName(conn,c.model))+"</b>"+
-      '<div class="small faint">'+esc(conn?conn.name:"")+"</div></div></div>"+
+      '<div class="small faint">'+esc(conn?connNickname(conn):"")+"</div></div></div>"+
       '<p class="small" style="margin:14px 0 0">This chat is about <b>'+fmtTokens(ctx.tokens)+
       " tokens</b>"+(ctx.limit ? " of <b>"+fmtTokens(ctx.limit)+"</b> ("+
         Math.round(ctx.tokens/ctx.limit*100)+"%). The limit "+
@@ -10075,7 +10148,7 @@ function startConnForm(providerId, existing){
   form = existing
     ? {id:existing.id, provider:existing.provider, name:existing.name,
        baseUrl:existing.baseUrl, apiKey:existing.apiKey||"", knownModels:existing.knownModels||[], testing:false, result:null}
-    : {id:null, provider:p.id, name:p.id==="custom"?"":p.name, baseUrl:p.url,
+    : {id:null, provider:p.id, name:p.id==="custom"?"":connectionAutoName({provider:p.id}), baseUrl:p.url,
        apiKey:"", knownModels:[], testing:false, result:null};
   screen="connForm"; render();
 }
@@ -10096,18 +10169,24 @@ function renderConnForm(){
        " — Prizora will use the right settings for it.")+"</div>" : "";
   var result = form.result
     ? '<div class="notice '+(form.result.ok?"ok":"err")+'">'+esc(form.result.msg)+"</div>" : "";
-  $app.innerHTML = topbar(form.id?"Connection":p.name, "back-form")+
+  $app.innerHTML = topbar(form.id?connNickname({name:form.name,provider:form.provider,
+      baseUrl:form.baseUrl,apiKey:form.apiKey,knownModels:form.knownModels}):p.name, "back-form")+
   '<main><div class="pad rise">'+
     (form.id ? "" : '<p class="sub">'+esc(p.blurb)+". "+
       (form.provider==="unsloth"
         ? "Point Prizora at Unsloth Desktop on your computer and your models are in your pocket."
         : "Paste your key and Prizora talks to them directly — the key never leaves this device except to them.")+"</p>")+
+    '<label class="fl" for="f-name">NICKNAME</label>'+
+    '<input class="field" id="f-name" value="'+
+      esc(isPlaceholderConnectionName(form.name)?"":form.name)+
+      '" placeholder="'+esc(connectionAutoName({provider:form.provider,baseUrl:form.baseUrl,
+        apiKey:form.apiKey,knownModels:form.knownModels}))+
+      '" autocomplete="off">'+
+    '<p class="hint">What Prizora calls this connection everywhere — "My PC", "Work", anything. Leave it empty and it uses the provider\'s name.</p>'+
     '<label class="fl" for="f-provider">PROVIDER TYPE</label>'+
     '<select class="field" id="f-provider">'+PROVIDERS.map(function(x){
       return '<option value="'+x.id+'"'+(x.id===form.provider?" selected":"")+'>'+esc(x.name)+"</option>";
     }).join("")+"</select>"+detectedNote+
-    '<label class="fl" for="f-name">NAME</label>'+
-    '<input class="field" id="f-name" value="'+esc(form.name)+'" placeholder="'+esc(p.name)+'" autocomplete="off">'+
     '<label class="fl" for="f-url">BASE URL</label>'+
     '<input class="field" id="f-url" value="'+esc(form.baseUrl)+'" placeholder="'+
       esc(form.provider==="unsloth" ? "https://your-computer.tailnet.ts.net/v1" : "https://…/v1")+
@@ -10137,7 +10216,7 @@ function renderConnForm(){
       /* A key typed for the new provider must never go to the old
          provider's default address still sitting in the form. */
       var np=providerOf(form.provider);
-      var dName=function(x){ return x.id==="custom" ? "" : x.name; };
+      var dName=function(x){ return x.id==="custom" ? "" : connectionAutoName({provider:x.id}); };
       if(form.baseUrl===old.url) form.baseUrl=np.url;
       if(form.name===dName(old)) form.name=dName(np);
       form.result=null; form.knownModels=[]; delete form.savedModels;
@@ -10148,10 +10227,14 @@ function renderConnForm(){
 }
 function formConn(){
   readForm();
-  return {id:form.id||uid(), provider:form.provider,
-          name:(form.name||"").trim()||providerOf(form.provider).name,
+  var conn = {id:form.id||uid(), provider:form.provider, name:(form.name||"").trim(),
           baseUrl:normalizeBaseUrl(form.baseUrl, form.provider),
-          apiKey:(form.apiKey||"").trim()};
+          apiKey:(form.apiKey||"").trim(), knownModels:form.knownModels||[]};
+  /* No nickname typed: what it really is, detected from the address
+     and key -- never the "Add your own provider" button again. */
+  if(isPlaceholderConnectionName(conn.name)) conn.name=connectionAutoName(conn);
+  delete conn.knownModels;
+  return conn;
 }
 function testConn(){
   var conn = formConn();
@@ -10204,7 +10287,7 @@ function saveConn(){
     screen="chat"; render(); openModels(conn.id);
     if(!(conn.knownModels||[]).length && !conn.modelsCurated)
       refreshModelLists([conn]);   /* the one just added, never every server */
-    toast(conn.name+" added");
+    toast(connNickname(conn)+" added");
   } else { screen=formReturn==="settings"?"settings":"chat"; render(); toast("Saved"); }
 }
 
@@ -11193,7 +11276,7 @@ function renderOverlay(){
           (c.pinned?'<span class="pinmark" title="Pinned">●</span>':"")+
           '<button class="main" data-act="open-chat" data-id="'+c.id+'">'+
           '<div class="t">'+esc(c.title||"New chat")+"</div>"+
-          '<div class="d">'+esc([(chatAssistant(c)||{}).name||null, c.model?modelDisplayName(conn,c.model):null, conn?conn.name:null].filter(Boolean).join(" · ")||"No model yet")+"</div></button>"+
+          '<div class="d">'+esc([(chatAssistant(c)||{}).name||null, c.model?modelDisplayName(conn,c.model):null, conn?connNickname(conn):null].filter(Boolean).join(" · ")||"No model yet")+"</div></button>"+
           '<button class="more" data-act="chat-menu" data-id="'+c.id+'" aria-label="Chat options">&#8943;</button></div></div>';
       }).join("") : '<p class="small faint" style="padding:14px">'+
           (q?"No chats match that.":"No chats yet.")+"</p>")+
@@ -11678,7 +11761,7 @@ function renderModels(){
   if(overlay.focus) conns.sort((a,b)=>(a.id===overlay.focus?-1:0)-(b.id===overlay.focus?-1:0));
   var groups = conns.map(conn=>{
     var st = modelCache[conn.id]||{state:"idle",models:[]};
-    var h = '<div class="groupt">'+esc(conn.name)+" · "+esc(providerOf(detectProvider(conn)).name)+"</div>";
+    var h = '<div class="groupt">'+esc(connectionLabel(conn))+"</div>";
     /* A curated list is the user's, on this phone: it shows right
        away even while the server is being asked, or unreachable.
        Uncurated connections behave exactly as before 0.2.6. */
@@ -11712,10 +11795,10 @@ function renderModels(){
         h += '<p class="small faint" style="margin:6px 4px">Couldn\'t reach the server just now — your list is still here.</p>';
     }
     else if(st.state==="loading" && !(st.models||[]).length)
-      h += '<div class="menuitem"><span class="spinner"></span><span class="grow small">Asking '+esc(conn.name)+" what models it has…</span></div>";
+      h += '<div class="menuitem"><span class="spinner"></span><span class="grow small">Asking '+esc(connNickname(conn))+" what models it has…</span></div>";
     else if(st.state==="idle")
       h += '<p class="small faint" style="margin:6px 4px">No model list on this phone yet.</p>'+
-           '<button class="btn ghost" data-act="retry-models" data-id="'+conn.id+'" style="min-height:46px">Fetch models from '+esc(conn.name)+"</button>";
+           '<button class="btn ghost" data-act="retry-models" data-id="'+conn.id+'" style="min-height:46px">Fetch models from '+esc(connNickname(conn))+"</button>";
     else if(st.state==="error" && !(st.models||[]).length)
       h += '<div class="notice err" style="margin:6px 0">'+esc(st.error)+"</div>"+
            '<button class="btn ghost" data-act="retry-models" data-id="'+conn.id+'" style="min-height:46px">Try again</button>';
@@ -11820,7 +11903,7 @@ function buildLiveDom(){
     '<button class="camzoom" id="camzoom" aria-label="Reset camera zoom to 1x">1.0×</button>'+
     '<div class="ltop">'+(chatAssistant(c) ? assistantAvatar(chatAssistant(c)) : brandChip(c.model))+
       '<div class="names"><div class="mname">'+esc(chatAssistant(c) ? chatAssistant(c).name : modelDisplayName(conn,c.model))+"</div>"+
-      '<div class="cname">'+esc([chatAssistant(c)?modelDisplayName(conn,c.model):null, conn?conn.name:null].filter(Boolean).join(" · "))+" · live talk</div></div>"+
+      '<div class="cname">'+esc([chatAssistant(c)?modelDisplayName(conn,c.model):null, conn?connNickname(conn):null].filter(Boolean).join(" · "))+" · live talk</div></div>"+
       '<button class="iconbtn" data-act="live-hints" aria-label="Live talk tips">'+ICON.help+"</button></div>"+
     '<button class="flipbtn" data-act="live-flip" aria-label="Flip camera">'+ICON.flip+"</button>"+
     '<div class="stage">'+
@@ -12735,7 +12818,7 @@ document.addEventListener("click", function(e){
     case "delete-conn":
       if(stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
       overlay={kind:"confirm", title:"Delete connection?", yes:"Delete",
-        msg:"“"+(form.name||"This connection")+"” and its saved key will be removed from this device. Chats that used it stay, but will need another model.",
+        msg:"“"+connNickname({name:form.name,provider:form.provider,baseUrl:form.baseUrl,apiKey:form.apiKey})+"” and its saved key will be removed from this device. Chats that used it stay, but will need another model.",
         run:function(){
           DB.connections=DB.connections.filter(x=>x.id!==form.id);
           DB.chats.forEach(ch=>{ if(ch.connId===form.id){ ch.connId=DB.connections[0]?DB.connections[0].id:null; ch.model=null; }});
@@ -13028,7 +13111,7 @@ document.addEventListener("click", function(e){
     case "export-chat": overlay={kind:"export", id:id}; renderOverlay(); break;
     case "export-share": case "export-save": case "export-copy": {
       var ec=chatById(id); if(!ec) break;
-      var md=exportChatMarkdown(ec, (connById(ec.connId)||{}).name);
+      var md=exportChatMarkdown(ec, connNickname(connById(ec.connId)));
       overlay=null; renderOverlay();
       if(act==="export-share") shareOrCopy(ec.title||"Prizora chat", md);
       else if(act==="export-save") saveTextFileUi(exportFilename(ec), "text/markdown", md);
