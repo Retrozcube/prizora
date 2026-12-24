@@ -1,0 +1,205 @@
+package com.retrozcube.prizora;
+
+import java.io.ByteArrayInputStream;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/**
+ * Word + spreadsheet export (0.11.12): a markdown reply becomes a
+ * real .docx / .xlsx. Driven on the JVM by tests/prizora.test.js;
+ * the files are unzipped here and their XML checked the way Word
+ * and Excel would read it -- typed numeric cells, formulas kept,
+ * header styling, real list numbering, escaped text.
+ */
+public class OfficeExportTest {
+
+    private static int checks = 0;
+
+    private static void ok(boolean condition, String name) {
+        if (!condition) {
+            System.out.println("FAILED - " + name);
+            System.exit(1);
+        }
+        checks++;
+        System.out.println("  ok - " + name);
+    }
+
+    private static Map<String, String> unzip(byte[] bytes)
+            throws Exception {
+        Map<String, String> parts = new HashMap<String, String>();
+        ZipInputStream zip = new ZipInputStream(
+                new ByteArrayInputStream(bytes));
+        ZipEntry entry;
+        byte[] buffer = new byte[8192];
+        while ((entry = zip.getNextEntry()) != null) {
+            java.io.ByteArrayOutputStream out =
+                    new java.io.ByteArrayOutputStream();
+            int read;
+            while ((read = zip.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+            parts.put(entry.getName(), out.toString("UTF-8"));
+        }
+        zip.close();
+        return parts;
+    }
+
+    public static void main(String[] args) throws Exception {
+        String budget = "# Monthly Budget\n\n"
+                + "## Bills\n\n"
+                + "| Item | Cost | Share |\n|---|---|---|\n"
+                + "| Rent | $1,200.50 | 60% |\n"
+                + "| Food & drink | 400 | 20% |\n"
+                + "| Refund | (50) | -2.5% |\n"
+                + "| Total | =SUM(B2:B4) | |\n\n"
+                + "## Savings\n\n"
+                + "| Goal | Amount |\n|---|---|\n"
+                + "| Emergency | 3000 |\n";
+
+        // Sheets: one per table, named by the heading above it.
+        List<OfficeExportCore.Sheet> sheets =
+                OfficeExportCore.sheetsOf(budget, "chat");
+        ok(sheets.size() == 2
+                && sheets.get(0).name.equals("Bills")
+                && sheets.get(1).name.equals("Savings"),
+                "one sheet per table, named by its heading");
+        ok(sheets.get(0).rows.size() == 5
+                && sheets.get(0).rows.get(1).get(0).equals("Rent"),
+                "sheet rows carry the table cells");
+
+        Map<String, String> xlsx = unzip(
+                OfficeExportCore.xlsx(budget, "chat"));
+        ok(xlsx.containsKey("[Content_Types].xml")
+                && xlsx.containsKey("xl/workbook.xml")
+                && xlsx.containsKey("xl/worksheets/sheet1.xml")
+                && xlsx.containsKey("xl/worksheets/sheet2.xml")
+                && xlsx.containsKey("xl/styles.xml"),
+                "xlsx package parts present");
+        ok(xlsx.get("xl/workbook.xml").contains("name=\"Bills\"")
+                && xlsx.get("[Content_Types].xml")
+                        .contains("spreadsheetml.sheet.main"),
+                "workbook names its sheets, content types agree");
+        String sheet1 = xlsx.get("xl/worksheets/sheet1.xml");
+        ok(sheet1.contains("<v>1200.5</v>")
+                && sheet1.contains("<v>0.6</v>")
+                && sheet1.contains("<v>-50</v>")
+                && sheet1.contains("<v>400</v>"),
+                "money, percent, (negative) and plain numbers are numeric");
+        ok(sheet1.contains("<f>SUM(B2:B4)</f>"),
+                "a formula the model wrote stays a formula");
+        ok(sheet1.contains("Food &amp; drink")
+                && !sheet1.contains("Food & drink"),
+                "cell text is XML-escaped");
+        ok(sheet1.contains("s=\"1\"")
+                && xlsx.get("xl/styles.xml").contains("FF6D4CF5"),
+                "header row styled");
+        ok(sheet1.contains("state=\"frozen\"")
+                && sheet1.contains("<autoFilter"),
+                "header frozen, filter on");
+        ok(OfficeExportCore.filename(budget, "chat", ".xlsx")
+                .equals("Monthly Budget.xlsx"),
+                "xlsx filename from the title");
+
+        // No table: list items become rows, values split out.
+        String list = "# Costs\n\n- Rent: $900\n- Food - 250\n"
+                + "- Note - bring snacks\n";
+        List<OfficeExportCore.Sheet> fallback =
+                OfficeExportCore.sheetsOf(list, "");
+        ok(fallback.size() == 1 && fallback.get(0).rows.size() == 4
+                && fallback.get(0).rows.get(1).get(1).equals("$900")
+                && fallback.get(0).rows.get(3).size() == 2
+                && fallback.get(0).rows.get(3).get(0)
+                        .contains("bring snacks"),
+                "list fallback splits values, keeps prose whole");
+        Map<String, String> listXlsx = unzip(
+                OfficeExportCore.xlsx(list, ""));
+        ok(listXlsx.get("xl/worksheets/sheet1.xml")
+                .contains("<v>900</v>"),
+                "fallback amounts are numeric too");
+
+        // A csv fence is a sheet, quoted commas and all.
+        String csv = "# People\n\n```csv\nName,Note\n"
+                + "\"Smith, Sam\",\"said \"\"hi\"\"\"\n```\n";
+        List<OfficeExportCore.Sheet> csvSheets =
+                OfficeExportCore.sheetsOf(csv, "");
+        ok(csvSheets.size() == 1
+                && csvSheets.get(0).rows.get(1).get(0)
+                        .equals("Smith, Sam")
+                && csvSheets.get(0).rows.get(1).get(1)
+                        .equals("said \"hi\""),
+                "csv block parses with quoted commas");
+
+        // Text that merely starts with a number stays text.
+        Map<String, String> apples = unzip(OfficeExportCore.xlsx(
+                "| Thing | Count |\n|---|---|\n| apples | 3 apples |\n",
+                ""));
+        ok(apples.get("xl/worksheets/sheet1.xml")
+                .contains("3 apples")
+                && !apples.get("xl/worksheets/sheet1.xml")
+                        .contains("<v>3</v>"),
+                "\"3 apples\" is text, not the number 3");
+
+        // Empty reply still makes a valid one-sheet file.
+        ok(unzip(OfficeExportCore.xlsx("", ""))
+                .containsKey("xl/worksheets/sheet1.xml"),
+                "empty reply still makes a spreadsheet");
+
+        // ---- Word ----
+        String doc = "# Linux Commands\n\n"
+                + "The ones you will **actually** use.\n\n"
+                + "## Files\n\n"
+                + "- `ls -la` - list files\n"
+                + "- `cd /path` - change directory\n\n"
+                + "1. First step\n2. Second step\n\n"
+                + "1. Restarts here\n\n"
+                + "```bash\ntar -czvf file.tar.gz\n```\n\n"
+                + "| Command | Does |\n|---|---|\n"
+                + "| grep | search & find |\n\n"
+                + "> Careful with rm.\n";
+        Map<String, String> docx = unzip(
+                OfficeExportCore.docx(doc, "chat"));
+        ok(docx.containsKey("[Content_Types].xml")
+                && docx.containsKey("word/document.xml")
+                && docx.containsKey("word/styles.xml")
+                && docx.containsKey("word/numbering.xml"),
+                "docx package parts present");
+        String document = docx.get("word/document.xml");
+        ok(document.contains("w:val=\"Title\"")
+                && document.contains("Linux Commands")
+                && document.indexOf("Linux Commands")
+                        == document.lastIndexOf("Linux Commands"),
+                "title once, not repeated as a heading");
+        ok(document.contains("w:val=\"Heading2\"")
+                && document.contains("<w:b/>")
+                && document.contains("actually"),
+                "headings and bold survive");
+        ok(document.contains("Consolas")
+                && document.contains("tar -czvf file.tar.gz"),
+                "code block in monospace, verbatim");
+        ok(document.contains("<w:tbl>")
+                && document.contains("tblHeader")
+                && document.contains("search &amp; find"),
+                "table with repeating header, text escaped");
+        ok(document.contains("w:val=\"Quote\""),
+                "quote styled");
+        String numbering = docx.get("word/numbering.xml");
+        ok(numbering.contains("w:val=\"bullet\"")
+                && numbering.contains("w:val=\"decimal\""),
+                "real bullet and decimal numbering defined");
+        ok(document.contains("<w:numId w:val=\"1\"/>")
+                && document.contains("<w:numId w:val=\"2\"/>")
+                && document.contains("<w:numId w:val=\"3\"/>"),
+                "each list group gets its own numbering");
+        ok(OfficeExportCore.filename(doc, "chat", ".docx")
+                .equals("Linux Commands.docx"),
+                "docx filename from the title");
+        ok(unzip(OfficeExportCore.docx("", ""))
+                .containsKey("word/document.xml"),
+                "empty reply still makes a Word doc");
+
+        System.out.println("OfficeExport: " + checks + " checks");
+    }
+}

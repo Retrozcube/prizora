@@ -1393,3 +1393,20 @@ Downloads; the temporary copy lives in the app's private cache and
 is deleted when the viewer closes. Save as PDF and Share are right
 there in the viewer for when it looks good. Same signing key, no
 new permissions.
+
+## 0.11.12 (versionCode 53)
+Word documents and spreadsheets, same pattern as PDF. Ask for a
+spreadsheet, Excel file, table or budget and the reply's markdown
+tables become a real .xlsx -- one sheet per table (a heading names
+its sheet), numbers/money/percentages as typed numeric cells,
+formulas kept as formulas, styled frozen header with filters; a
+csv code block or a plain list of "Rent: $900" items also lands as
+usable cells. Ask for a Word doc and the reply becomes an editable
+.docx with headings, real list numbering, tables and code. Both get
+the Preview / Save / Share card under the reply (spreadsheet
+previews as a table of cells, Word previews through the PDF
+viewer), save to Downloads, and share with their real filename.
+Every reply's Preview + PDF buttons became one Export button
+opening a sheet with all three formats, so the row stays calm.
+Files are written on the phone (hand-rolled OOXML, no library, no
+server, no key). Same signing key, no new permissions.

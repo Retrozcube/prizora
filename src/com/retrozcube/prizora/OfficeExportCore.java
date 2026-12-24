@@ -1,0 +1,961 @@
+package com.retrozcube.prizora;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+/**
+ * Markdown reply -> real .xlsx / .docx files, made on the phone
+ * (0.11.12). Same promise as PDF export: the model writes markdown,
+ * Prizora makes the file, so "I can't create spreadsheets" is never
+ * the answer.
+ *
+ * Both formats are OOXML -- a zip of XML -- written by hand here.
+ * No library: a spreadsheet/word library would dwarf the whole app,
+ * and the subset a chat reply needs (tables, headings, lists, code,
+ * typed numbers) is small. Pure Java, no Android imports, so
+ * tests/java can drive it on the JVM and unzip the results.
+ *
+ * Spreadsheet: markdown tables become sheets (a heading above a
+ * table names its sheet), a ```csv block becomes a sheet, and with
+ * no table at all the list items become rows, so a budget written
+ * as "- Rent: $1,200" still lands as usable cells. Numbers are
+ * numbers -- "$1,200.50", "15%", "(300)" and plain figures get real
+ * numeric cells with formats, and "=SUM(B2:B5)" stays a formula --
+ * because a spreadsheet you cannot total is just a picture of one.
+ *
+ * Word: headings, lists (real numbering), tables with a shaded
+ * repeating header, code in monospace on a tint, quotes and rules,
+ * all as ordinary editable Word styles.
+ */
+final class OfficeExportCore {
+
+    static final String XLSX_MIME =
+            "application/vnd.openxmlformats-officedocument"
+                    + ".spreadsheetml.sheet";
+    static final String DOCX_MIME =
+            "application/vnd.openxmlformats-officedocument"
+                    + ".wordprocessingml.document";
+
+    private OfficeExportCore() { }
+
+    // ---- shared ------------------------------------------------------
+
+    static String filename(String markdown, String titleHint, String ext) {
+        return PdfExportCore.filenameFor(PdfExportCore.titleOf(
+                PdfExportCore.parse(markdown), titleHint), ext);
+    }
+
+    private static String esc(String s) {
+        if (s == null) return "";
+        StringBuilder out = new StringBuilder(s.length() + 16);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '&': out.append("&amp;"); break;
+                case '<': out.append("&lt;"); break;
+                case '>': out.append("&gt;"); break;
+                case '"': out.append("&quot;"); break;
+                case '\'': out.append("&apos;"); break;
+                default:
+                    // XML 1.0 refuses most control characters outright;
+                    // a stray one must not corrupt the whole file.
+                    if (c >= 0x20 || c == '\t' || c == '\n' || c == '\r') {
+                        out.append(c);
+                    }
+            }
+        }
+        return out.toString();
+    }
+
+    private static byte[] zip(String[][] entries) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        ZipOutputStream zip = new ZipOutputStream(bytes);
+        try {
+            for (String[] entry : entries) {
+                ZipEntry e = new ZipEntry(entry[0]);
+                // Fixed timestamp: the same reply makes the same file.
+                e.setTime(315532800000L);
+                zip.putNextEntry(e);
+                zip.write(entry[1].getBytes("UTF-8"));
+                zip.closeEntry();
+            }
+        } finally {
+            zip.close();
+        }
+        return bytes.toByteArray();
+    }
+
+    private static String coreProps(String title) {
+        String when = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",
+                Locale.US).format(new Date());
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                + "<cp:coreProperties"
+                + " xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\""
+                + " xmlns:dc=\"http://purl.org/dc/elements/1.1/\""
+                + " xmlns:dcterms=\"http://purl.org/dc/terms/\""
+                + " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">"
+                + "<dc:title>" + esc(title) + "</dc:title>"
+                + "<dc:creator>Prizora</dc:creator>"
+                + "<dcterms:created xsi:type=\"dcterms:W3CDTF\">" + when
+                + "</dcterms:created></cp:coreProperties>";
+    }
+
+    private static String plain(List<PdfExportCore.Run> runs) {
+        StringBuilder out = new StringBuilder();
+        for (PdfExportCore.Run r : runs) out.append(r.text);
+        return out.toString().trim();
+    }
+
+    // ---- spreadsheet: markdown -> sheets -----------------------------
+
+    static final class Sheet {
+        String name;
+        final List<List<String>> rows = new ArrayList<List<String>>();
+    }
+
+    /**
+     * The sheets a reply makes. Also what the in-app preview shows,
+     * so preview and file can never disagree about the cells.
+     */
+    static List<Sheet> sheetsOf(String markdown, String titleHint) {
+        List<PdfExportCore.Block> blocks = PdfExportCore.parse(markdown);
+        String title = PdfExportCore.titleOf(blocks, titleHint);
+        List<Sheet> sheets = new ArrayList<Sheet>();
+        String heading = null;
+        for (PdfExportCore.Block b : blocks) {
+            if (b.type == PdfExportCore.HEADING) {
+                heading = b.plainText().trim();
+            } else if (b.type == PdfExportCore.TABLE) {
+                Sheet sheet = new Sheet();
+                sheet.name = heading;
+                int cols = Math.max(1, b.columns);
+                for (int r = 0; r * cols < b.rows.size(); r++) {
+                    List<String> row = new ArrayList<String>();
+                    for (int c = 0; c < cols; c++) {
+                        row.add(plain(b.rows.get(r * cols + c)));
+                    }
+                    sheet.rows.add(row);
+                }
+                sheets.add(sheet);
+                heading = null;
+            } else if (b.type == PdfExportCore.CODE
+                    && "csv".equalsIgnoreCase(b.lang.trim())) {
+                Sheet sheet = new Sheet();
+                sheet.name = heading;
+                sheet.rows.addAll(parseCsv(b.code));
+                if (!sheet.rows.isEmpty()) sheets.add(sheet);
+                heading = null;
+            }
+        }
+        if (sheets.isEmpty()) sheets.add(fallbackSheet(blocks, title));
+        nameSheets(sheets, title);
+        return sheets;
+    }
+
+    /** No table in the reply: list items (or prose) become the rows. */
+    private static Sheet fallbackSheet(List<PdfExportCore.Block> blocks,
+                                       String title) {
+        Sheet sheet = new Sheet();
+        sheet.name = title;
+        List<List<String>> items = new ArrayList<List<String>>();
+        boolean split = false;
+        for (PdfExportCore.Block b : blocks) {
+            if (b.type != PdfExportCore.LIST_ITEM) continue;
+            String text = b.plainText().trim();
+            if (text.length() == 0) continue;
+            String[] pair = splitPair(text);
+            if (pair != null) split = true;
+            List<String> row = new ArrayList<String>();
+            if (pair != null) {
+                row.add(pair[0]);
+                row.add(pair[1]);
+            } else {
+                row.add(text);
+            }
+            items.add(row);
+        }
+        if (!items.isEmpty()) {
+            List<String> header = new ArrayList<String>();
+            header.add("Item");
+            if (split) header.add("Amount");
+            sheet.rows.add(header);
+            for (List<String> row : items) {
+                while (split && row.size() < 2) row.add("");
+                sheet.rows.add(row);
+            }
+            return sheet;
+        }
+        List<String> header = new ArrayList<String>();
+        header.add(title);
+        sheet.rows.add(header);
+        for (PdfExportCore.Block b : blocks) {
+            if (b.type == PdfExportCore.PARAGRAPH
+                    || b.type == PdfExportCore.QUOTE) {
+                String text = b.plainText().trim();
+                if (text.length() == 0) continue;
+                List<String> row = new ArrayList<String>();
+                row.add(text);
+                sheet.rows.add(row);
+            }
+        }
+        if (sheet.rows.size() == 1) {
+            List<String> row = new ArrayList<String>();
+            row.add("(empty)");
+            sheet.rows.add(row);
+        }
+        return sheet;
+    }
+
+    /** "Rent: $1,200" / "Rent - $1,200" -> {Rent, $1,200}, else null. */
+    private static String[] splitPair(String text) {
+        String[] seps = {": ", " \u2014 ", " \u2013 ", " - "};
+        for (String sep : seps) {
+            int at = text.indexOf(sep);
+            if (at > 0 && at < text.length() - sep.length()) {
+                String right = text.substring(at + sep.length()).trim();
+                // Only split when the right side looks like a value,
+                // so "Note - bring snacks" stays one cell.
+                if (numberOf(right) != null || right.startsWith("=")) {
+                    return new String[]{
+                            text.substring(0, at).trim(), right};
+                }
+            }
+        }
+        return null;
+    }
+
+    private static List<List<String>> parseCsv(String csv) {
+        List<List<String>> rows = new ArrayList<List<String>>();
+        List<String> row = new ArrayList<String>();
+        StringBuilder cell = new StringBuilder();
+        boolean quoted = false;
+        String s = csv == null ? "" : csv;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (quoted) {
+                if (c == '"') {
+                    if (i + 1 < s.length() && s.charAt(i + 1) == '"') {
+                        cell.append('"');
+                        i++;
+                    } else {
+                        quoted = false;
+                    }
+                } else {
+                    cell.append(c);
+                }
+            } else if (c == '"' && cell.length() == 0) {
+                quoted = true;
+            } else if (c == ',') {
+                row.add(cell.toString().trim());
+                cell.setLength(0);
+            } else if (c == '\n' || c == '\r') {
+                if (c == '\r' && i + 1 < s.length()
+                        && s.charAt(i + 1) == '\n') i++;
+                row.add(cell.toString().trim());
+                cell.setLength(0);
+                rows.add(row);
+                row = new ArrayList<String>();
+            } else {
+                cell.append(c);
+            }
+        }
+        if (cell.length() > 0 || !row.isEmpty()) {
+            row.add(cell.toString().trim());
+            rows.add(row);
+        }
+        // Drop trailing blank rows a final newline leaves behind.
+        while (!rows.isEmpty()) {
+            List<String> last = rows.get(rows.size() - 1);
+            boolean blank = true;
+            for (String v : last) if (v.length() > 0) blank = false;
+            if (!blank) break;
+            rows.remove(rows.size() - 1);
+        }
+        return rows;
+    }
+
+    /** Excel sheet names: 31 chars, no []:*?/\, unique, never blank. */
+    private static void nameSheets(List<Sheet> sheets, String title) {
+        Set<String> used = new HashSet<String>();
+        for (int i = 0; i < sheets.size(); i++) {
+            Sheet sheet = sheets.get(i);
+            String name = sheet.name == null ? "" : sheet.name;
+            name = name.replaceAll("[\\[\\]:*?/\\\\]", " ")
+                    .replaceAll("\\s+", " ").trim();
+            if (name.length() == 0) {
+                name = sheets.size() == 1 ? title : "Sheet " + (i + 1);
+                name = name.replaceAll("[\\[\\]:*?/\\\\]", " ")
+                        .replaceAll("\\s+", " ").trim();
+            }
+            if (name.length() > 31) name = name.substring(0, 31).trim();
+            if (name.length() == 0) name = "Sheet " + (i + 1);
+            String base = name;
+            int n = 2;
+            while (!used.add(name.toLowerCase(Locale.US))) {
+                String suffix = " (" + n++ + ")";
+                name = base.substring(0,
+                        Math.min(base.length(), 31 - suffix.length()))
+                        .trim() + suffix;
+            }
+            sheet.name = name;
+        }
+    }
+
+    // ---- spreadsheet: cell typing ------------------------------------
+
+    // Style indexes into xl/styles.xml cellXfs, in order there.
+    private static final int STYLE_HEADER = 1;
+    private static final int STYLE_TEXT = 2;
+    private static final int STYLE_INT = 3;
+    private static final int STYLE_DECIMAL = 4;
+    private static final int STYLE_MONEY = 5;
+    private static final int STYLE_PERCENT = 6;
+
+    private static final class CellValue {
+        boolean numeric;
+        boolean formula;
+        double value;
+        int style = STYLE_TEXT;
+    }
+
+    /**
+     * A cell's numeric reading, or null for plain text. Currency
+     * signs, thousands commas, (parenthesised) negatives and a
+     * trailing % are understood; anything with letters left over is
+     * text, so "3 apples" never becomes 3.
+     */
+    private static CellValue numberOf(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.length() == 0) return null;
+        CellValue out = new CellValue();
+        out.numeric = true;
+        boolean negative = false;
+        if (s.startsWith("(") && s.endsWith(")") && s.length() > 2) {
+            negative = true;
+            s = s.substring(1, s.length() - 1).trim();
+        }
+        boolean money = false;
+        if (s.startsWith("$") || s.startsWith("\u20AC")
+                || s.startsWith("\u00A3")) {
+            money = true;
+            s = s.substring(1).trim();
+        }
+        boolean percent = false;
+        if (s.endsWith("%")) {
+            percent = true;
+            s = s.substring(0, s.length() - 1).trim();
+        }
+        String digits = s.replace(",", "").replace(" ", "");
+        if (!digits.matches("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)")) return null;
+        try {
+            out.value = Double.parseDouble(digits);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (negative) out.value = -Math.abs(out.value);
+        if (percent) {
+            out.value /= 100.0;
+            out.style = STYLE_PERCENT;
+        } else if (money) {
+            out.style = STYLE_MONEY;
+        } else if (digits.contains(".")) {
+            out.style = STYLE_DECIMAL;
+        } else {
+            out.style = STYLE_INT;
+        }
+        return out;
+    }
+
+    private static CellValue cellValue(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        // A formula the model wrote stays a formula -- but only one
+        // made of cell refs, numbers and operators, never free text
+        // that merely starts with "=".
+        if (s.length() > 1 && s.startsWith("=")
+                && s.substring(1).matches(
+                        "[A-Za-z0-9_.,:()+\\-*/^% $]+")
+                && s.substring(1).matches(".*[A-Za-z0-9].*")) {
+            CellValue out = new CellValue();
+            out.formula = true;
+            out.numeric = true;
+            out.style = STYLE_DECIMAL;
+            return out;
+        }
+        CellValue number = numberOf(s);
+        return number != null ? number : new CellValue();
+    }
+
+    private static String columnName(int index) {
+        StringBuilder name = new StringBuilder();
+        int n = index;
+        do {
+            name.insert(0, (char) ('A' + n % 26));
+            n = n / 26 - 1;
+        } while (n >= 0);
+        return name.toString();
+    }
+
+    private static String sheetXml(Sheet sheet) {
+        int cols = 1;
+        for (List<String> row : sheet.rows) {
+            cols = Math.max(cols, row.size());
+        }
+        StringBuilder xml = new StringBuilder();
+        xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"")
+                .append(" standalone=\"yes\"?>")
+                .append("<worksheet xmlns=\"http://schemas.openxmlformats")
+                .append(".org/spreadsheetml/2006/main\">")
+                .append("<dimension ref=\"A1:")
+                .append(columnName(cols - 1))
+                .append(Math.max(1, sheet.rows.size())).append("\"/>")
+                .append("<sheetViews><sheetView workbookViewId=\"0\">");
+        if (sheet.rows.size() > 1) {
+            xml.append("<pane ySplit=\"1\" topLeftCell=\"A2\"")
+                    .append(" activePane=\"bottomLeft\" state=\"frozen\"/>")
+                    .append("<selection pane=\"bottomLeft\"")
+                    .append(" activeCell=\"A2\" sqref=\"A2\"/>");
+        }
+        xml.append("</sheetView></sheetViews>")
+                .append("<sheetFormatPr defaultRowHeight=\"15\"/>")
+                .append("<cols>");
+        for (int c = 0; c < cols; c++) {
+            int longest = 0;
+            for (List<String> row : sheet.rows) {
+                if (c < row.size()) {
+                    longest = Math.max(longest, row.get(c).length());
+                }
+            }
+            int width = Math.max(12, Math.min(44, longest + 3));
+            xml.append("<col min=\"").append(c + 1)
+                    .append("\" max=\"").append(c + 1)
+                    .append("\" width=\"").append(width)
+                    .append("\" customWidth=\"1\"/>");
+        }
+        xml.append("</cols><sheetData>");
+        for (int r = 0; r < sheet.rows.size(); r++) {
+            List<String> row = sheet.rows.get(r);
+            xml.append("<row r=\"").append(r + 1).append("\"");
+            if (r == 0) xml.append(" ht=\"22\" customHeight=\"1\"");
+            xml.append(">");
+            for (int c = 0; c < row.size(); c++) {
+                String text = row.get(c);
+                String ref = columnName(c) + (r + 1);
+                if (r == 0) {
+                    xml.append("<c r=\"").append(ref)
+                            .append("\" s=\"").append(STYLE_HEADER)
+                            .append("\" t=\"inlineStr\"><is><t")
+                            .append(" xml:space=\"preserve\">")
+                            .append(esc(text)).append("</t></is></c>");
+                    continue;
+                }
+                CellValue value = cellValue(text);
+                if (value.formula) {
+                    xml.append("<c r=\"").append(ref)
+                            .append("\" s=\"").append(value.style)
+                            .append("\"><f>")
+                            .append(esc(text.trim().substring(1)))
+                            .append("</f></c>");
+                } else if (value.numeric) {
+                    xml.append("<c r=\"").append(ref)
+                            .append("\" s=\"").append(value.style)
+                            .append("\"><v>")
+                            .append(numberText(value.value))
+                            .append("</v></c>");
+                } else if (text.length() > 0) {
+                    xml.append("<c r=\"").append(ref)
+                            .append("\" s=\"").append(STYLE_TEXT)
+                            .append("\" t=\"inlineStr\"><is><t")
+                            .append(" xml:space=\"preserve\">")
+                            .append(esc(text)).append("</t></is></c>");
+                }
+            }
+            xml.append("</row>");
+        }
+        xml.append("</sheetData>");
+        if (sheet.rows.size() > 1) {
+            xml.append("<autoFilter ref=\"A1:")
+                    .append(columnName(cols - 1))
+                    .append(sheet.rows.size()).append("\"/>");
+        }
+        xml.append("</worksheet>");
+        return xml.toString();
+    }
+
+    private static String numberText(double value) {
+        if (value == Math.rint(value) && Math.abs(value) < 1e15) {
+            return String.valueOf((long) value);
+        }
+        return String.valueOf(value);
+    }
+
+    private static final String XLSX_STYLES =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            + "<styleSheet xmlns=\"http://schemas.openxmlformats.org/"
+            + "spreadsheetml/2006/main\">"
+            + "<numFmts count=\"1\"><numFmt numFmtId=\"164\""
+            + " formatCode=\"&quot;$&quot;#,##0.00\"/></numFmts>"
+            + "<fonts count=\"2\">"
+            + "<font><sz val=\"11\"/><name val=\"Calibri\"/></font>"
+            + "<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/>"
+            + "<name val=\"Calibri\"/></font></fonts>"
+            + "<fills count=\"3\">"
+            + "<fill><patternFill patternType=\"none\"/></fill>"
+            + "<fill><patternFill patternType=\"gray125\"/></fill>"
+            + "<fill><patternFill patternType=\"solid\">"
+            + "<fgColor rgb=\"FF6D4CF5\"/><bgColor rgb=\"FF6D4CF5\"/>"
+            + "</patternFill></fill></fills>"
+            + "<borders count=\"2\"><border/>"
+            + "<border><left style=\"thin\"><color rgb=\"FFDDDAE8\"/></left>"
+            + "<right style=\"thin\"><color rgb=\"FFDDDAE8\"/></right>"
+            + "<top style=\"thin\"><color rgb=\"FFDDDAE8\"/></top>"
+            + "<bottom style=\"thin\"><color rgb=\"FFDDDAE8\"/></bottom>"
+            + "</border></borders>"
+            + "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\""
+            + " fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
+            + "<cellXfs count=\"7\">"
+            // 0 default
+            + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\""
+            + " xfId=\"0\"/>"
+            // 1 header: bold white on prism violet, centred, wrapped
+            + "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\""
+            + " xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\""
+            + " applyAlignment=\"1\"><alignment horizontal=\"center\""
+            + " vertical=\"center\" wrapText=\"1\"/></xf>"
+            // 2 text
+            + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyBorder=\"1\" applyAlignment=\"1\">"
+            + "<alignment vertical=\"top\" wrapText=\"1\"/></xf>"
+            // 3 integer, 4 decimal, 5 money, 6 percent
+            + "<xf numFmtId=\"3\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            + "<xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            + "<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            + "<xf numFmtId=\"10\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            + "</cellXfs>"
+            + "<cellStyles count=\"1\"><cellStyle name=\"Normal\""
+            + " xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>";
+
+    static byte[] xlsx(String markdown, String titleHint)
+            throws IOException {
+        List<Sheet> sheets = sheetsOf(markdown, titleHint);
+        String title = PdfExportCore.titleOf(
+                PdfExportCore.parse(markdown), titleHint);
+        StringBuilder types = new StringBuilder(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                + "<Types xmlns=\"http://schemas.openxmlformats.org/"
+                + "package/2006/content-types\">"
+                + "<Default Extension=\"rels\" ContentType=\"application/"
+                + "vnd.openxmlformats-package.relationships+xml\"/>"
+                + "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+                + "<Override PartName=\"/xl/workbook.xml\" ContentType=\""
+                + "application/vnd.openxmlformats-officedocument."
+                + "spreadsheetml.sheet.main+xml\"/>"
+                + "<Override PartName=\"/xl/styles.xml\" ContentType=\""
+                + "application/vnd.openxmlformats-officedocument."
+                + "spreadsheetml.styles+xml\"/>"
+                + "<Override PartName=\"/docProps/core.xml\" ContentType=\""
+                + "application/vnd.openxmlformats-package.core-properties"
+                + "+xml\"/>");
+        StringBuilder workbook = new StringBuilder(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                + "<workbook xmlns=\"http://schemas.openxmlformats.org/"
+                + "spreadsheetml/2006/main\" xmlns:r=\"http://schemas."
+                + "openxmlformats.org/officeDocument/2006/relationships\">"
+                + "<sheets>");
+        StringBuilder rels = new StringBuilder(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                + "<Relationships xmlns=\"http://schemas.openxmlformats"
+                + ".org/package/2006/relationships\">");
+        List<String[]> entries = new ArrayList<String[]>();
+        for (int i = 0; i < sheets.size(); i++) {
+            types.append("<Override PartName=\"/xl/worksheets/sheet")
+                    .append(i + 1).append(".xml\" ContentType=\"application"
+                    + "/vnd.openxmlformats-officedocument.spreadsheetml."
+                    + "worksheet+xml\"/>");
+            workbook.append("<sheet name=\"")
+                    .append(esc(sheets.get(i).name))
+                    .append("\" sheetId=\"").append(i + 1)
+                    .append("\" r:id=\"rId").append(i + 1).append("\"/>");
+            rels.append("<Relationship Id=\"rId").append(i + 1)
+                    .append("\" Type=\"http://schemas.openxmlformats.org/"
+                    + "officeDocument/2006/relationships/worksheet\""
+                    + " Target=\"worksheets/sheet").append(i + 1)
+                    .append(".xml\"/>");
+        }
+        types.append("</Types>");
+        workbook.append("</sheets></workbook>");
+        rels.append("<Relationship Id=\"rId").append(sheets.size() + 1)
+                .append("\" Type=\"http://schemas.openxmlformats.org/"
+                + "officeDocument/2006/relationships/styles\""
+                + " Target=\"styles.xml\"/></Relationships>");
+        entries.add(new String[]{"[Content_Types].xml", types.toString()});
+        entries.add(new String[]{"_rels/.rels",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                + "<Relationships xmlns=\"http://schemas.openxmlformats"
+                + ".org/package/2006/relationships\">"
+                + "<Relationship Id=\"rId1\" Type=\"http://schemas."
+                + "openxmlformats.org/officeDocument/2006/relationships/"
+                + "officeDocument\" Target=\"xl/workbook.xml\"/>"
+                + "<Relationship Id=\"rId2\" Type=\"http://schemas."
+                + "openxmlformats.org/package/2006/relationships/metadata/"
+                + "core-properties\" Target=\"docProps/core.xml\"/>"
+                + "</Relationships>"});
+        entries.add(new String[]{"docProps/core.xml", coreProps(title)});
+        entries.add(new String[]{"xl/workbook.xml", workbook.toString()});
+        entries.add(new String[]{"xl/_rels/workbook.xml.rels",
+                rels.toString()});
+        entries.add(new String[]{"xl/styles.xml", XLSX_STYLES});
+        for (int i = 0; i < sheets.size(); i++) {
+            entries.add(new String[]{"xl/worksheets/sheet" + (i + 1)
+                    + ".xml", sheetXml(sheets.get(i))});
+        }
+        return zip(entries.toArray(new String[0][]));
+    }
+
+    // ---- Word document -----------------------------------------------
+
+    private static String runXml(PdfExportCore.Run run, boolean boldAll) {
+        StringBuilder xml = new StringBuilder("<w:r>");
+        boolean styled = run.bold || boldAll || run.italic || run.code;
+        if (styled) {
+            xml.append("<w:rPr>");
+            if (run.code) {
+                xml.append("<w:rFonts w:ascii=\"Consolas\""
+                        + " w:hAnsi=\"Consolas\"/>")
+                        .append("<w:shd w:val=\"clear\" w:color=\"auto\""
+                                + " w:fill=\"F2F0FA\"/>");
+            }
+            if (run.bold || boldAll) xml.append("<w:b/>");
+            if (run.italic) xml.append("<w:i/>");
+            xml.append("</w:rPr>");
+        }
+        xml.append("<w:t xml:space=\"preserve\">")
+                .append(esc(run.text)).append("</w:t></w:r>");
+        return xml.toString();
+    }
+
+    private static String runsXml(List<PdfExportCore.Run> runs,
+                                  boolean boldAll) {
+        StringBuilder xml = new StringBuilder();
+        for (PdfExportCore.Run run : runs) xml.append(runXml(run, boldAll));
+        return xml.toString();
+    }
+
+    private static String paragraph(String style, String inner,
+                                    String extraProps) {
+        StringBuilder xml = new StringBuilder("<w:p><w:pPr>");
+        if (style != null) {
+            xml.append("<w:pStyle w:val=\"").append(style).append("\"/>");
+        }
+        if (extraProps != null) xml.append(extraProps);
+        xml.append("</w:pPr>").append(inner).append("</w:p>");
+        return xml.toString();
+    }
+
+    private static String tableXml(PdfExportCore.Block table) {
+        int cols = Math.max(1, table.columns);
+        int rows = table.rows.size() / cols;
+        StringBuilder xml = new StringBuilder();
+        xml.append("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/>")
+                .append("<w:tblBorders>");
+        for (String edge : new String[]{"top", "left", "bottom", "right",
+                "insideH", "insideV"}) {
+            xml.append("<w:").append(edge)
+                    .append(" w:val=\"single\" w:sz=\"4\" w:space=\"0\""
+                            + " w:color=\"DDDAE8\"/>");
+        }
+        xml.append("</w:tblBorders></w:tblPr>");
+        for (int r = 0; r < rows; r++) {
+            xml.append("<w:tr>");
+            if (r == 0) {
+                xml.append("<w:trPr><w:tblHeader w:val=\"true\"/></w:trPr>");
+            }
+            for (int c = 0; c < cols; c++) {
+                xml.append("<w:tc><w:tcPr>");
+                if (r == 0) {
+                    xml.append("<w:shd w:val=\"clear\" w:color=\"auto\""
+                            + " w:fill=\"E4DEFc\"/>");
+                }
+                xml.append("</w:tcPr>")
+                        .append(paragraph(null,
+                                runsXml(table.rows.get(r * cols + c),
+                                        r == 0), null))
+                        .append("</w:tc>");
+            }
+            xml.append("</w:tr>");
+        }
+        xml.append("</w:tbl>");
+        // A table must be followed by a paragraph in WordprocessingML.
+        xml.append(paragraph(null, "", null));
+        return xml.toString();
+    }
+
+    private static final String DOCX_STYLES =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            + "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/"
+            + "wordprocessingml/2006/main\">"
+            + "<w:docDefaults><w:rPrDefault><w:rPr>"
+            + "<w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/>"
+            + "<w:sz w:val=\"22\"/></w:rPr></w:rPrDefault>"
+            + "<w:pPrDefault><w:pPr><w:spacing w:after=\"120\""
+            + " w:line=\"276\" w:lineRule=\"auto\"/></w:pPr>"
+            + "</w:pPrDefault></w:docDefaults>"
+            + "<w:style w:type=\"paragraph\" w:default=\"1\""
+            + " w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>"
+            + "<w:style w:type=\"paragraph\" w:styleId=\"Title\">"
+            + "<w:name w:val=\"Title\"/><w:basedOn w:val=\"Normal\"/>"
+            + "<w:pPr><w:spacing w:after=\"60\"/></w:pPr><w:rPr><w:b/>"
+            + "<w:sz w:val=\"44\"/><w:color w:val=\"1C1A26\"/></w:rPr>"
+            + "</w:style>"
+            + "<w:style w:type=\"paragraph\" w:styleId=\"Subtitle\">"
+            + "<w:name w:val=\"Subtitle\"/><w:basedOn w:val=\"Normal\"/>"
+            + "<w:rPr><w:sz w:val=\"19\"/><w:color w:val=\"5D596E\"/>"
+            + "</w:rPr></w:style>"
+            + headingStyle("Heading1", "heading 1", 36, "240")
+            + headingStyle("Heading2", "heading 2", 31, "200")
+            + headingStyle("Heading3", "heading 3", 26, "160")
+            + "<w:style w:type=\"paragraph\" w:styleId=\"ListBullet\">"
+            + "<w:name w:val=\"List Bullet\"/><w:basedOn w:val=\"Normal\"/>"
+            + "<w:pPr><w:spacing w:after=\"40\"/></w:pPr></w:style>"
+            + "<w:style w:type=\"paragraph\" w:styleId=\"ListNumber\">"
+            + "<w:name w:val=\"List Number\"/><w:basedOn w:val=\"Normal\"/>"
+            + "<w:pPr><w:spacing w:after=\"40\"/></w:pPr></w:style>"
+            + "<w:style w:type=\"paragraph\" w:styleId=\"Quote\">"
+            + "<w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/>"
+            + "<w:pPr><w:ind w:left=\"720\"/><w:pBdr><w:left"
+            + " w:val=\"single\" w:sz=\"12\" w:space=\"8\""
+            + " w:color=\"6D4CF5\"/></w:pBdr></w:pPr>"
+            + "<w:rPr><w:i/></w:rPr></w:style>"
+            + "<w:style w:type=\"paragraph\" w:styleId=\"Code\">"
+            + "<w:name w:val=\"Code\"/><w:basedOn w:val=\"Normal\"/>"
+            + "<w:pPr><w:spacing w:after=\"0\" w:line=\"240\""
+            + " w:lineRule=\"auto\"/><w:shd w:val=\"clear\""
+            + " w:color=\"auto\" w:fill=\"F2F0FA\"/></w:pPr>"
+            + "<w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\"/>"
+            + "<w:sz w:val=\"19\"/><w:color w:val=\"332A5E\"/></w:rPr>"
+            + "</w:style></w:styles>";
+
+    private static String headingStyle(String id, String name, int halfPt,
+                                       String before) {
+        return "<w:style w:type=\"paragraph\" w:styleId=\"" + id + "\">"
+                + "<w:name w:val=\"" + name + "\"/>"
+                + "<w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>"
+                + "<w:pPr><w:keepNext/><w:spacing w:before=\"" + before
+                + "\" w:after=\"80\"/></w:pPr>"
+                + "<w:rPr><w:b/><w:sz w:val=\"" + halfPt + "\"/>"
+                + "<w:color w:val=\"1C1A26\"/></w:rPr></w:style>";
+    }
+
+    /** Bullet + decimal abstract numbering; one num per list group. */
+    private static String numberingXml(List<Integer> groupKinds) {
+        StringBuilder xml = new StringBuilder(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                + "<w:numbering xmlns:w=\"http://schemas.openxmlformats"
+                + ".org/wordprocessingml/2006/main\">");
+        for (int kind = 0; kind < 2; kind++) {
+            xml.append("<w:abstractNum w:abstractNumId=\"").append(kind)
+                    .append("\">");
+            for (int level = 0; level < 4; level++) {
+                xml.append("<w:lvl w:ilvl=\"").append(level).append("\">")
+                        .append("<w:start w:val=\"1\"/>")
+                        .append("<w:numFmt w:val=\"")
+                        .append(kind == 0 ? "bullet" : "decimal")
+                        .append("\"/><w:lvlText w:val=\"")
+                        .append(kind == 0 ? "\u2022" : "%" + (level + 1) + ".")
+                        .append("\"/><w:pPr><w:ind w:left=\"")
+                        .append(720 + level * 360)
+                        .append("\" w:hanging=\"360\"/></w:pPr></w:lvl>");
+            }
+            xml.append("</w:abstractNum>");
+        }
+        for (int i = 0; i < groupKinds.size(); i++) {
+            xml.append("<w:num w:numId=\"").append(i + 1)
+                    .append("\"><w:abstractNumId w:val=\"")
+                    .append(groupKinds.get(i)).append("\"/></w:num>");
+        }
+        xml.append("</w:numbering>");
+        return xml.toString();
+    }
+
+    static byte[] docx(String markdown, String titleHint)
+            throws IOException {
+        List<PdfExportCore.Block> blocks = PdfExportCore.parse(markdown);
+        String title = PdfExportCore.titleOf(blocks, titleHint);
+        StringBuilder body = new StringBuilder();
+        body.append(paragraph("Title",
+                runXml(new PdfExportCore.Run(title, true, false, false),
+                        true), null));
+        String date = new SimpleDateFormat("d MMMM yyyy", Locale.US)
+                .format(new Date());
+        body.append(paragraph("Subtitle",
+                runXml(new PdfExportCore.Run(date, false, false, false),
+                        false), null));
+
+        // Each run of same-kind list items is one numbering group, so
+        // a second numbered list restarts at 1 like it should.
+        List<Integer> groupKinds = new ArrayList<Integer>();
+        int listNumId = 0;
+        int listKind = -1;
+        int listPrevNumber = 0;
+        boolean skippedTitle = false;
+        for (PdfExportCore.Block b : blocks) {
+            if (b.type != PdfExportCore.LIST_ITEM) {
+                listKind = -1;
+                listPrevNumber = 0;
+            }
+            switch (b.type) {
+                case PdfExportCore.HEADING:
+                    if (!skippedTitle && b.level == 1
+                            && b.plainText().trim().equals(title)) {
+                        skippedTitle = true;
+                        break;
+                    }
+                    body.append(paragraph(
+                            "Heading" + Math.min(3, Math.max(1, b.level)),
+                            runsXml(b.runs, true), null));
+                    break;
+                case PdfExportCore.LIST_ITEM: {
+                    boolean numbered = b.marker.matches("\\d+\\.");
+                    int kind = numbered ? 1 : 0;
+                    int number = numbered
+                            ? Integer.parseInt(b.marker.replace(".", ""))
+                            : 0;
+                    // A numbered list that starts again at 1 (or
+                    // goes backwards) is a new list, blank line or
+                    // not -- the parser leaves no block for the gap.
+                    if (kind != listKind
+                            || (numbered && number <= listPrevNumber)) {
+                        listKind = kind;
+                        groupKinds.add(kind);
+                        listNumId = groupKinds.size();
+                    }
+                    listPrevNumber = number;
+                    List<PdfExportCore.Run> runs = b.runs;
+                    if (b.marker.startsWith("[")) {
+                        runs = new ArrayList<PdfExportCore.Run>();
+                        runs.add(new PdfExportCore.Run(
+                                b.marker + " ", false, false, false));
+                        runs.addAll(b.runs);
+                    }
+                    String props = "<w:numPr><w:ilvl w:val=\""
+                            + Math.min(3, b.level)
+                            + "\"/><w:numId w:val=\"" + listNumId
+                            + "\"/></w:numPr>";
+                    body.append(paragraph(
+                            numbered ? "ListNumber" : "ListBullet",
+                            runsXml(runs, false), props));
+                    break;
+                }
+                case PdfExportCore.CODE:
+                    if (b.lang != null && b.lang.length() > 0) {
+                        body.append(paragraph("Code",
+                                runXml(new PdfExportCore.Run(
+                                        b.lang.toUpperCase(Locale.US),
+                                        true, false, false), true), null));
+                    }
+                    for (String line : b.code.split("\n", -1)) {
+                        body.append(paragraph("Code",
+                                runXml(new PdfExportCore.Run(
+                                        line.length() == 0 ? " " : line,
+                                        false, false, false), false),
+                                null));
+                    }
+                    body.append(paragraph(null, "", null));
+                    break;
+                case PdfExportCore.TABLE:
+                    body.append(tableXml(b));
+                    break;
+                case PdfExportCore.QUOTE:
+                    body.append(paragraph("Quote",
+                            runsXml(b.runs, false), null));
+                    break;
+                case PdfExportCore.RULE:
+                    body.append(paragraph(null, "",
+                            "<w:pBdr><w:bottom w:val=\"single\" w:sz=\"4\""
+                            + " w:space=\"1\" w:color=\"DDDAE8\"/></w:pBdr>"));
+                    break;
+                default:
+                    body.append(paragraph(null,
+                            runsXml(b.runs, false), null));
+            }
+        }
+        if (groupKinds.isEmpty()) groupKinds.add(0);
+        String document = "<?xml version=\"1.0\" encoding=\"UTF-8\""
+                + " standalone=\"yes\"?>"
+                + "<w:document xmlns:w=\"http://schemas.openxmlformats"
+                + ".org/wordprocessingml/2006/main\"><w:body>"
+                + body
+                + "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>"
+                + "<w:pgMar w:top=\"1134\" w:right=\"1134\""
+                + " w:bottom=\"1134\" w:left=\"1134\"/></w:sectPr>"
+                + "</w:body></w:document>";
+        return zip(new String[][]{
+                {"[Content_Types].xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\""
+                        + " standalone=\"yes\"?>"
+                        + "<Types xmlns=\"http://schemas.openxmlformats"
+                        + ".org/package/2006/content-types\">"
+                        + "<Default Extension=\"rels\" ContentType=\""
+                        + "application/vnd.openxmlformats-package."
+                        + "relationships+xml\"/>"
+                        + "<Default Extension=\"xml\" ContentType=\""
+                        + "application/xml\"/>"
+                        + "<Override PartName=\"/word/document.xml\""
+                        + " ContentType=\"application/vnd.openxmlformats-"
+                        + "officedocument.wordprocessingml.document"
+                        + ".main+xml\"/>"
+                        + "<Override PartName=\"/word/styles.xml\""
+                        + " ContentType=\"application/vnd.openxmlformats-"
+                        + "officedocument.wordprocessingml.styles+xml\"/>"
+                        + "<Override PartName=\"/word/numbering.xml\""
+                        + " ContentType=\"application/vnd.openxmlformats-"
+                        + "officedocument.wordprocessingml.numbering+xml\"/>"
+                        + "<Override PartName=\"/docProps/core.xml\""
+                        + " ContentType=\"application/vnd.openxmlformats-"
+                        + "package.core-properties+xml\"/></Types>"},
+                {"_rels/.rels",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\""
+                        + " standalone=\"yes\"?>"
+                        + "<Relationships xmlns=\"http://schemas."
+                        + "openxmlformats.org/package/2006/relationships\">"
+                        + "<Relationship Id=\"rId1\" Type=\"http://schemas."
+                        + "openxmlformats.org/officeDocument/2006/"
+                        + "relationships/officeDocument\""
+                        + " Target=\"word/document.xml\"/>"
+                        + "<Relationship Id=\"rId2\" Type=\"http://schemas."
+                        + "openxmlformats.org/package/2006/relationships/"
+                        + "metadata/core-properties\""
+                        + " Target=\"docProps/core.xml\"/>"
+                        + "</Relationships>"},
+                {"docProps/core.xml", coreProps(title)},
+                {"word/document.xml", document},
+                {"word/styles.xml", DOCX_STYLES},
+                {"word/numbering.xml", numberingXml(groupKinds)},
+                {"word/_rels/document.xml.rels",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\""
+                        + " standalone=\"yes\"?>"
+                        + "<Relationships xmlns=\"http://schemas."
+                        + "openxmlformats.org/package/2006/relationships\">"
+                        + "<Relationship Id=\"rId1\" Type=\"http://schemas."
+                        + "openxmlformats.org/officeDocument/2006/"
+                        + "relationships/styles\" Target=\"styles.xml\"/>"
+                        + "<Relationship Id=\"rId2\" Type=\"http://schemas."
+                        + "openxmlformats.org/officeDocument/2006/"
+                        + "relationships/numbering\""
+                        + " Target=\"numbering.xml\"/></Relationships>"},
+        });
+    }
+}

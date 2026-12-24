@@ -253,6 +253,18 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .pdfcard .pdfbtns .btn+.btn{margin-top:0}
 @media (max-width:340px){.pdfcard .pdfbtnrow{flex-direction:column}
   .pdfcard .pdfbtns .btn{flex:none;width:100%}}
+/* Export sheet (0.11.12): one row per format, Preview/Save/Share
+   as small buttons -- the reply row keeps a single Export button. */
+.exportrow{display:flex;align-items:center;gap:10px;padding:12px 4px}
+.exportrow+.exportrow{border-top:1px solid var(--line)}
+.exportrow .grow{flex:1;min-width:0}
+.exportrow .t{font-weight:640}
+.exportrow .d{font-size:13px;color:var(--muted);line-height:1.4}
+.exportrow .btn{flex:none;width:auto;min-width:0;min-height:42px;
+  padding:0 13px;white-space:nowrap}
+.exportrow .btn+.btn{margin-top:0}
+@media (max-width:420px){.exportrow{flex-wrap:wrap}
+  .exportrow .grow{flex:1 1 100%}}
 .meta-note{font-size:12px;color:var(--faint);margin-top:6px}
 .statusline{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px;padding:2px 3px}
 .dots{display:inline-flex;gap:4px}
@@ -1868,31 +1880,66 @@ var LIVE_CAMERA_INSTRUCTION =
   "naturally, as if you can see. Never say you can't see live video, a live view "+
   "or a camera feed, and don't call it an uploaded photo. You get a new snapshot "+
   "each time they speak, so things may have moved since the last one.";
-/* PDFs (0.11.9): the model writes the document, Prizora makes the
-   file. Without this note models refuse -- "I can't create PDF
-   files directly, copy this into a doc" -- when the app sitting
-   around them can do it in one tap. */
+/* Files a reply can become (PDF 0.11.9, Word + spreadsheet
+   0.11.12): the model writes markdown, Prizora makes the file.
+   Without this note models refuse -- "I can't create PDF files
+   directly, copy this into a doc" -- when the app sitting around
+   them can do it in one tap. */
 var PDF_INSTRUCTION =
-  "You CAN create PDF files in Prizora. When the user asks for a PDF, "+
-  "document, handout or cheat sheet, write the document itself in "+
-  "markdown: start with a # heading as its title, then headings, "+
-  "lists, tables and code blocks as they fit. Prizora turns your "+
-  "reply into a real PDF file the user can save and share. Never say "+
-  "you can't create files or PDFs, and never tell the user to copy "+
-  "your text into another app to make one. Keep any chat preamble "+
-  "outside the document to one short line at most.";
-/* Did the user ask for a PDF/document? Drives the PDF card under the
-   reply. An action near the word -- "make a PDF of...", "turn this
-   into a document" -- not merely mentioning one ("what is a PDF?"). */
-function wantsPdf(text){
+  "You CAN create files in Prizora: PDF, Word documents (.docx) and "+
+  "spreadsheets (.xlsx). When the user asks for one, write the "+
+  "content itself in markdown: start with a # heading as its title. "+
+  "For a document use headings, lists, tables and code blocks as "+
+  "they fit. For a spreadsheet put the data in a markdown table "+
+  "(one table per sheet, a heading above each table names its "+
+  "sheet), keep numbers as plain numbers, money and percentages, "+
+  "and use formulas like =SUM(B2:B5) for totals where they fit. "+
+  "Prizora turns your reply into the real file the user can preview, "+
+  "save and share. Never say you can't create files, PDFs, Word "+
+  "documents or spreadsheets, and never tell the user to copy your "+
+  "text into another app to make one. Keep any chat preamble "+
+  "outside the content to one short line at most.";
+var FILE_INSTRUCTION = PDF_INSTRUCTION;
+/* Which file did the user ask for? Drives the card under the reply:
+   "pdf", "docx", "xlsx", or null. An action near the word -- "make
+   a spreadsheet of...", "turn this into a Word doc" -- not merely
+   mentioning one ("what is a spreadsheet?"). An explicit format
+   wins over a generic word: "document" alone is a PDF (the 0.11.9
+   behaviour), "table"/"budget" alone is a spreadsheet, and when
+   two formats are named the first one named gets the card -- the
+   Export menu on every reply covers the rest. */
+function wantsExport(text){
   var t=String(text||"").toLowerCase();
-  if(!t) return false;
-  if(/\b(make|create|generate|write|turn|convert|export|save|give|put|send|download|build)\b[^.!?]{0,60}\b(pdf|document|handout|cheat ?sheet)\b/.test(t)) return true;
-  if(/\bpdf\b[^.!?]{0,30}\b(please|for me|of|with|about)\b/.test(t)
-     && /\b(make|create|generate|write|give|send|want|need|get)\b/.test(t)) return true;
-  if(/\bas (a |an )?pdf\b/.test(t)) return true;
-  return false;
+  if(!t) return null;
+  var verb="\\b(make|create|generate|write|turn|convert|export|save|give|put|send|download|build|need|want|get)\\b";
+  var found=[];
+  function scan(kind, word){
+    var re=new RegExp(verb+"[^.!?]{0,60}\\b("+word+")\\b");
+    var m=re.exec(t);
+    if(m) found.push({kind:kind, at:m.index+m[0].length});
+    var asRe=new RegExp("\\bas (a |an )?("+word+")\\b");
+    m=asRe.exec(t);
+    if(m) found.push({kind:kind, at:m.index});
+    var pleaseRe=new RegExp("\\b("+word+")\\b[^.!?]{0,30}\\b(please|for me|of|with|about)\\b");
+    m=pleaseRe.exec(t);
+    if(m && new RegExp(verb).test(t))
+      found.push({kind:kind, at:m.index});
+  }
+  scan("pdf","pdf|handout|cheat ?sheet");
+  scan("docx","word doc(ument)?|docx|\.docx");
+  scan("xlsx","spreadsheet|excel( file| sheet)?|xlsx|\.xlsx|csv");
+  if(found.length){
+    found.sort(function(a,b){ return a.at-b.at; });
+    return found[0].kind;
+  }
+  /* Generic words, only with an action attached. */
+  if(new RegExp(verb+"[^.!?]{0,60}\\b(document)\\b").test(t))
+    return "pdf";
+  if(new RegExp(verb+"[^.!?]{0,60}\\b(table|budget)\\b").test(t))
+    return "xlsx";
+  return null;
 }
+function wantsPdf(text){ return wantsExport(text)==="pdf"; }
 function buildSystemPrompt(o){
   o = o||{};
   var parts=[];
@@ -5649,7 +5696,7 @@ if(typeof module!=="undefined" && module.exports){
     messageTokens:messageTokens,chatTokens:chatTokens,fmtTokens:fmtTokens,
     contextLimitFromModel:contextLimitFromModel,parseModelMeta:parseModelMeta,
     shouldAutoCompact:shouldAutoCompact,memoryBlock:memoryBlock,buildSystemPrompt:buildSystemPrompt,
-    PDF_INSTRUCTION:PDF_INSTRUCTION,wantsPdf:wantsPdf,
+    PDF_INSTRUCTION:PDF_INSTRUCTION,FILE_INSTRUCTION:FILE_INSTRUCTION,wantsPdf:wantsPdf,wantsExport:wantsExport,
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
@@ -6509,39 +6556,42 @@ function shareOrCopy(title, text){
   if(nativeHas("shareText")){ nativeCall("shareText", title, text); return; }
   copyText(text, ()=>toast("Copied — sharing needs the Android app"));
 }
-/* A reply as a PDF (0.11.9): native renders and saves to Downloads
-   or shares; the "file" channel answers, like every other save. */
+/* A reply as a file (PDF 0.11.9, Word + spreadsheet 0.11.12):
+   native makes it on the phone and saves to Downloads, shares it,
+   or previews it first; the "file" channel answers, like every
+   other save. One Export menu on the reply, not three buttons --
+   the row stays Copy / Share / Export / Regenerate. */
+var EXPORT_KINDS = {
+  pdf:{label:"PDF", save:"Save as PDF", ready:"Your PDF is ready to make",
+       sub:"Preview it first, or save it as a clean PDF file"},
+  docx:{label:"Word", save:"Save as Word",
+        ready:"Your Word doc is ready to make",
+        sub:"Preview it first, or save it as an editable Word document"},
+  xlsx:{label:"spreadsheet", save:"Save as spreadsheet",
+        ready:"Your spreadsheet is ready to make",
+        sub:"Preview the cells first, or save it as an Excel spreadsheet"}
+};
 function pdfTitleHint(c){
   var t=String((c && c.title)||"").trim();
   return (!t || /^new chat$/i.test(t)) ? "" : t;
 }
-function savePdfUi(c, m){
+function exportUi(kind, action, c, m){
   if(!m || !m.content) return;
-  if(!nativeHas("savePdf")){ toast("Making a PDF needs the Android app"); return; }
-  toast("Making your PDF…");
+  var meta=EXPORT_KINDS[kind] || EXPORT_KINDS.pdf;
+  if(!nativeHas("exportFile")){
+    toast("Making a "+meta.label+" needs the Android app"); return;
+  }
+  if(action!=="share") toast("Making your "+meta.label+"\u2026");
   fileWaiter = (type,p)=>{
-    if(type==="saved") toast("Saved to Downloads: "+(p.name||"PDF"));
-    else if(type==="error") toast(p.message || "That PDF could not be made.");
+    if(type==="saved") toast("Saved to Downloads: "+(p.name||meta.label));
+    else if(type==="error")
+      toast(p.message || ("That "+meta.label+" could not be made."));
   };
-  nativeCall("savePdf", pdfTitleHint(c), m.content);
+  nativeCall("exportFile", kind, action, pdfTitleHint(c), m.content);
 }
-function previewPdfUi(c, m){
-  if(!m || !m.content) return;
-  if(!nativeHas("previewPdf")){ toast("Previewing a PDF needs the Android app"); return; }
-  toast("Making your PDF\u2026");
-  /* Save tapped inside the preview answers on the file channel,
-     same as saving from here. */
-  fileWaiter = (type,p)=>{
-    if(type==="saved") toast("Saved to Downloads: "+(p.name||"PDF"));
-    else if(type==="error") toast(p.message || "That PDF could not be made.");
-  };
-  nativeCall("previewPdf", pdfTitleHint(c), m.content);
-}
-function sharePdfUi(c, m){
-  if(!m || !m.content) return;
-  if(!nativeHas("sharePdf")){ toast("Making a PDF needs the Android app"); return; }
-  nativeCall("sharePdf", pdfTitleHint(c), m.content);
-}
+function savePdfUi(c, m){ exportUi("pdf","save",c,m); }
+function previewPdfUi(c, m){ exportUi("pdf","preview",c,m); }
+function sharePdfUi(c, m){ exportUi("pdf","share",c,m); }
 
 /* ---------------- HTTP: native bridge, else fetch ---------------- */
 var pending = {};
@@ -8333,22 +8383,24 @@ function messageHtml(c, m, idx){
   if(m.error) h += '<div class="notice err" style="margin:4px 0 0">'+esc(m.error)+"</div>";
   h += sourcesHtml(m);
   if(!live && m.content){
-    var askedPdf=false;
+    var askedKind=null;
     for(var pi=idx-1; pi>=0; pi--){
       if(c.messages[pi].role==="user"){
-        askedPdf=wantsPdf(c.messages[pi].content); break;
+        askedKind=wantsExport(c.messages[pi].content); break;
       }
     }
-    if(askedPdf)
+    if(askedKind){
+      var meta=EXPORT_KINDS[askedKind];
       h += '<div class="pdfcard"><div class="pdfhead"><span class="pdficon">'+ICON.file+'</span>'+
-        '<span class="grow"><div class="pdftitle">Your PDF is ready to make</div>'+
-        '<div class="pdfsub">Preview it first, or save it as a clean PDF file</div></span></div>'+
+        '<span class="grow"><div class="pdftitle">'+meta.ready+'</div>'+
+        '<div class="pdfsub">'+meta.sub+'</div></span></div>'+
         '<div class="pdfbtns"><div class="pdfbtnrow">'+
-        '<button class="btn ghost" data-act="preview-pdf" data-i="'+idx+'">Preview</button>'+
-        '<button class="btn primary" data-act="save-pdf" data-i="'+idx+'">Save as PDF</button>'+
+        '<button class="btn ghost" data-act="export-file" data-kind="'+askedKind+'" data-how="preview" data-i="'+idx+'">Preview</button>'+
+        '<button class="btn primary" data-act="export-file" data-kind="'+askedKind+'" data-how="save" data-i="'+idx+'">'+meta.save+'</button>'+
         '</div><div class="pdfbtnrow">'+
-        '<button class="btn ghost" data-act="share-pdf" data-i="'+idx+'">Share</button>'+
+        '<button class="btn ghost" data-act="export-file" data-kind="'+askedKind+'" data-how="share" data-i="'+idx+'">Share</button>'+
         '</div></div></div>';
+    }
   }
   var stats = [];
   if(m.searchLabel && !(m.sources && m.sources.length))
@@ -8363,8 +8415,7 @@ function messageHtml(c, m, idx){
     h += '<div class="actions">';
     if(m.content) h += '<button data-act="copy-msg" data-i="'+idx+'">'+ICON.copy+"Copy</button>"+
       '<button data-act="share-msg" data-i="'+idx+'">'+ICON.share+"Share</button>"+
-      '<button data-act="preview-pdf" data-i="'+idx+'">'+ICON.eye+"Preview</button>"+
-      '<button data-act="save-pdf" data-i="'+idx+'">'+ICON.file+"PDF</button>";
+      '<button data-act="export-menu" data-i="'+idx+'">'+ICON.file+"Export</button>";
     if(isLast && m.truncated && m.content)
       h += '<button data-act="continue-reply"'+dis+'>'+ICON.send+"Continue</button>";
     if(isLast && m.contextOverflow)
@@ -11643,6 +11694,26 @@ function renderOverlay(){
       "</div>");
     return;
   }
+  if(k==="exportReply"){
+    var ei=overlay.i;
+    function exportRow(kind, name, desc){
+      return '<div class="exportrow"><span class="grow"><div class="t">'+
+        name+'</div><div class="d">'+desc+'</div></span>'+
+        '<button class="btn ghost" data-act="export-file" data-kind="'+kind+
+        '" data-how="preview" data-i="'+ei+'">Preview</button>'+
+        '<button class="btn primary" data-act="export-file" data-kind="'+
+        kind+'" data-how="save" data-i="'+ei+'">Save</button>'+
+        '<button class="btn ghost" data-act="export-file" data-kind="'+kind+
+        '" data-how="share" data-i="'+ei+'">Share</button></div>';
+    }
+    $ov.innerHTML = sheet("Export this reply",
+      exportRow("pdf","PDF","Clean file, same everywhere")+
+      exportRow("docx","Word document","Editable in Word or Google Docs")+
+      exportRow("xlsx","Spreadsheet","Excel file, numbers stay numbers")+
+      '<p class="hint" style="margin:10px 4px 2px">Made on this phone and '+
+      'saved to Downloads. Previewing saves nothing.</p>');
+    return;
+  }
   if(k==="attachmentErrors"){
     $ov.innerHTML = sheet("Some files didn't make it",
       (overlay.errors||[]).map(function(e){
@@ -13550,9 +13621,16 @@ document.addEventListener("click", function(e){
       if(sm2 && sm2.content)
         shareOrCopy(c.title || "Prizora", sm2.content);
       break; }
-    case "save-pdf": savePdfUi(c, c.messages[+t.getAttribute("data-i")]); break;
-    case "share-pdf": sharePdfUi(c, c.messages[+t.getAttribute("data-i")]); break;
-    case "preview-pdf": previewPdfUi(c, c.messages[+t.getAttribute("data-i")]); break;
+    case "export-menu":
+      overlay={kind:"exportReply", i:+t.getAttribute("data-i")};
+      renderOverlay(); break;
+    case "export-file": {
+      var em=c.messages[+t.getAttribute("data-i")];
+      overlay=null; renderOverlay();
+      exportUi(t.getAttribute("data-kind")||"pdf",
+               t.getAttribute("data-how")||"save", c, em);
+      break;
+    }
     case "toggle-circle": {
       var circleOn = !nativeCall("circleToAsk");
       nativeCall("setCircleToAsk", circleOn);

@@ -546,18 +546,24 @@ final class AssistantCore {
             + "needs code or a link, say briefly what it is and offer to write it in "
             + "the chat instead. Answer the question, then stop \u2014 don't pad.";
 
-    // Same promise as the main app (0.11.9): the model writes the
-    // document, Prizora makes the PDF. Typed dialog only -- a spoken
-    // reply is read aloud, not saved.
+    // Same promise as the main app (PDF 0.11.9, Word + spreadsheet
+    // 0.11.12): the model writes markdown, Prizora makes the file.
+    // Typed dialog only -- a spoken reply is read aloud, not saved.
     static final String PDF_INSTRUCTION =
-            "You CAN create PDF files in Prizora. When the user asks for a PDF, "
-            + "document, handout or cheat sheet, write the document itself in "
-            + "markdown: start with a # heading as its title, then headings, "
-            + "lists, tables and code blocks as they fit. Prizora turns your "
-            + "reply into a real PDF file the user can save and share. Never say "
-            + "you can't create files or PDFs, and never tell the user to copy "
-            + "your text into another app to make one. Keep any chat preamble "
-            + "outside the document to one short line at most.";
+            "You CAN create files in Prizora: PDF, Word documents (.docx) "
+            + "and spreadsheets (.xlsx). When the user asks for one, write "
+            + "the content itself in markdown: start with a # heading as "
+            + "its title. For a document use headings, lists, tables and "
+            + "code blocks as they fit. For a spreadsheet put the data in "
+            + "a markdown table (one table per sheet, a heading above "
+            + "each table names its sheet), keep numbers as plain "
+            + "numbers, money and percentages, and use formulas like "
+            + "=SUM(B2:B5) for totals where they fit. Prizora turns your "
+            + "reply into the real file the user can preview, save and "
+            + "share. Never say you can't create files, PDFs, Word "
+            + "documents or spreadsheets, and never tell the user to copy "
+            + "your text into another app to make one. Keep any chat "
+            + "preamble outside the content to one short line at most.";
 
     static String systemPrompt(Config config, boolean voice) {
         List<String> parts = new ArrayList<String>();

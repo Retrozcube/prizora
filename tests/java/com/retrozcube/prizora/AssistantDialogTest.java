@@ -262,8 +262,8 @@ public class AssistantDialogTest {
         ok(mm.size() == 2 && "One?\n\nAgain?".equals(
                         AssistantJson.object(mm.get(1)).get("content"))
                 && String.valueOf(AssistantJson.object(mm.get(0))
-                        .get("content")).contains("You CAN create PDF files"),
-                "error turns drop out and neighbours merge, PDF note first");
+                        .get("content")).contains("You CAN create files in Prizora"),
+                "error turns drop out and neighbours merge, file note first");
 
         AssistantCore.Connection claude = conn("anthropic",
                 "https://api.anthropic.com/v1", "k");

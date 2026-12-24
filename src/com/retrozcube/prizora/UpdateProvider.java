@@ -17,8 +17,8 @@ import java.io.FileNotFoundException;
 /**
  * Hands the downloaded update APK to Android's installer, one fixed
  * backup file to the app the user picks in the share chooser (0.5.0),
- * and one fixed PDF a reply was exported to (0.11.9).
- * Nothing else, ever.
+ * and one fixed file per reply export kind -- PDF (0.11.9), Word
+ * and spreadsheet (0.11.12). Nothing else, ever.
  *
  * There is no AndroidX in this app (javac against android.jar only), so this
  * is the smallest possible stand-in for FileProvider: one fixed URI,
@@ -41,6 +41,12 @@ public class UpdateProvider extends ContentProvider {
     static final String PDF_NAME = "document.pdf";
     static final Uri PDF_URI =
             Uri.parse("content://" + AUTHORITY + "/" + PDF_NAME);
+    static final String DOCX_NAME = "document.docx";
+    static final Uri DOCX_URI =
+            Uri.parse("content://" + AUTHORITY + "/" + DOCX_NAME);
+    static final String XLSX_NAME = "spreadsheet.xlsx";
+    static final Uri XLSX_URI =
+            Uri.parse("content://" + AUTHORITY + "/" + XLSX_NAME);
     static final String BACKUP_NAME = "prizora-backup.json";
     static final Uri BACKUP_URI =
             Uri.parse("content://" + AUTHORITY + "/" + BACKUP_NAME);
@@ -63,6 +69,27 @@ public class UpdateProvider extends ContentProvider {
                 "document-name.txt");
     }
 
+    /** The one exported file sharing can serve for a kind
+     *  ("pdf" / "docx" / "xlsx"), written fresh per share, with its
+     *  display name in a sidecar like the PDF's. */
+    static File exportFile(Context context, String kind) {
+        return new File(new File(context.getFilesDir(), "share"),
+                "docx".equals(kind) ? DOCX_NAME
+                        : "xlsx".equals(kind) ? XLSX_NAME : PDF_NAME);
+    }
+
+    static File exportNameFile(Context context, String kind) {
+        return new File(new File(context.getFilesDir(), "share"),
+                ("docx".equals(kind) ? "word"
+                        : "xlsx".equals(kind) ? "spreadsheet"
+                        : "document") + "-name.txt");
+    }
+
+    static Uri exportUri(String kind) {
+        return "docx".equals(kind) ? DOCX_URI
+                : "xlsx".equals(kind) ? XLSX_URI : PDF_URI;
+    }
+
     /** The one file this provider serves. MainActivity downloads into it. */
     static File updateFile(Context context) {
         return new File(new File(context.getFilesDir(), "updates"), FILE_NAME);
@@ -74,10 +101,16 @@ public class UpdateProvider extends ContentProvider {
                 && ("/" + FILE_NAME).equals(uri.getPath());
     }
 
-    private static boolean isPdfUri(Uri uri) {
-        return uri != null
-                && AUTHORITY.equals(uri.getAuthority())
-                && ("/" + PDF_NAME).equals(uri.getPath());
+    /** The export kind a URI names, or null for anything else. */
+    private static String exportKind(Uri uri) {
+        if (uri == null || !AUTHORITY.equals(uri.getAuthority())) {
+            return null;
+        }
+        String path = uri.getPath();
+        if (("/" + PDF_NAME).equals(path)) return "pdf";
+        if (("/" + DOCX_NAME).equals(path)) return "docx";
+        if (("/" + XLSX_NAME).equals(path)) return "xlsx";
+        return null;
     }
 
     private static boolean isBackupUri(Uri uri) {
@@ -90,9 +123,10 @@ public class UpdateProvider extends ContentProvider {
         if (getContext() == null) {
             return null;
         }
+        String kind = exportKind(uri);
         return isUpdateUri(uri) ? updateFile(getContext())
                 : isBackupUri(uri) ? backupFile(getContext())
-                : isPdfUri(uri) ? pdfFile(getContext()) : null;
+                : kind != null ? exportFile(getContext(), kind) : null;
     }
 
     @Override
@@ -115,9 +149,13 @@ public class UpdateProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        String kind = exportKind(uri);
         return isUpdateUri(uri) ? MIME
                 : isBackupUri(uri) ? "application/json"
-                : isPdfUri(uri) ? "application/pdf" : null;
+                : "pdf".equals(kind) ? "application/pdf"
+                : "docx".equals(kind) ? OfficeExportCore.DOCX_MIME
+                : "xlsx".equals(kind) ? OfficeExportCore.XLSX_MIME
+                : null;
     }
 
     @Override
@@ -136,11 +174,14 @@ public class UpdateProvider extends ContentProvider {
         return cursor;
     }
 
-    /** The PDF's real title, from its sidecar; fixed names otherwise. */
+    /** The export's real title, from its sidecar; fixed names
+     *  otherwise. */
     private String displayName(Uri uri, File file) {
-        if (isPdfUri(uri) && getContext() != null) {
+        String kind = exportKind(uri);
+        if (kind != null && getContext() != null) {
+            String ext = "." + kind;
             try {
-                File nameFile = pdfNameFile(getContext());
+                File nameFile = exportNameFile(getContext(), kind);
                 if (nameFile.isFile() && nameFile.length() < 512) {
                     byte[] bytes = new byte[(int) nameFile.length()];
                     FileInputStream in = new FileInputStream(nameFile);
@@ -151,8 +192,8 @@ public class UpdateProvider extends ContentProvider {
                         // A name, never a path.
                         name = name.replaceAll("[\\\\/:*?\"<>|]", " ").trim();
                         if (name.length() > 0) {
-                            return name.toLowerCase().endsWith(".pdf")
-                                    ? name : name + ".pdf";
+                            return name.toLowerCase().endsWith(ext)
+                                    ? name : name + ext;
                         }
                     } finally {
                         in.close();
@@ -160,7 +201,9 @@ public class UpdateProvider extends ContentProvider {
                 }
             } catch (Exception ignored) {
             }
-            return "Prizora document.pdf";
+            return "xlsx".equals(kind)
+                    ? "Prizora spreadsheet.xlsx"
+                    : "Prizora document" + ext;
         }
         return file.getName();
     }

@@ -440,13 +440,18 @@ final class PdfExportCore {
 
     /** A safe Downloads filename from a title: "Linux Commands.pdf". */
     static String filenameFor(String title) {
+        return filenameFor(title, ".pdf");
+    }
+
+    /** Same, for the other exports (0.11.12): ".docx", ".xlsx". */
+    static String filenameFor(String title, String ext) {
         String base = title == null ? "" : title;
         base = base.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ")
                 .replaceAll("\\s+", " ").trim();
         base = base.replaceAll("[. ]+$", "");
         if (base.length() > 80) base = base.substring(0, 80).trim();
         if (base.length() == 0) base = "Prizora document";
-        if (!base.toLowerCase().endsWith(".pdf")) base += ".pdf";
+        if (!base.toLowerCase().endsWith(ext)) base += ext;
         return base;
     }
 }

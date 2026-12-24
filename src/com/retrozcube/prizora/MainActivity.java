@@ -132,6 +132,11 @@ import javax.net.ssl.SSLException;
  *   previewPdf(titleHint, markdown) (0.11.11) the same PDF in an
  *            in-app viewer first, nothing saved; Save/Share tapped
  *            there come back here and run as above
+ *   exportFile(kind, action, titleHint, markdown) (0.11.12) the
+ *            same three actions for kind "pdf"|"docx"|"xlsx": a real
+ *            Word document or spreadsheet made on the phone, saved
+ *            to Downloads or shared; preview shows the spreadsheet
+ *            as a table and the Word doc through the PDF viewer
  *   storageRead/Write/Delete/List/Size/ReadBase64/WriteBase64/Info
  *            (0.5.0) app-private files under prizora-data/, atomic
  *            writes with a .bak of the previous copy; paths validated
@@ -264,6 +269,9 @@ public class MainActivity extends Activity {
     // or Share tapped in the viewer runs on the same document.
     private String pendingPdfTitleHint;
     private String pendingPdfMarkdown;
+    // Which export kind the preview on screen is for (0.11.12):
+    // "pdf", "docx" or "xlsx", so Save in the viewer saves that kind.
+    private String pendingExportKind;
 
     // UI thread only (notifyNative is posted there).
     private int lastNotificationId;
@@ -472,22 +480,29 @@ public class MainActivity extends Activity {
                 || requestCode == REQUEST_PICK_PHOTOS) {
             finishPickFiles(resultCode, data);
         } else if (requestCode == REQUEST_PDF_PREVIEW) {
-            // Save / Share tapped inside the PDF preview (0.11.11):
-            // run the same save/share the chat buttons run. Backing
-            // out of the preview does nothing at all.
+            // Save / Share tapped inside a file preview (PDF 0.11.11,
+            // Word/spreadsheet 0.11.12): run the same save/share the
+            // chat buttons run, for the kind previewed. Backing out
+            // of the preview does nothing at all.
             String action = resultCode == RESULT_OK && data != null
                     ? data.getStringExtra(PdfPreviewActivity.EXTRA_ACTION)
                     : null;
+            if (action == null && resultCode == RESULT_OK && data != null) {
+                action = data.getStringExtra(
+                        SpreadsheetPreviewActivity.EXTRA_ACTION);
+            }
             String titleHint = pendingPdfTitleHint;
             String markdown = pendingPdfMarkdown;
+            String kind = exportKind(pendingExportKind);
             pendingPdfTitleHint = null;
             pendingPdfMarkdown = null;
+            pendingExportKind = null;
             if (markdown != null
                     && PdfPreviewActivity.ACTION_SAVE.equals(action)) {
-                savePdfNative(titleHint, markdown);
+                saveExportNative(kind, titleHint, markdown);
             } else if (markdown != null
                     && PdfPreviewActivity.ACTION_SHARE.equals(action)) {
-                sharePdfNative(titleHint, markdown);
+                shareExportNative(kind, titleHint, markdown);
             }
         } else if (requestCode == REQUEST_PREVIEW && resultCode == RESULT_OK && data != null) {
             // "Ask model to fix" in the sealed preview: error text only,
@@ -1550,35 +1565,79 @@ public class MainActivity extends Activity {
 
 
     /**
-     * UI thread. A reply as a PDF (0.11.9): rendered on a background
-     * thread, saved straight to Downloads through MediaStore where
-     * Android allows it (10+), else through the same save picker as
-     * text files. Answers on the "file" channel like every save.
+     * UI thread. A reply as a file the user keeps (PDF 0.11.9, Word
+     * and spreadsheet 0.11.12): made on a background thread from the
+     * reply's markdown, saved straight to Downloads through
+     * MediaStore where Android allows it (10+), else through the
+     * same save picker as text files. Answers on the "file" channel
+     * like every save. kind is "pdf", "docx" or "xlsx"; anything
+     * else is treated as PDF, never trusted as a path or type.
      */
-    private void savePdfNative(final String titleHint, final String markdown) {
+    private static String exportKind(String kind) {
+        return "docx".equals(kind) || "xlsx".equals(kind) ? kind : "pdf";
+    }
+
+    private static String exportMime(String kind) {
+        return "docx".equals(kind) ? OfficeExportCore.DOCX_MIME
+                : "xlsx".equals(kind) ? OfficeExportCore.XLSX_MIME
+                : "application/pdf";
+    }
+
+    private static String exportLabel(String kind) {
+        return "docx".equals(kind) ? "Word document"
+                : "xlsx".equals(kind) ? "spreadsheet" : "PDF";
+    }
+
+    private static String exportFilename(String kind, String titleHint,
+                                         String markdown) {
+        return "pdf".equals(kind)
+                ? PdfExport.filename(markdown, titleHint)
+                : OfficeExportCore.filename(markdown, titleHint,
+                        "." + kind);
+    }
+
+    private static byte[] exportBytes(String kind, String titleHint,
+                                      String markdown) throws Exception {
+        return "docx".equals(kind)
+                ? OfficeExportCore.docx(markdown, titleHint)
+                : "xlsx".equals(kind)
+                        ? OfficeExportCore.xlsx(markdown, titleHint)
+                        : PdfExport.render(markdown, titleHint);
+    }
+
+    private void saveExportNative(final String kindIn,
+                                  final String titleHint,
+                                  final String markdown) {
+        final String kind = exportKind(kindIn);
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    String filename = PdfExport.filename(markdown, titleHint);
-                    byte[] pdf = PdfExport.render(markdown, titleHint);
+                    String filename =
+                            exportFilename(kind, titleHint, markdown);
+                    byte[] bytes = exportBytes(kind, titleHint, markdown);
                     if (Build.VERSION.SDK_INT >= 29) {
-                        savePdfToDownloads(filename, pdf);
+                        saveExportToDownloads(kind, filename, bytes);
                     } else {
-                        savePdfViaPicker(filename, pdf);
+                        saveExportViaPicker(kind, filename, bytes);
                     }
                 } catch (Exception e) {
                     emitNative("file", "error", put(new JSONObject(),
-                            "message", "That PDF could not be made."));
+                            "message", "That " + exportLabel(kind)
+                                    + " could not be made."));
                 }
             }
-        }, "prizora-pdf").start();
+        }, "prizora-export").start();
     }
 
-    private void savePdfToDownloads(String filename, byte[] pdf)
-            throws Exception {
+    private void savePdfNative(String titleHint, String markdown) {
+        saveExportNative("pdf", titleHint, markdown);
+    }
+
+    private void saveExportToDownloads(String kind, String filename,
+                                       byte[] bytes) throws Exception {
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
-        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf");
+        values.put(MediaStore.MediaColumns.MIME_TYPE, exportMime(kind));
         values.put(MediaStore.MediaColumns.RELATIVE_PATH,
                 Environment.DIRECTORY_DOWNLOADS);
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
@@ -1589,7 +1648,7 @@ public class MainActivity extends Activity {
             OutputStream out = getContentResolver().openOutputStream(uri, "wt");
             if (out == null) throw new IllegalStateException("not writable");
             try {
-                out.write(pdf);
+                out.write(bytes);
                 out.flush();
             } finally {
                 out.close();
@@ -1603,11 +1662,13 @@ public class MainActivity extends Activity {
             throw e;
         }
         emitNative("file", "saved", put(put(new JSONObject(),
-                "name", filename), "pdf", true));
+                "name", filename), "kind", kind));
     }
 
     /** Android 8/9: no permission-free Downloads, so the user picks. */
-    private void savePdfViaPicker(final String filename, final byte[] pdf) {
+    private void saveExportViaPicker(final String kind,
+                                     final String filename,
+                                     final byte[] bytes) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (savePending) {
@@ -1617,11 +1678,11 @@ public class MainActivity extends Activity {
                 }
                 pendingSaveName = filename;
                 pendingSaveText = null;
-                pendingSaveBytes = pdf;
+                pendingSaveBytes = bytes;
                 savePending = true;
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("application/pdf");
+                intent.setType(exportMime(kind));
                 intent.putExtra(Intent.EXTRA_TITLE, filename);
                 try {
                     startActivityForResult(intent, REQUEST_SAVE_FILE);
@@ -1636,30 +1697,34 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** UI thread. The same PDF through the system share chooser. */
-    private void sharePdfNative(final String titleHint,
-                                final String markdown) {
+    /** UI thread. The same file through the system share chooser. */
+    private void shareExportNative(final String kindIn,
+                                   final String titleHint,
+                                   final String markdown) {
+        final String kind = exportKind(kindIn);
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
                     final String filename =
-                            PdfExport.filename(markdown, titleHint);
-                    byte[] pdf = PdfExport.render(markdown, titleHint);
-                    File file = UpdateProvider.pdfFile(MainActivity.this);
+                            exportFilename(kind, titleHint, markdown);
+                    byte[] bytes = exportBytes(kind, titleHint, markdown);
+                    File file = UpdateProvider.exportFile(
+                            MainActivity.this, kind);
                     File dir = file.getParentFile();
                     if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
                         throw new IllegalStateException("no share folder");
                     }
                     FileOutputStream out = new FileOutputStream(file);
                     try {
-                        out.write(pdf);
+                        out.write(bytes);
                         out.flush();
                     } finally {
                         out.close();
                     }
                     // The name the receiving app sees; the URI is fixed.
                     FileOutputStream nameOut = new FileOutputStream(
-                            UpdateProvider.pdfNameFile(MainActivity.this));
+                            UpdateProvider.exportNameFile(
+                                    MainActivity.this, kind));
                     try {
                         nameOut.write(filename.getBytes(
                                 Charset.forName("UTF-8")));
@@ -1669,15 +1734,16 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
                             Intent intent = new Intent(Intent.ACTION_SEND);
-                            intent.setType("application/pdf");
+                            intent.setType(exportMime(kind));
                             intent.putExtra(Intent.EXTRA_SUBJECT,
-                                    filename.replaceAll("(?i)\\.pdf$", ""));
+                                    filename.replaceAll(
+                                            "(?i)\\.(pdf|docx|xlsx)$", ""));
                             intent.putExtra(Intent.EXTRA_STREAM,
-                                    UpdateProvider.PDF_URI);
+                                    UpdateProvider.exportUri(kind));
                             intent.addFlags(
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             Intent chooser = Intent.createChooser(
-                                    intent, "Share PDF");
+                                    intent, "Share " + exportLabel(kind));
                             chooser.addFlags(
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             try {
@@ -1686,35 +1752,87 @@ public class MainActivity extends Activity {
                                 emitNative("file", "error",
                                         put(new JSONObject(), "message",
                                                 "No app on this phone can "
-                                                + "take a PDF."));
+                                                + "take a "
+                                                + exportLabel(kind) + "."));
                             }
                         }
                     });
                 } catch (Exception e) {
                     emitNative("file", "error", put(new JSONObject(),
-                            "message", "That PDF could not be made."));
+                            "message", "That " + exportLabel(kind)
+                                    + " could not be made."));
                 }
             }
-        }, "prizora-pdf").start();
+        }, "prizora-export").start();
+    }
+
+    private void sharePdfNative(String titleHint, String markdown) {
+        shareExportNative("pdf", titleHint, markdown);
     }
 
     /**
-     * UI thread. The same PDF in an in-app viewer first (0.11.11),
-     * so the user can look before anything lands in Downloads. The
-     * rendered PDF goes to one fixed file in the private cache --
-     * never Downloads, never shared -- and the viewer deletes it
-     * when it closes. Save/Share tapped there return here through
-     * onActivityResult and run the ordinary paths above.
+     * UI thread. The file in an in-app viewer first (PDF 0.11.11,
+     * Word and spreadsheet 0.11.12), so the user can look before
+     * anything lands in Downloads. A spreadsheet previews as a
+     * table of its cells; a Word doc previews through the PDF
+     * viewer, rendered from the same reply, with its Save button
+     * saying "Save as Word". Save/Share tapped in either viewer
+     * return here through onActivityResult and run the ordinary
+     * paths above, for the kind that was previewed.
      */
-    private void previewPdfNative(final String titleHint,
-                                  final String markdown) {
+    private void previewExportNative(final String kindIn,
+                                     final String titleHint,
+                                     final String markdown) {
+        final String kind = exportKind(kindIn);
         pendingPdfTitleHint = titleHint;
         pendingPdfMarkdown = markdown;
+        pendingExportKind = kind;
+        if ("xlsx".equals(kind)) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        final String filename = exportFilename(
+                                kind, titleHint, markdown);
+                        final java.util.List<OfficeExportCore.Sheet> sheets =
+                                OfficeExportCore.sheetsOf(
+                                        markdown, titleHint);
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                if (isFinishing() || isDestroyed()) return;
+                                SpreadsheetPreviewActivity.setPending(
+                                        sheets, filename.replaceAll(
+                                                "(?i)\\.xlsx$", ""));
+                                try {
+                                    startActivityForResult(new Intent(
+                                            MainActivity.this,
+                                            SpreadsheetPreviewActivity.class),
+                                            REQUEST_PDF_PREVIEW);
+                                } catch (Exception e) {
+                                    SpreadsheetPreviewActivity
+                                            .clearPending();
+                                    emitNative("file", "error",
+                                            put(new JSONObject(), "message",
+                                                    "That spreadsheet could "
+                                                    + "not be previewed."));
+                                }
+                            }
+                        });
+                    } catch (Exception e) {
+                        emitNative("file", "error", put(new JSONObject(),
+                                "message",
+                                "That spreadsheet could not be made."));
+                    }
+                }
+            }, "prizora-export").start();
+            return;
+        }
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
                     final String filename =
-                            PdfExport.filename(markdown, titleHint);
+                            exportFilename(kind, titleHint, markdown);
+                    // Word previews as a PDF of the same reply; the
+                    // .docx itself is only made on Save / Share.
                     byte[] pdf = PdfExport.render(markdown, titleHint);
                     File dir = new File(getCacheDir(), "pdf-preview");
                     if (!dir.isDirectory() && !dir.mkdirs()) {
@@ -1735,7 +1853,9 @@ public class MainActivity extends Activity {
                             }
                             PdfPreviewActivity.setPending(file,
                                     filename.replaceAll(
-                                            "(?i)\\.pdf$", ""));
+                                            "(?i)\\.(pdf|docx)$", ""),
+                                    "docx".equals(kind)
+                                            ? "Save as Word" : null);
                             try {
                                 startActivityForResult(new Intent(
                                         MainActivity.this,
@@ -1745,17 +1865,23 @@ public class MainActivity extends Activity {
                                 PdfPreviewActivity.clearPending();
                                 emitNative("file", "error",
                                         put(new JSONObject(), "message",
-                                                "That PDF could not "
+                                                "That " + exportLabel(kind)
+                                                + " could not "
                                                 + "be previewed."));
                             }
                         }
                     });
                 } catch (Exception e) {
                     emitNative("file", "error", put(new JSONObject(),
-                            "message", "That PDF could not be made."));
+                            "message", "That " + exportLabel(kind)
+                                    + " could not be made."));
                 }
             }
-        }, "prizora-pdf").start();
+        }, "prizora-export").start();
+    }
+
+    private void previewPdfNative(String titleHint, String markdown) {
+        previewExportNative("pdf", titleHint, markdown);
     }
 
     private boolean copyTextNative(String text) {
@@ -3409,6 +3535,26 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     previewPdfNative(titleHint, markdown);
+                }
+            });
+        }
+
+        /** A reply as PDF / Word / spreadsheet (0.11.12): kind is
+         *  "pdf"|"docx"|"xlsx", action "save"|"share"|"preview".
+         *  Both are whitelisted natively, never trusted. */
+        @JavascriptInterface
+        public void exportFile(final String kind, final String action,
+                               final String titleHint,
+                               final String markdown) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if ("share".equals(action)) {
+                        shareExportNative(kind, titleHint, markdown);
+                    } else if ("preview".equals(action)) {
+                        previewExportNative(kind, titleHint, markdown);
+                    } else {
+                        saveExportNative(kind, titleHint, markdown);
+                    }
                 }
             });
         }

@@ -242,10 +242,11 @@ eq(P.chatTokens([{role:"note",content:"x".repeat(4000)}],""),0,"notes never sent
 
 console.log("memory, clauses, speech text");
 ok(P.buildSystemPrompt({memories:[{text:"Prefers concise answers"}]}).includes("- Prefers concise answers"),"memory injected");
-eq(P.buildSystemPrompt({memories:[]}),P.PDF_INSTRUCTION,"typed chat always carries the PDF note");
-ok(/You CAN create PDF files in Prizora/.test(P.PDF_INSTRUCTION)
+eq(P.buildSystemPrompt({memories:[]}),P.PDF_INSTRUCTION,"typed chat always carries the file note");
+ok(/You CAN create files in Prizora: PDF, Word documents/.test(P.PDF_INSTRUCTION)
+   && /spreadsheets/.test(P.PDF_INSTRUCTION)
    && /Never say/.test(P.PDF_INSTRUCTION),
-   "models are told they can make PDFs, never to refuse");
+   "models are told they can make PDFs, Word docs and spreadsheets, never to refuse");
 ok(!P.buildSystemPrompt({voice:true}).includes("PDF"),
    "spoken replies carry no PDF note");
 ok(P.wantsPdf("make a PDF of common Linux commands"),"PDF request detected");
@@ -253,6 +254,17 @@ ok(P.wantsPdf("Can u turn this into a document please"),"document request detect
 ok(P.wantsPdf("give me that as a pdf"),"as-a-pdf detected");
 ok(!P.wantsPdf("what is a PDF?"),"mentioning a PDF is not asking for one");
 ok(!P.wantsPdf("hello how are u"),"greeting wants no PDF");
+eq(P.wantsExport("make a spreadsheet of my monthly budget"),"xlsx","spreadsheet request detected");
+eq(P.wantsExport("can u put that in excel please"),"xlsx","excel request detected");
+eq(P.wantsExport("make me a budget for groceries"),"xlsx","budget alone is a spreadsheet");
+eq(P.wantsExport("make a table of linux commands"),"xlsx","table alone is a spreadsheet");
+eq(P.wantsExport("turn this into a word doc"),"docx","word doc request detected");
+eq(P.wantsExport("save that as a docx"),"docx","docx request detected");
+eq(P.wantsExport("make a PDF of common Linux commands"),"pdf","pdf still pdf");
+eq(P.wantsExport("Can u turn this into a document please"),"pdf","generic document stays PDF");
+eq(P.wantsExport("what is a spreadsheet?"),null,"mentioning a spreadsheet is not asking for one");
+eq(P.wantsExport("hello how are u"),null,"greeting wants no file");
+eq(P.wantsExport("make a word doc and a pdf of this"),"docx","first format named gets the card");
 ok(P.buildSystemPrompt({voice:true,fastVoice:true,memories:[{text:"X"}]}).includes("read aloud"),"voice instruction + memory together");
 eq(P.stripForSpeech("**Hi** there.\n```js\nsecret()\n```\nSee [docs](https://x.y/z) and https://a.b/c"),
    "Hi there. See docs and","markdown/code/URLs stripped for voice");
@@ -320,8 +332,8 @@ click({"data-act":"send"}); await sleep(80);
   eq(req.headers.Authorization,"Bearer secret-key-keep-me","v1 key sent to its own provider only");
   eq(req.body.enable_tools,false,"Unsloth tools off when search off");
   ok(req.body.messages.some(m=>m.role==="system"
-     && /You CAN create PDF files/.test(m.content)),
-     "typed request carries the PDF note as its system prompt");
+     && /You CAN create files in Prizora/.test(m.content)),
+     "typed request carries the file note as its system prompt");
   const last=db().chats[0].messages[db().chats[0].messages.length-1];
   eq(last.content,"Hello there, all good here.","streamed reply saved");
   eq(last.stats.rate,38.5,"tokens/sec from server timings");
@@ -1097,7 +1109,7 @@ console.log("custom assistants");
      liveSys.indexOf("spoken conversation")<liveSys.indexOf("Always give full code."),
      "live talk keeps the spoken-style rule on top of the assistant");
   ok(liveSys.includes("I like short answers"),"live talk keeps memory too");
-  eq(P.buildSystemPrompt({}),P.PDF_INSTRUCTION,"no assistant, no memory: PDF note only");
+  eq(P.buildSystemPrompt({}),P.PDF_INSTRUCTION,"no assistant, no memory: file note only");
 
   const old=P.migrateDB(JSON.parse(JSON.stringify(V1)));
   eq([old.assistants,old.chats[0].assistantId,old.chats[0].assistantSnapshot],[[],null,null],
@@ -4321,8 +4333,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="52"/.test(manifest) && /versionName="0\.11\.11"/.test(manifest),
-     "0.11.11, versionCode 52");
+  ok(/versionCode="53"/.test(manifest) && /versionName="0\.11\.12"/.test(manifest),
+     "0.11.12, versionCode 53");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5983,9 +5995,9 @@ console.log("PDF export (0.11.9)");
      "native renderer: PdfDocument, page numbers, prism bar");
   ok(/PDF_INSTRUCTION/.test(core) && /if \(!voice\)/.test(core),
      "assistant overlay typed replies carry the PDF note too");
-  ok(/data-act="save-pdf"/.test(html) && /pdfcard/.test(html)
-     && /Save as PDF/.test(html),
-     "PDF card and reply PDF button in the UI");
+  ok(/data-act="export-file"/.test(html) && /pdfcard/.test(html)
+     && /Save as PDF/.test(html) && /data-act="export-menu"/.test(html),
+     "file card and single Export button in the UI");
   /* 0.11.10 layout regression: the card used to put icon, text and
      both buttons on one flex row; the global .btn{width:100%} made
      each button claim the full card width and squeezed the text to
@@ -6004,11 +6016,11 @@ console.log("PDF export (0.11.9)");
      Preview action beside PDF; native renders to private cache and
      opens PdfPreviewActivity (PdfRenderer), saving nothing. Save /
      Share inside the viewer return to MainActivity. */
-  ok(/data-act="preview-pdf"/.test(html) && />Preview<\/button>/.test(html)
+  ok(/data-how="preview"/.test(html) && />Preview<\/button>/.test(html)
      && /pdfbtnrow/.test(html)
-     && html.indexOf('data-act="preview-pdf"')
-        < html.indexOf('data-act="save-pdf"'),
-     "PDF card: Preview beside Save as PDF, Share below");
+     && html.indexOf('data-how="preview"')
+        < html.indexOf('data-how="save"'),
+     "file card: Preview beside Save, Share below");
   ok(/previewPdf\(final String titleHint/.test(main)
      && /PdfPreviewActivity/.test(main)
      && /pdf-preview/.test(main)
@@ -6047,6 +6059,69 @@ console.log("PDF export (0.11.9)");
     n += +said.match(/PdfExport: (\d+) checks/)[1];
   }catch(e){
     if(e.code==="ENOENT") console.log("  skip - no JDK here, PDF tests not run");
+    else throw e;
+  }
+}
+
+console.log("Word + spreadsheet export (0.11.12)");
+{
+  const main=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  const office=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/OfficeExportCore.java"),"utf8");
+  const provider=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/UpdateProvider.java"),"utf8");
+  const manifest=fs.readFileSync(path.join(__dirname,
+    "../AndroidManifest.xml"),"utf8");
+  ok(/exportFile\(final String kind, final String action/.test(main)
+     && /OfficeExportCore\.docx/.test(main)
+     && /OfficeExportCore\.xlsx/.test(main)
+     && /MediaStore\.Downloads/.test(main),
+     "exportFile bridge makes Word/spreadsheet, saves to Downloads");
+  ok(/SpreadsheetPreviewActivity/.test(main)
+     && /sheetsOf/.test(main) && /Save as Word/.test(main),
+     "spreadsheet previews as cells, Word previews via the PDF viewer");
+  ok(/ZipOutputStream/.test(office) && /inlineStr/.test(office)
+     && /wordprocessingml/.test(office)
+     && /spreadsheetml/.test(office),
+     "hand-written OOXML for both formats, no library");
+  ok(/DOCX_URI/.test(provider) && /XLSX_URI/.test(provider)
+     && /exportKind/.test(provider),
+     "share provider serves fixed docx/xlsx files with real names");
+  ok(/android:name="\.SpreadsheetPreviewActivity"[^>]*android:exported="false"/
+       .test(manifest.replace(/\s+/g," ")),
+     "spreadsheet preview activity declared, not exported");
+  ok(/data-act="export-menu"/.test(html)
+     && !/data-act="save-pdf"/.test(html)
+     && !/data-act="preview-pdf"/.test(html),
+     "reply row: one Export button, no growing button pile");
+  ok(/exportReply/.test(html) && /Word document/.test(html)
+     && /numbers stay numbers/.test(html),
+     "Export sheet offers PDF, Word and spreadsheet");
+  ok(/Your spreadsheet is ready to make/.test(html)
+     && /Your Word doc is ready to make/.test(html)
+     && /Save as spreadsheet/.test(html)
+     && /Save as Word/.test(html),
+     "spreadsheet and Word cards with Preview/Save/Share");
+
+  const cp=require("child_process"), os=require("os");
+  const jdk=path.join(__dirname,"../toolchain/jdk/bin");
+  const javac=fs.existsSync(path.join(jdk,"javac")) ? path.join(jdk,"javac") : "javac";
+  const java=fs.existsSync(path.join(jdk,"java")) ? path.join(jdk,"java") : "java";
+  try{
+    cp.execFileSync(javac,["-version"],{stdio:"pipe"});
+    const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-otest-"));
+    cp.execFileSync(javac,["-d",out,
+      path.join(__dirname,"../src/com/retrozcube/prizora/PdfExportCore.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/OfficeExportCore.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/OfficeExportTest.java")],
+      {stdio:"pipe"});
+    const said=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.OfficeExportTest"],{encoding:"utf8"});
+    console.log(said.trimEnd());
+    n += +said.match(/OfficeExport: (\d+) checks/)[1];
+  }catch(e){
+    if(e.code==="ENOENT") console.log("  skip - no JDK here, Office tests not run");
     else throw e;
   }
 }

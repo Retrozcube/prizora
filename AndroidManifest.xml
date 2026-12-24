@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.retrozcube.prizora"
-    android:versionCode="52"
-    android:versionName="0.11.11">
+    android:versionCode="53"
+    android:versionName="0.11.12">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -127,6 +127,17 @@
             android:name=".PdfPreviewActivity"
             android:exported="false"
             android:label="PDF preview"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- In-app spreadsheet preview (0.11.12): the cells of a
+             spreadsheet Prizora just made, shown as a table before
+             anything is saved. Nothing is written by previewing.
+             Not exported. Word docs preview through the PDF viewer
+             above, rendered from the same reply. -->
+        <activity
+            android:name=".SpreadsheetPreviewActivity"
+            android:exported="false"
+            android:label="Spreadsheet preview"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" />
         <!-- Serves ONLY the downloaded update APK, and only to the

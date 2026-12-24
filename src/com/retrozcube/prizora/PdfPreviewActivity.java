@@ -60,19 +60,29 @@ public class PdfPreviewActivity extends Activity {
      */
     private static File pendingFile;
     private static String pendingTitle;
+    private static String pendingSaveLabel;
 
     static void setPending(File file, String title) {
+        setPending(file, title, null);
+    }
+
+    /** Word docs preview here too (0.11.12), rendered as a PDF from
+     *  the same reply; the Save button then says what it saves. */
+    static void setPending(File file, String title, String saveLabel) {
         pendingFile = file;
         pendingTitle = title;
+        pendingSaveLabel = saveLabel;
     }
 
     static void clearPending() {
         pendingFile = null;
         pendingTitle = null;
+        pendingSaveLabel = null;
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private File pdfFile;
+    private String saveLabel;
     private ParcelFileDescriptor descriptor;
     private PdfRenderer renderer;
     private int pageCount;
@@ -102,8 +112,10 @@ public class PdfPreviewActivity extends Activity {
         super.onCreate(savedInstanceState);
         pdfFile = pendingFile;
         String title = pendingTitle;
+        saveLabel = pendingSaveLabel;
         pendingFile = null;
         pendingTitle = null;
+        pendingSaveLabel = null;
 
         setContentView(buildLayout(
                 title == null || title.length() == 0 ? "PDF preview" : title));
@@ -251,7 +263,8 @@ public class PdfPreviewActivity extends Activity {
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.addView(barButton("Save as PDF", true,
+        actions.addView(barButton(
+                saveLabel == null ? "Save as PDF" : saveLabel, true,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         finishWith(ACTION_SAVE);
