@@ -400,6 +400,8 @@ public class AssistantDialogTest {
     private static int requests;
     private static String lastBody = "";
     private static String lastAuth = "";
+    private static String lastSearchBody = "";
+    private static int searchHits;
 
     private static class Fake extends HttpURLConnection {
         private final ByteArrayOutputStream sent = new ByteArrayOutputStream();
@@ -423,6 +425,35 @@ public class AssistantDialogTest {
             }
             requests++;
             lastBody = new String(sent.toByteArray(), UTF8);
+            if (getURL().toString().contains("api.tavily.com")) {
+                searchHits++;
+                lastSearchBody = lastBody;
+                if ("search-429".equals(mode) && searchHits == 1) {
+                    status = 429;
+                    body = "{\"error\":\"slow down\"}";
+                } else {
+                    status = 200;
+                    body = "{\"results\":["
+                            + "{\"title\":\"Guard calf blood clot timeline\","
+                            + "\"url\":\"https://a.example/1\","
+                            + "\"content\":\"calf clot\",\"score\":0.85},"
+                            + "{\"title\":\"Space game returns in 2027\","
+                            + "\"url\":\"https://b.example/2\","
+                            + "\"content\":\"sequel\",\"score\":0.3}]}";
+                }
+                return status;
+            }
+            if (lastBody.contains("rewrite a chat follow-up")) {
+                if ("search-rewrite-down".equals(mode)) {
+                    status = 500;
+                    body = "{\"error\":\"no\"}";
+                } else {
+                    status = 200;
+                    body = "{\"choices\":[{\"message\":{\"content\":"
+                            + "\"guard calf blood clot timeline\"}}]}";
+                }
+                return status;
+            }
             lastAuth = String.valueOf(getRequestProperty("Authorization"));
             if ("refuse-optional".equals(mode)
                     && lastBody.contains("enable_thinking")) {
@@ -826,6 +857,53 @@ public class AssistantDialogTest {
         ok("It costs $5 today.".equals(
                         AssistantCore.stripForSpeech("It costs $5 [3] today.")),
                 "citations are not spoken");
+        // 0.99.3: follow-up rewrite + relevance filter, as in the app.
+        ok(AssistantSearch.rewriteNeeded(
+                        "so he's not coming back currently when its about to be 2027", 4)
+                && AssistantSearch.rewriteNeeded("what is the latest score?", 4)
+                && !AssistantSearch.rewriteNeeded("so he's not coming back?", 0)
+                && !AssistantSearch.rewriteNeeded(
+                        "Guard Example return timeline calf injury update", 4),
+                "pronoun follow-ups rewrite, standalone questions do not");
+        java.util.List<AssistantCore.Message> prior =
+                new java.util.ArrayList<AssistantCore.Message>();
+        prior.add(new AssistantCore.Message("user",
+                "Is the guard coming back from his calf injury?"));
+        prior.add(new AssistantCore.Message("assistant",
+                "The guard is managing a calf blood clot."));
+        ok(AssistantSearch.rewriteSystem().contains("ONLY")
+                && AssistantSearch.rewriteUser(prior, "so he's not coming back?")
+                        .contains("calf blood clot"),
+                "rewrite prompt carries the conversation");
+        ok("guard calf blood clot return timeline".equals(
+                        AssistantSearch.cleanRewrite(
+                                "Query: \"guard calf blood clot return timeline\"",
+                                "fallback words"))
+                && "raw follow-up words".equals(AssistantSearch.cleanRewrite(
+                        "Sorry, I can't do that", "raw follow-up words")),
+                "rewrite cleaned, refusal falls back to raw words");
+        java.util.List<AssistantSearch.Source> kept = AssistantSearch.parse(
+                "tavily", "{\"results\":["
+                        + "{\"title\":\"Guard calf blood clot return timeline\","
+                        + "\"url\":\"https://a.example/1\",\"content\":\"calf clot\","
+                        + "\"score\":0.85},"
+                        + "{\"title\":\"Space game returns in 2027\","
+                        + "\"url\":\"https://b.example/2\",\"content\":\"sequel\","
+                        + "\"score\":0.3},"
+                        + "{\"title\":\"Manga returns in 2027\","
+                        + "\"url\":\"https://c.example/3\",\"content\":\"fans\","
+                        + "\"score\":0.1}]}",
+                "guard calf blood clot return timeline");
+        ok(kept.size() == 1
+                        && "https://a.example/1".equals(kept.get(0).url),
+                "off-topic and low-score sources dropped");
+        ok(AssistantSearch.verifyInstruction("service-tool")
+                        .contains("not provided by the")
+                && AssistantSearch.verifyInstruction("unsloth")
+                        .contains("do not narrate your search process")
+                && AssistantSearch.contextText("q", kept, "Searched with Tavily")
+                        .contains("user did not"),
+                "orders: Prizora found them, answer directly, no narration");
         AssistantCore.Request toolReq = AssistantCore.buildRequest(config,
                 conn("ollama", "http://pc:11434/v1", ""), c, gen,
                 false, true, "none", AssistantSearch.contextText("score", found, "Searched with Tavily"), "", null, true);
@@ -856,6 +934,41 @@ public class AssistantDialogTest {
         int sources = 0;
         for (AssistantCore.Event e : events) sources += e.sources.size();
         ok(sources == 1, "sources from search frames only, never prose");
+        // 0.99.3 driven, the dialog end to end: a pronoun follow-up
+        // is rewritten with the conversation before searching,
+        // garbage sources are filtered, a dead rewrite falls back
+        // to raw words, and a 429 is retried once.
+        for (String m : new String[]{"search-followup",
+                "search-rewrite-down", "search-429"}) {
+            mode = m;
+            searchHits = 0;
+            lastSearchBody = "";
+            AssistantCore.Chat sc = chat("qwen-example",
+                    "Is the guard coming back from his calf injury?",
+                    "The guard is managing a calf blood clot.",
+                    "so he's not coming back in 2027?");
+            AssistantCore.Message sm =
+                    new AssistantCore.Message("assistant", "");
+            sc.messages.add(sm);
+            AssistantModelClient.Result sr = client().send(config,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    sc, sm, false, true, null);
+            ok(sr.error == null && sm.sources.size() == 1
+                            && sm.searches == 1,
+                    m + ": one relevant source survives the filter");
+            if ("search-rewrite-down".equals(m)) {
+                ok(lastSearchBody.contains("not coming back"),
+                        "dead rewrite searches the raw words");
+            } else {
+                ok(lastSearchBody.contains(
+                                "guard calf blood clot timeline"),
+                        m + ": follow-up searched the rewritten query");
+            }
+            if ("search-429".equals(m)) {
+                ok(searchHits == 2, "a 429 is retried exactly once");
+            }
+        }
+        mode = "stream";
         gen.sources.addAll(found);
         gen.searchLabel = "Searched with Tavily";
         c.search = true;

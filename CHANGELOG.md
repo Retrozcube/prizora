@@ -1509,3 +1509,22 @@ spends no credit. Timeless explainers and opinions skip the
 paid search; short status asks verify. One retry on 429/503
 from the search service. Citations are not spoken in voice.
 Same signing key, no new permissions.
+
+## 0.99.3 (versionCode 62)
+Follow-up searches get their context back. The first search used
+the user's raw words, so "so he's not coming back when it's about
+to be 2027" in a conversation about one player searched literally
+and returned pages about anything coming back in 2027. Now, when
+the message leans on the conversation (pronouns, "what about...",
+or a short ask naming nothing), the chat's own model first
+rewrites it into a standalone query with the names filled in --
+one small thinking-off call with a hard timeout, and any failure
+falls back to the raw words. Standalone questions search as-is,
+no extra call. Sources are also relevance-filtered: near-zero
+service scores and pages sharing none of the query's distinctive
+words are dropped, so fewer good sources show instead of 20 junk
+ones, and the sources line counts what survived. Main chat and
+the assistant dialog. Same signing key, no new permissions.
+Models are also told the results were found by Prizora's search,
+not provided by the user, and to answer directly without
+narrating their search process or reasoning in the reply.

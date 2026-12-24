@@ -206,6 +206,150 @@ eq(P.parseSearchResults("tavily",{results:Array.from({length:15},(_,i)=>
     "Searched with Tavily");
   ok(/23\. Late/.test(numbered),"reply-wide numbering honoured");
 }
+/* 0.99.3: follow-up rewrite + relevance filter. A pronoun follow-up
+   in a named conversation must rewrite; a standalone named question
+   must not pay for the extra call; garbage sources must not fill
+   the list. Generic names only in fixtures. */
+ok(P.searchRewriteNeeded("so he's not coming back currently when its about to be 2027",4),
+   "pronoun follow-up needs a rewrite");
+ok(P.searchRewriteNeeded("what about its price?",4),"what-about follow-up rewrites");
+ok(P.searchRewriteNeeded("what is the latest score?",4),
+   "short ask naming nothing rewrites with context");
+ok(!P.searchRewriteNeeded("so he's not coming back?",0),
+   "no conversation, no rewrite call");
+ok(!P.searchRewriteNeeded("Guard Example return timeline calf injury update",4),
+   "standalone named question searches as-is");
+ok(!P.searchRewriteNeeded("what is the price of a GTX 1080 today?",4),
+   "model number makes it standalone");
+{
+  const msgs=P.buildSearchRewriteMessages(
+    [{role:"user",content:"Is the guard coming back from his calf injury?"},
+     {role:"assistant",content:"The guard is managing a calf blood clot."}],
+    "so he's not coming back in 2027?");
+  ok(/ONLY the query/.test(msgs[0].content) &&
+     /calf blood clot/.test(msgs[1].content) &&
+     /Latest message:/.test(msgs[1].content),
+     "rewrite prompt carries the conversation");
+  eq(P.cleanSearchRewrite("Query: \"guard calf blood clot return timeline\"",
+     "fallback words"),"guard calf blood clot return timeline",
+     "rewrite cleaned of label and quotes");
+  eq(P.cleanSearchRewrite("Sorry, I can't do that","raw follow-up words"),
+     "raw follow-up words","refusal falls back to raw words");
+  eq(P.cleanSearchRewrite("","raw follow-up words"),"raw follow-up words",
+     "empty rewrite falls back");
+}
+{
+  const rows=[
+    {title:"Guard calf blood clot return timeline",url:"https://a.example/1",
+     content:"The guard and his calf clot.",score:0.82},
+    {title:"Space game returns in 2027",url:"https://b.example/2",
+     content:"A sequel is coming back.",score:0.31},
+    {title:"Manga returns with new release in 2027",url:"https://c.example/3",
+     content:"Fans are excited.",score:0.12},
+    {title:"Guard injury update",url:"https://d.example/4",
+     content:"Calf progress reported.",score:0.05}];
+  const kept=P.parseSearchResults("tavily",{results:rows},
+    "guard calf blood clot return timeline");
+  eq(kept.map(r=>r.url),["https://a.example/1"],
+     "off-topic and near-zero-score sources dropped, count is honest");
+  eq(P.filterRelevantSources(
+    [{title:"Team wins tonight",url:"https://e.example",snippet:"Final score."}],
+    "what is the latest score?").length,1,
+    "generic query keeps its sources (no distinctive words)");
+}
+/* 0.99.3 hardening pass: every decision edge, provider shape and
+   relevance boundary, table-driven so a regression names itself. */
+{
+  const N=P.needsWebVerification;
+  const skip=["Hello how are u","thanks!","write a poem about autumn",
+    "explain quantum entanglement","how does gravity work?",
+    "should I buy this phone","what do you think of this idea",
+    "fix this code for me","how much is 12 times 9",
+    "don't search, just guess","what did I say earlier",
+    "tell me a joke","translate hello to French"];
+  const verify=["what is the latest score?","player status",
+    "is he injured?","when does the new model release?",
+    "what is the price today?","who won tonight?",
+    "explain the latest chip","search the web for the score",
+    "so he's not coming back in 2027","what is the weather tomorrow",
+    "is the GTX 1080 still available","news about the team"];
+  ok(skip.every(x=>!N(x)),"decision: greetings/explainers/opinions/code/maths skip");
+  ok(verify.every(x=>N(x)),"decision: current/status/follow-up asks verify");
+  /* Provider request shapes + key isolation */
+  const svc={kind:"tavily",keys:{tavily:"tv",brave:"br",serper:"se"},url:""};
+  const tv=P.buildSearchRequest(svc,"a b");
+  ok(tv.url==="https://api.tavily.com/search" &&
+     tv.headers.Authorization==="Bearer tv" &&
+     JSON.parse(tv.body).max_results===20,"Tavily request shape");
+  const br=P.buildSearchRequest(Object.assign({},svc,{kind:"brave"}),"a b");
+  ok(br.headers["X-Subscription-Token"]==="br" && /count=20/.test(br.url) &&
+     !JSON.stringify(br).includes("tv"),"Brave request, Tavily key never sent");
+  const se=P.buildSearchRequest(Object.assign({},svc,{kind:"serper"}),"a b");
+  ok(se.headers["X-API-KEY"]==="se" && JSON.parse(se.body).num===20,
+     "Serper request shape");
+  eq(P.buildSearchRequest({kind:"searxng",url:"https://s.example/search/"},"x").url,
+     "https://s.example/search?format=json&safesearch=0&q=x",
+     "SearXNG /search not doubled");
+  /* Parse shapes: malformed, non-http, dates, scores */
+  eq(P.parseSearchResults("tavily",null).length,0,"parse null safe");
+  eq(P.parseSearchResults("tavily",{results:"junk"}).length,0,"parse junk safe");
+  eq(P.parseSearchResults("brave",{web:{results:[
+    {title:"A",url:"ftp://a.example",description:"x"},
+    {title:"B",url:"https://b.example",description:"y",age:"2 days ago"}]}})
+    .map(r=>[r.title,r.date]),[["B","2 days ago"]],
+    "non-http dropped, Brave age kept as date");
+  /* Relevance boundaries */
+  const src=(score,title)=>({title:title||"Guard calf update",
+    url:"https://x.example/"+Math.random(),
+    snippet:title?"sequel fans":"calf",score});
+  const q="guard calf blood clot timeline";
+  eq(P.filterRelevantSources([src(0.09)],q,"tavily").length,0,
+     "Tavily score under 0.1 dropped even with overlap");
+  eq(P.filterRelevantSources([src(0.1)],q,"tavily").length,1,
+     "Tavily score 0.1 with overlap kept");
+  eq(P.filterRelevantSources([src(0.49,"Space game sequel")],q,"tavily").length,0,
+     "no overlap and score under 0.5 dropped");
+  eq(P.filterRelevantSources([src(0.5,"Space game sequel")],q,"tavily").length,1,
+     "confident Tavily score keeps a synonym-heavy source");
+  eq(P.filterRelevantSources([src(0.05)],q,"searxng").length,1,
+     "SearXNG scores are not Tavily scores, never thresholded");
+  eq(P.filterRelevantSources(
+    [{title:"PV modules guide",url:"https://x.example",snippet:"roof",score:null}],
+    "solar panels","brave").length,1,
+    "short unscored query keeps synonym sources");
+  eq(P.filterRelevantSources(
+    [{title:"Space game sequel",url:"https://x.example",snippet:"2027",score:null}],
+    q,"brave").length,0,
+    "long unscored query drops clearly off-topic sources");
+  eq(P.filterRelevantSources([src(0.85),src(0.3,"Space game sequel")],
+    "so he's not coming back in 2027","tavily").length,1,
+    "weak tail dropped next to a confident top source");
+  eq(P.filterRelevantSources([src(0.85),src(0.45,"Guard calf progress")],
+    q,"tavily").length,2,
+    "a decent second source is never dropped for ranking lower");
+  /* Rewrite edges */
+  ok(P.searchRewriteNeeded("what about it?",3) &&
+     P.searchRewriteNeeded("and the price?",3) &&
+     !P.searchRewriteNeeded("Rovers versus Comets final score tonight",3),
+     "rewrite: vague follow-ups yes, named matchups no");
+  eq(P.cleanSearchRewrite("guard update\nbecause reasons","raw words"),
+     "guard update","rewrite takes the first line only");
+  eq(P.cleanSearchRewrite("email me at a@b.example about the guard","raw words"),
+     "email me at about the guard","rewrite never sends an address to search");
+  eq(P.cleanSearchRewrite("x","raw words"),"raw words",
+     "one-word rewrite is garbage, raw words win");
+  /* Phone evidence: the model said "the search results you
+     provided" and narrated its thinking into the reply. */
+  for(const kind of ["unsloth","service-tool","service"]){
+    const ins=P.webVerifyInstruction(kind);
+    ok(/not provided by the user/.test(ins) &&
+       /do not narrate your search process/.test(ins),
+       kind+" orders: Prizora found them, answer directly");
+  }
+  ok(/user did not provide/.test(P.searchContextText("q",
+    [{title:"T",url:"https://a.example",snippet:"s"}],"Searched with Tavily")),
+    "context block says the user did not provide the results");
+}
 eq(P.webSearchTool().function.name,"web_search","the client search tool is web_search");
 ok(/conflict/.test(P.webSearchTool().function.description),
    "the tool says when another search is worth it");
@@ -3772,6 +3916,190 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
     await M.waitFor(()=>/second search/.test(M.last().content||"") &&
       !M.last().pending,"repeat-query reply");
     eq(tavily,2,"first search plus one sharper search, no repeats bought");
+    eq(M.db().settings.tavilyCount.local,9,
+       "credit count includes every extra round (2+5+2)");
+    const toolCtx=M.modelReqs().map(r=>r.body.messages)
+      .flat().filter(m=>m.role==="tool").map(m=>m.content).join("\n");
+    ok(/2\. Story 2/.test(toolCtx),
+       "extra-round sources numbered to match the sources list");
+  }
+
+  /* 0.99.3 driven: the reported follow-up. Raw words searched
+     literally and returned anything "coming back in 2027"; now the
+     model rewrites with the conversation first, garbage sources
+     are filtered, and regenerate shows only the new search. */
+  {
+    const s=seed({plugins:false,search:true,messages:[
+      {role:"user",content:"Is the guard coming back from his calf injury?"},
+      {role:"assistant",content:"The guard is managing a calf blood clot.",
+       model:"qwen-example"}]});
+    s.settings.searchService={kind:"tavily",apiKey:"",url:"",
+      keys:{tavily:"tv-key",brave:"",serper:""}};
+    s.settings.searchOnByDefaultMigrated=true;
+    s.settings.searchOffByDefaultMigrated=true;
+    let round=0;
+    const R=makeCtx(s,req=>{
+      if(req.url.includes("api.tavily.com")){
+        round++;
+        return {status:200,chunks:[JSON.stringify({results:[
+          {title:"Guard calf blood clot return timeline "+round,
+           url:"https://example.com/guard-"+round,
+           content:"The guard calf clot update.",score:0.85},
+          {title:"Space game returns in 2027",
+           url:"https://example.com/game-"+round,
+           content:"A sequel is coming back.",score:0.3},
+          {title:"Manga returns in 2027",
+           url:"https://example.com/manga-"+round,
+           content:"Fans are excited.",score:0.1}]})]};
+      }
+      const sys=(req.body.messages.find(m=>m.role==="system")||{}).content||"";
+      if(/rewrite a chat follow-up/.test(sys))
+        return {status:200,chunks:[JSON.stringify({choices:[{message:{
+          role:"assistant",
+          content:"guard calf blood clot return timeline"}}]})]};
+      return answer("Checked with the rewritten query.");
+    });
+    await R.send("so he's not coming back currently when its about to be 2027");
+    await R.waitFor(()=>/Checked with/.test(R.last().content||"") &&
+      !R.last().pending,"follow-up reply");
+    const tavilyReqs=()=>R.reqs.filter(r=>r.url.includes("api.tavily.com"));
+    eq(tavilyReqs()[0].body.query,"guard calf blood clot return timeline",
+       "follow-up searched the rewritten query, not the raw words");
+    const rewriteAt=R.reqs.findIndex(r=>r.body && r.body.messages &&
+      /rewrite a chat follow-up/.test(
+        (r.body.messages[0]||{}).content||""));
+    ok(rewriteAt>=0 && rewriteAt<R.reqs.indexOf(tavilyReqs()[0]),
+       "the rewrite ran before the search");
+    eq(R.last().sources.map(x=>x.url||x),["https://example.com/guard-1"],
+       "garbage sources filtered, sources line count honest");
+    /* Regenerate: a fresh search, and only its sources -- the
+       instant chip is the new pre-search, never the old list. */
+    click({"data-act":"regenerate"});
+    /* Mid-regenerate the stored chat still holds the old reply by
+       design, so wait for the new source itself to land. */
+    await R.waitFor(()=>tavilyReqs().length===2 &&
+      (R.last().sources||[]).some(x=>(x.url||x)==="https://example.com/guard-2"),
+      "regenerated reply");
+    eq(R.last().sources.map(x=>x.url||x),["https://example.com/guard-2"],
+       "regenerate shows only the new search's sources");
+    eq(R.db().settings.tavilyCount.local,2,
+       "each search counted once for credits, regenerate included");
+  }
+
+  /* 0.99.3 hardening driven: rewrite failure falls back to raw
+     words, standalone questions skip the rewrite call, a 429 is
+     retried once and counted once, a dead search service still
+     answers honestly from the model alone. */
+  {
+    const mk=(mode)=>{
+      const s=seed({plugins:false,search:true,messages:[
+        {role:"user",content:"Is the guard coming back from his calf injury?"},
+        {role:"assistant",content:"The guard is managing a calf blood clot.",
+         model:"qwen-example"}]});
+      s.settings.searchService={kind:"tavily",apiKey:"",url:"",
+        keys:{tavily:"tv-key",brave:"",serper:""}};
+      s.settings.searchOnByDefaultMigrated=true;
+      s.settings.searchOffByDefaultMigrated=true;
+      let tavilyHits=0;
+      const C=makeCtx(s,req=>{
+        if(req.url.includes("api.tavily.com")){
+          tavilyHits++;
+          if(mode==="flaky" && tavilyHits===1)
+            return {status:429,chunks:[JSON.stringify({error:"slow down"})]};
+          if(mode==="dead")
+            return {status:500,chunks:[JSON.stringify({error:"down"})]};
+          return {status:200,chunks:[JSON.stringify({results:[
+            {title:"Guard calf update",url:"https://example.com/g",
+             content:"calf clot",score:0.8}]})]};
+        }
+        const sys=(req.body.messages.find(m=>m.role==="system")||{}).content||"";
+        if(/rewrite a chat follow-up/.test(sys)){
+          if(mode==="rewrite-down")
+            return {status:500,chunks:[JSON.stringify({error:"no"})]};
+          return {status:200,chunks:[JSON.stringify({choices:[{message:{
+            role:"assistant",content:"guard calf blood clot timeline"}}]})]};
+        }
+        return answer("Answer stands.");
+      });
+      C.tavilyHits=()=>tavilyHits;
+      C.tavilyReqs=()=>C.reqs.filter(r=>r.url.includes("api.tavily.com"));
+      C.rewriteReqs=()=>C.reqs.filter(r=>r.body && r.body.messages &&
+        /rewrite a chat follow-up/.test((r.body.messages[0]||{}).content||""));
+      return C;
+    };
+    const F=mk("rewrite-down");
+    await F.send("so he's not coming back in 2027?");
+    await F.waitFor(()=>/Answer stands/.test(F.last().content||"") &&
+      !F.last().pending,"rewrite-fallback reply");
+    ok(F.tavilyReqs()[0].body.query.includes("not coming back"),
+       "rewrite failure searches the raw words, never blocks");
+    const S=mk("ok");
+    await S.send("Guard Example calf injury return timeline update");
+    await S.waitFor(()=>/Answer stands/.test(S.last().content||"") &&
+      !S.last().pending,"standalone reply");
+    eq(S.rewriteReqs().length,0,"standalone question pays no rewrite call");
+    eq(S.tavilyReqs().length,1,"and searches exactly once");
+    const K=mk("flaky");
+    await K.send("Guard Example calf injury return timeline update");
+    await K.waitFor(()=>/Answer stands/.test(K.last().content||"") &&
+      !K.last().pending,"429-retry reply");
+    eq(K.tavilyHits(),2,"a 429 is retried once");
+    eq(K.db().settings.tavilyCount.local,1,
+       "the retry is one credit, not two");
+    eq(K.last().sources.length,1,"and its sources land");
+    const D=mk("dead");
+    await D.send("Guard Example calf injury return timeline update");
+    await D.waitFor(()=>/Answer stands/.test(D.last().content||"") &&
+      !D.last().pending,"dead-search reply");
+    ok(/model alone/.test(D.last().note||"") &&
+       !(D.last().sources||[]).length && !D.last().searchLabel,
+       "dead search service: honest note, no fake sources or label");
+  }
+
+  /* Simulated garbage round (phone evidence): round 1 once came
+     back mostly off-topic, stayed in the list and context, and
+     the model burned round 2 recovering -- "40 sources". Now the
+     rewrite prevents it and the filter drops what slips through:
+     garbage reaches neither the model nor the sources list. */
+  {
+    const s=seed({plugins:false,search:true,messages:[
+      {role:"user",content:"Is the guard coming back from his calf injury?"},
+      {role:"assistant",content:"The guard is managing a calf blood clot.",
+       model:"qwen-example"}]});
+    s.settings.searchService={kind:"tavily",apiKey:"",url:"",
+      keys:{tavily:"tv-key",brave:"",serper:""}};
+    s.settings.searchOnByDefaultMigrated=true;
+    s.settings.searchOffByDefaultMigrated=true;
+    const garbage=Array.from({length:17},(_,i)=>({
+      title:"Celebrity gossip thread "+i,url:"https://junk"+i+".example/x",
+      content:"unrelated chatter",score:0.2}));
+    const G=makeCtx(s,req=>{
+      if(req.url.includes("api.tavily.com"))
+        return {status:200,chunks:[JSON.stringify({results:garbage.concat([
+          {title:"Guard calf blood clot timeline",url:"https://example.com/a",
+           content:"calf clot return",score:0.88},
+          {title:"Guard injury update",url:"https://example.com/b",
+           content:"guard calf progress",score:0.71},
+          {title:"Team guard return date",url:"https://example.com/c",
+           content:"guard timeline",score:0.64}])})]};
+      const sys=(req.body.messages.find(m=>m.role==="system")||{}).content||"";
+      if(/rewrite a chat follow-up/.test(sys))
+        return {status:200,chunks:[JSON.stringify({choices:[{message:{
+          role:"assistant",content:"guard calf blood clot timeline"}}]})]};
+      return answer("Direct answer [1].");
+    });
+    await G.send("so he's not coming back in 2027?");
+    await G.waitFor(()=>/Direct answer/.test(G.last().content||"") &&
+      !G.last().pending,"garbage-round reply");
+    eq(G.last().sources.length,3,"only the relevant sources are listed");
+    eq(G.last().searches,1,"no recovery round burned");
+    const modelTurn=G.modelReqs().pop().body.messages
+      .map(m=>typeof m.content==="string"?m.content:"").join("\n");
+    ok(!/Celebrity gossip/.test(modelTurn),
+       "garbage never reaches the model's context");
+    ok(/1\. Guard calf/.test(modelTurn) && /3\. Team guard/.test(modelTurn),
+       "survivors numbered from 1, matching the list");
+    ok(/3 sources/.test(G.app()),"sources line shows the honest count");
   }
 }
 
@@ -4463,8 +4791,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="61"/.test(manifest) && /versionName="0\.99\.2"/.test(manifest),
-     "0.99.2, versionCode 61");
+  ok(/versionCode="62"/.test(manifest) && /versionName="0\.99\.3"/.test(manifest),
+     "0.99.3, versionCode 62");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */

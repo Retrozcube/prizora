@@ -130,6 +130,26 @@ final class AssistantModelClient {
             } else if ("service".equals(route.kind)) {
                 chat.searchUnavailableNoted = null;
                 serviceLabel = route.label;
+                // Follow-ups get their names back before searching
+                // (0.99.3), as in the app; failure keeps raw words.
+                java.util.List<AssistantCore.Message> prior =
+                        new java.util.ArrayList<AssistantCore.Message>();
+                for (AssistantCore.Message m : chat.messages) {
+                    if (m != msg && m != last && m.content != null
+                            && m.content.length() > 0
+                            && ("user".equals(m.role)
+                                    || "assistant".equals(m.role))) {
+                        prior.add(m);
+                    }
+                }
+                if (AssistantSearch.rewriteNeeded(query, prior.size())) {
+                    query = rewriteQuery(conn, chat, prior,
+                            last == null ? query : last.content, query, voice);
+                    if (cancelled.get()) {
+                        result.cancelled = true;
+                        return result;
+                    }
+                }
                 try {
                     java.util.List<AssistantSearch.Source> found =
                             runSearchService(config, query);
@@ -645,6 +665,101 @@ final class AssistantModelClient {
         return s.length() <= room ? s : s.substring(0, room);
     }
 
+    // The rewrite call (0.99.3): one small, thinking-off request
+    // to the chat's own model. Every failure -- timeout, refusal,
+    // garbage -- falls back to the raw query, because a search
+    // with imperfect words beats no search.
+    private String rewriteQuery(AssistantCore.Connection conn,
+                                AssistantCore.Chat chat,
+                                java.util.List<AssistantCore.Message> prior,
+                                String latest, String fallback, boolean voice) {
+        try {
+            java.util.Map<String, Object> body =
+                    new java.util.LinkedHashMap<String, Object>();
+            body.put("model", chat.model);
+            body.put("stream", Boolean.FALSE);
+            body.put("temperature", Long.valueOf(0));
+            body.put("max_tokens", Long.valueOf(60));
+            java.util.List<Object> messages =
+                    new java.util.ArrayList<Object>();
+            java.util.Map<String, Object> sys =
+                    new java.util.LinkedHashMap<String, Object>();
+            sys.put("role", "system");
+            sys.put("content", AssistantSearch.rewriteSystem());
+            messages.add(sys);
+            java.util.Map<String, Object> user =
+                    new java.util.LinkedHashMap<String, Object>();
+            user.put("role", "user");
+            user.put("content",
+                    AssistantSearch.rewriteUser(prior, latest));
+            messages.add(user);
+            body.put("messages", messages);
+            body.putAll(AssistantCore.thinkingFields(
+                    AssistantCore.detectProvider(conn, chat.model),
+                    chat.model, "none", false));
+            java.util.Map<String, String> headers =
+                    new java.util.LinkedHashMap<String, String>();
+            headers.put("Content-Type", "application/json");
+            headers.put("Accept", "application/json");
+            if (conn.apiKey != null && conn.apiKey.length() > 0) {
+                headers.put("Authorization", "Bearer " + conn.apiKey);
+            }
+            if ("anthropic".equals(
+                    AssistantCore.detectProvider(conn, chat.model))) {
+                headers.put("anthropic-version", "2023-06-01");
+                if (conn.apiKey != null && conn.apiKey.length() > 0) {
+                    headers.put("x-api-key", conn.apiKey);
+                }
+            }
+            HttpRedirects.Listener wire = new HttpRedirects.Listener() {
+                @Override public boolean cancelled() {
+                    return cancelled.get();
+                }
+                @Override public void opened(HttpURLConnection c) {
+                    live = c;
+                }
+            };
+            byte[] payload = AssistantJson.write(body)
+                    .getBytes(Charset.forName("UTF-8"));
+            HttpURLConnection http = opener == null
+                    ? HttpRedirects.execute("POST",
+                            conn.baseUrl + "/chat/completions", headers,
+                            payload, voice ? 6000 : 12000, voice ? 6000 : 12000, wire)
+                    : HttpRedirects.execute("POST",
+                            conn.baseUrl + "/chat/completions", headers,
+                            payload, voice ? 6000 : 12000, voice ? 6000 : 12000, wire, opener);
+            live = http;
+            try {
+                int status = http.getResponseCode();
+                if (status < 200 || status >= 300) return fallback;
+                InputStream in = http.getInputStream();
+                StringBuilder whole = new StringBuilder();
+                if (in != null) {
+                    Reader reader = new InputStreamReader(
+                            in, Charset.forName("UTF-8"));
+                    try {
+                        char[] buffer = new char[4096];
+                        int n;
+                        while ((n = reader.read(buffer)) != -1
+                                && whole.length() < 200000) {
+                            whole.append(buffer, 0, n);
+                        }
+                    } finally {
+                        try { reader.close(); } catch (Exception ignored) { }
+                    }
+                }
+                String[] reply =
+                        AssistantCore.nonStreamReply(whole.toString());
+                return AssistantSearch.cleanRewrite(reply[0], fallback);
+            } finally {
+                live = null;
+                try { http.disconnect(); } catch (Exception ignored) { }
+            }
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
     private java.util.List<AssistantSearch.Source> runSearchService(
             AssistantCore.Config config, String query) throws Exception {
         // One retry on a rate-limit or busy answer (0.99.2):
@@ -709,7 +824,8 @@ final class AssistantModelClient {
                         AssistantCore.friendlyHttpError(
                                 status, whole.toString()));
             }
-            return AssistantSearch.parse(config.searchKind, whole.toString());
+            return AssistantSearch.parse(
+                    config.searchKind, whole.toString(), query);
         } finally {
             live = null;
             try { conn.disconnect(); } catch (Exception ignored) { }
