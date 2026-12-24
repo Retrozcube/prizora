@@ -7,6 +7,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ClipData;
+import android.content.ContentValues;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -26,11 +27,13 @@ import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
@@ -122,6 +125,10 @@ import javax.net.ssl.SSLException;
  *            with "server":true; ttsStop() stops both voices
  *   keepAwake(boolean) / shareText(title, text)
  *   saveTextFile(filename, mime, text) / copyText(text) -> boolean
+ *   savePdf(titleHint, markdown) / sharePdf(titleHint, markdown)
+ *            (0.11.9) a reply as a real PDF, made on the phone:
+ *            save goes to Downloads, share to the system chooser;
+ *            both answer on the "file" channel
  *   storageRead/Write/Delete/List/Size/ReadBase64/WriteBase64/Info
  *            (0.5.0) app-private files under prizora-data/, atomic
  *            writes with a .bak of the previous copy; paths validated
@@ -247,6 +254,7 @@ public class MainActivity extends Activity {
     private boolean savePending;
     private String pendingSaveName;
     private String pendingSaveText;
+    private byte[] pendingSaveBytes;
 
     // UI thread only (notifyNative is posted there).
     private int lastNotificationId;
@@ -1452,9 +1460,11 @@ public class MainActivity extends Activity {
         }
         final String fallbackName = pendingSaveName;
         final String text = orEmpty(pendingSaveText);
+        final byte[] bytes = pendingSaveBytes;
         savePending = false;
         pendingSaveName = null;
         pendingSaveText = null;
+        pendingSaveBytes = null;
 
         final Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
         if (uri == null) {
@@ -1471,7 +1481,8 @@ public class MainActivity extends Activity {
                         throw new IllegalStateException("the chosen place is not writable");
                     }
                     try {
-                        out.write(text.getBytes(Charset.forName("UTF-8")));
+                        out.write(bytes != null ? bytes
+                                : text.getBytes(Charset.forName("UTF-8")));
                         out.flush();
                     } finally {
                         out.close();
@@ -1508,6 +1519,156 @@ public class MainActivity extends Activity {
             }
         }
         return orEmpty(fallback);
+    }
+
+
+    /**
+     * UI thread. A reply as a PDF (0.11.9): rendered on a background
+     * thread, saved straight to Downloads through MediaStore where
+     * Android allows it (10+), else through the same save picker as
+     * text files. Answers on the "file" channel like every save.
+     */
+    private void savePdfNative(final String titleHint, final String markdown) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String filename = PdfExport.filename(markdown, titleHint);
+                    byte[] pdf = PdfExport.render(markdown, titleHint);
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        savePdfToDownloads(filename, pdf);
+                    } else {
+                        savePdfViaPicker(filename, pdf);
+                    }
+                } catch (Exception e) {
+                    emitNative("file", "error", put(new JSONObject(),
+                            "message", "That PDF could not be made."));
+                }
+            }
+        }, "prizora-pdf").start();
+    }
+
+    private void savePdfToDownloads(String filename, byte[] pdf)
+            throws Exception {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = getContentResolver().insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new IllegalStateException("no Downloads");
+        try {
+            OutputStream out = getContentResolver().openOutputStream(uri, "wt");
+            if (out == null) throw new IllegalStateException("not writable");
+            try {
+                out.write(pdf);
+                out.flush();
+            } finally {
+                out.close();
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+        } catch (Exception e) {
+            try { getContentResolver().delete(uri, null, null); }
+            catch (Exception ignored) { }
+            throw e;
+        }
+        emitNative("file", "saved", put(put(new JSONObject(),
+                "name", filename), "pdf", true));
+    }
+
+    /** Android 8/9: no permission-free Downloads, so the user picks. */
+    private void savePdfViaPicker(final String filename, final byte[] pdf) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (savePending) {
+                    emitNative("file", "error", put(new JSONObject(),
+                            "message", "Another file save is already open."));
+                    return;
+                }
+                pendingSaveName = filename;
+                pendingSaveText = null;
+                pendingSaveBytes = pdf;
+                savePending = true;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/pdf");
+                intent.putExtra(Intent.EXTRA_TITLE, filename);
+                try {
+                    startActivityForResult(intent, REQUEST_SAVE_FILE);
+                } catch (Exception e) {
+                    savePending = false;
+                    pendingSaveName = null;
+                    pendingSaveBytes = null;
+                    emitNative("file", "error", put(new JSONObject(),
+                            "message", "No app on this phone can save files."));
+                }
+            }
+        });
+    }
+
+    /** UI thread. The same PDF through the system share chooser. */
+    private void sharePdfNative(final String titleHint,
+                                final String markdown) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final String filename =
+                            PdfExport.filename(markdown, titleHint);
+                    byte[] pdf = PdfExport.render(markdown, titleHint);
+                    File file = UpdateProvider.pdfFile(MainActivity.this);
+                    File dir = file.getParentFile();
+                    if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
+                        throw new IllegalStateException("no share folder");
+                    }
+                    FileOutputStream out = new FileOutputStream(file);
+                    try {
+                        out.write(pdf);
+                        out.flush();
+                    } finally {
+                        out.close();
+                    }
+                    // The name the receiving app sees; the URI is fixed.
+                    FileOutputStream nameOut = new FileOutputStream(
+                            UpdateProvider.pdfNameFile(MainActivity.this));
+                    try {
+                        nameOut.write(filename.getBytes(
+                                Charset.forName("UTF-8")));
+                    } finally {
+                        nameOut.close();
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Intent intent = new Intent(Intent.ACTION_SEND);
+                            intent.setType("application/pdf");
+                            intent.putExtra(Intent.EXTRA_SUBJECT,
+                                    filename.replaceAll("(?i)\\.pdf$", ""));
+                            intent.putExtra(Intent.EXTRA_STREAM,
+                                    UpdateProvider.PDF_URI);
+                            intent.addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            Intent chooser = Intent.createChooser(
+                                    intent, "Share PDF");
+                            chooser.addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            try {
+                                startActivity(chooser);
+                            } catch (Exception e) {
+                                emitNative("file", "error",
+                                        put(new JSONObject(), "message",
+                                                "No app on this phone can "
+                                                + "take a PDF."));
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    emitNative("file", "error", put(new JSONObject(),
+                            "message", "That PDF could not be made."));
+                }
+            }
+        }, "prizora-pdf").start();
     }
 
     private boolean copyTextNative(String text) {
@@ -3134,6 +3295,24 @@ public class MainActivity extends Activity {
                                  final String text) {
             runOnUiThread(new Runnable() {
                 @Override public void run() { saveTextFileNative(filename, mime, text); }
+            });
+        }
+
+        @JavascriptInterface
+        public void savePdf(final String titleHint, final String markdown) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    savePdfNative(titleHint, markdown);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void sharePdf(final String titleHint, final String markdown) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    sharePdfNative(titleHint, markdown);
+                }
             });
         }
 

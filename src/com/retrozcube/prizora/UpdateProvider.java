@@ -10,11 +10,14 @@ import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.nio.charset.Charset;
 import java.io.FileNotFoundException;
 
 /**
- * Hands the downloaded update APK to Android's installer, and one fixed
- * backup file to the app the user picks in the share chooser (0.5.0).
+ * Hands the downloaded update APK to Android's installer, one fixed
+ * backup file to the app the user picks in the share chooser (0.5.0),
+ * and one fixed PDF a reply was exported to (0.11.9).
  * Nothing else, ever.
  *
  * There is no AndroidX in this app (javac against android.jar only), so this
@@ -35,6 +38,9 @@ public class UpdateProvider extends ContentProvider {
     static final String MIME = "application/vnd.android.package-archive";
     static final Uri UPDATE_URI =
             Uri.parse("content://" + AUTHORITY + "/" + FILE_NAME);
+    static final String PDF_NAME = "document.pdf";
+    static final Uri PDF_URI =
+            Uri.parse("content://" + AUTHORITY + "/" + PDF_NAME);
     static final String BACKUP_NAME = "prizora-backup.json";
     static final Uri BACKUP_URI =
             Uri.parse("content://" + AUTHORITY + "/" + BACKUP_NAME);
@@ -43,6 +49,18 @@ public class UpdateProvider extends ContentProvider {
      *  fresh for each share; the URI is fixed, like the update's. */
     static File backupFile(Context context) {
         return new File(new File(context.getFilesDir(), "share"), BACKUP_NAME);
+    }
+
+    /** The one exported PDF sharing can serve, written fresh per share.
+     *  Its display name lives in a sidecar so the receiving app sees
+     *  "Linux Commands.pdf", not the fixed storage name. */
+    static File pdfFile(Context context) {
+        return new File(new File(context.getFilesDir(), "share"), PDF_NAME);
+    }
+
+    static File pdfNameFile(Context context) {
+        return new File(new File(context.getFilesDir(), "share"),
+                "document-name.txt");
     }
 
     /** The one file this provider serves. MainActivity downloads into it. */
@@ -56,6 +74,12 @@ public class UpdateProvider extends ContentProvider {
                 && ("/" + FILE_NAME).equals(uri.getPath());
     }
 
+    private static boolean isPdfUri(Uri uri) {
+        return uri != null
+                && AUTHORITY.equals(uri.getAuthority())
+                && ("/" + PDF_NAME).equals(uri.getPath());
+    }
+
     private static boolean isBackupUri(Uri uri) {
         return uri != null
                 && AUTHORITY.equals(uri.getAuthority())
@@ -67,7 +91,8 @@ public class UpdateProvider extends ContentProvider {
             return null;
         }
         return isUpdateUri(uri) ? updateFile(getContext())
-                : isBackupUri(uri) ? backupFile(getContext()) : null;
+                : isBackupUri(uri) ? backupFile(getContext())
+                : isPdfUri(uri) ? pdfFile(getContext()) : null;
     }
 
     @Override
@@ -90,7 +115,9 @@ public class UpdateProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return isUpdateUri(uri) ? MIME : isBackupUri(uri) ? "application/json" : null;
+        return isUpdateUri(uri) ? MIME
+                : isBackupUri(uri) ? "application/json"
+                : isPdfUri(uri) ? "application/pdf" : null;
     }
 
     @Override
@@ -104,8 +131,38 @@ public class UpdateProvider extends ContentProvider {
         // size; answer those two and ignore whatever else was projected.
         MatrixCursor cursor = new MatrixCursor(
                 new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
-        cursor.addRow(new Object[]{file.getName(), file.isFile() ? file.length() : 0L});
+        cursor.addRow(new Object[]{displayName(uri, file),
+                file.isFile() ? file.length() : 0L});
         return cursor;
+    }
+
+    /** The PDF's real title, from its sidecar; fixed names otherwise. */
+    private String displayName(Uri uri, File file) {
+        if (isPdfUri(uri) && getContext() != null) {
+            try {
+                File nameFile = pdfNameFile(getContext());
+                if (nameFile.isFile() && nameFile.length() < 512) {
+                    byte[] bytes = new byte[(int) nameFile.length()];
+                    FileInputStream in = new FileInputStream(nameFile);
+                    try {
+                        int read = in.read(bytes);
+                        String name = new String(bytes, 0, Math.max(0, read),
+                                Charset.forName("UTF-8")).trim();
+                        // A name, never a path.
+                        name = name.replaceAll("[\\\\/:*?\"<>|]", " ").trim();
+                        if (name.length() > 0) {
+                            return name.toLowerCase().endsWith(".pdf")
+                                    ? name : name + ".pdf";
+                        }
+                    } finally {
+                        in.close();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return "Prizora document.pdf";
+        }
+        return file.getName();
     }
 
     @Override

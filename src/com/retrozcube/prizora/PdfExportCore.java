@@ -1,0 +1,452 @@
+package com.retrozcube.prizora;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Markdown reply -> document blocks for PDF export (0.11.9).
+ *
+ * Pure Java, no Android imports, so tests/java can drive it on the
+ * JVM. The Android half (PdfExport) only draws these blocks; every
+ * decision about what a heading, list, table or code block is lives
+ * here where it can be tested without a phone.
+ *
+ * Deliberately a forgiving subset: models write loose markdown, and a
+ * PDF that renders the words cleanly beats a strict parser that gives
+ * up. Anything unrecognised becomes a paragraph, never dropped.
+ */
+final class PdfExportCore {
+
+    static final int HEADING = 1;
+    static final int PARAGRAPH = 2;
+    static final int LIST_ITEM = 3;
+    static final int CODE = 4;
+    static final int TABLE = 5;
+    static final int QUOTE = 6;
+    static final int RULE = 7;
+
+    /** One styled span of text inside a block. */
+    static final class Run {
+        final String text;
+        final boolean bold;
+        final boolean italic;
+        final boolean code;
+
+        Run(String text, boolean bold, boolean italic, boolean code) {
+            this.text = text;
+            this.bold = bold;
+            this.italic = italic;
+            this.code = code;
+        }
+    }
+
+    static final class Block {
+        final int type;
+        int level;                       // heading level / list indent
+        String marker = "";              // list bullet or number
+        String code = "";                // CODE: raw text
+        String lang = "";                // CODE: fence language
+        final List<Run> runs = new ArrayList<Run>();
+        final List<List<Run>> rows = new ArrayList<List<Run>>(); // TABLE cells flattened row-major
+        int columns;                     // TABLE
+
+        Block(int type) { this.type = type; }
+
+        String plainText() {
+            StringBuilder out = new StringBuilder();
+            for (Run r : runs) out.append(r.text);
+            return out.toString();
+        }
+    }
+
+    private static final Pattern HEADING_RE =
+            Pattern.compile("^(#{1,6})\\s+(.*?)\\s*#*\\s*$");
+    private static final Pattern RULE_RE =
+            Pattern.compile("^\\s*([-*_])(\\s*\\1){2,}\\s*$");
+    private static final Pattern BULLET_RE =
+            Pattern.compile("^(\\s*)[-*+]\\s+(.*)$");
+    private static final Pattern NUMBER_RE =
+            Pattern.compile("^(\\s*)(\\d{1,3})[.)]\\s+(.*)$");
+    private static final Pattern TABLE_SEP_RE =
+            Pattern.compile("^\\s*\\|?[\\s:|-]+\\|?\\s*$");
+
+    static List<Block> parse(String markdown) {
+        List<Block> blocks = new ArrayList<Block>();
+        if (markdown == null) return blocks;
+        String[] lines = markdown.replace("\r\n", "\n").replace('\r', '\n')
+                .split("\n", -1);
+        StringBuilder para = new StringBuilder();
+        int i = 0;
+        while (i < lines.length) {
+            String line = lines[i];
+            String trimmed = line.trim();
+
+            // Fenced code: keep every line exactly as written.
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                flushPara(blocks, para);
+                String fence = trimmed.substring(0, 3);
+                Block code = new Block(CODE);
+                code.lang = trimmed.substring(3).trim();
+                StringBuilder body = new StringBuilder();
+                i++;
+                while (i < lines.length
+                        && !lines[i].trim().startsWith(fence)) {
+                    if (body.length() > 0) body.append('\n');
+                    body.append(lines[i]);
+                    i++;
+                }
+                i++; // closing fence (or past the end)
+                code.code = body.toString();
+                blocks.add(code);
+                continue;
+            }
+
+            if (trimmed.length() == 0) {
+                flushPara(blocks, para);
+                i++;
+                continue;
+            }
+
+            Matcher heading = HEADING_RE.matcher(trimmed);
+            if (heading.matches()) {
+                flushPara(blocks, para);
+                Block b = new Block(HEADING);
+                b.level = heading.group(1).length();
+                b.runs.addAll(parseInline(heading.group(2)));
+                blocks.add(b);
+                i++;
+                continue;
+            }
+
+            if (RULE_RE.matcher(line).matches()) {
+                flushPara(blocks, para);
+                blocks.add(new Block(RULE));
+                i++;
+                continue;
+            }
+
+            // Table: a pipe row followed by a --- separator row.
+            if (trimmed.contains("|") && i + 1 < lines.length
+                    && TABLE_SEP_RE.matcher(lines[i + 1]).matches()
+                    && lines[i + 1].contains("-")) {
+                flushPara(blocks, para);
+                Block table = new Block(TABLE);
+                List<String> header = splitRow(trimmed);
+                table.columns = header.size();
+                addRow(table, header);
+                i += 2;
+                while (i < lines.length && lines[i].trim().contains("|")
+                        && lines[i].trim().length() > 0) {
+                    List<String> cells = splitRow(lines[i].trim());
+                    while (cells.size() < table.columns) cells.add("");
+                    if (cells.size() > table.columns) {
+                        cells = new ArrayList<String>(
+                                cells.subList(0, table.columns));
+                    }
+                    addRow(table, cells);
+                    i++;
+                }
+                blocks.add(table);
+                continue;
+            }
+
+            if (trimmed.startsWith(">")) {
+                flushPara(blocks, para);
+                StringBuilder quote = new StringBuilder();
+                while (i < lines.length
+                        && lines[i].trim().startsWith(">")) {
+                    String q = lines[i].trim().substring(1).trim();
+                    if (quote.length() > 0 && q.length() > 0) quote.append(' ');
+                    quote.append(q);
+                    i++;
+                }
+                Block b = new Block(QUOTE);
+                b.runs.addAll(parseInline(quote.toString()));
+                if (b.plainText().trim().length() > 0) blocks.add(b);
+                continue;
+            }
+
+            Matcher bullet = BULLET_RE.matcher(line);
+            Matcher number = NUMBER_RE.matcher(line);
+            if (bullet.matches() || number.matches()) {
+                flushPara(blocks, para);
+                Block b = new Block(LIST_ITEM);
+                String indent;
+                String text;
+                if (bullet.matches()) {
+                    indent = bullet.group(1);
+                    text = bullet.group(2);
+                    b.marker = "\u2022";
+                } else {
+                    indent = number.group(1);
+                    text = number.group(3);
+                    b.marker = number.group(2) + ".";
+                }
+                b.level = Math.min(3, indent.replace("\t", "  ").length() / 2);
+                // Task-list checkboxes read as boxes in print.
+                if (text.startsWith("[ ] ")) {
+                    b.marker = "[ ]";
+                    text = text.substring(4);
+                } else if (text.startsWith("[x] ") || text.startsWith("[X] ")) {
+                    b.marker = "[x]";
+                    text = text.substring(4);
+                }
+                b.runs.addAll(parseInline(text));
+                blocks.add(b);
+                i++;
+                continue;
+            }
+
+            if (para.length() > 0) para.append(' ');
+            para.append(trimmed);
+            i++;
+        }
+        flushPara(blocks, para);
+        return blocks;
+    }
+
+    private static void flushPara(List<Block> blocks, StringBuilder para) {
+        String text = para.toString().trim();
+        para.setLength(0);
+        if (text.length() == 0) return;
+        Block b = new Block(PARAGRAPH);
+        b.runs.addAll(parseInline(text));
+        if (b.plainText().trim().length() > 0) blocks.add(b);
+    }
+
+    private static List<String> splitRow(String line) {
+        String s = line.trim();
+        if (s.startsWith("|")) s = s.substring(1);
+        if (s.endsWith("|") && !s.endsWith("\\|")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        List<String> cells = new ArrayList<String>();
+        StringBuilder cell = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length() && s.charAt(i + 1) == '|') {
+                cell.append('|');
+                i++;
+            } else if (c == '|') {
+                cells.add(cell.toString().trim());
+                cell.setLength(0);
+            } else {
+                cell.append(c);
+            }
+        }
+        cells.add(cell.toString().trim());
+        return cells;
+    }
+
+    private static void addRow(Block table, List<String> cells) {
+        for (String cell : cells) table.rows.add(parseInline(cell));
+    }
+
+    /**
+     * Inline markdown -> styled runs. Handles **bold**, *italic*,
+     * `code`, [text](url), ![alt](url), ~~strike~~ and bare HTML tags
+     * (dropped). Underscore emphasis only at word edges, so
+     * snake_case_names survive untouched -- Linux command lists are
+     * full of them.
+     */
+    static List<Run> parseInline(String text) {
+        List<Run> runs = new ArrayList<Run>();
+        if (text == null) return runs;
+        parseInlineInto(runs, decodeEntities(text), false, false);
+        // Merge neighbours with the same style; drop empties.
+        List<Run> merged = new ArrayList<Run>();
+        for (Run r : runs) {
+            if (r.text.length() == 0) continue;
+            if (!merged.isEmpty()) {
+                Run last = merged.get(merged.size() - 1);
+                if (last.bold == r.bold && last.italic == r.italic
+                        && last.code == r.code) {
+                    merged.set(merged.size() - 1, new Run(
+                            last.text + r.text, last.bold, last.italic,
+                            last.code));
+                    continue;
+                }
+            }
+            merged.add(r);
+        }
+        return merged;
+    }
+
+    private static void parseInlineInto(List<Run> out, String s,
+                                        boolean bold, boolean italic) {
+        int i = 0;
+        StringBuilder plain = new StringBuilder();
+        while (i < s.length()) {
+            char c = s.charAt(i);
+            // `code` -- verbatim, no styling inside.
+            if (c == '`') {
+                int end = s.indexOf('`', i + 1);
+                if (end > i + 1) {
+                    flushPlain(out, plain, bold, italic);
+                    out.add(new Run(s.substring(i + 1, end), false, false, true));
+                    i = end + 1;
+                    continue;
+                }
+            }
+            // **bold** / __bold__
+            if ((c == '*' || c == '_') && i + 1 < s.length()
+                    && s.charAt(i + 1) == c
+                    && (c == '*' || atWordEdge(s, i))) {
+                String mark = s.substring(i, i + 2);
+                int end = s.indexOf(mark, i + 2);
+                if (end > i + 2) {
+                    flushPlain(out, plain, bold, italic);
+                    parseInlineInto(out, s.substring(i + 2, end), true, italic);
+                    i = end + 2;
+                    continue;
+                }
+            }
+            // *italic* / _italic_
+            if ((c == '*' || c == '_') && (c == '*' || atWordEdge(s, i))) {
+                int end = findClosing(s, c, i + 1);
+                if (end > i + 1) {
+                    flushPlain(out, plain, bold, italic);
+                    parseInlineInto(out, s.substring(i + 1, end), bold, true);
+                    i = end + 1;
+                    continue;
+                }
+            }
+            // ~~strike~~ -- printed as plain text; the words matter.
+            if (c == '~' && i + 1 < s.length() && s.charAt(i + 1) == '~') {
+                int end = s.indexOf("~~", i + 2);
+                if (end > i + 2) {
+                    flushPlain(out, plain, bold, italic);
+                    parseInlineInto(out, s.substring(i + 2, end), bold, italic);
+                    i = end + 2;
+                    continue;
+                }
+            }
+            // ![alt](url) and [text](url)
+            if (c == '!' && i + 1 < s.length() && s.charAt(i + 1) == '[') {
+                int[] link = linkAt(s, i + 1);
+                if (link != null) {
+                    String alt = s.substring(i + 2, link[0]).trim();
+                    plain.append(alt.length() > 0
+                            ? "[Image: " + alt + "]" : "[Image]");
+                    i = link[1];
+                    continue;
+                }
+            }
+            if (c == '[') {
+                int[] link = linkAt(s, i);
+                if (link != null) {
+                    String label = s.substring(i + 1, link[0]);
+                    String url = s.substring(link[0] + 2, link[1] - 1).trim();
+                    flushPlain(out, plain, bold, italic);
+                    parseInlineInto(out, label, bold, italic);
+                    if (url.length() > 0 && !url.equals(label.trim())
+                            && !url.startsWith("#")) {
+                        out.add(new Run(" (" + url + ")", bold, italic, false));
+                    }
+                    i = link[1];
+                    continue;
+                }
+            }
+            // Bare HTML tags are markup, not words.
+            if (c == '<' && i + 1 < s.length()
+                    && (Character.isLetter(s.charAt(i + 1))
+                        || s.charAt(i + 1) == '/')) {
+                int end = s.indexOf('>', i + 1);
+                if (end > i && end - i < 80) {
+                    String tag = s.substring(i + 1, end).trim().toLowerCase();
+                    if (tag.equals("br") || tag.equals("br/")) plain.append(' ');
+                    i = end + 1;
+                    continue;
+                }
+            }
+            plain.append(c);
+            i++;
+        }
+        flushPlain(out, plain, bold, italic);
+    }
+
+    private static void flushPlain(List<Run> out, StringBuilder plain,
+                                   boolean bold, boolean italic) {
+        if (plain.length() == 0) return;
+        out.add(new Run(plain.toString(), bold, italic, false));
+        plain.setLength(0);
+    }
+
+    private static boolean atWordEdge(String s, int i) {
+        return i == 0 || !Character.isLetterOrDigit(s.charAt(i - 1));
+    }
+
+    private static int findClosing(String s, char mark, int from) {
+        for (int i = from; i < s.length(); i++) {
+            if (s.charAt(i) == mark) {
+                // Not half of a ** pair, and not mid-word for _.
+                if (i + 1 < s.length() && s.charAt(i + 1) == mark) continue;
+                if (mark == '_' && i + 1 < s.length()
+                        && Character.isLetterOrDigit(s.charAt(i + 1))) continue;
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** [label](url) starting at s[open]=='[' -> {labelEnd, afterParen}. */
+    private static int[] linkAt(String s, int open) {
+        int close = s.indexOf(']', open + 1);
+        if (close < 0 || close + 1 >= s.length()
+                || s.charAt(close + 1) != '(') return null;
+        int paren = s.indexOf(')', close + 2);
+        if (paren < 0) return null;
+        return new int[]{close, paren + 1};
+    }
+
+    private static String decodeEntities(String s) {
+        if (!s.contains("&")) return s;
+        return s.replace("&amp;", "&").replace("&lt;", "<")
+                .replace("&gt;", ">").replace("&quot;", "\"")
+                .replace("&#39;", "'").replace("&apos;", "'")
+                .replace("&nbsp;", " ");
+    }
+
+    /**
+     * The document's title: its first heading, else the caller's
+     * fallback (the chat title), else its first line of prose. A
+     * preamble like "Here is your PDF:" must never become the title.
+     */
+    static String titleOf(List<Block> blocks, String fallback) {
+        for (Block b : blocks) {
+            if (b.type == HEADING) {
+                String t = b.plainText().trim();
+                if (t.length() > 0) return clip(t, 90);
+            }
+        }
+        String f = fallback == null ? "" : fallback.trim();
+        if (f.length() > 0) return clip(f, 90);
+        for (Block b : blocks) {
+            if (b.type == PARAGRAPH) {
+                String t = b.plainText().trim();
+                if (t.length() > 0) return clip(t, 60);
+            }
+        }
+        return "Prizora document";
+    }
+
+    private static String clip(String s, int max) {
+        if (s.length() <= max) return s;
+        int cut = s.lastIndexOf(' ', max);
+        return s.substring(0, cut > max / 2 ? cut : max).trim() + "\u2026";
+    }
+
+    /** A safe Downloads filename from a title: "Linux Commands.pdf". */
+    static String filenameFor(String title) {
+        String base = title == null ? "" : title;
+        base = base.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ")
+                .replaceAll("\\s+", " ").trim();
+        base = base.replaceAll("[. ]+$", "");
+        if (base.length() > 80) base = base.substring(0, 80).trim();
+        if (base.length() == 0) base = "Prizora document";
+        if (!base.toLowerCase().endsWith(".pdf")) base += ".pdf";
+        return base;
+    }
+}

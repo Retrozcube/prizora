@@ -1363,3 +1363,14 @@ credits, and if the check fails search still works. SearXNG says
 plainly that self-hosted means no credits to count; Brave and
 Serper offer no usage check Prizora can read, so their balance
 stays on their dashboard. Same signing key, no new permissions.
+
+## 0.11.9 (versionCode 50)
+Models can make PDFs now. Ask for a PDF, document, handout or cheat
+sheet and the model writes the document in markdown -- it is told in
+the system prompt that Prizora turns its reply into a real PDF, so it
+no longer refuses or tells you to copy text into another app. A PDF
+card under the reply saves it to Downloads or shares it, and every
+reply has a PDF button beside Copy and Share. The PDF is made on the
+phone: title, headings, lists, tables, code blocks, page numbers and
+a subtle prism bar, multi-page with proper wrapping. No server, no
+key, same signing key, no new permissions.

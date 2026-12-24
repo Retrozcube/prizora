@@ -96,6 +96,11 @@ chats and keys never leave your phone.
   token, or an MCP server on your own computer over Tailscale. Prizora
   shows you every single tool call before it runs — Allow once, Allow
   for this chat, or Deny — and there is no silent always-allow.
+- **Ask for a PDF, get a PDF.** The model writes the document and
+  Prizora makes the file on your phone -- title, headings, lists,
+  tables, code blocks, page numbers -- saved to Downloads or shared
+  in one tap. Every reply also has a PDF button, so any answer can
+  become a document. No server, no key.
 - **Share anything to Prizora, and attach files.** A link from your
   browser, selected text, photos, a PDF from email — shared into a new
   chat, never auto-sent, your old draft untouched. PDFs, Word, Excel,

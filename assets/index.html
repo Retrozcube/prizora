@@ -228,6 +228,20 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .sources .st2{font-size:14px;font-weight:600;line-height:1.35;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .sources .sd{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* PDF card (0.11.9): shown when the user asked for a PDF/document,
+   so making the file is one obvious tap, not a hunt. */
+.pdfcard{display:flex;align-items:center;gap:12px;margin-top:12px;
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:16px;padding:12px 14px}
+.pdfcard .pdficon{width:40px;height:40px;flex:none;border-radius:11px;
+  display:grid;place-items:center;background:var(--surface2);
+  border:1px solid var(--line)}
+.pdfcard .pdficon svg{width:21px;height:21px}
+.pdfcard .grow{flex:1;min-width:0}
+.pdfcard .pdftitle{font-size:14px;font-weight:680;line-height:1.35}
+.pdfcard .pdfsub{font-size:12px;color:var(--faint);margin-top:1px}
+.pdfcard .btn{flex:none;min-height:42px;padding:0 15px}
+.pdfcard .btn.ghost{padding:0 11px}
 .meta-note{font-size:12px;color:var(--faint);margin-top:6px}
 .statusline{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px;padding:2px 3px}
 .dots{display:inline-flex;gap:4px}
@@ -1843,11 +1857,37 @@ var LIVE_CAMERA_INSTRUCTION =
   "naturally, as if you can see. Never say you can't see live video, a live view "+
   "or a camera feed, and don't call it an uploaded photo. You get a new snapshot "+
   "each time they speak, so things may have moved since the last one.";
+/* PDFs (0.11.9): the model writes the document, Prizora makes the
+   file. Without this note models refuse -- "I can't create PDF
+   files directly, copy this into a doc" -- when the app sitting
+   around them can do it in one tap. */
+var PDF_INSTRUCTION =
+  "You CAN create PDF files in Prizora. When the user asks for a PDF, "+
+  "document, handout or cheat sheet, write the document itself in "+
+  "markdown: start with a # heading as its title, then headings, "+
+  "lists, tables and code blocks as they fit. Prizora turns your "+
+  "reply into a real PDF file the user can save and share. Never say "+
+  "you can't create files or PDFs, and never tell the user to copy "+
+  "your text into another app to make one. Keep any chat preamble "+
+  "outside the document to one short line at most.";
+/* Did the user ask for a PDF/document? Drives the PDF card under the
+   reply. An action near the word -- "make a PDF of...", "turn this
+   into a document" -- not merely mentioning one ("what is a PDF?"). */
+function wantsPdf(text){
+  var t=String(text||"").toLowerCase();
+  if(!t) return false;
+  if(/\b(make|create|generate|write|turn|convert|export|save|give|put|send|download|build)\b[^.!?]{0,60}\b(pdf|document|handout|cheat ?sheet)\b/.test(t)) return true;
+  if(/\bpdf\b[^.!?]{0,30}\b(please|for me|of|with|about)\b/.test(t)
+     && /\b(make|create|generate|write|give|send|want|need|get)\b/.test(t)) return true;
+  if(/\bas (a |an )?pdf\b/.test(t)) return true;
+  return false;
+}
 function buildSystemPrompt(o){
   o = o||{};
   var parts=[];
   if(o.voice) parts.push(VOICE_INSTRUCTION + (o.fastVoice
     ? " Keep it brief — a few sentences unless asked for more." : ""));
+  else parts.push(PDF_INSTRUCTION);
   if(o.liveCamera) parts.push(LIVE_CAMERA_INSTRUCTION);
   /* Voice/camera rules stay on top in live talk; the assistant the user
      set up comes next, then memory, then any search results. */
@@ -5598,6 +5638,7 @@ if(typeof module!=="undefined" && module.exports){
     messageTokens:messageTokens,chatTokens:chatTokens,fmtTokens:fmtTokens,
     contextLimitFromModel:contextLimitFromModel,parseModelMeta:parseModelMeta,
     shouldAutoCompact:shouldAutoCompact,memoryBlock:memoryBlock,buildSystemPrompt:buildSystemPrompt,
+    PDF_INSTRUCTION:PDF_INSTRUCTION,wantsPdf:wantsPdf,
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
@@ -6455,6 +6496,27 @@ function saveTextFileUi(filename, mime, text){
 function shareOrCopy(title, text){
   if(nativeHas("shareText")){ nativeCall("shareText", title, text); return; }
   copyText(text, ()=>toast("Copied — sharing needs the Android app"));
+}
+/* A reply as a PDF (0.11.9): native renders and saves to Downloads
+   or shares; the "file" channel answers, like every other save. */
+function pdfTitleHint(c){
+  var t=String((c && c.title)||"").trim();
+  return (!t || /^new chat$/i.test(t)) ? "" : t;
+}
+function savePdfUi(c, m){
+  if(!m || !m.content) return;
+  if(!nativeHas("savePdf")){ toast("Making a PDF needs the Android app"); return; }
+  toast("Making your PDF…");
+  fileWaiter = (type,p)=>{
+    if(type==="saved") toast("Saved to Downloads: "+(p.name||"PDF"));
+    else if(type==="error") toast(p.message || "That PDF could not be made.");
+  };
+  nativeCall("savePdf", pdfTitleHint(c), m.content);
+}
+function sharePdfUi(c, m){
+  if(!m || !m.content) return;
+  if(!nativeHas("sharePdf")){ toast("Making a PDF needs the Android app"); return; }
+  nativeCall("sharePdf", pdfTitleHint(c), m.content);
 }
 
 /* ---------------- HTTP: native bridge, else fetch ---------------- */
@@ -8246,6 +8308,20 @@ function messageHtml(c, m, idx){
     h += '<div class="body faint">(No reply text came back.)</div>';
   if(m.error) h += '<div class="notice err" style="margin:4px 0 0">'+esc(m.error)+"</div>";
   h += sourcesHtml(m);
+  if(!live && m.content){
+    var askedPdf=false;
+    for(var pi=idx-1; pi>=0; pi--){
+      if(c.messages[pi].role==="user"){
+        askedPdf=wantsPdf(c.messages[pi].content); break;
+      }
+    }
+    if(askedPdf)
+      h += '<div class="pdfcard"><span class="pdficon">'+ICON.file+'</span>'+
+        '<span class="grow"><div class="pdftitle">Your PDF is ready to make</div>'+
+        '<div class="pdfsub">This reply, as a clean PDF file</div></span>'+
+        '<button class="btn ghost" data-act="share-pdf" data-i="'+idx+'">Share</button>'+
+        '<button class="btn primary" data-act="save-pdf" data-i="'+idx+'">Save as PDF</button></div>';
+  }
   var stats = [];
   if(m.searchLabel && !(m.sources && m.sources.length))
     stats.push('<span class="searched">'+esc(m.searchLabel)+"</span>");
@@ -8258,7 +8334,8 @@ function messageHtml(c, m, idx){
     var dis = (stream||busyTask) ? " disabled" : "";
     h += '<div class="actions">';
     if(m.content) h += '<button data-act="copy-msg" data-i="'+idx+'">'+ICON.copy+"Copy</button>"+
-      '<button data-act="share-msg" data-i="'+idx+'">'+ICON.share+"Share</button>";
+      '<button data-act="share-msg" data-i="'+idx+'">'+ICON.share+"Share</button>"+
+      '<button data-act="save-pdf" data-i="'+idx+'">'+ICON.file+"PDF</button>";
     if(isLast && m.truncated && m.content)
       h += '<button data-act="continue-reply"'+dis+'>'+ICON.send+"Continue</button>";
     if(isLast && m.contextOverflow)
@@ -13444,6 +13521,8 @@ document.addEventListener("click", function(e){
       if(sm2 && sm2.content)
         shareOrCopy(c.title || "Prizora", sm2.content);
       break; }
+    case "save-pdf": savePdfUi(c, c.messages[+t.getAttribute("data-i")]); break;
+    case "share-pdf": sharePdfUi(c, c.messages[+t.getAttribute("data-i")]); break;
     case "toggle-circle": {
       var circleOn = !nativeCall("circleToAsk");
       nativeCall("setCircleToAsk", circleOn);

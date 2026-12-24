@@ -546,8 +546,24 @@ final class AssistantCore {
             + "needs code or a link, say briefly what it is and offer to write it in "
             + "the chat instead. Answer the question, then stop \u2014 don't pad.";
 
+    // Same promise as the main app (0.11.9): the model writes the
+    // document, Prizora makes the PDF. Typed dialog only -- a spoken
+    // reply is read aloud, not saved.
+    static final String PDF_INSTRUCTION =
+            "You CAN create PDF files in Prizora. When the user asks for a PDF, "
+            + "document, handout or cheat sheet, write the document itself in "
+            + "markdown: start with a # heading as its title, then headings, "
+            + "lists, tables and code blocks as they fit. Prizora turns your "
+            + "reply into a real PDF file the user can save and share. Never say "
+            + "you can't create files or PDFs, and never tell the user to copy "
+            + "your text into another app to make one. Keep any chat preamble "
+            + "outside the document to one short line at most.";
+
     static String systemPrompt(Config config, boolean voice) {
         List<String> parts = new ArrayList<String>();
+        if (!voice) {
+            parts.add(PDF_INSTRUCTION);
+        }
         if (voice) {
             parts.add(VOICE_INSTRUCTION + (config.fastVoice
                     ? " Keep it brief \u2014 a few sentences unless asked for more."

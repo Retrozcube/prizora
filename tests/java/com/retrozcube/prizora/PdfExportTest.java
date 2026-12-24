@@ -1,0 +1,124 @@
+package com.retrozcube.prizora;
+
+import java.util.List;
+
+/**
+ * PDF export parsing (0.11.9): a markdown reply becomes document
+ * blocks. Driven on the JVM by tests/prizora.test.js; the Android
+ * drawing half (PdfExport) only lays these blocks out.
+ */
+public class PdfExportTest {
+
+    private static int checks = 0;
+
+    private static void ok(boolean condition, String name) {
+        if (!condition) {
+            System.out.println("FAILED - " + name);
+            System.exit(1);
+        }
+        checks++;
+        System.out.println("  ok - " + name);
+    }
+
+    private static PdfExportCore.Block find(List<PdfExportCore.Block> blocks,
+                                            int type) {
+        for (PdfExportCore.Block b : blocks) if (b.type == type) return b;
+        return null;
+    }
+
+    private static int count(List<PdfExportCore.Block> blocks, int type) {
+        int n = 0;
+        for (PdfExportCore.Block b : blocks) if (b.type == type) n++;
+        return n;
+    }
+
+    public static void main(String[] args) {
+        String linux = "# Common Linux Commands\n\n"
+                + "The ones you will actually use.\n\n"
+                + "## Files\n\n"
+                + "- `ls -la` - list **all** files\n"
+                + "- `cd /path` - change directory\n"
+                + "1. First step\n"
+                + "2. Second step\n\n"
+                + "```bash\ntar -czvf file.tar.gz\nsudo command\n```\n\n"
+                + "| Command | Does |\n|---|---|\n"
+                + "| grep | search text |\n| rm | remove |\n\n"
+                + "> Careful with rm.\n\n---\n\nDone.";
+        List<PdfExportCore.Block> blocks = PdfExportCore.parse(linux);
+
+        ok(PdfExportCore.titleOf(blocks, "chat title")
+                .equals("Common Linux Commands"),
+                "first heading is the title");
+        ok(PdfExportCore.filenameFor("Common Linux Commands")
+                .equals("Common Linux Commands.pdf"),
+                "filename from title");
+        ok(count(blocks, PdfExportCore.HEADING) == 2, "two headings");
+        ok(count(blocks, PdfExportCore.LIST_ITEM) == 4,
+                "bullets and numbered items");
+        PdfExportCore.Block code = find(blocks, PdfExportCore.CODE);
+        ok(code != null && code.lang.equals("bash")
+                && code.code.contains("tar -czvf file.tar.gz")
+                && code.code.contains("sudo command"),
+                "code block kept verbatim with its language");
+        PdfExportCore.Block table = find(blocks, PdfExportCore.TABLE);
+        ok(table != null && table.columns == 2 && table.rows.size() == 6,
+                "table header plus two rows");
+        ok(find(blocks, PdfExportCore.QUOTE) != null, "quote block");
+        ok(find(blocks, PdfExportCore.RULE) != null, "rule block");
+
+        // Inline styling: bold, code, links, snake_case survival.
+        List<PdfExportCore.Run> runs = PdfExportCore.parseInline(
+                "Use `free -h` for **RAM** and *swap*, see "
+                + "[docs](https://example.com) and my_file_name here.");
+        boolean sawCode = false, sawBold = false, sawItalic = false;
+        StringBuilder plain = new StringBuilder();
+        for (PdfExportCore.Run r : runs) {
+            plain.append(r.text);
+            if (r.code && r.text.equals("free -h")) sawCode = true;
+            if (r.bold && r.text.equals("RAM")) sawBold = true;
+            if (r.italic && r.text.equals("swap")) sawItalic = true;
+        }
+        ok(sawCode && sawBold && sawItalic, "inline code/bold/italic");
+        ok(plain.toString().contains("docs (https://example.com)"),
+                "link label plus URL in print");
+        ok(plain.toString().contains("my_file_name"),
+                "snake_case is not italicised away");
+
+        // The refusal Tyler saw must never become the title, and a
+        // preamble must not either.
+        List<PdfExportCore.Block> preamble = PdfExportCore.parse(
+                "Here is your PDF:\n\n# Linux Commands\n\n- ls");
+        ok(PdfExportCore.titleOf(preamble, "").equals("Linux Commands"),
+                "preamble never becomes the title");
+        List<PdfExportCore.Block> noHeading =
+                PdfExportCore.parse("Just some prose about servers.");
+        ok(PdfExportCore.titleOf(noHeading, "Server notes")
+                .equals("Server notes"),
+                "chat title beats first prose line");
+
+        // Filename hygiene.
+        ok(PdfExportCore.filenameFor("a/b: c?").equals("a b c.pdf"),
+                "filename strips path characters");
+        ok(PdfExportCore.filenameFor("").equals("Prizora document.pdf"),
+                "empty title still names a file");
+        ok(PdfExportCore.filenameFor("Already.pdf").equals("Already.pdf"),
+                "no double .pdf");
+
+        // Loose model markdown: unclosed fence, ragged table, tasks.
+        List<PdfExportCore.Block> loose = PdfExportCore.parse(
+                "- [ ] todo\n- [x] done\n\n```\nnever closed");
+        ok(count(loose, PdfExportCore.LIST_ITEM) == 2
+                && find(loose, PdfExportCore.CODE) != null,
+                "task list and unclosed fence survive");
+        ok(PdfExportCore.parse("").isEmpty()
+                && PdfExportCore.parse(null).isEmpty(),
+                "empty reply parses to no blocks");
+        List<PdfExportCore.Block> ragged = PdfExportCore.parse(
+                "| A | B |\n|-|-|\n| only |\n| x | y | z |");
+        PdfExportCore.Block rt = find(ragged, PdfExportCore.TABLE);
+        ok(rt != null && rt.rows.size() == 6,
+                "ragged table rows padded and clipped");
+
+        System.out.println("PdfExport: " + checks + " checks");
+    }
+}

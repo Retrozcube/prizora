@@ -259,9 +259,11 @@ public class AssistantDialogTest {
         List<Object> mm = AssistantJson.array(json(AssistantCore.buildRequest(
                 new AssistantCore.Config(), conn("custom", "http://x/v1", ""),
                 merged, gen2, false, true).body).get("messages"));
-        ok(mm.size() == 1 && "One?\n\nAgain?".equals(
-                        AssistantJson.object(mm.get(0)).get("content")),
-                "error turns drop out and neighbours merge");
+        ok(mm.size() == 2 && "One?\n\nAgain?".equals(
+                        AssistantJson.object(mm.get(1)).get("content"))
+                && String.valueOf(AssistantJson.object(mm.get(0))
+                        .get("content")).contains("You CAN create PDF files"),
+                "error turns drop out and neighbours merge, PDF note first");
 
         AssistantCore.Connection claude = conn("anthropic",
                 "https://api.anthropic.com/v1", "k");

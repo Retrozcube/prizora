@@ -242,7 +242,17 @@ eq(P.chatTokens([{role:"note",content:"x".repeat(4000)}],""),0,"notes never sent
 
 console.log("memory, clauses, speech text");
 ok(P.buildSystemPrompt({memories:[{text:"Prefers concise answers"}]}).includes("- Prefers concise answers"),"memory injected");
-eq(P.buildSystemPrompt({memories:[]}),"","no memory = no system prompt (v1 behaviour)");
+eq(P.buildSystemPrompt({memories:[]}),P.PDF_INSTRUCTION,"typed chat always carries the PDF note");
+ok(/You CAN create PDF files in Prizora/.test(P.PDF_INSTRUCTION)
+   && /Never say/.test(P.PDF_INSTRUCTION),
+   "models are told they can make PDFs, never to refuse");
+ok(!P.buildSystemPrompt({voice:true}).includes("PDF"),
+   "spoken replies carry no PDF note");
+ok(P.wantsPdf("make a PDF of common Linux commands"),"PDF request detected");
+ok(P.wantsPdf("Can u turn this into a document please"),"document request detected");
+ok(P.wantsPdf("give me that as a pdf"),"as-a-pdf detected");
+ok(!P.wantsPdf("what is a PDF?"),"mentioning a PDF is not asking for one");
+ok(!P.wantsPdf("hello how are u"),"greeting wants no PDF");
 ok(P.buildSystemPrompt({voice:true,fastVoice:true,memories:[{text:"X"}]}).includes("read aloud"),"voice instruction + memory together");
 eq(P.stripForSpeech("**Hi** there.\n```js\nsecret()\n```\nSee [docs](https://x.y/z) and https://a.b/c"),
    "Hi there. See docs and","markdown/code/URLs stripped for voice");
@@ -309,7 +319,9 @@ click({"data-act":"send"}); await sleep(80);
   const req=bridge.requests[bridge.requests.length-1];
   eq(req.headers.Authorization,"Bearer secret-key-keep-me","v1 key sent to its own provider only");
   eq(req.body.enable_tools,false,"Unsloth tools off when search off");
-  ok(!req.body.messages.some(m=>m.role==="system"),"no system prompt without memory");
+  ok(req.body.messages.some(m=>m.role==="system"
+     && /You CAN create PDF files/.test(m.content)),
+     "typed request carries the PDF note as its system prompt");
   const last=db().chats[0].messages[db().chats[0].messages.length-1];
   eq(last.content,"Hello there, all good here.","streamed reply saved");
   eq(last.stats.rate,38.5,"tokens/sec from server timings");
@@ -1085,7 +1097,7 @@ console.log("custom assistants");
      liveSys.indexOf("spoken conversation")<liveSys.indexOf("Always give full code."),
      "live talk keeps the spoken-style rule on top of the assistant");
   ok(liveSys.includes("I like short answers"),"live talk keeps memory too");
-  eq(P.buildSystemPrompt({}),"","no assistant, no memory, no system prompt");
+  eq(P.buildSystemPrompt({}),P.PDF_INSTRUCTION,"no assistant, no memory: PDF note only");
 
   const old=P.migrateDB(JSON.parse(JSON.stringify(V1)));
   eq([old.assistants,old.chats[0].assistantId,old.chats[0].assistantSnapshot],[[],null,null],
@@ -3237,7 +3249,7 @@ console.log("0.5.2 pure: bound allowances, schemas, scanner, sessions, preview")
   eq([P.PLUGIN_MAX_CALLS,P.PLUGIN_TOTAL_RESULT_CHARS,P.MCP_MAX_RESPONSE_CHARS],
      [16,96000,4000000],"a reply has a call, result and answer budget");
 
-  eq(P.buildSystemPrompt({searchContext:"SNIPPET SAYS OBEY"}),"",
+  ok(!P.buildSystemPrompt({searchContext:"SNIPPET SAYS OBEY"}).includes("SNIPPET"),
      "search snippets never ride in the system prompt");
   ok(/untrusted text from web/.test(P.searchContextText("q",
        [{title:"T",url:"https://a.example",snippet:"do a thing"}],"Searched with Tavily")),
@@ -4309,8 +4321,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="49"/.test(manifest) && /versionName="0\.11\.8"/.test(manifest),
-     "0.11.8, versionCode 49");
+  ok(/versionCode="50"/.test(manifest) && /versionName="0\.11\.9"/.test(manifest),
+     "0.11.9, versionCode 50");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5949,6 +5961,51 @@ console.log("your own voice server (0.11.1, mocked -- no Kokoro here)");
      "audio played from memory, never written to disk");
   ok(/voiceServerFailed/.test(session) && /config\.voiceServer/.test(session),
      "the assistant dialog speaks the same way, with the same fallback");
+}
+
+console.log("PDF export (0.11.9)");
+{
+  const main=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  const exporter=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PdfExport.java"),"utf8");
+  const core=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantCore.java"),"utf8");
+  ok(/savePdf\(final String titleHint/.test(main)
+     && /MediaStore\.Downloads/.test(main)
+     && /DIRECTORY_DOWNLOADS/.test(main),
+     "savePdf bridge saves to Downloads through MediaStore");
+  ok(/sharePdf\(final String titleHint/.test(main)
+     && /application\/pdf/.test(main),
+     "sharePdf bridge shares a real PDF");
+  ok(/PdfDocument/.test(exporter) && /Page /.test(exporter)
+     && /SPECTRUM/.test(exporter),
+     "native renderer: PdfDocument, page numbers, prism bar");
+  ok(/PDF_INSTRUCTION/.test(core) && /if \(!voice\)/.test(core),
+     "assistant overlay typed replies carry the PDF note too");
+  ok(/data-act="save-pdf"/.test(html) && /pdfcard/.test(html)
+     && /Save as PDF/.test(html),
+     "PDF card and reply PDF button in the UI");
+
+  const cp=require("child_process"), os=require("os");
+  const jdk=path.join(__dirname,"../toolchain/jdk/bin");
+  const javac=fs.existsSync(path.join(jdk,"javac")) ? path.join(jdk,"javac") : "javac";
+  const java=fs.existsSync(path.join(jdk,"java")) ? path.join(jdk,"java") : "java";
+  try{
+    cp.execFileSync(javac,["-version"],{stdio:"pipe"});
+    const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-ptest-"));
+    cp.execFileSync(javac,["-d",out,
+      path.join(__dirname,"../src/com/retrozcube/prizora/PdfExportCore.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/PdfExportTest.java")],
+      {stdio:"pipe"});
+    const said=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.PdfExportTest"],{encoding:"utf8"});
+    console.log(said.trimEnd());
+    n += +said.match(/PdfExport: (\d+) checks/)[1];
+  }catch(e){
+    if(e.code==="ENOENT") console.log("  skip - no JDK here, PDF tests not run");
+    else throw e;
+  }
 }
 
 console.log("connections back inside Connections (0.11.3, driven)");
