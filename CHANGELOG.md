@@ -1374,3 +1374,11 @@ reply has a PDF button beside Copy and Share. The PDF is made on the
 phone: title, headings, lists, tables, code blocks, page numbers and
 a subtle prism bar, multi-page with proper wrapping. No server, no
 key, same signing key, no new permissions.
+
+## 0.11.10 (versionCode 51)
+PDF card layout fix. The card put its icon, text and both buttons on
+one row, and the buttons claimed the full card width, squeezing the
+text into a one-word-per-line column on phone screens. Now the icon
+and text sit on their own row with Save as PDF and Share side by
+side underneath (stacked full-width on very narrow screens). Same
+signing key, no new permissions.

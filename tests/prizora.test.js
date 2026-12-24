@@ -4321,8 +4321,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="50"/.test(manifest) && /versionName="0\.11\.9"/.test(manifest),
-     "0.11.9, versionCode 50");
+  ok(/versionCode="51"/.test(manifest) && /versionName="0\.11\.10"/.test(manifest),
+     "0.11.10, versionCode 51");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5986,6 +5986,21 @@ console.log("PDF export (0.11.9)");
   ok(/data-act="save-pdf"/.test(html) && /pdfcard/.test(html)
      && /Save as PDF/.test(html),
      "PDF card and reply PDF button in the UI");
+  /* 0.11.10 layout regression: the card used to put icon, text and
+     both buttons on one flex row; the global .btn{width:100%} made
+     each button claim the full card width and squeezed the text to
+     one word per line on a phone. Pin the fixed structure:
+     icon+text row, then a button row whose buttons override the
+     global width, stacking full-width on very narrow screens. */
+  ok(/class="pdfhead"/.test(html) && /class="pdfbtns"/.test(html)
+     && html.indexOf('class="pdfhead"') < html.indexOf('class="pdfbtns"'),
+     "PDF card: icon+text row above the button row");
+  ok(/\.pdfcard \.pdfbtns \.btn\{flex:1 1 0;width:auto/.test(html),
+     "PDF card buttons override the global .btn width:100%");
+  ok(/@media \(max-width:340px\)\{\.pdfcard \.pdfbtns\{flex-direction:column\}/.test(html),
+     "PDF card buttons stack full-width on very narrow screens");
+  ok(!/\.pdfcard \.btn\{flex:none/.test(html),
+     "old one-row PDF card button rule is gone");
 
   const cp=require("child_process"), os=require("os");
   const jdk=path.join(__dirname,"../toolchain/jdk/bin");
