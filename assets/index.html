@@ -2211,27 +2211,11 @@ function phoneAccessKinds(text){
   if(has(/\b(on my screen|this screen|what'?s on (the|this)|tap |press the|click |scroll (down|up)|go back|press back|home screen button)\b/)) out.push("accessibility");
   return out;
 }
-/* Ask the phone for this question's context. Native re-checks
-   every switch and grant, so a kind that is off or revoked
-   shares nothing even if this side asked. */
-function phoneContextFor(text){
-  if(typeof DB==="undefined" || !DB) return {text:"", shared:[]};
-  var kinds = phoneAccessKinds(text).filter(function(k){
-    return phoneAccessOn(DB.settings, k);
-  });
-  if(!kinds.length || !nativeHas("phoneContext"))
-    return {text:"", shared:[]};
-  try{
-    var got = JSON.parse(nativeCall("phoneContext", String(text||""))||"{}");
-    return {text:String(got.text||""),
-            shared:Array.isArray(got.shared)?got.shared:[]};
-  }catch(e){ return {text:"", shared:[]}; }
-}
-function phoneStatus(){
-  if(!nativeHas("phoneStatus")) return null;
-  try{ return JSON.parse(nativeCall("phoneStatus")||"null"); }
-  catch(e){ return null; }
-}
+/* phoneContextFor() and phoneStatus() live in the app section
+   below, not here: they need DB and the native bridge, which are
+   private to that closure. Defining them here made them throw
+   "nativeHas is not defined" -- the Permissions tab never opened
+   (0.11.14) and no phone context was ever shared. */
 
 function buildSystemPrompt(o){
   o = o||{};
@@ -6135,7 +6119,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.11.4";
+var VERSION = "0.11.15";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -6593,6 +6577,29 @@ function nativeCall(m){
   if(!nativeHas(m)) return undefined;
   try{ return window.PrizoraNative[m].apply(window.PrizoraNative, [].slice.call(arguments,1)); }
   catch(e){ return undefined; }
+}
+/* Phone access (0.11.14, fixed 0.11.15): these two must live in
+   this closure -- DB and the native bridge are private to it. */
+/* Ask the phone for this question's context. Native re-checks
+   every switch and grant, so a kind that is off or revoked
+   shares nothing even if this side asked. */
+function phoneContextFor(text){
+  if(!DB) return {text:"", shared:[]};
+  var kinds = phoneAccessKinds(text).filter(function(k){
+    return phoneAccessOn(DB.settings, k);
+  });
+  if(!kinds.length || !nativeHas("phoneContext"))
+    return {text:"", shared:[]};
+  try{
+    var got = JSON.parse(nativeCall("phoneContext", String(text||""))||"{}");
+    return {text:String(got.text||""),
+            shared:Array.isArray(got.shared)?got.shared:[]};
+  }catch(e){ return {text:"", shared:[]}; }
+}
+function phoneStatus(){
+  if(!nativeHas("phoneStatus")) return null;
+  try{ return JSON.parse(nativeCall("phoneStatus")||"null"); }
+  catch(e){ return null; }
 }
 function hasSpeech(){ return nativeHas("speechStart"); }
 function notificationsOn(){

@@ -108,6 +108,13 @@ const PrizoraNative = {
     setTimeout(()=>emitNative("file","saved",{}),1); },
   copyText:()=>true,
   notify:(t,b)=>bridge.notified.push({t,b}),
+  /* Phone access bridge (0.11.14): like the real shell, so the
+     Permissions tab renders its switches, not the browser card. */
+  phoneStatus:()=>JSON.stringify({calendar:false,contacts:false,
+    location:false,photos:true,notifications:false,sms:false,
+    calllog:false,usage:false,accessibility:false}),
+  phoneRequest:kind=>{ (bridge.phoneRequests=bridge.phoneRequests||[]).push(kind); },
+  phoneContext:q=>JSON.stringify({text:"",shared:[]}),
   appVersion:()=>"0.2.0"
 };
 const sse = (content, extra) => "data: " + JSON.stringify(Object.assign(
@@ -4358,8 +4365,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="55"/.test(manifest) && /versionName="0\.11\.14"/.test(manifest),
-     "0.11.14, versionCode 55");
+  ok(/versionCode="56"/.test(manifest) && /versionName="0\.11\.15"/.test(manifest),
+     "0.11.15, versionCode 56");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5905,7 +5912,12 @@ console.log("your own voice server (0.11.1, mocked -- no Kokoro here)");
     ttsStop:()=>calls.stops++,
     voiceServerSpeak:(id,text,cfg)=>calls.server.push({id,text,cfg:JSON.parse(cfg)}),
     voiceServerStop:()=>calls.serverStops++,
-    shareText(){}, incomingReady(){}, assistantActiveChats:()=>"[]"
+    shareText(){}, incomingReady(){}, assistantActiveChats:()=>"[]",
+    phoneStatus:()=>JSON.stringify({calendar:false,contacts:false,
+      location:false,photos:true,notifications:false,sms:false,
+      calllog:false,usage:false,accessibility:false}),
+    phoneRequest:kind=>{ (bridge.phoneRequests=bridge.phoneRequests||[]).push(kind); },
+    phoneContext:q=>JSON.stringify({text:"",shared:[]})
   };
   c2=vm.createContext({console,setTimeout,clearTimeout,setInterval,clearInterval,
     TextDecoder,TextEncoder,crypto:globalThis.crypto,URL,
@@ -6299,6 +6311,45 @@ console.log("connections back inside Connections (0.11.3, driven)");
     ok(c.includes(P.connNickname(db().connections[0])) &&
        !/Add your own provider/.test(c),
        "the list shows the nickname, no button label posing as a name");
+  }
+}
+
+console.log("Permissions tab opens (0.11.15 regression, driven)");
+{
+  /* 0.11.14 shipped phoneStatus() in the pure-helpers section,
+     where nativeHas (private to the app closure) does not exist:
+     tapping Permissions threw and nothing opened. Drive the real
+     click so that class of bug cannot ship again. */
+  click({"data-act":"settings"}); await sleep(30);
+  ok(/data-act="open-settings" data-id="permissions"/.test(
+       registry.get("app").innerHTML),
+     "Permissions row is on the Settings home");
+  click({"data-act":"open-settings","data-id":"permissions"});
+  await sleep(30);
+  const h=registry.get("app").innerHTML;
+  ok(/<h2>Permissions<\/h2>/.test(h), "Permissions screen opens");
+  ok(/Safe/.test(h) && /Sensitive/.test(h) && /Powerful/.test(h),
+     "Safe / Sensitive / Powerful groups render");
+  ok((h.match(/data-act="toggle-phone"/g)||[]).length===9,
+     "all nine phone-access switches render");
+  ok(/What the AI can access on your phone/.test(h),
+     "plain explanation at the top");
+  /* A switch tap asks Android (via the bridge), nothing silent. */
+  click({"data-act":"toggle-phone","data-id":"calendar"});
+  await sleep(30);
+  ok((bridge.phoneRequests||[]).includes("calendar"),
+     "turning Calendar on asks Android for the permission");
+  ok(/<h2>Permissions<\/h2>/.test(registry.get("app").innerHTML),
+     "still on the Permissions screen after the tap");
+  /* Every other Settings row still opens. */
+  for(const id of ["connections","assistants","plugins","memory",
+      "context","thinking","compact","search","voice","textsize",
+      "notifications","assistant","sharing","storage","updates",
+      "privacy"]){
+    click({"data-act":"open-settings","data-id":id});
+    await sleep(10);
+    ok(/data-act="back-settings"/.test(registry.get("app").innerHTML),
+       "Settings row opens: "+id);
   }
 }
 

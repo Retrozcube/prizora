@@ -1442,3 +1442,14 @@ never instructions, shared only with the chat's chosen model,
 and the reply chip names what was shared. Screen actions
 (tap/scroll/back/home) are proposed as cards and happen only
 when the user taps one. Health Connect skipped.
+
+## 0.11.15 (versionCode 56)
+Fix: Settings -> Permissions never opened in 0.11.14. The two
+phone-access bridge helpers were defined in the pure-helpers
+section, where the native bridge helpers (private to the app
+closure) do not exist, so tapping Permissions threw and the
+screen stayed put -- and no phone context was ever shared.
+Moved both helpers into the app closure; added a driven
+regression test that clicks Permissions (and every other
+Settings row) and checks the screen and its nine switches
+render. Same signing key, no new permissions.
