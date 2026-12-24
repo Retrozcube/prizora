@@ -372,10 +372,16 @@ click({"data-act":"send"}); await sleep(80);
 }
 console.log("memory through settings, then into the next request");
 click({"data-act":"settings"});
-for (const sec of ["connections","memory","context","thinking","compact","search","voice","notifications","privacy"]){
+for (const sec of ["connections","assistants","plugins","memory","context","thinking","compact","search","voice","textsize","notifications","assistant","sharing","storage","updates","permissions","privacy"]){
   click({"data-act":"open-settings","data-id":sec});
-  ok(registry.get("app").innerHTML.length>200, "settings section renders: "+sec);
-  if(sec==="privacy") ok(registry.get("app").innerHTML.includes("speech recognizer"),"privacy covers audio honestly");
+  const page=registry.get("app").innerHTML;
+  ok(page.length>200, "settings section renders: "+sec);
+  ok(page.includes("pad rise setpage"), "settings section uses the shared pattern: "+sec);
+  ok(page.includes('class="sub"'), "settings section opens with the short intro: "+sec);
+  eq((page.match(/<h2>/g)||[]).length, 1, "only the topbar title is an h2: "+sec);
+  if(sec==="privacy") ok(page.includes("speech recognizer"),"privacy covers audio honestly");
+  if(sec==="permissions") eq((page.match(/data-act="toggle-phone"/g)||[]).length, 9,
+    "permissions keeps all nine switches");
 }
 ok(!html.includes("Coming in updates"),"stale Coming-in-updates text gone");
 click({"data-act":"open-settings","data-id":"memory"});
@@ -4365,8 +4371,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="57"/.test(manifest) && /versionName="0\.11\.16"/.test(manifest),
-     "0.11.16, versionCode 57");
+  ok(/versionCode="58"/.test(manifest) && /versionName="0\.11\.17"/.test(manifest),
+     "0.11.17, versionCode 58");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -6333,7 +6339,7 @@ console.log("Permissions tab opens (0.11.15 regression, driven)");
   ok((h.match(/data-act="toggle-phone"/g)||[]).length===9,
      "all nine phone-access switches render");
   ok(/Shared only when your question needs it/.test(h)
-     && (h.match(/<details class="permdet">/g)||[]).length===9
+     && (h.match(/<details class="setdet">/g)||[]).length===9
      && /text Alex/.test(h),
      "short header, details collapsed, generic example name");
   /* A switch tap asks Android (via the bridge), nothing silent. */

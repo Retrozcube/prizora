@@ -1461,3 +1461,15 @@ notes only when Prizora and Android disagree. Example names in
 copy/tests genericized, and release.sh now runs a privacy scan
 (local untracked name list + personal-email patterns) before
 publishing.
+
+## 0.11.17 (versionCode 58)
+Settings audit + reorganize: every Settings tab now follows one
+pattern -- short intro line, small uppercase group headers, one
+card per group, switch rows inside cards with one short subtitle,
+long explanations folded under Details, consistent form labels.
+Settings home rows show their description, and each section has
+its own icon (no more reused brain/help icons). Long text walls
+(auto-compact, web search, notifications, Circle to Ask, plugins,
+context) trimmed to a short line plus Details. Nothing removed
+or moved; Connections still lives inside Connections. Driven
+test clicks all 17 sections and checks the shared pattern.

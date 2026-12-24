@@ -109,7 +109,7 @@ h2{font-size:19px;margin:26px 0 10px;letter-spacing:-.2px}
 .row .t{font-weight:640;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row .d{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stack{display:flex;flex-direction:column;gap:10px}
-label.fl{display:block;font-size:13px;font-weight:650;color:var(--muted);margin:18px 2px 7px;letter-spacing:.2px}
+label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:18px 2px 7px;letter-spacing:.8px;text-transform:uppercase}
 .field{width:100%;background:var(--surface);border:1px solid var(--line);border-radius:15px;
   padding:14px 15px;min-height:54px;outline:none}
 .field:focus{border-color:var(--violet);box-shadow:0 0 0 3px rgba(124,92,255,.22)}
@@ -356,6 +356,23 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .permdet summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:640;list-style:none;padding:3px 0}
 .permdet summary::-webkit-details-marker{display:none}
 .check{color:var(--violet2);font-size:19px;flex:none;width:26px;text-align:center}
+/* One settings pattern on every tab (0.11.17): short intro, small
+   uppercase group headers, one card per group, switch rows inside
+   cards, long explanations under Details. */
+.setpage .sub{margin:0 2px 14px;line-height:1.5}
+.setpage h2{font-size:12px;font-weight:740;letter-spacing:.8px;color:var(--faint);
+  margin:22px 4px 7px;text-transform:uppercase}
+.setpage .groupt{margin:22px 4px 7px}
+.setpage .card{line-height:1.5}
+.setpage .row .d{white-space:normal;line-height:1.4}
+.setcard{padding:4px 16px}
+.setcard .menuitem{padding:13px 0}
+.setcard .menuitem+.menuitem{border-top:1px solid var(--line)}
+.setdet summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:640;list-style:none;padding:3px 0}
+.setdet summary::-webkit-details-marker{display:none}
+.setdet .d{font-size:13px;color:var(--muted);line-height:1.5;white-space:normal;margin-top:2px}
+.setpage label.fl{margin:16px 2px 7px}
+.setpage .hint{line-height:1.5}
 .groupt{font-size:12px;font-weight:740;letter-spacing:.8px;color:var(--faint);margin:20px 4px 7px;text-transform:uppercase}
 .spinner{width:20px;height:20px;border-radius:50%;border:2.5px solid var(--surface3);
   border-top-color:var(--violet2);animation:spin .8s linear infinite;flex:none}
@@ -6831,7 +6848,7 @@ function voiceServerSectionHtml(s){
   var list = (fetched || KOKORO_VOICES.map(function(x){ return x[0]; })).slice();
   if(list.indexOf(v.serverVoice)<0) list.unshift(v.serverVoice);
   var manual = voiceUi.manual;
-  return '<p class="sub" style="margin-top:12px">A realistic voice from a server <b>you</b> run — Kokoro on your own computer, free — or a cloud voice with your own key. Prizora has no voice server. If yours does not answer mid-call, the phone\'s voice finishes the reply.</p>'+
+  return '<p class="hint" style="margin:12px 3px 0">A realistic voice from a server <b>you</b> run — Kokoro on your own computer, free — or a cloud voice with your own key. If yours does not answer mid-call, the phone\'s voice finishes the reply.</p>'+
     '<label class="fl" for="vs-url">VOICE SERVER ADDRESS</label>'+
     '<input class="field" id="vs-url" value="'+esc(v.serverUrl||"")+'" placeholder="http://your-computer:8880" '+
     'autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url">'+
@@ -9820,7 +9837,8 @@ function updatesSectionHtml(){
   var last = s.updates.lastCheck
     ? "Last checked "+new Date(s.updates.lastCheck).toLocaleString()+"."
     : "Not checked yet.";
-  var html = '<div class="card"><p style="margin:0 0 4px"><b>Prizora '+
+  var html = setIntro("New versions from GitHub, installed in place.")+
+    '<div class="card"><p style="margin:0 0 4px"><b>Prizora '+
     esc(appVersion())+'</b></p><p class="small" style="margin:0">'+
     esc(last)+"</p></div>";
   if(!updatesSupported()){
@@ -9876,10 +9894,11 @@ function updatesSectionHtml(){
   html += '<button class="btn'+(r?" ghost":" primary")+'" data-act="update-check" '+
     'style="margin-top:14px" '+((u.checking||u.downloading)?"disabled":"")+">"+
     (u.checking ? "Checking GitHub…" : "Check for updates")+"</button>"+
-    '<div style="margin-top:10px">'+
-    switchRow("Check on open",
-      "Once a day at most, when you open or come back to Prizora. A new version is mentioned once, then it just waits here.",
-      s.updates.autoCheck!==false, "toggle-auto-update")+"</div>"+
+    '<div style="margin-top:14px">'+
+    switchCard(switchRow("Check on open",
+      "Once a day at most, when you open Prizora.",
+      s.updates.autoCheck!==false, "toggle-auto-update", false,
+      "A new version is mentioned once, then it just waits here."))+"</div>"+
     '<p class="hint" style="margin-top:14px">A check asks GitHub for the latest '+
     "Prizora release and sends nothing about you — no account, no device, no "+
     "telemetry. Android only installs an update signed with the same key as "+
@@ -10163,13 +10182,13 @@ function storageSectionHtml(){
     return '<div class="usagerow"><span class="grow">'+esc(t)+
       (d ? '<div class="d">'+esc(d)+"</div>" : "")+'</span><span class="v">'+esc(v)+"</span></div>";
   }
-  var h = "";
+  var h = setIntro("What's stored on this phone, and your backup file.");
   if(storageMode!=="native")
     h += '<div class="notice info">'+(storageBackend
       ? "Prizora is still on its older, smaller storage on this phone. Your data is intact, but that storage has a size limit of a few megabytes — export a backup below, then try the move again."
       : "This copy is running in a browser, so chats live in the browser's local storage with its small size limit. The Android app stores one file per chat and per photo.")+"</div>"+
       (storageBackend ? '<button class="btn" data-act="storage-rebuild" style="margin:10px 0 4px">Try the bigger storage again</button>' : "");
-  h += "<h2>What's stored</h2>"+
+  h += setGroup("What's stored")+
     '<div class="card" style="padding:6px 16px">'+
     row("Chats", DB.chats.length+" chats", fmtSize(u.chats))+
     row("Photos", storageMode==="native" ? u.photoFiles+" photo files" : "inside the chats, in browser storage", fmtSize(u.photos))+
@@ -10185,8 +10204,8 @@ function storageSectionHtml(){
   if(b.done) h += '<div class="notice ok">'+esc(b.done)+"</div>";
   if(b.busy) h += '<div class="notice info">'+esc(b.busy)+"</div>";
 
-  h += "<h2>Export a backup</h2>"+
-    '<p class="sub">Chats with their photos, attached documents and condensed originals, connections, assistants, plugins, memory and settings, in one file you own.</p>'+
+  h += setGroup("Export a backup")+
+    '<p class="hint" style="margin:0 3px 12px">Everything in one file you own: chats, photos, documents, connections, assistants, plugins, memory and settings.</p>'+
     '<div class="stack">'+
     [["none","Without keys","The safe default. Connections come along, their API keys and plugin tokens don't — you paste those again after importing."],
      ["encrypted","With keys, password-protected","Everything, encrypted with a password only you know (AES-256). Lose the password and nobody can open it, Prizora included."],
@@ -10210,7 +10229,7 @@ function storageSectionHtml(){
     (nativeHas("shareBackupFile") ? '<button class="btn" data-act="backup-share">Share…</button>' : "")+
     "</div>";
 
-  h += "<h2>Import a backup</h2>";
+  h += setGroup("Import a backup");
   if(b.envelope){
     h += '<div class="card"><p style="margin:0 0 6px"><b>Password-protected backup</b></p>'+
       '<p class="small faint" style="margin:0">Made '+
@@ -10250,7 +10269,7 @@ function storageSectionHtml(){
       (b.importMode==="merge" ? "Merge this backup in" : "Replace with this backup")+
       "</button></div></div>";
   } else {
-    h += '<p class="sub">Pick a Prizora backup file. You will see exactly what is in it, and choose merge or replace, before anything changes.</p>'+
+    h += '<p class="hint" style="margin:0 3px 12px">Pick a backup file. You see exactly what is in it, and choose merge or replace, before anything changes.</p>'+
       '<button class="btn" data-act="backup-choose">Choose backup file…</button>'+
       '<input type="file" id="backup-file" style="display:none">';
   }
@@ -10260,7 +10279,7 @@ function storageSectionHtml(){
       '<p class="hint">Puts back the safety copy taken just before the last import.</p>';
 
   var unused = unusedPhotos(), unusedFiles = unusedAttachments();
-  h += "<h2>Housekeeping</h2>"+
+  h += setGroup("Housekeeping")+
     '<div class="btnstack">'+
     (unused.length ? '<button class="btn" data-act="storage-clear-photos">Delete '+unused.length+' unused photo'+(unused.length===1?"":"s")+"</button>" : "")+
     (unusedFiles.length ? '<button class="btn" data-act="storage-clear-files">Delete '+unusedFiles.length+' unused attached file'+(unusedFiles.length===1?"":"s")+"</button>" : "")+
@@ -10273,7 +10292,7 @@ function storageSectionHtml(){
   try{ corrupt = localStorage.getItem(LS_KEY+".corrupt"); }catch(e){}
   var coreCorrupt = storageBackend && storageBackend.size("recovery/core-corrupt.json")>=0;
   if(old || corrupt || coreCorrupt){
-    h += "<h2>Recovery copies</h2>";
+    h += setGroup("Recovery copies");
     if(old)
       h += '<div class="card small">The pre-0.5.0 copy of your data ('+fmtSize(old.length)+
         ') is still kept, untouched, from before the move to file storage. Once your chats look right and you have a backup file, it can go.</div>'+
@@ -10295,6 +10314,10 @@ function attachBackupFileInput(){
   });
 }
 
+function setIcon(color, paths){
+  return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="'+color+
+    '" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'+paths+"</svg>";
+}
 function settingsSections(){
   var c=ensureChat(), ctx=chatContext(c), s=DB.settings;
   var svc = searchServiceConfigured(s.searchService)
@@ -10304,7 +10327,7 @@ function settingsSections(){
      d:"Providers and your own computers",
      v:DB.connections.length ? DB.connections.length+(DB.connections.length===1?" connection":" connections") : "None yet",
      k:"api key provider openai anthropic gemini openrouter deepseek unsloth ollama llama custom"},
-    {id:"assistants", t:"Assistants", icon:ICON.brain,
+    {id:"assistants", t:"Assistants", icon:setIcon("#c084fc",'<circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c.6-3.2 2.7-5 5.5-5s4.9 1.8 5.5 5M16 5.5a3.2 3.2 0 0 1 0 5.6M17.5 15.3c1.7.7 2.7 2.2 3 4.7"/>'),
      d:"Saved instructions, models and settings",
      v:DB.assistants.length ? DB.assistants.length+" saved" : "None yet",
      k:"custom assistant preset coder instructions system prompt template"},
@@ -10312,13 +10335,13 @@ function settingsSections(){
      d:"Docs, GitHub, your computer — with your permission",
      v:(DB.plugins||[]).length ? DB.plugins.filter(x=>x.enabled!==false).length+" on · "+DB.plugins.length+" added" : "None yet",
      k:"mcp plugin plugins tools context7 deepwiki github supabase hugging face cloudflare desktop files permission"},
-    {id:"memory", t:"Memory", icon:ICON.brain,
+    {id:"memory", t:"Memory", icon:setIcon("#f472b6",'<path d="M6 3.5h12V21l-6-4-6 4z"/>'),
      d:"Things every model should know about you",
      v:DB.memories.length ? DB.memories.length+" saved" : "Empty", k:"remember facts about me"},
-    {id:"context", t:"Model & context", icon:ICON.compress,
+    {id:"context", t:"Model & context", icon:setIcon("#4da3ff",'<path d="M4 15a8 8 0 1 1 16 0"/><path d="M12 15l4.5-5.5"/><path d="M3 19h18"/>'),
      d:"Context limit and the meter",
      v:ctx.limit ? fmtTokens(ctx.limit)+" tokens" : "Limit unknown", k:"tokens window limit meter"},
-    {id:"thinking", t:"Thinking", icon:ICON.brain,
+    {id:"thinking", t:"Thinking", icon:ICON.bolt,
      d:"Default effort for new chats", v:thinkingLabel(s.thinking||"medium"),
      k:"reasoning effort fast"},
     {id:"compact", t:"Auto-compact", icon:ICON.compress,
@@ -10333,14 +10356,14 @@ function settingsSections(){
      v:(s.voice.source==="server" ? "My voice server"
           : s.voice.name ? "Chosen voice" : "Phone default")+" · "+(+s.voice.rate).toFixed(2).replace(/0$/,"")+"×",
      k:"speech tts speak talk speed rate kokoro realistic voice server"},
-    {id:"textsize", t:"Text size", icon:ICON.help.replace("<svg",'<svg width="20" height="20"'),
+    {id:"textsize", t:"Text size", icon:setIcon("#e6e3ff",'<path d="M4 7V4.5h16V7M12 4.5V20M9 20h6"/>'),
      d:"Bigger words, without zooming the whole app",
      v:{small:"Small",normal:"Normal",large:"Large",extra:"Extra large"}[s.textSize||"normal"],
      k:"text size font bigger large readability accessibility zoom"},
     {id:"notifications", t:"Notifications", icon:ICON.bell,
      d:"A ping when a reply finishes in the background",
      v:notificationsOn()?"On":"Off", k:"notify alert ping"},
-    {id:"assistant", t:"Default assistant", icon:ICON.brain,
+    {id:"assistant", t:"Default assistant", icon:setIcon("#9d85ff",'<rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="8" cy="12" r="1.4" fill="#9d85ff"/><path d="M13 12h5"/>'),
      d:"Ask Prizora from any app, with the assistant gesture",
      v:nativeHas("assistantStatus") ? assistantStatusText(assistantStatus()).value : "Android app",
      k:"default digital assistant gemini google pill overlay gesture home button side button wake"},
@@ -10356,13 +10379,13 @@ function settingsSections(){
      d:"New versions from GitHub, installed in place",
      v:pendingUpdate() ? pendingUpdate().version+" available" : "v"+appVersion(),
      k:"update upgrade version github download install new about"},
-    {id:"permissions", t:"Permissions", icon:ICON.help.replace("<svg",'<svg width="20" height="20"'),
+    {id:"permissions", t:"Permissions", icon:setIcon("#34d399",'<path d="M12 3l7 3v6c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4.5"/>'),
      d:"What the AI can access on your phone",
      v:(function(){ var on=PHONE_ACCESS.filter(function(x){
        return phoneAccessOn(s,x.id); }).length;
        return on ? on+" on" : "All off"; })(),
      k:"permissions phone access calendar contacts location notifications sms texts call log usage screen accessibility"},
-    {id:"privacy", t:"Privacy & about", icon:ICON.help.replace("<svg",'<svg width="20" height="20"'),
+    {id:"privacy", t:"Privacy & about", icon:setIcon("#ffb224",'<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.7" r="1.4" fill="#ffb224"/>'),
      d:"What stays on this phone, and the version", v:"v"+appVersion(), k:"privacy data keys microphone camera about version"}
   ];
 }
@@ -10385,7 +10408,7 @@ function renderSettings(){
   var item=s=>'<button class="setitem" data-act="open-settings" data-id="'+s.id+
     '" aria-label="'+esc(s.t)+" — "+esc(s.d)+'">'+
     '<span class="brand">'+s.icon+'</span><span class="grow"><div class="t">'+esc(s.t)+
-    '</div></span><span class="val">'+esc(s.v)+'</span>'+
+    '</div><div class="d">'+esc(s.d)+'</div></span><span class="val">'+esc(s.v)+'</span>'+
     '<span class="faint">&#8250;</span></button>';
   var quick = q ? "" :
     '<div class="setquick">'+SETTINGS_QUICK.map(id=>byId[id]).filter(Boolean).map(s=>
@@ -10429,14 +10452,25 @@ function renderSettings(){
 
 function sectionPage(title, body){
   $app.innerHTML = topbar(title,"back-settings")+
-    '<main><div class="pad rise">'+body+"</div></main>";
+    '<main><div class="pad rise setpage">'+body+"</div></main>";
 }
-function switchRow(t, d, on, act, disabled){
+/* The shared settings pieces: every tab is built from these, so
+   they all match. Short intro, group header, card, switch row,
+   long explanation folded under Details. */
+function setIntro(html){ return '<p class="sub">'+html+"</p>"; }
+function setGroup(t){ return '<div class="groupt">'+esc(t)+"</div>"; }
+function setDetails(html, label){
+  return '<details class="setdet"><summary>'+esc(label||"Details")+
+    '</summary><div class="d">'+html+"</div></details>";
+}
+function switchRow(t, d, on, act, disabled, more){
   return '<div class="menuitem" style="padding-left:2px;padding-right:2px"><span class="grow">'+
-    '<div class="t">'+esc(t)+'</div><div class="d">'+esc(d)+"</div></span>"+
+    '<div class="t">'+esc(t)+'</div><div class="d">'+esc(d)+"</div>"+
+    (more ? setDetails(more) : "")+"</span>"+
     '<button class="switch'+(on?" on":"")+'" data-act="'+act+'" '+(disabled?"disabled":"")+
     ' aria-label="'+esc(t)+'"></button></div>';
 }
+function switchCard(rows){ return '<div class="card setcard">'+rows+"</div>"; }
 /* What the encryption really does, for the phone it is on (0.11.0).
    Strong settings, said plainly, and the limits in the same breath:
    a trust feature oversold is a trust feature lost. */
@@ -10496,7 +10530,7 @@ function renderSettingsSection(id){
           '<div class="d">'+esc(providerOf(detectProvider(x)).name)+(detectProvider(x)!==x.provider?" (detected)":"")+" · "+esc(x.baseUrl)+"</div></span>"+
           '<span class="faint">&#8250;</span></button>').join("")+"</div>"
       : '<div class="card small">No connections yet. Add a cloud provider, or your own computer running Unsloth, llama.cpp or Ollama.</div>';
-    return sectionPage("Connections", conns+
+    return sectionPage("Connections", setIntro("Providers and your own computers. Keys stay on this device.")+conns+
       '<button class="btn primary" data-act="add-conn" data-from="settings" style="margin-top:14px">+ Add a connection</button>'+
       '<p class="hint" style="margin-top:14px">Keys are stored only on this device and sent only to their own provider.</p>');
   }
@@ -10504,11 +10538,11 @@ function renderSettingsSection(id){
   if(id==="plugins") return renderPlugins();
   if(id==="memory"){
     return sectionPage("Memory",
-      '<p class="sub">Things Prizora tells every model, in typed chat and live talk. '+
-      DB.memories.length+(DB.memories.length===1?" memory":" memories")+" saved, on this device only.</p>"+
+      setIntro("Things Prizora tells every model, in typed chat and live talk. "+
+      DB.memories.length+(DB.memories.length===1?" memory":" memories")+" saved, on this device only.")+
       '<textarea class="field" id="memory-new" rows="2" placeholder="For example: I prefer short answers and I write in Python."></textarea>'+
       '<button class="btn primary" data-act="memory-add" style="margin-top:10px">Remember this</button>'+
-      (DB.memories.length ? "<h2>Saved</h2>"+'<div class="stack">'+DB.memories.map(m=>
+      (DB.memories.length ? setGroup("Saved")+'<div class="stack">'+DB.memories.map(m=>
         '<div class="card"><p style="margin:0 0 10px;white-space:pre-wrap">'+esc(m.text)+"</p>"+
         '<div class="btnrow"><button class="btn" data-act="memory-edit" data-id="'+m.id+'" style="min-height:46px">Edit</button>'+
         '<button class="btn danger" data-act="memory-delete" data-id="'+m.id+'" style="min-height:46px">Delete</button></div></div>'
@@ -10519,8 +10553,10 @@ function renderSettingsSection(id){
     var ctx=chatContext(c), conn=connById(c.connId);
     var key=c.connId+"|"+c.model;
     if(!c.model) return sectionPage("Model & context",
+      setIntro("How much this chat can hold, and the meter that watches it.")+
       '<div class="card small">Pick a model in a chat first, then its context limit can be set here.</div>');
     sectionPage("Model & context",
+      setIntro("How much this chat can hold, and the meter that watches it.")+
       '<div class="card"><div style="display:flex;gap:11px;align-items:center">'+brandChip(c.model)+
       '<div style="min-width:0"><b style="word-break:break-all">'+esc(modelDisplayName(conn,c.model))+"</b>"+
       '<div class="small faint">'+esc(conn?connNickname(conn):"")+"</div></div></div>"+
@@ -10533,13 +10569,13 @@ function renderSettingsSection(id){
       '<label class="fl" for="ctx-limit">CONTEXT LIMIT IN TOKENS</label>'+
       '<input class="field" id="ctx-limit" inputmode="numeric" placeholder="For example 32768 or 128000" value="'+
         esc(s.contextLimits[key]||"")+'">'+
-      '<p class="hint">For a local model this is the context size your server was started with, '+
-      "which is often smaller than the model's maximum — Prizora prefers the server's actual figure over the model's headline one when both are reported. "+
+      '<p class="hint">For a local model, use the context size your server was started with.</p>'+
+      setDetails("That is often smaller than the model's maximum — Prizora prefers the server's actual figure over the model's headline one when both are reported. "+
       "The count is an estimate, not the model's own tokenizer: messages, system prompt, memory and assistant instructions, plugin tool definitions"+
       (ctx.toolTokens ? " (about "+fmtTokens(ctx.toolTokens)+" tokens here)" : "")+
       ", and an allowance for search results when search is on"+
       (ctx.searchReserve ? " (about "+fmtTokens(ctx.searchReserve)+" tokens)" : "")+
-      ". A reply also needs room to be written, which no meter can know in advance.</p>"+
+      ". A reply also needs room to be written, which no meter can know in advance.")+
       '<div class="btnrow" style="margin-top:16px">'+
       '<button class="btn" data-act="ctx-clear">Use provider\'s</button>'+
       '<button class="btn primary" data-act="ctx-save">Save limit</button></div>');
@@ -10547,7 +10583,7 @@ function renderSettingsSection(id){
   }
   if(id==="thinking"){
     return sectionPage("Thinking",
-      '<p class="sub">New chats start here. You can change it in any chat with the + button. Some providers ignore thinking levels.</p>'+
+      setIntro("New chats start here. Change it in any chat with the + button.")+
       '<div class="stack">'+THINKING.map(t=>
         '<button class="row" data-act="set-thinking" data-v="'+t.id+'"><span class="grow">'+
         '<div class="t">'+t.label+'</div><div class="d">'+t.d+"</div></span>"+
@@ -10556,15 +10592,16 @@ function renderSettingsSection(id){
   if(id==="compact"){
     var ctx2=chatContext(c);
     sectionPage("Auto-compact",
-      switchRow("Auto-compact long chats",
-        "On by default. When a chat crosses the line, your model summarizes the earlier part, the current project code is kept in full, and a note in the chat says what happened. The originals are archived on this phone first, so any condense can be undone.",
-        s.autoCompact, "toggle-compact")+
+      setIntro("Condense long chats before they overflow.")+
+      switchCard(switchRow("Auto-compact long chats",
+        "Summarize the earlier part when a chat crosses the line.",
+        s.autoCompact, "toggle-compact", false,
+        "Your model writes the summary, the current project code is kept in full, and a note in the chat says what happened. The originals are archived on this phone first, so any condense can be undone. Checked after a reply and before sending — never during live talk, and never on a cut-off reply waiting for Continue. A condense can be cancelled while it runs, and one holding up a send can be skipped so the message goes anyway. After a success the chat has to grow a good deal before auto-compact touches it again; after a failure or a cancel it backs off for a while instead of retrying every reply."))+
       '<label class="fl">CONDENSE AT</label>'+
       '<div class="rangerow"><input type="range" id="compact-pct" min="50" max="90" step="5" value="'+s.autoCompactPct+'">'+
       '<span class="rval" id="compact-val">'+s.autoCompactPct+"%</span></div>"+
-      '<p class="hint">The amber tick on the context meter, and the meter itself is an estimate. Checked after a reply and before sending — never during live talk, and never on a cut-off reply waiting for Continue.</p>'+
-      '<p class="hint">Honest limits: the summary is written by your model, so it can miss or flatten things, and after a condense the model sees the summary and kept code, not the archive. Prizora refuses a summary that looks like a refusal, a cut-off, a repetition loop or barely shorter than the chat, but it cannot know a plausible summary left something out — that is what Undo is for. Photos are named for the summarizer, not re-sent, so what was in one survives only as far as the replies described it (the photo itself is in the archive). Archives take phone space until you delete them, and summaries made before 0.5.1 have no archive.</p>'+
-      '<p class="hint">A condense can be cancelled while it runs, and one holding up a send can be skipped so the message goes anyway. After a success the chat has to grow a good deal before auto-compact touches it again; after a failure or a cancel it backs off for a while instead of retrying every reply.</p>'+
+      '<p class="hint">The amber tick on the context meter. The meter itself is an estimate.</p>'+
+      setDetails("Honest limits: the summary is written by your model, so it can miss or flatten things, and after a condense the model sees the summary and kept code, not the archive. Prizora refuses a summary that looks like a refusal, a cut-off, a repetition loop or barely shorter than the chat, but it cannot know a plausible summary left something out — that is what Undo is for. Photos are named for the summarizer, not re-sent, so what was in one survives only as far as the replies described it (the photo itself is in the archive). Archives take phone space until you delete them, and summaries made before 0.5.1 have no archive.", "Honest limits")+
       (ctx2.limit ? '<div class="card small" style="margin-top:16px">This chat: ~'+fmtTokens(ctx2.tokens)+
           " of "+fmtTokens(ctx2.limit)+" tokens ("+Math.round(ctx2.tokens/ctx2.limit*100)+"%).</div>"
         : '<div class="notice info">This model\'s context limit is unknown, so auto-compact is inactive for it. '+
@@ -10581,14 +10618,16 @@ function renderSettingsSection(id){
       {id:"provider",t:"Provider's own",d:"Only Unsloth web search or OpenRouter's web plugin. Other connections will say so plainly."},
       {id:"service",t:"My search service",d:"Always your Tavily, Brave, Serper or SearXNG, with sources handed to the model."}];
     sectionPage("Web search",
-      '<p class="sub">Prizora has no search server of its own — that is the point of it. Search is either your provider\'s, or a service you bring. Every searched reply says which one ran. One switch controls it — no globe in the pill.</p>'+
-      switchRow("Web search","Off by default, so nothing spends your search credits. On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice.", s.webSearch===true, "toggle-websearch")+
-      "<h2>How it searches</h2>"+
+      setIntro("Your provider's search, or a service you bring. Prizora runs no search server.")+
+      switchCard(switchRow("Web search","Off by default, so nothing spends your search credits.",
+        s.webSearch===true, "toggle-websearch", false,
+        "On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice. Every searched reply says which search ran."))+
+      setGroup("How it searches")+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+
         '<div class="t">'+m.t+'</div><div class="d" style="white-space:normal">'+m.d+"</div></span>"+
         (s.searchMode===m.id?'<span class="check">&#10003;</span>':"")+"</button>").join("")+"</div>"+
-      "<h2>Your search service</h2>"+
+      setGroup("Your search service")+
       '<div class="choices">'+["tavily","brave","serper","searxng"].map(k=>
         '<button class="choice'+(svc.kind===k?" on":"")+'" data-act="search-kind" data-v="'+k+'">'+
         SEARCH_SERVICE_NAMES[k]+"</button>").join("")+"</div>"+
@@ -10615,24 +10654,26 @@ function renderSettingsSection(id){
   if(id==="voice"){
     initTTS();
     if(!nativeHas("ttsSpeak")) return sectionPage("AI voice",
+      setIntro("The voice live talk speaks with.")+
       '<div class="card small">Voice needs the Prizora Android app — this copy is running in a browser, so there are no phone voices to choose from.</div>');
     var voices=ttsState.voices, server=s.voice.source==="server";
     sectionPage("AI voice",
+      setIntro("The voice live talk speaks with.")+
       '<div class="choices">'+
       '<button class="choice'+(!server?" on":"")+'" data-act="voice-source" data-v="phone">Phone voice</button>'+
       '<button class="choice'+(server?" on":"")+'" data-act="voice-source" data-v="server">My voice server</button></div>'+
       (server ? "" :
-        '<p class="sub" style="margin-top:12px">Live talk speaks with your phone\'s own voices — honest, offline-capable, and no extra account. '+
-        "More voices can be added in Android Settings → Text-to-speech.</p>")+
-      switchRow("Fast voice replies",
-        "Skip thinking, keep answers short and conversational, and start speaking on the first clause. Recommended.",
-        s.voice.fastVoice!==false, "toggle-fastvoice")+
+        '<p class="hint" style="margin:12px 3px 0">Your phone\'s own voices — offline-capable, no extra account. More can be added in Android Settings → Text-to-speech.</p>')+
+      switchCard(switchRow("Fast voice replies",
+        "Short, conversational answers, spoken from the first clause.",
+        s.voice.fastVoice!==false, "toggle-fastvoice", false,
+        "Skips thinking and keeps answers short. Recommended."))+
       '<label class="fl">SPEAKING SPEED</label>'+
       '<div class="rangerow"><input type="range" id="voice-rate" min="0.5" max="2" step="0.05" value="'+s.voice.rate+'">'+
       '<span class="rval" id="voice-val">'+(+s.voice.rate).toFixed(2).replace(/0$/,"")+"×</span></div>"+
       (server ? voiceServerSectionHtml(s) :
       '<button class="btn" data-act="voice-test" style="margin:8px 0 4px">Test voice</button>'+
-      "<h2>Voice</h2>"+
+      setGroup("Voice")+
       '<button class="row" data-act="voice-pick" data-v=""><span class="grow"><div class="t">Phone default</div>'+
       '<div class="d">Whatever Android is set to</div></span>'+
       (!s.voice.name?'<span class="check">&#10003;</span>':"")+"</button>"+
@@ -10666,7 +10707,8 @@ function renderSettingsSection(id){
       ["large","Large","Easier to read"],
       ["extra","Extra large","The biggest words Prizora offers"]];
     return sectionPage("Text size",
-      '<p class="sub">Prizora locks pinch-zoom so the app never magnifies itself into a mess — this is the readable way instead. Chat, composer, lists, forms and live captions follow it. Code previews keep their own zoom, untouched.</p>'+
+      setIntro("Bigger words, without zooming the whole app.")+
+      setDetails("Prizora locks pinch-zoom so the app never magnifies itself into a mess — this is the readable way instead. Chat, composer, lists, forms and live captions follow it. Code previews keep their own zoom, untouched.")+
       '<div class="stack">'+sizes.map(function(o){
         return '<button class="row" data-act="set-textsize" data-v="'+o[0]+'"><span class="grow">'+
         '<div class="t">'+o[1]+'</div><div class="d">'+o[2]+"</div></span>"+
@@ -10675,18 +10717,22 @@ function renderSettingsSection(id){
   }
   if(id==="notifications"){
     return sectionPage("Notifications",
-      switchRow("Reply finished",
-        nativeHas("notify") ? "If you switch away while a model is answering, a notification tells you when it's done — as long as Android keeps Prizora running in the background. Swiping Prizora away, or aggressive battery saving, can stop the reply itself, and then there is nothing to notify about. Nothing is sent anywhere; the phone does it."
+      setIntro("A ping when a reply finishes in the background.")+
+      switchCard(switchRow("Reply finished",
+        nativeHas("notify") ? "Switch away while a model answers; get pinged when it's done."
                              : "Notifications need the Prizora Android app.",
-        notificationsOn(), "toggle-notify", !nativeHas("notify")));
+        notificationsOn(), "toggle-notify", !nativeHas("notify"),
+        nativeHas("notify") ? "Works as long as Android keeps Prizora running in the background. Swiping Prizora away, or aggressive battery saving, can stop the reply itself, and then there is nothing to notify about. Nothing is sent anywhere; the phone does it." : "")));
   }
   if(id==="assistant"){
     if(!nativeHas("assistantStatus")){
       return sectionPage("Default assistant",
+        setIntro("Ask Prizora from any app, with the assistant gesture.")+
         '<div class="card"><p style="margin:0">Being the default digital assistant needs the Prizora Android app. This copy is running in a browser, so there is no assistant gesture to answer.</p></div>');
     }
     var ast = assistantStatusText(assistantStatus());
     return sectionPage("Default assistant",
+      setIntro("Ask Prizora from any app, with the assistant gesture.")+
       '<div class="card"><p style="margin:0 0 10px"><b>'+esc(ast.line)+'</b></p>'+
       '<p class="small" style="margin:0">As the default assistant, the assistant gesture raises a small Prizora pill over whatever app you are in: type a question and the pill grows into a small dialog with the reply in it, over the app you are in — reply back, switch model from the top, stop or copy, or expand the same chat into Prizora. The mic asks by voice in the dialog, and the sound bars are live talk right there: listening, captions, spoken replies, Done talking, mute and end, without opening the app. It uses the model you last used, in a fresh chat that lands in your drawer — the chat you were in keeps its draft. Web search, plugins, photos, files and the live camera stay in the full app; its buttons say so and open the same chat there.</p></div>'+
       '<div class="btnstack" style="margin-top:14px">'+
@@ -10694,21 +10740,23 @@ function renderSettingsSection(id){
       (ast.on ? "Open Android default apps settings" : "Make Prizora the default assistant")+
       '</button></div>'+
       '<p class="hint">That opens Android\'s <b>Default apps</b> screen. Tap <b>Digital assistant app</b>, then <b>Prizora</b>. On a Samsung the long way round is Settings → Apps → Choose default apps → Digital assistant app. Android leaves this choice to you, so no app can set it for you.</p>'+
-      "<h2>Calling it up</h2>"+
+      setGroup("Calling it up")+
       '<div class="card small">'+
       '<p style="margin:0 0 10px"><b>Buttons:</b> long-press the home button. <b>Gesture navigation:</b> swipe in from a bottom corner. Which one your phone offers, and whether a long-press of the side button calls the default assistant at all, is your phone maker\'s call — on a Samsung, Settings → Advanced features → Side button decides that, and it may only offer Samsung\'s own choices.</p>'+
       '<p style="margin:0 0 10px"><b>There is no wake word.</b> No \u201cHey Prizora\u201d: Prizora is not listening in the background, ever. The microphone opens only when you tap the mic or live talk.</p>'+
       '<p style="margin:0"><b>Your screen stays yours.</b> Android offers assistants the words and layout of the app underneath; With Circle to Ask off, Prizora turns that off too; with it on, Android ties the screenshot to that same screen data, so Prizora receives it and discards it unread — never used, never stored, never sent. A screenshot is collected only if you turn Circle to Ask on below — and even then it waits in memory for that one invocation, only the part you circle and preview can be sent, and cancel discards it.</p></div>'+
-      "<h2>Circle to Ask</h2>"+
-      '<div class="card">'+
+      setGroup("Circle to Ask")+
+      '<div class="card setcard">'+
       switchRow("Circle to Ask",
-        "Call up the pill over any app and draw a loop on the screen above it around anything — a score, a product, words in another language. The screen freezes, you preview exactly the part you circled, and only that crop goes to the model you chose, with your question. It is your model reading a photo, not Google's index: no shopping results or web matches unless your model knows them.",
-        !!nativeCall("circleToAsk"), "toggle-circle", !nativeHas("circleToAsk"))+
+        "Draw a loop around anything on screen and ask about it.",
+        !!nativeCall("circleToAsk"), "toggle-circle", !nativeHas("circleToAsk"),
+        "Call up the pill over any app and draw a loop above it — a score, a product, words in another language. The screen freezes, you preview exactly the part you circled, and only that crop goes to the model you chose, with your question. It is your model reading a photo, not Google's index: no shopping results or web matches unless your model knows them.")+
       switchRow("Circle to Ask on open",
-        "Off, a press raises the pill and a loop drawn above it circles — no button either way. On, the screen is already frozen ready to circle instead, and Cancel there is the normal pill. Only works while Circle to Ask above is on.",
-        !!nativeCall("circleOnOpen"), "toggle-circle-open", !nativeHas("circleOnOpen"))+
+        "Freeze the screen ready to circle as soon as you call it up.",
+        !!nativeCall("circleOnOpen"), "toggle-circle-open", !nativeHas("circleOnOpen"),
+        "Off, a press raises the pill and a loop drawn above it circles — no button either way. On, the screen is already frozen ready to circle instead, and Cancel there is the normal pill. Only works while Circle to Ask above is on.")+
       '<p class="small" style="margin:12px 0 0"><b>What Android needs too:</b> the screenshot arrives when the assistant is invoked, and only if Android\'s own screen-data choice allows it. If the circle button says no screenshot arrived, open Android Settings → Apps → Default apps → Digital assistant app, tap the gear by Prizora if there is one, and allow screen and app data — wording varies by phone. Then call the pill up again. If your phone still will not hand one over, the circle button offers <b>Capture my screen</b> instead: Android\'s own capture dialog, one picture, nothing recorded, then straight to circling. A vision model is needed (Gemma, Gemini, Qwen VL, Claude, GPT-4o); Prizora warns when the chosen model probably cannot see, and a protected screen like banking arrives black and is refused plainly. Never on the lock screen.</p></div>'+
-      "<h2>The honest trade</h2>"+
+      setGroup("The honest trade")+
       '<div class="card small">'+
       '<p style="margin:0 0 10px">Replacing Google or Gemini here loses what they do from that gesture: timers, calls, smart-home controls, and their wake word. Circle to Ask covers the what\'s-on-my-screen part with your own model; the rest Prizora does not do — it asks your models, including the one on your own computer. Google\'s app still works when you open it yourself.</p>'+
       '<p style="margin:0 0 10px">The pill does nothing on the lock screen: no chats, no microphone, no model until you unlock. And it needs a connection and a model set up here first; without them the dialog says so plainly and offers setup, with your question kept. The microphone opens only when you tap the mic or live talk, and ending, closing or tapping away stops it.</p>'+
@@ -10716,17 +10764,18 @@ function renderSettingsSection(id){
   }
   if(id==="sharing"){
     return sectionPage("Share & shortcuts",
+      setIntro("Share to Prizora, PDFs and files, home-screen shortcuts.")+
       '<div class="card"><p style="margin:0 0 10px"><b>Share anything to Prizora.</b></p>'+
       '<p class="small" style="margin:0 0 10px">A link from your browser, selected text, a photo, a PDF from your files or your email — Prizora is in the share sheet, and in the text-selection toolbar. It lands in a new chat, in the composer, <b>unsent</b>: the chat you were in keeps its draft, and you pick the model or assistant before anything goes anywhere.</p>'+
       '<p class="small" style="margin:0"><b>PDFs &amp; files</b> in the + sheet does the same from inside a chat: PDF, Word, PowerPoint, Excel, OpenDocument, RTF, text, markdown, code, CSV and JSON. The text is read on this phone — no server sees the file — and then sent to the model you chose, like anything you type, so a private document belongs on a model you trust. The original file is not kept, only its text.</p></div>'+
-      "<h2>What to expect</h2>"+
+      setGroup("What to expect")+
       '<div class="card small">'+
       '<p style="margin:0 0 10px"><b>Scanned PDFs</b> have no text in them. Prizora says so and offers the first three pages as photos for a vision model, instead of inventing words. Password-protected PDFs are refused by name.</p>'+
       '<p style="margin:0 0 10px"><b>Big files</b> ask first: the first part that fits your model, or the whole thing. A file is sent again with every message in its chat, because models remember nothing between requests — the chip and the context meter show what that costs, and condensing is the way out.</p>'+
       '<p style="margin:0 0 10px"><b>Layout is approximate.</b> Words in order, page markers, tables as lines of words. Charts and pictures inside a document are not described; share that page as a photo if it matters.</p>'+
       '<p style="margin:0"><b>Not yet:</b> old .doc/.xls files, ebooks, archives, audio and video. Spreadsheets give cell values, not formulas.</p></div>'+
-      "<h2>Shortcuts</h2>"+
-      '<p class="sub">Long-press the Prizora icon for <b>Live talk</b> and <b>New chat</b>.'+
+      setGroup("Shortcuts")+
+      '<p class="hint" style="margin:0 3px 12px">Long-press the Prizora icon for <b>Live talk</b> and <b>New chat</b>.'+
       (nativeHas("pinShortcut") ? " Or put either on the home screen itself:" : "")+"</p>"+
       (nativeHas("pinShortcut")
         ? '<div class="btnstack">'+
@@ -10752,13 +10801,12 @@ function renderSettingsSection(id){
   if(id==="permissions"){
     var status = phoneStatus();
     if(!status) return sectionPage("Permissions",
+      setIntro("What the AI can access on your phone.")+
       '<div class="card small">Phone access needs the Prizora Android app -- this copy is running in a browser, so there is no phone to share.</div>');
     var groups = ["Safe","Sensitive","Powerful"];
-    var body = '<p class="sub">Shared only when your question needs it, '+
-      'and only to your chosen model. A chip on the reply shows '+
-      'what was shared.</p>';
+    var body = setIntro("What the AI can access on your phone. Shared only when your question needs it, and only to your chosen model.");
     groups.forEach(function(g){
-      body += "<h2>"+g+"</h2>"+'<div class="card">';
+      body += setGroup(g)+'<div class="card setcard">';
       PHONE_ACCESS.filter(function(x){ return x.group===g; })
         .forEach(function(x){
           var on = phoneAccessOn(s, x.id);
@@ -10772,8 +10820,7 @@ function renderSettingsSection(id){
             '<span class="grow"><div class="t">'+esc(x.t)+'</div>'+
             '<div class="d" style="white-space:normal">'+esc(x.d)+'</div>'+
             (note ? '<div class="d" style="white-space:normal;margin-top:2px"><b>'+esc(note)+'</b></div>' : '')+
-            '<details class="permdet"><summary>Details</summary>'+
-            '<div class="d" style="white-space:normal">'+esc(x.more)+'</div></details></span>'+
+            setDetails(esc(x.more))+"</span>"+
             '<button class="switch'+(on?" on":"")+'" data-act="toggle-phone" data-id="'+x.id+
             '" aria-label="'+esc(x.t)+'"></button></div>';
         });
@@ -10786,6 +10833,7 @@ function renderSettingsSection(id){
   }
   /* privacy */
   sectionPage("Privacy & about",
+    setIntro("What stays on this phone, and the version.")+
     '<div class="card"><p style="margin:0 0 10px"><b>Your keys and chats stay on this device.</b></p>'+
     '<p class="small" style="margin:0 0 10px">Prizora has no account and no server of its own. A message goes directly from this phone to the provider you chose, with the key you saved for that provider — and nowhere else. Memory, drafts and photos in chats are stored only here. Deleting the app deletes everything in it, unless you exported a backup in Storage &amp; backup — that file is yours, and Prizora never sees it.</p>'+
     secretsPrivacyHtml()+
@@ -10795,7 +10843,7 @@ function renderSettingsSection(id){
     '<p class="small" style="margin:0 0 10px"><b>Plugins:</b> an MCP server you added sees only the tool calls you approved, with its own token and no other. What it returns goes to the model you are chatting with, so a plugin reading private things is only as private as that model. Nothing runs without your yes.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Files:</b> a PDF or document you attach or share is turned into text on this phone — nothing is uploaded to read it, and the original is not kept. That text then goes to the model you send it to, with every message in that chat, exactly like words you typed. A private document belongs on a model you trust; your own computer counts.</p>'+
     '<p class="small" style="margin:0"><b>Web search:</b> your provider\'s own, or a search service you set up. Prizora runs no search server and sees none of it.</p></div>'+
-    "<h2>About</h2>"+
+    setGroup("About")+
     '<div class="card small">Prizora '+esc(appVersion())+" — one app, every AI model. Bring your own model: "+
     "cloud providers, or your own computer. Token counts and tokens/sec marked ~ are close estimates.</div>");
 }
@@ -11307,7 +11355,7 @@ function renderAssistantForm(){
         '" placeholder="Exactly as the provider calls it" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">';
   }
   $app.innerHTML = topbar(f.id ? "Edit assistant" : "New assistant", "back-assistants")+
-  '<main id="asst-scroll"><div class="pad rise">'+
+  '<main id="asst-scroll"><div class="pad rise setpage">'+
     '<div style="display:flex;gap:13px;align-items:center;margin:2px 2px 4px">'+
       assistantAvatar({name:f.name||"Assistant", color:f.color, icon:f.icon})+
       '<p class="small" style="margin:0">A saved way of chatting: instructions, a model it likes, and chat settings. One tap starts a chat with it.</p></div>'+
@@ -11337,9 +11385,11 @@ function renderAssistantForm(){
       '<button class="choice'+(!f.thinking?" on":"")+'" data-act="asst-thinking" data-v="">Chat default</button>'+
       THINKING.map(t=>'<button class="choice'+(f.thinking===t.id?" on":"")+
         '" data-act="asst-thinking" data-v="'+t.id+'">'+t.label+"</button>").join("")+"</div>"+
+    '<div style="margin-top:16px">'+switchCard(
     switchRow("Fast answer","Skip thinking and reply straight away", !!f.fast, "asst-toggle-fast")+
     switchRow("Web search","Start its chats with web search on", !!f.search, "asst-toggle-search")+
-    switchRow("Plugins","Switch MCP plugins on in its chats — Prizora still asks before every call", f.plugins===true, "asst-toggle-plugins")+
+    switchRow("Plugins","Switch MCP plugins on in its chats", f.plugins===true, "asst-toggle-plugins", false,
+      "Prizora still asks before every call."))+"</div>"+
     (f.plugins===true && (DB.plugins||[]).length
       ? '<div style="margin:4px 2px 8px"><p class="hint" style="margin:0 0 8px">'+
         (Array.isArray(f.pluginIds)
@@ -11398,7 +11448,7 @@ function assistantsSectionHtml(){
           '<button class="minibtn danger" data-act="asst-delete" data-id="'+a.id+'">Delete</button>'+
         "</div></div>").join("")+"</div>"
     : '<div class="card small">No assistants yet. Make one — a Coder on your coding model, an everyday helper on a fast one — and start a chat with it in one tap.</div>';
-  return '<p class="sub">Saved ways of chatting: instructions, a preferred model, thinking, Fast and web search. They live only on this phone.</p>'+
+  return setIntro("Saved ways of chatting: instructions, a preferred model, thinking, Fast and web search.")+
     list+
     '<button class="btn primary" data-act="asst-new" style="margin-top:14px">+ New assistant</button>'+
     '<div class="groupt">Start from a template</div>'+
@@ -11457,10 +11507,8 @@ function renderPlugins(){
   }).join("");
   var mode = DB.settings.pluginPermissions;
   sectionPage("Plugins & MCP tools",
-    '<p class="sub">Plugins let the AI use tools outside Prizora — live documentation, '+
-    "your GitHub, a server on your own computer. They connect through MCP, the open "+
-    "standard for giving AI models tools. <b>Nothing runs without your permission:</b> "+
-    "Prizora shows you every call first and you say yes or no.</p>"+
+    setIntro("Tools outside Prizora — docs, GitHub, your computer. <b>Nothing runs without your permission.</b>")+
+    setDetails("Plugins connect through MCP, the open standard for giving AI models tools. Prizora shows you every call first and you say yes or no.")+
     '<input class="field searchbox" id="plugin-search" placeholder="Search plugins…" value="'+
       esc(pluginQuery)+'" autocomplete="off">'+
     (mine.length
@@ -11473,7 +11521,7 @@ function renderPlugins(){
       : "")+
     cats+
     (!cats && !mine.length ? '<p class="small faint">No plugins match that. A custom MCP server can be anything that speaks Streamable HTTP.</p>' : "")+
-    "<h2>Permissions</h2>"+
+    setGroup("Permissions")+
     '<div class="choices" style="padding:2px 2px 4px">'+
       '<button class="choice'+(mode==="ask"?" on":"")+'" data-act="plugin-perm-mode" data-v="ask">Ask every time</button>'+
       '<button class="choice'+(mode==="chat"?" on":"")+'" data-act="plugin-perm-mode" data-v="chat">Once per tool, per chat</button></div>'+
@@ -11481,11 +11529,11 @@ function renderPlugins(){
       ? "Prizora asks before every single tool call, harmless-looking ones included. Each sheet also offers “Allow for this chat” for that one tool."
       : "The first time a tool runs in a chat, Prizora asks; after your yes, that tool runs in that chat without asking again. A new chat asks fresh.")+
     " There is no silent always-allow in Prizora, on purpose. An allowance is tied to that server, that tool as last discovered, and the model and assistant it was given for — change any of them and Prizora asks again, saying what changed. Allowed tools can be forgotten from the chat's 3-dots menu.</p>"+
-    '<div class="card small" style="margin-top:18px"><b>Honest limits.</b> Plugins work in typed chat only — '+
+    setDetails("Plugins work in typed chat only — "+
     "a permission sheet mid-sentence would wreck live talk. Services that need a browser sign-in (OAuth) "+
     "are not supported yet. Servers that only speak stdio, or the older HTTP+SSE transport, cannot run on the "+
     "phone. And the model has to be able to call tools: coding models like Qwen usually do it best, small "+
-    "chat models may ignore plugins or fumble them. Tokens stay on this phone and go only to their own server — a redirect to a different server carries no key, session or arguments. One reply gets at most 16 plugin calls and about 96,000 characters of results. Stop asks the server to cancel too, but it cannot take back a call that already finished there, and a server can change what a tool does without changing its description between discoveries: the token you gave it is still the real boundary.</div>");
+    "chat models may ignore plugins or fumble them. Tokens stay on this phone and go only to their own server — a redirect to a different server carries no key, session or arguments. One reply gets at most 16 plugin calls and about 96,000 characters of results. Stop asks the server to cancel too, but it cannot take back a call that already finished there, and a server can change what a tool does without changing its description between discoveries: the token you gave it is still the real boundary.", "Honest limits"));
   var f=el("plugin-search");
   if(f) f.addEventListener("input", ()=>{
     pluginQuery=f.value; var pos=f.selectionStart; renderPlugins();
@@ -11532,7 +11580,7 @@ function renderPluginForm(){
   var title=f.id ? f.name : (e ? e.name : "Custom MCP server");
   var on=(f.tools||[]).filter(t=>t.enabled!==false).length;
   $app.innerHTML = topbar(title, "plugin-back")+
-  '<main id="plugin-scroll"><div class="pad rise">'+
+  '<main id="plugin-scroll"><div class="pad rise setpage">'+
     '<div style="display:flex;gap:13px;align-items:center;margin:2px 2px 6px">'+
       pluginTileHtml(e || f)+
       '<div style="min-width:0"><div style="font-weight:720;font-size:17px">'+esc(f.name||title)+"</div>"+
@@ -11543,9 +11591,10 @@ function renderPluginForm(){
             (f.protocolVersion?" · MCP "+esc(f.protocolVersion):"")+"</div>" : "")+
       "</div></div>"+
     (e && e.notes ? '<div class="card small" style="margin-top:12px">'+esc(e.notes)+"</div>" : "")+
-    switchRow("Available",
-      "You switch plugins on in each chat's 3-dots menu in the drawer, and Prizora asks your permission for every call",
-      f.enabled!==false, "plugin-toggle-enabled")+
+    switchCard(switchRow("Available",
+      "Switch it on in each chat's 3-dots menu.",
+      f.enabled!==false, "plugin-toggle-enabled", false,
+      "Prizora asks your permission for every call."))+
     '<label class="fl" for="pl-name">NAME</label>'+
     '<input class="field" id="pl-name" value="'+esc(f.name)+'" placeholder="My MCP server" autocomplete="off" maxlength="60">'+
     '<label class="fl" for="pl-url">MCP ADDRESS</label>'+
@@ -11568,7 +11617,7 @@ function renderPluginForm(){
       '<p class="hint">Only if the server asks for a header of its own. The token above already goes as Authorization: Bearer.</p></div></details>'+
     (f.result ? '<div class="notice '+(f.result.ok?"ok":"err")+'">'+esc(f.result.msg)+"</div>" : "")+
     (f.tools && f.tools.length
-      ? "<h2>Tools · "+on+" of "+f.tools.length+" on</h2>"+
+      ? setGroup("Tools · "+on+" of "+f.tools.length+" on")+
         (f.tools.length>20
           ? '<p class="hint" style="margin:0 3px 8px">That is a lot of tools for a small local model to hold in its head — every one costs context in each reply. Switching off the ones you will not use makes replies faster and smarter.</p>' : "")+
         '<div class="card" style="padding:4px 16px">'+f.tools.map(t=>
