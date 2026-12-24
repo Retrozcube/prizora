@@ -7,4 +7,7 @@
     <string name="shortcut_new_long">New Prizora chat</string>
     <string name="assistant_label">Prizora</string>
     <string name="recognition_label">Prizora (assistant only — uses your phone\'s recognizer)</string>
+    <string name="notification_listener_label">Prizora notification summaries</string>
+    <string name="accessibility_label">Prizora screen access</string>
+    <string name="accessibility_description">Only if you switch Screen access on in Prizora Settings, then turn this on here: Prizora can read the words on the current screen when you ask about it, and tap or scroll only when you confirm each action on a card in the chat. Nothing is watched or recorded, password fields are never read, and nothing is tapped silently.</string>
 </resources>

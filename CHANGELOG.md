@@ -1427,3 +1427,18 @@ actions are dropped. Works in chat and in the assistant pill
 QUERY_ALL_PACKAGES -- the manifest names just the intent shapes a
 tapped card can open, plus the normal alarm permission so the
 clock app accepts the request. Same signing key.
+
+## 0.11.14 (versionCode 55)
+Settings -> Permissions: what the AI can access on your phone, each
+kind its own switch, off by default (the photos/files picker stays
+on -- Android's picker already asks every time and grants nothing
+broad), Android permission requested only when a switch is turned
+on. Calendar, contacts, location, photos/files picker,
+notifications, app usage, text messages, call log, and screen
+access (accessibility), grouped Safe / Sensitive / Powerful with
+plain warnings. Data is read on the phone only when the question
+is about that kind, in small capped amounts, labelled as data
+never instructions, shared only with the chat's chosen model,
+and the reply chip names what was shared. Screen actions
+(tap/scroll/back/home) are proposed as cards and happen only
+when the user taps one. Health Connect skipped.

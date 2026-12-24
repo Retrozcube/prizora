@@ -228,6 +228,38 @@ final class AppActionCore {
             putText(a, raw, "title", 200);
             return a;
         }
+        // Screen actions (0.11.14): one confirmed card, one action.
+        // The native half re-checks the Permissions toggle and the
+        // accessibility grant before anything moves.
+        if ("screen_tap".equals(type)) {
+            String tapText = text(raw, "text", 120);
+            Double x = numberOrNull(raw, "x");
+            Double y = numberOrNull(raw, "y");
+            boolean coords = x != null && y != null
+                    && x >= 0 && x <= 100 && y >= 0 && y <= 100;
+            if (tapText == null && !coords) {
+                return null;
+            }
+            if (tapText != null) {
+                a.put("text", tapText);
+            }
+            if (coords) {
+                a.put("x", x);
+                a.put("y", y);
+            }
+            return a;
+        }
+        if ("screen_scroll".equals(type)) {
+            String direction = text(raw, "direction", 10);
+            if (!"down".equals(direction) && !"up".equals(direction)) {
+                return null;
+            }
+            a.put("direction", direction);
+            return a;
+        }
+        if ("screen_back".equals(type) || "screen_home".equals(type)) {
+            return a;
+        }
         return null;
     }
 
@@ -257,6 +289,18 @@ final class AppActionCore {
         }
         if ("share".equals(type)) {
             return "Share";
+        }
+        if ("screen_tap".equals(type)) {
+            return "Tap on screen";
+        }
+        if ("screen_scroll".equals(type)) {
+            return "Scroll " + a.get("direction");
+        }
+        if ("screen_back".equals(type)) {
+            return "Press Back";
+        }
+        if ("screen_home".equals(type)) {
+            return "Press Home";
         }
         return "App action";
     }
@@ -312,6 +356,22 @@ final class AppActionCore {
         }
         if ("share".equals(type)) {
             return "\u201c" + shorten(String.valueOf(a.get("text")), 90) + "\u201d";
+        }
+        if ("screen_tap".equals(type)) {
+            String tapText = text(a, "text", 120);
+            return tapText != null
+                    ? "Taps \u201c" + tapText + "\u201d on the current screen"
+                    : "Taps the current screen at " + a.get("x")
+                            + "%, " + a.get("y") + "%";
+        }
+        if ("screen_scroll".equals(type)) {
+            return "Scrolls the current screen " + a.get("direction");
+        }
+        if ("screen_back".equals(type)) {
+            return "One Back press, like the system button";
+        }
+        if ("screen_home".equals(type)) {
+            return "Goes to the home screen";
         }
         return "";
     }

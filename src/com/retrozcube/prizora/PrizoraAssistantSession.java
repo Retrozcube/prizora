@@ -2042,8 +2042,30 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         final AssistantCore.Config used = config;
         new Thread(new Runnable() {
             @Override public void run() {
+                // Phone data (0.11.14): only kinds the question is
+                // about, switched on in Settings -> Permissions,
+                // and granted -- re-checked in PhoneAccess.
+                String phoneContext = "";
+                try {
+                    AssistantCore.Message last = t.chat.lastUser();
+                    java.util.List<String[]> items =
+                            PhoneAccess.contextItems(getContext(),
+                                    last == null ? "" : last.content);
+                    phoneContext = PhoneAccessCore.contextText(items);
+                    if (!items.isEmpty()) {
+                        StringBuilder shared = new StringBuilder(
+                                "Shared with the model: ");
+                        for (int i = 0; i < items.size(); i++) {
+                            if (i > 0) shared.append(", ");
+                            shared.append(PhoneAccessCore.label(
+                                    items.get(i)[0]));
+                        }
+                        t.msg.note = shared.toString();
+                    }
+                } catch (Exception ignored) { }
                 final AssistantModelClient.Result result = t.client.send(
                         used, conn, t.chat, t.msg, t.voice, search,
+                        phoneContext,
                         new AssistantModelClient.Listener() {
                             @Override public void onDelta() { deltaArrived(t); }
                         });

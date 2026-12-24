@@ -116,6 +116,11 @@ final class AssistantStore {
         return AssistantCore.configFrom(core, active, opener);
     }
 
+    /** core.json as a map, or null. Phone access reads its toggles. */
+    Map<String, Object> coreMap() {
+        return readJsonWithBak(new File(root, "core.json"));
+    }
+
     /**
      * Save the dialog's chat to the inbox. Revision first, then an
      * atomic write with the previous copy kept, the same dance the

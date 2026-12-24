@@ -1510,6 +1510,14 @@ function defaultSettings(){
            serverUrl:"", serverKey:"", serverModel:"kokoro",
            serverVoice:"af_heart"},
     notifications:false,
+    /* 0.11.14: phone access, every kind off until switched on in
+       Settings -> Permissions -- except photos & files, which
+       already worked through the system picker (it asks every
+       time, no broad permission), so that switch starts on and
+       turning it off hides the picker buttons. */
+    phoneAccess:{calendar:false, contacts:false, location:false,
+      photos:true, notifications:false, sms:false, calllog:false,
+      usage:false, accessibility:false},
     textSize:"normal",   /* 0.6.0: small|normal|large|extra */
     /* 0.4.0 additive: "ask" = before every plugin tool call (the
        default, always), "chat" = once per tool per chat. There is
@@ -1543,7 +1551,7 @@ function migrateDB(d){
     if(d.settings[k]===undefined || d.settings[k]===null && def[k]!==null) d.settings[k]=def[k];
   });
   /* Nested settings: fill missing fields, keep anything saved. */
-  ["searchService","voice","updates"].forEach(function(k){
+  ["searchService","voice","updates","phoneAccess"].forEach(function(k){
     if(!d.settings[k] || typeof d.settings[k]!=="object") d.settings[k]={};
     Object.keys(def[k]).forEach(function(f){
       if(d.settings[k][f]===undefined) d.settings[k][f]=def[k][f];
@@ -1967,7 +1975,13 @@ var ACTION_INSTRUCTION =
   "call {number (only a number the user gave you), label} -- opens "+
   "the dialer, never auto-calls; "+
   "open_app {app (the app's name)}; "+
-  "share {title, text}. "+
+  "share {title, text}; "+
+  "screen_tap {text (words on the current screen), or x and y "+
+  "as screen percentages}, screen_scroll {direction down|up}, "+
+  "screen_back {}, screen_home {} -- screen actions only work "+
+  "if the user switched Screen access on, and each one still "+
+  "needs their tap on its card, so propose one at a time and "+
+  "never claim you tapped anything. "+
   "Only add a block when the user asked for that action or clearly "+
   "wants it. Never invent a phone number, address or time they did "+
   "not give; ask instead. Do not mention the block or JSON itself.";
@@ -2067,6 +2081,20 @@ function validateAppAction(raw){
     if(!text) return null;
     a.text=text; put("title",200); return a;
   }
+  if(type==="screen_tap"){
+    var tapText=actionText(raw.text,120);
+    var coords=(typeof raw.x==="number" && typeof raw.y==="number" &&
+      raw.x>=0 && raw.x<=100 && raw.y>=0 && raw.y<=100);
+    if(!tapText && !coords) return null;
+    if(tapText) a.text=tapText;
+    if(coords){ a.x=raw.x; a.y=raw.y; }
+    return a;
+  }
+  if(type==="screen_scroll"){
+    if(raw.direction!=="down" && raw.direction!=="up") return null;
+    a.direction=raw.direction; return a;
+  }
+  if(type==="screen_back" || type==="screen_home") return a;
   return null;
 }
 function parseAppActions(content){
@@ -2091,7 +2119,9 @@ function stripAppActions(content){
 function appActionTitle(a){
   return {calendar:"Add to calendar",maps:"Open in Maps",
     alarm:"Set an alarm",timer:"Start a timer",sms:"Draft a text",
-    call:"Call",share:"Share"}[a.type] ||
+    call:"Call",share:"Share",screen_tap:"Tap on screen",
+    screen_back:"Press Back",screen_home:"Press Home"}[a.type] ||
+    (a.type==="screen_scroll" ? "Scroll "+a.direction : null) ||
     (a.type==="open_app" ? "Open "+a.app : "App action");
 }
 function appActionDetail(a){
@@ -2126,7 +2156,81 @@ function appActionDetail(a){
       " \u00b7 opens the dialer, never auto-calls";
   if(a.type==="open_app") return "Opens the app on this phone";
   if(a.type==="share") return "\u201c"+short(a.text)+"\u201d";
+  if(a.type==="screen_tap")
+    return a.text ? "Taps \u201c"+a.text+"\u201d on the current screen"
+      : "Taps the current screen at "+a.x+"%, "+a.y+"%";
+  if(a.type==="screen_scroll") return "Scrolls the current screen "+a.direction;
+  if(a.type==="screen_back") return "One Back press, like the system button";
+  if(a.type==="screen_home") return "Goes to the home screen";
   return "";
+}
+
+
+/* Phone access (0.11.14): what the AI may see of this phone.
+   Every kind is a switch in Settings -> Permissions, off by
+   default (photos & files excepted -- the system picker already
+   asked every time). A question only shares a kind it is about,
+   amounts are capped natively, the reply shows a chip naming
+   what was shared, and the data goes only to the model the user
+   chose for that chat. PhoneAccessCore.java carries the same
+   relevance rules for the assistant pill -- keep them in step. */
+var PHONE_ACCESS = [
+  {id:"calendar", group:"Safe", t:"Calendar",
+   d:"Upcoming events, so \u201cwhat's on Friday?\u201d works. Next 14 days, at most 20 events, only when you ask about your schedule."},
+  {id:"contacts", group:"Safe", t:"Contacts",
+   d:"Name lookup, so \u201ctext Helen\u201d can find the number. Only contacts matching a name in your question, at most 5."},
+  {id:"location", group:"Safe", t:"Location",
+   d:"Where the phone is, for \u201cnear me\u201d questions. One fix, only when you ask something nearby."},
+  {id:"photos", group:"Safe", t:"Photos & files",
+   d:"The photo and file pickers in chat. No broad permission: Android's picker asks every time, and only what you pick is shared. On already, because it already worked this way; off hides the picker buttons."},
+  {id:"notifications", group:"Sensitive", t:"Notifications",
+   d:"Recent notifications, so \u201cwhat did I miss?\u201d works. Android sends these to a special access screen to grant. Prizora keeps the last 15 on this phone; they are shared only when you ask."},
+  {id:"usage", group:"Sensitive", t:"App usage",
+   d:"Screen time per app, last 7 days, top 10. Android sends this to a special access screen to grant."},
+  {id:"sms", group:"Sensitive", t:"Text messages",
+   d:"Your 10 most recent texts, only when you ask about them. This is other people's words too -- think before switching it on, and remember a cloud model would see them."},
+  {id:"calllog", group:"Sensitive", t:"Call log",
+   d:"Your 10 most recent calls -- who, when, how long -- only when you ask. Same warning as texts."},
+  {id:"accessibility", group:"Powerful", t:"Screen access (accessibility)",
+   d:"The strongest switch. Prizora can read the words on the current screen when you ask about it, and tap or scroll -- but only one action at a time, from a card you tap to confirm, never silently. Password fields are never read. Android grants this in its accessibility settings. Honest warning: Google Play restricts accessibility to apps that need it for accessibility, so this could block a Play Store release; sideloading is unaffected."}
+];
+function phoneAccessOn(settings, kind){
+  return !!(settings && settings.phoneAccess &&
+    settings.phoneAccess[kind]===true);
+}
+function phoneAccessKinds(text){
+  var t=" "+String(text||"").toLowerCase()+" ", out=[];
+  function has(re){ return re.test(t); }
+  if(has(/\b(calendar|schedule|agenda|appointments?|meetings?|what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight)|what do i have|am i free|am i busy|free (today|tomorrow|tonight|this)|plans? (today|tomorrow|tonight|this week|for))\b/)) out.push("calendar");
+  if(has(/\b(contacts?|phone ?book|number for|(text|message|call|ring|phone) [a-z]+|who is [a-z]+ in my)\b/)) out.push("contacts");
+  if(has(/\b(near me|nearby|where am i|around here|closest|nearest|directions? to|weather (here|today|outside)|how far (is|to))\b/)) out.push("location");
+  if(has(/\b(notifications?|buzzing|alerts?|what did i miss|missed (anything|any))\b/)) out.push("notifications");
+  if(has(/\b(text messages?|texts? from|who texted|sms|messages? from|my messages|read my texts?)\b/)) out.push("sms");
+  if(has(/\b(call log|who called|missed calls?|recent calls?|last call)\b/)) out.push("calllog");
+  if(has(/\b(screen ?time|app usage|most used apps?|time on my phone|phone usage|which apps?)\b/)) out.push("usage");
+  if(has(/\b(on my screen|this screen|what'?s on (the|this)|tap |press the|click |scroll (down|up)|go back|press back|home screen button)\b/)) out.push("accessibility");
+  return out;
+}
+/* Ask the phone for this question's context. Native re-checks
+   every switch and grant, so a kind that is off or revoked
+   shares nothing even if this side asked. */
+function phoneContextFor(text){
+  if(typeof DB==="undefined" || !DB) return {text:"", shared:[]};
+  var kinds = phoneAccessKinds(text).filter(function(k){
+    return phoneAccessOn(DB.settings, k);
+  });
+  if(!kinds.length || !nativeHas("phoneContext"))
+    return {text:"", shared:[]};
+  try{
+    var got = JSON.parse(nativeCall("phoneContext", String(text||""))||"{}");
+    return {text:String(got.text||""),
+            shared:Array.isArray(got.shared)?got.shared:[]};
+  }catch(e){ return {text:"", shared:[]}; }
+}
+function phoneStatus(){
+  if(!nativeHas("phoneStatus")) return null;
+  try{ return JSON.parse(nativeCall("phoneStatus")||"null"); }
+  catch(e){ return null; }
 }
 
 function buildSystemPrompt(o){
@@ -5888,6 +5992,7 @@ if(typeof module!=="undefined" && module.exports){
     PDF_INSTRUCTION:PDF_INSTRUCTION,FILE_INSTRUCTION:FILE_INSTRUCTION,wantsPdf:wantsPdf,wantsExport:wantsExport,
     ACTION_INSTRUCTION:ACTION_INSTRUCTION,parseAppActions:parseAppActions,stripAppActions:stripAppActions,
     validateAppAction:validateAppAction,appActionTitle:appActionTitle,appActionDetail:appActionDetail,
+    PHONE_ACCESS:PHONE_ACCESS,phoneAccessKinds:phoneAccessKinds,phoneAccessOn:phoneAccessOn,
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
@@ -6509,7 +6614,20 @@ function b64ToText(b64){
 window.__prizoraNativeEvent = function(channel, type, payloadBase64){
   var p = {};
   try{ p = JSON.parse(b64ToText(payloadBase64)||"{}") || {}; }catch(e){}
-  if(channel==="permission" && type==="result"){
+  if(channel==="phone"){
+    /* Permissions tab (0.11.14): a grant result, or back from an
+       Android special-access screen -- either way the tab
+       re-reads reality, and a denied kind stays off. */
+    if(type==="result" && p.kind){
+      if(!DB.settings.phoneAccess) DB.settings.phoneAccess={};
+      DB.settings.phoneAccess[p.kind] = !!p.granted;
+      save();
+      toast(p.granted ? "On -- only shared when you ask about it"
+        : "Not granted, so it stays off");
+    }
+    if(screen==="settings" && settingsSection==="permissions")
+      renderSettings();
+  } else if(channel==="permission" && type==="result"){
     (permissionWaiters[p.name]||[]).splice(0).forEach(r=>r(!!p.granted));
   } else if(channel==="speech"){
     if(speechHandler) speechHandler(type, p);
@@ -7288,6 +7406,10 @@ function buildHistory(c, opts){
        could refuse for breaking alternation. */
     if(i===latestUser && opts.searchContext)
       text += "\n\n"+opts.searchContext;
+    /* Phone data the user allowed for this question (0.11.14),
+       same seat, labelled data in its own block. */
+    if(i===latestUser && opts.phoneContext)
+      text += "\n\n"+opts.phoneContext;
     /* Attached documents on the turn that attached them, every
        request, typed or live (0.7.0): these APIs remember nothing
        between requests, so leaving a file out of a follow-up would
@@ -7499,6 +7621,12 @@ async function generate(c, opts){
   }
   if(stopRequested) return finish({cancelled:true});
 
+  /* Phone access (0.11.14): only kinds this question is about,
+     switched on, and granted. The chip under the reply names
+     what was shared; the data itself is never saved in the chat. */
+  var phone = continuing ? {text:"", shared:[]}
+    : phoneContextFor(lastUser && lastUser.content);
+  if(phone.shared.length) msg.phoneShared = phone.shared;
   if(route.kind==="none" && opts.onPhase) opts.onPhase("thinking");
   var fastVoice = !!opts.voice && DB.settings.voice.fastVoice!==false;
   var level = fastVoice ? "none" : chatThinking(c);
@@ -7530,6 +7658,7 @@ async function generate(c, opts){
     var body = {model:c.model, stream:true,
       messages:buildHistory(c, {system:sys, noImages:noImages, exclude:msg,
                                  searchContext:searchContext,
+                                 phoneContext:phone.text,
                                  transientImage:opts.transientImage,
                                  transientImages:opts.transientImages})
                  .concat(continuing ? [
@@ -8573,6 +8702,9 @@ function messageHtml(c, m, idx){
     h += '<div class="body faint">(No reply text came back.)</div>';
   if(m.error) h += '<div class="notice err" style="margin:4px 0 0">'+esc(m.error)+"</div>";
   h += sourcesHtml(m);
+  if(m.phoneShared && m.phoneShared.length)
+    h += '<div class="statline"><span class="searched">Shared with the model: '+
+      esc(m.phoneShared.join(", "))+"</span></div>";
   if(!live && m.content){
     var askedKind=null;
     for(var pi=idx-1; pi>=0; pi--){
@@ -10207,6 +10339,12 @@ function settingsSections(){
      d:"New versions from GitHub, installed in place",
      v:pendingUpdate() ? pendingUpdate().version+" available" : "v"+appVersion(),
      k:"update upgrade version github download install new about"},
+    {id:"permissions", t:"Permissions", icon:ICON.help.replace("<svg",'<svg width="20" height="20"'),
+     d:"What the AI can access on your phone",
+     v:(function(){ var on=PHONE_ACCESS.filter(function(x){
+       return phoneAccessOn(s,x.id); }).length;
+       return on ? on+" on" : "All off"; })(),
+     k:"permissions phone access calendar contacts location notifications sms texts call log usage screen accessibility"},
     {id:"privacy", t:"Privacy & about", icon:ICON.help.replace("<svg",'<svg width="20" height="20"'),
      d:"What stays on this phone, and the version", v:"v"+appVersion(), k:"privacy data keys microphone camera about version"}
   ];
@@ -10218,7 +10356,7 @@ var SETTINGS_GROUPS = [
   {t:"Models & connections", ids:["connections","assistants","plugins","search"]},
   {t:"Chat", ids:["memory","context","thinking","compact","textsize"]},
   {t:"Voice & assistant", ids:["assistant","voice","sharing","notifications"]},
-  {t:"Data & app", ids:["storage","updates","privacy"]}
+  {t:"Data & app", ids:["permissions","storage","updates","privacy"]}
 ];
 var SETTINGS_QUICK = ["connections","assistant","storage","updates"];
 function renderSettings(){
@@ -10593,6 +10731,44 @@ function renderSettingsSection(id){
     }
     hideUpdateNotice();
     return sectionPage("App updates", updatesSectionHtml());
+  }
+  if(id==="permissions"){
+    var status = phoneStatus();
+    if(!status) return sectionPage("Permissions",
+      '<div class="card small">Phone access needs the Prizora Android app -- this copy is running in a browser, so there is no phone to share.</div>');
+    var groups = ["Safe","Sensitive","Powerful"];
+    var body = '<p class="sub">What the AI can access on your phone. '+
+      'Every switch starts off. Turning one on asks Android for that '+
+      'permission then, and only then. Data is read on this phone, '+
+      'only when your question is about it, in small capped amounts, '+
+      'and goes only to the model you chose for that chat -- a cloud '+
+      'model would see it, your own computer keeps it at home. The '+
+      'reply shows a chip naming what was shared. No telemetry, '+
+      'ever: Prizora has no server to send it to.</p>';
+    groups.forEach(function(g){
+      body += "<h2>"+g+"</h2>"+'<div class="card">';
+      PHONE_ACCESS.filter(function(x){ return x.group===g; })
+        .forEach(function(x){
+          var on = phoneAccessOn(s, x.id);
+          var granted = status[x.id]===true;
+          var state = on && granted ? "On"
+            : on ? "On in Prizora, waiting for Android -- tap the switch off and on, or grant it in Android Settings"
+            : granted ? "Off in Prizora (Android permission still granted; Prizora will not read or share it)"
+            : "Off";
+          body += '<div class="menuitem" style="padding-left:2px;padding-right:2px;align-items:flex-start">'+
+            '<span class="grow"><div class="t">'+esc(x.t)+'</div>'+
+            '<div class="d" style="white-space:normal">'+esc(x.d)+'</div>'+
+            '<div class="d" style="white-space:normal;margin-top:4px"><b>'+esc(state)+'</b></div></span>'+
+            '<button class="switch'+(on?" on":"")+'" data-act="toggle-phone" data-id="'+x.id+
+            '" aria-label="'+esc(x.t)+'"></button></div>';
+        });
+      body += "</div>";
+    });
+    body += '<p class="hint">Turning a switch off stops sharing at once. '+
+      'To take the Android permission itself back, use Android Settings '+
+      '-- Apps -- Prizora -- Permissions (special access lives in its '+
+      'own Android screens). Either gate being off means nothing is read.</p>';
+    return sectionPage("Permissions", body);
   }
   /* privacy */
   sectionPage("Privacy & about",
@@ -11859,9 +12035,11 @@ function renderOverlay(){
     var visionWarn = !!(c.model && !looksVisionCapable(c.model));
     var tn = conn && !c.fast
       ? thinkingSupportNote(detectProvider(conn,c.model), c.model, level) : null;
+    var pickerOn = phoneAccessOn(DB.settings, "photos");
     $ov.innerHTML = sheet("Add & options", '<div class="opt">'+
+      (pickerOn ? "" : '<p class="hint" style="margin:0 4px 10px">Photos &amp; files are off in Settings \u2192 Permissions.</p>')+
       '<div class="setlist">'+
-      '<button class="setitem" data-act="add-photos" '+
+      '<button class="setitem" data-act="add-photos" '+(pickerOn?"":"disabled ")+
         'aria-label="Photos — up to three, shrunk on this phone, sent with your next message">'+
         '<span class="brand">'+ICON.photo+'</span><span class="grow">'+
         '<div class="t">Photos</div>'+
@@ -11869,7 +12047,7 @@ function renderOverlay(){
           " may not be able to see pictures — a vision model is needed.</div>" : "")+
         '</span><span class="val">'+
         (pendingPhotos.length ? pendingPhotos.length+" added" : "Up to 3")+"</span></button>"+
-      '<button class="setitem" data-act="add-files" aria-label="'+
+      '<button class="setitem" data-act="add-files" '+(pickerOn?"":"disabled ")+'aria-label="'+
         (nativeHas("pickFiles")
           ? "PDFs and files — PDF, Word, PowerPoint, Excel, text, code, CSV, JSON, read on this phone, sent to the model you pick"
           : "PDFs and files — text, code, CSV and JSON here; PDFs and Office documents need the Android app")+'">'+
@@ -13588,6 +13766,22 @@ document.addEventListener("click", function(e){
       if(pr){ s.updates.dismissedVersion = pr.version; save(); }
       hideUpdateNotice(); break; }
     case "toggle-websearch": readSearchFields(); s.webSearch = s.webSearch!==true; save(); renderSettings(); break;
+    case "toggle-phone": {
+      if(!s.phoneAccess) s.phoneAccess={};
+      if(s.phoneAccess[id]===true){
+        s.phoneAccess[id]=false; save(); renderSettings();
+        toast("Off -- nothing more will be shared");
+      } else if(id==="photos"){
+        s.phoneAccess[id]=true; save(); renderSettings();
+      } else if(nativeHas("phoneRequest")){
+        /* On only when Android says yes (the phone/result event);
+           special access opens Android's screen and the tab
+           re-reads reality when the user comes back. */
+        s.phoneAccess[id]=true; save(); renderSettings();
+        nativeCall("phoneRequest", id);
+      }
+      break;
+    }
     case "search-mode": readSearchFields(); s.searchMode=t.getAttribute("data-v"); save(); renderSettings(); break;
     case "search-kind": readSearchFields(); s.searchService.kind=t.getAttribute("data-v"); s.searchService.apiKey=searchKey(s.searchService); searchTest=null; save(); renderSettings(); break;
     case "search-save": readSearchFields(); toast("Web search saved"); refreshSearchUsage(true); renderSettings(); break;

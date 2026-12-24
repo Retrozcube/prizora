@@ -4358,8 +4358,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="54"/.test(manifest) && /versionName="0\.11\.13"/.test(manifest),
-     "0.11.13, versionCode 54");
+  ok(/versionCode="55"/.test(manifest) && /versionName="0\.11\.14"/.test(manifest),
+     "0.11.14, versionCode 55");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -4491,6 +4491,7 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       path.join(__dirname,"../src/com/retrozcube/prizora/HttpRedirects.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/CircleCore.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantSearch.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/PhoneAccessCore.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/SecretBox.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/VoiceServerCore.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/VoiceServerTest.java"),
@@ -6178,10 +6179,10 @@ console.log("app actions (0.11.13)");
   ok(/queryIntentActivities/.test(exec) && /matchScore/.test(exec)
      && !/uses-permission[^>]*QUERY_ALL_PACKAGES/.test(manifest),
      "open-app by fuzzy launcher match, no broad package permission");
-  ok(!/READ_CALENDAR|WRITE_CALENDAR|SEND_SMS|CALL_PHONE|READ_CONTACTS/.test(manifest)
+  ok(!/WRITE_CALENDAR|SEND_SMS|CALL_PHONE/.test(manifest)
      && /com\.android\.alarm\.permission\.SET_ALARM/.test(manifest)
      && /<queries>/.test(manifest),
-     "no calendar/SMS/phone permission; alarm permission + queries only");
+     "app actions write nothing themselves; alarm permission + queries");
   ok(/ACTION_INSTRUCTION/.test(core) && /AppActionCore\.parseActions/.test(session)
      && /AppActions\.run/.test(session)
      && /stripActions\(msg\.content\)/.test(session),
@@ -6207,6 +6208,78 @@ console.log("app actions (0.11.13)");
     n += +said.match(/AppAction: (\d+) checks/)[1];
   }catch(e){
     if(e.code==="ENOENT") console.log("  skip - no JDK here, app action tests not run");
+    else throw e;
+  }
+}
+
+
+console.log("phone access (0.11.14)");
+{
+  eq(P.phoneAccessKinds("hello how are u"), [], "greeting shares nothing");
+  eq(P.phoneAccessKinds("write a poem about the sea"), [], "poem shares nothing");
+  eq(P.phoneAccessKinds("what's on my calendar Friday?"), ["calendar"], "calendar question");
+  eq(P.phoneAccessKinds("text Helen that I'm late"), ["contacts"], "text-a-name looks up contacts only");
+  eq(P.phoneAccessKinds("any good coffee near me?"), ["location"], "near-me is location");
+  eq(P.phoneAccessKinds("what did I miss?"), ["notifications"], "missed is notifications");
+  eq(P.phoneAccessKinds("who texted me?"), ["sms"], "who texted is sms");
+  eq(P.phoneAccessKinds("who called me today?"), ["contacts","calllog"].filter(k=>k==="calllog"), "who called is call log");
+  eq(P.phoneAccessKinds("what's my screen time?"), ["usage"], "screen time is usage");
+  eq(P.phoneAccessKinds("what's on my screen?"), ["accessibility"], "screen question");
+  const def=P.defaultSettings().phoneAccess;
+  ok(def.calendar===false && def.contacts===false && def.location===false
+     && def.notifications===false && def.sms===false && def.calllog===false
+     && def.usage===false && def.accessibility===false,
+     "every phone-access kind off by default");
+  ok(def.photos===true, "photos picker stays on (it already asked every time)");
+  const migrated=P.migrateDB({connections:[],chats:[],settings:{}});
+  ok(migrated.settings.phoneAccess.sms===false
+     && migrated.settings.phoneAccess.photos===true,
+     "old database gains the switches, off");
+  eq(P.PHONE_ACCESS.map(x=>x.id),
+     ["calendar","contacts","location","photos","notifications","usage","sms","calllog","accessibility"],
+     "all nine kinds in the tab");
+  ok(P.PHONE_ACCESS.every(x=>x.d && x.d.length>40),
+     "every kind explains what the AI gets");
+  const tap=P.validateAppAction({type:"screen_tap",text:"Send"});
+  ok(tap && tap.text==="Send" && P.appActionTitle(tap)==="Tap on screen",
+     "screen tap validates and labels");
+  ok(P.validateAppAction({type:"screen_tap",x:150,y:50})===null,
+     "off-screen tap refused");
+  ok(P.validateAppAction({type:"screen_scroll",direction:"sideways"})===null,
+     "sideways scroll refused");
+  const manifest=fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
+  for(const perm of ["READ_CALENDAR","READ_CONTACTS","ACCESS_FINE_LOCATION",
+      "READ_SMS","READ_CALL_LOG","PACKAGE_USAGE_STATS"])
+    ok(manifest.includes("android.permission."+perm), "manifest declares "+perm);
+  ok(/PrizoraNotificationListener/.test(manifest)
+     && /BIND_NOTIFICATION_LISTENER_SERVICE/.test(manifest)
+     && /PrizoraAccessibilityService/.test(manifest)
+     && /BIND_ACCESSIBILITY_SERVICE/.test(manifest),
+     "notification + accessibility services declared, system-bound");
+  ok(/id:"permissions"/.test(html) && /What the AI can access on your phone/.test(html)
+     && /data-act="toggle-phone"/.test(html),
+     "Permissions tab in settings");
+  ok(/phoneContextFor/.test(html) && /Shared with the model/.test(html),
+     "context fetched per question, chip names what was shared");
+
+  const cp=require("child_process"), os=require("os");
+  const jdk=path.join(__dirname,"../toolchain/jdk/bin");
+  const javac=fs.existsSync(path.join(jdk,"javac")) ? path.join(jdk,"javac") : "javac";
+  const java=fs.existsSync(path.join(jdk,"java")) ? path.join(jdk,"java") : "java";
+  try{
+    cp.execFileSync(javac,["-version"],{stdio:"pipe"});
+    const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-ptest-"));
+    cp.execFileSync(javac,["-d",out,
+      path.join(__dirname,"../src/com/retrozcube/prizora/AssistantJson.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/PhoneAccessCore.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/PhoneAccessTest.java")],
+      {stdio:"pipe"});
+    const said=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.PhoneAccessTest"],{encoding:"utf8"});
+    console.log(said.trimEnd());
+    n += +said.match(/PhoneAccess: (\d+) checks/)[1];
+  }catch(e){
+    if(e.code==="ENOENT") console.log("  skip - no JDK here, phone access tests not run");
     else throw e;
   }
 }

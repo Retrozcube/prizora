@@ -45,6 +45,32 @@ final class AppActions {
         if (a == null) {
             return "That action was not understood, so nothing was opened.";
         }
+        String type = String.valueOf(a.get("type"));
+        if (type.startsWith("screen_")) {
+            // One confirmed card, one action -- and both gates
+            // re-checked here: the Permissions toggle and the
+            // Android accessibility grant.
+            if (!PhoneAccess.enabled(context, "accessibility")
+                    || !PhoneAccess.granted(context, "accessibility")) {
+                return "Screen access is off. Turn it on in "
+                        + "Settings -> Permissions first.";
+            }
+            if ("screen_tap".equals(type)) {
+                Double x = a.get("x") instanceof Number
+                        ? ((Number) a.get("x")).doubleValue() : null;
+                Double y = a.get("y") instanceof Number
+                        ? ((Number) a.get("y")).doubleValue() : null;
+                return PrizoraAccessibilityService.tap(
+                        a.get("text") == null ? null
+                                : String.valueOf(a.get("text")), x, y);
+            }
+            if ("screen_scroll".equals(type)) {
+                return PrizoraAccessibilityService.scroll(
+                        "down".equals(String.valueOf(a.get("direction"))));
+            }
+            return PrizoraAccessibilityService.globalAction(
+                    "screen_home".equals(type) ? "home" : "back");
+        }
         try {
             Intent intent = intentFor(context, a);
             if (intent == null) {

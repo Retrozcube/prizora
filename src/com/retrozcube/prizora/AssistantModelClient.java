@@ -84,6 +84,13 @@ final class AssistantModelClient {
     Result send(AssistantCore.Config config, AssistantCore.Connection conn,
                 AssistantCore.Chat chat, AssistantCore.Message msg,
                 boolean voice, boolean searchOn, Listener listener) {
+        return send(config, conn, chat, msg, voice, searchOn, "", listener);
+    }
+
+    Result send(AssistantCore.Config config, AssistantCore.Connection conn,
+                AssistantCore.Chat chat, AssistantCore.Message msg,
+                boolean voice, boolean searchOn, String phoneContext,
+                Listener listener) {
         Result result = new Result();
         // Web (0.10.3), the app's routing: the provider's own search,
         // the user's service first and its snippets on the turn, or a
@@ -156,7 +163,8 @@ final class AssistantModelClient {
         while (true) {
             AssistantCore.Request request = AssistantCore.buildRequest(
                     config, conn, chat, msg, voice, withOptional,
-                    searchKind, context);
+                    searchKind, context,
+                    phoneContext == null ? "" : phoneContext);
             Attempt attempt;
             try {
                 attempt = attempt(request, msg, listener);

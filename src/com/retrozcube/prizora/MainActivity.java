@@ -229,6 +229,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_PERMISSION_AUDIO = 2001;
     private static final int REQUEST_PERMISSION_CAMERA = 2002;
     private static final int REQUEST_PERMISSION_NOTIFICATIONS = 2003;
+    private static final int REQUEST_PHONE_BASE = 2100;
     private static final String NOTIFICATION_CHANNEL_ID = "prizora_replies";
 
     private WebView webView;
@@ -529,6 +530,20 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
                                            int[] grantResults) {
+        if (requestCode >= REQUEST_PHONE_BASE
+                && requestCode < REQUEST_PHONE_BASE
+                        + PhoneAccessCore.KINDS.length) {
+            String kind = PhoneAccessCore.KINDS[
+                    requestCode - REQUEST_PHONE_BASE];
+            boolean granted = PhoneAccess.granted(this, kind);
+            if (granted && "location".equals(kind)) {
+                PhoneAccess.warmLocation(this);
+            }
+            emitNative("phone", "result",
+                    put(put(new JSONObject(), "kind", kind),
+                            "granted", granted));
+            return;
+        }
         String name = requestCode == REQUEST_PERMISSION_AUDIO ? "audio"
                 : requestCode == REQUEST_PERMISSION_CAMERA ? "camera"
                 : requestCode == REQUEST_PERMISSION_NOTIFICATIONS ? "notifications"
@@ -577,6 +592,52 @@ public class MainActivity extends Activity {
             }
         }
         emitNative("incoming", "assistant-sync", new JSONObject());
+        // Back from an Android special-access screen (0.11.14):
+        // the Permissions tab re-reads reality.
+        emitNative("phone", "resume", new JSONObject());
+    }
+
+    /** UI thread. One kind, from its Permissions switch turning on. */
+    private void requestPhoneAccess(String kind) {
+        if (!PhoneAccessCore.isKind(kind)) {
+            return;
+        }
+        if (PhoneAccess.granted(this, kind)) {
+            if ("location".equals(kind)) {
+                PhoneAccess.warmLocation(this);
+            }
+            emitNative("phone", "result",
+                    put(put(new JSONObject(), "kind", kind),
+                            "granted", true));
+            return;
+        }
+        String[] perms = PhoneAccess.runtimePermissions(kind);
+        if (perms != null) {
+            int index = 0;
+            for (int i = 0; i < PhoneAccessCore.KINDS.length; i++) {
+                if (PhoneAccessCore.KINDS[i].equals(kind)) {
+                    index = i;
+                }
+            }
+            try {
+                requestPermissions(perms, REQUEST_PHONE_BASE + index);
+            } catch (Exception e) {
+                emitNative("phone", "result",
+                        put(put(new JSONObject(), "kind", kind),
+                                "granted", false));
+            }
+            return;
+        }
+        Intent intent = PhoneAccess.specialAccessIntent(this, kind);
+        if (intent != null) {
+            try {
+                startActivity(intent);
+                return;
+            } catch (Exception ignored) { }
+        }
+        emitNative("phone", "result",
+                put(put(new JSONObject(), "kind", kind),
+                        "granted", false));
     }
 
     // Deliberately no onPause() work: the WebView is not paused, so a reply
@@ -3419,6 +3480,29 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() { requestNamedPermission(name); }
             });
+        }
+
+        // ---- Phone access (0.11.14). Status and context are reads;
+        // request is the one place an Android permission prompt or
+        // special-access screen is opened, and only from the
+        // Permissions tab switch being turned on.
+
+        @JavascriptInterface
+        public String phoneStatus() {
+            return PhoneAccess.statusJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void phoneRequest(final String kind) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { requestPhoneAccess(kind); }
+            });
+        }
+
+        @JavascriptInterface
+        public String phoneContext(String question) {
+            return PhoneAccess.contextJson(MainActivity.this,
+                    question == null ? "" : question);
         }
 
         @JavascriptInterface

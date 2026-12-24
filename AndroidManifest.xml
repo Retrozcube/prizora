@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.retrozcube.prizora"
-    android:versionCode="54"
-    android:versionName="0.11.13">
+    android:versionCode="55"
+    android:versionName="0.11.14">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -34,6 +34,20 @@
          No calendar, contacts, SMS or phone permission: those
          actions open the user's own app to confirm. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- Phone access (0.11.14): every one of these is asked only
+         when the user switches that kind on in Settings ->
+         Permissions, every switch starts off, and reading
+         re-checks the switch and the grant each time. Photos &
+         files need no permission (the system picker asks each
+         time); notifications, app usage and screen access are
+         special access granted in Android's own settings. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <!-- No MODIFY_AUDIO_SETTINGS: SpeechRecognizer and TextToSpeech manage
          their own audio routing/focus, and the shell never changes audio mode. -->
 
@@ -241,5 +255,35 @@
             android:name=".CircleCaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+        <!-- Phone access (0.11.14): notification summaries, only
+             after the user switches Notifications on in Settings
+             -> Permissions and grants notification access in
+             Android's settings. Only the system can bind it. -->
+        <service
+            android:name=".PrizoraNotificationListener"
+            android:label="@string/notification_listener_label"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <!-- Phone access (0.11.14): screen access, the strongest
+             switch, off by default and granted only in Android's
+             accessibility settings. Reads the current screen only
+             when asked; taps/scrolls only from a confirmed card,
+             one action at a time. Only the system can bind it. -->
+        <service
+            android:name=".PrizoraAccessibilityService"
+            android:label="@string/accessibility_label"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service" />
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

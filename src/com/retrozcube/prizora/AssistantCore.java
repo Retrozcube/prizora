@@ -74,6 +74,8 @@ final class AssistantCore {
         String searchKey = "";
         boolean searchKeyLocked;
         String searchUrl = "";
+        /** Phone-access kinds switched on (0.11.14), Settings-governed. */
+        final List<String> phoneAccess = new ArrayList<String>();
         /** Plain reason the setup could not be read, or null. */
         String problem;
 
@@ -267,6 +269,8 @@ final class AssistantCore {
                 config.searchKeyLocked = search.locked;
                 config.searchUrl = orEmpty(AssistantJson.string(svc, "url"));
             }
+            config.phoneAccess.addAll(
+                    PhoneAccessCore.enabledKinds(settings));
             config.defaultConnId = AssistantJson.string(settings, "defaultConnId");
             config.defaultModel = AssistantJson.string(settings, "defaultModel");
             Map<String, Object> voice = AssistantJson.object(settings.get("voice"));
@@ -595,7 +599,14 @@ final class AssistantCore {
             + "call {number (only a number the user gave you), label} "
             + "-- opens the dialer, never auto-calls; "
             + "open_app {app (the app's name)}; "
-            + "share {title, text}. "
+            + "share {title, text}; "
+            + "screen_tap {text (words on the current screen), or "
+            + "x and y as screen percentages}, screen_scroll "
+            + "{direction down|up}, screen_back {}, screen_home {} "
+            + "-- screen actions only work if the user switched "
+            + "Screen access on, and each one still needs their "
+            + "tap on its card, so propose one at a time and never "
+            + "claim you tapped anything. "
             + "Only add a block when the user asked for that action "
             + "or clearly wants it. Never invent a phone number, "
             + "address or time they did not give; ask instead. Do "
@@ -658,6 +669,14 @@ final class AssistantCore {
                                 Message generating, boolean voice,
                                 boolean withOptional, String searchKind,
                                 String searchContext) {
+        return buildRequest(config, conn, chat, generating, voice,
+                withOptional, searchKind, searchContext, "");
+    }
+
+    static Request buildRequest(Config config, Connection conn, Chat chat,
+                                Message generating, boolean voice,
+                                boolean withOptional, String searchKind,
+                                String searchContext, String phoneContext) {
         String provider = detectProvider(conn, chat.model);
         List<Object> messages = new ArrayList<Object>();
         String system = systemPrompt(config, voice);
@@ -688,9 +707,17 @@ final class AssistantCore {
                     || m.content == null || m.content.length() == 0) {
                 continue;
             }
-            String content = m == latestUser && searchContext != null
-                    && searchContext.length() > 0
-                    ? m.content + "\n\n" + searchContext : m.content;
+            String content = m.content;
+            if (m == latestUser && searchContext != null
+                    && searchContext.length() > 0) {
+                content += "\n\n" + searchContext;
+            }
+            // Phone data the user allowed for this question rides
+            // the same turn, labelled data in its own block.
+            if (m == latestUser && phoneContext != null
+                    && phoneContext.length() > 0) {
+                content += "\n\n" + phoneContext;
+            }
             if (m.image != null && m.image.length() > 0
                     && "user".equals(m.role)) {
                 // The circled crop rides its own turn on every request
