@@ -662,6 +662,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         TextView status;
         TextView meta;
         LinearLayout actions;
+        LinearLayout appActions;
         TextView sources;
         boolean sourcesOpen;
     }
@@ -2259,6 +2260,10 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         srcParams.topMargin = dp(8);
         box.addView(holder.sources, srcParams);
 
+        holder.appActions = new LinearLayout(context);
+        holder.appActions.setOrientation(LinearLayout.VERTICAL);
+        box.addView(holder.appActions);
+
         holder.meta = new TextView(context);
         holder.meta.setTextSize(13);
         holder.meta.setPadding(0, dp(6), 0, 0);
@@ -2294,7 +2299,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         holder.body.setVisibility(msg.content.length() > 0
                 ? View.VISIBLE : View.GONE);
         if (msg.content.length() > 0) {
-            String html = AssistantCore.markdownHtml(msg.content);
+            String html = AssistantCore.markdownHtml(
+                    AppActionCore.stripActions(msg.content));
             holder.body.setText(Build.VERSION.SDK_INT >= 24
                     ? Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY)
                     : Html.fromHtml(html));
@@ -2340,6 +2346,41 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 }
             }
         }
+        /* App action cards (0.11.13): tap-to-confirm buttons under
+           the reply, same validated actions as the main app. The
+           tap is the permission; the user's own app confirms. */
+        if (holder.appActions != null) {
+            holder.appActions.removeAllViews();
+            if (!msg.pending) {
+                for (final java.util.Map<String, Object> action
+                        : AppActionCore.parseActions(msg.content)) {
+                    TextView card = new TextView(getContext());
+                    card.setText(AppActionCore.title(action) + "\n"
+                            + AppActionCore.detail(action));
+                    card.setTextColor(INK);
+                    card.setTextSize(14);
+                    card.setPadding(dp(14), dp(10), dp(14), dp(10));
+                    card.setBackground(rounded(CHIP, EDGE, dp(16)));
+                    card.setClickable(true);
+                    card.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            String result = AppActions.run(getContext(),
+                                    AssistantJson.write(action));
+                            if (!"ok".equals(result)) {
+                                msg.note = result;
+                                updateMessage(msg);
+                            }
+                        }
+                    });
+                    LinearLayout.LayoutParams cp =
+                            new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    cp.topMargin = dp(8);
+                    holder.appActions.addView(card, cp);
+                }
+            }
+        }
         holder.actions.removeAllViews();
         if (msg.pending) {
             holder.actions.setVisibility(View.GONE);
@@ -2356,7 +2397,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                                         Context.CLIPBOARD_SERVICE);
                         if (clipboard != null) {
                             clipboard.setPrimaryClip(
-                                    ClipData.newPlainText("Prizora", msg.content));
+                                    ClipData.newPlainText("Prizora",
+                                            AppActionCore.stripActions(msg.content)));
                             copy.setText("Copied");
                         }
                     } catch (Exception ignored) { }

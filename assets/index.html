@@ -1940,12 +1940,201 @@ function wantsExport(text){
   return null;
 }
 function wantsPdf(text){ return wantsExport(text)==="pdf"; }
+/* App actions (0.11.13): the model proposes, the user taps, the
+   user's own app confirms. The fenced block is parsed and validated
+   here to draw cards, and validated again natively before any
+   intent is built. Nothing ever runs from the reply alone. */
+var ACTION_INSTRUCTION =
+  "You CAN interact with the user's other apps in Prizora: calendar, "+
+  "Maps, alarms, timers, text drafts, the dialer, opening apps, and "+
+  "sharing. When the user asks for one of those, say briefly what "+
+  "you have set up and end your reply with a fenced block like:\n"+
+  "```prizora-action\n"+
+  "{\"type\":\"calendar\",\"title\":\"Halo\",\"start\":\"2026-12-25T18:00\",\"durationMinutes\":60}\n"+
+  "```\n"+
+  "Prizora turns it into a button card under your reply. Nothing "+
+  "happens until the user taps it, and their own app asks them to "+
+  "confirm, so never say the event/alarm/text is already done -- say "+
+  "it is ready to add. One object, or a JSON array of up to 4. "+
+  "Types and fields: "+
+  "calendar {title, start (local time, YYYY-MM-DDTHH:MM), "+
+  "durationMinutes, location, description}; "+
+  "maps {query, or lat and lng, label}; "+
+  "alarm {hour (0-23), minute, label, days like [\"mon\",\"fri\"]}; "+
+  "timer {seconds, label}; "+
+  "sms {to (only a number the user gave you), body} -- a draft, "+
+  "never sent for them; "+
+  "call {number (only a number the user gave you), label} -- opens "+
+  "the dialer, never auto-calls; "+
+  "open_app {app (the app's name)}; "+
+  "share {title, text}. "+
+  "Only add a block when the user asked for that action or clearly "+
+  "wants it. Never invent a phone number, address or time they did "+
+  "not give; ask instead. Do not mention the block or JSON itself.";
+function actionText(v, max){
+  if(typeof v!=="string") return null;
+  var t=v.trim();
+  return (!t || t.length>max) ? null : t;
+}
+function actionWhole(v){
+  return (typeof v==="number" && isFinite(v) && Math.floor(v)===v) ? v : null;
+}
+function parseActionWhen(when){
+  if(typeof when!=="string") return null;
+  var w=when.trim().replace(" ","T");
+  if(/^\d{4}-\d{2}-\d{2}$/.test(w)) w+="T09:00";
+  var ms=Date.parse(w);
+  if(isNaN(ms)) return null;
+  var year=365*24*3600*1000, now=Date.now();
+  return (ms<now-year || ms>now+5*year) ? null : ms;
+}
+var ACTION_PHONE=/^\+?[0-9][0-9\s\-().]{2,24}$/;
+function validateAppAction(raw){
+  if(!raw || typeof raw!=="object" || Array.isArray(raw)) return null;
+  var type=actionText(raw.type,24);
+  if(!type) return null;
+  type=type.toLowerCase().replace(/-/g,"_");
+  var a={type:type};
+  function put(key,max){ var v=actionText(raw[key],max); if(v) a[key]=v; }
+  if(type==="calendar"){
+    var title=actionText(raw.title,200), start=parseActionWhen(raw.start);
+    if(start===null && typeof raw.startMs==="number"){
+      var yearMs=365*24*3600*1000, nowMs=Date.now();
+      if(raw.startMs>=nowMs-yearMs && raw.startMs<=nowMs+5*yearMs)
+        start=raw.startMs;
+    }
+    if(!title || start===null) return null;
+    a.title=title; a.startMs=start;
+    var end=parseActionWhen(raw.end), dur=actionWhole(raw.durationMinutes);
+    if(end===null && typeof raw.endMs==="number") end=raw.endMs;
+    if(dur===null || dur<1 || dur>7*24*60) dur=60;
+    a.endMs=(end!==null && end>start) ? end : start+dur*60000;
+    put("location",300); put("description",2000); return a;
+  }
+  if(type==="maps"){
+    var q=actionText(raw.query,300);
+    var coords=(typeof raw.lat==="number" && typeof raw.lng==="number" &&
+      raw.lat>=-90 && raw.lat<=90 && raw.lng>=-180 && raw.lng<=180);
+    if(!q && !coords) return null;
+    if(q) a.query=q;
+    if(coords){ a.lat=raw.lat; a.lng=raw.lng; }
+    put("label",120); return a;
+  }
+  if(type==="alarm"){
+    var hour=actionWhole(raw.hour), minute=actionWhole(raw.minute);
+    if(hour===null || minute===null || hour<0 || hour>23 ||
+       minute<0 || minute>59) return null;
+    a.hour=hour; a.minute=minute; put("label",120);
+    if(Array.isArray(raw.days)){
+      var days=[];
+      raw.days.forEach(function(d){
+        var day=null;
+        if(typeof d==="number" && d>=1 && d<=7) day=d;
+        else if(typeof d==="string"){
+          var names={sun:1,mon:2,tue:3,wed:4,thu:5,fri:6,sat:7};
+          day=names[d.trim().toLowerCase().slice(0,3)]||null;
+        }
+        if(day && days.indexOf(day)<0) days.push(day);
+      });
+      if(days.length) a.days=days;
+    }
+    return a;
+  }
+  if(type==="timer"){
+    var secs=actionWhole(raw.seconds);
+    if(secs===null || secs<1 || secs>24*3600) return null;
+    a.seconds=secs; put("label",120); return a;
+  }
+  if(type==="sms"){
+    var body=actionText(raw.body,2000), to=actionText(raw.to,32);
+    if(!body && !to) return null;
+    if(to && !ACTION_PHONE.test(to)) return null;
+    if(to) a.to=to;
+    a.body=body||""; return a;
+  }
+  if(type==="call"){
+    var number=actionText(raw.number,32);
+    if(!number || !ACTION_PHONE.test(number)) return null;
+    a.number=number; put("label",120); return a;
+  }
+  if(type==="open_app"){
+    var app=actionText(raw.app,80);
+    if(!app) return null;
+    a.app=app; return a;
+  }
+  if(type==="share"){
+    var text=actionText(raw.text,10000);
+    if(!text) return null;
+    a.text=text; put("title",200); return a;
+  }
+  return null;
+}
+function parseAppActions(content){
+  var out=[], re=/```prizora-action[ \t]*\r?\n([\s\S]*?)```/gi, m;
+  while((m=re.exec(String(content||""))) && out.length<4){
+    var parsed;
+    try{ parsed=JSON.parse(m[1].trim()); }catch(e){ continue; }
+    (Array.isArray(parsed)?parsed:[parsed]).forEach(function(item){
+      if(out.length>=4) return;
+      var valid=validateAppAction(item);
+      if(valid) out.push(valid);
+    });
+  }
+  return out;
+}
+function stripAppActions(content){
+  return String(content||"")
+    .replace(/```prizora-action[ \t]*\r?\n[\s\S]*?```/gi,"")
+    .replace(/```prizora-action[ \t]*\r?\n[\s\S]*$/i,"")
+    .replace(/\n{3,}/g,"\n\n").trim();
+}
+function appActionTitle(a){
+  return {calendar:"Add to calendar",maps:"Open in Maps",
+    alarm:"Set an alarm",timer:"Start a timer",sms:"Draft a text",
+    call:"Call",share:"Share"}[a.type] ||
+    (a.type==="open_app" ? "Open "+a.app : "App action");
+}
+function appActionDetail(a){
+  function short(t){ t=String(t||"").replace(/\s+/g," ").trim();
+    return t.length<=90 ? t : t.slice(0,89)+"\u2026"; }
+  if(a.type==="calendar"){
+    var when;
+    try{ when=new Date(a.startMs).toLocaleString(undefined,
+      {weekday:"short",day:"numeric",month:"short",
+       hour:"numeric",minute:"2-digit"}); }
+    catch(e){ when=new Date(a.startMs).toString(); }
+    return a.title+" \u00b7 "+when+(a.location?" \u00b7 "+a.location:"");
+  }
+  if(a.type==="maps") return a.label||a.query||(a.lat+", "+a.lng);
+  if(a.type==="alarm"){
+    var h12=a.hour%12===0?12:a.hour%12;
+    return h12+":"+(a.minute<10?"0":"")+a.minute+
+      (a.hour<12?" AM":" PM")+(a.label?" \u00b7 "+a.label:"");
+  }
+  if(a.type==="timer"){
+    var s=a.seconds;
+    var amount=s<60?s+" seconds":s%3600===0?(s/3600)+(s===3600?" hour":" hours")
+      :s%60===0?(s/60)+(s===60?" minute":" minutes")
+      :Math.floor(s/60)+" min "+(s%60)+" sec";
+    return amount+(a.label?" \u00b7 "+a.label:"");
+  }
+  if(a.type==="sms")
+    return (a.to?"To "+a.to+" \u00b7 ":"")+
+      (a.body?"\u201c"+short(a.body)+"\u201d":"Opens your messaging app");
+  if(a.type==="call")
+    return (a.label?a.label+" \u00b7 ":"")+a.number+
+      " \u00b7 opens the dialer, never auto-calls";
+  if(a.type==="open_app") return "Opens the app on this phone";
+  if(a.type==="share") return "\u201c"+short(a.text)+"\u201d";
+  return "";
+}
+
 function buildSystemPrompt(o){
   o = o||{};
   var parts=[];
   if(o.voice) parts.push(VOICE_INSTRUCTION + (o.fastVoice
     ? " Keep it brief — a few sentences unless asked for more." : ""));
-  else parts.push(PDF_INSTRUCTION);
+  else { parts.push(PDF_INSTRUCTION); parts.push(ACTION_INSTRUCTION); }
   if(o.liveCamera) parts.push(LIVE_CAMERA_INSTRUCTION);
   /* Voice/camera rules stay on top in live talk; the assistant the user
      set up comes next, then memory, then any search results. */
@@ -5697,6 +5886,8 @@ if(typeof module!=="undefined" && module.exports){
     contextLimitFromModel:contextLimitFromModel,parseModelMeta:parseModelMeta,
     shouldAutoCompact:shouldAutoCompact,memoryBlock:memoryBlock,buildSystemPrompt:buildSystemPrompt,
     PDF_INSTRUCTION:PDF_INSTRUCTION,FILE_INSTRUCTION:FILE_INSTRUCTION,wantsPdf:wantsPdf,wantsExport:wantsExport,
+    ACTION_INSTRUCTION:ACTION_INSTRUCTION,parseAppActions:parseAppActions,stripAppActions:stripAppActions,
+    validateAppAction:validateAppAction,appActionTitle:appActionTitle,appActionDetail:appActionDetail,
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
@@ -6587,7 +6778,7 @@ function exportUi(kind, action, c, m){
     else if(type==="error")
       toast(p.message || ("That "+meta.label+" could not be made."));
   };
-  nativeCall("exportFile", kind, action, pdfTitleHint(c), m.content);
+  nativeCall("exportFile", kind, action, pdfTitleHint(c), stripAppActions(m.content));
 }
 function savePdfUi(c, m){ exportUi("pdf","save",c,m); }
 function previewPdfUi(c, m){ exportUi("pdf","preview",c,m); }
@@ -8311,10 +8502,10 @@ function renderWelcome(){
    messages are never cached, and any edit is a new string. */
 var bodyCache = (typeof WeakMap!=="undefined") ? new WeakMap() : null;
 function cachedMarkdown(m){
-  if(!bodyCache || !m) return renderMarkdown(m && m.content);
+  if(!bodyCache || !m) return renderMarkdown(m && stripAppActions(m.content));
   var hit = bodyCache.get(m);
   if(hit && hit.content===m.content) return hit.html;
-  var html = renderMarkdown(m.content);
+  var html = renderMarkdown(stripAppActions(m.content));
   bodyCache.set(m, {content:m.content, html:html});
   return html;
 }
@@ -8377,7 +8568,7 @@ function messageHtml(c, m, idx){
   if(live && stream.statusText && (!m.content || /^Still waiting/.test(stream.statusText)))
     h += '<div class="statusline"><span class="dots"><i></i><i></i><i></i><i></i></span>'+esc(stream.statusText)+"</div>";
   if(m.content)
-    h += '<div class="body">'+(live?renderMarkdown(m.content):cachedMarkdown(m))+(live?'<span class="cursor"></span>':"")+"</div>";
+    h += '<div class="body">'+(live?renderMarkdown(stripAppActions(m.content)):cachedMarkdown(m))+(live?'<span class="cursor"></span>':"")+"</div>";
   else if(!live && !m.error && !m.interrupted)
     h += '<div class="body faint">(No reply text came back.)</div>';
   if(m.error) h += '<div class="notice err" style="margin:4px 0 0">'+esc(m.error)+"</div>";
@@ -8401,6 +8592,20 @@ function messageHtml(c, m, idx){
         '<button class="btn ghost" data-act="export-file" data-kind="'+askedKind+'" data-how="share" data-i="'+idx+'">Share</button>'+
         '</div></div></div>';
     }
+  }
+  if(!live && m.content){
+    /* App action cards (0.11.13): one per valid proposed action.
+       The tap is the permission -- nothing has happened yet, and
+       the user's own app confirms from there. */
+    parseAppActions(m.content).forEach(function(a, ai){
+      h += '<div class="pdfcard"><div class="pdfhead"><span class="pdficon">'+ICON.share+'</span>'+
+        '<span class="grow"><div class="pdftitle">'+esc(appActionTitle(a))+'</div>'+
+        '<div class="pdfsub">'+esc(appActionDetail(a))+'</div></span></div>'+
+        '<div class="pdfbtns"><div class="pdfbtnrow">'+
+        '<button class="btn primary" data-act="app-action" data-i="'+idx+'" data-a="'+ai+'">'+
+        esc(appActionTitle(a))+'</button>'+
+        '</div></div></div>';
+    });
   }
   var stats = [];
   if(m.searchLabel && !(m.sources && m.sources.length))
@@ -13619,7 +13824,17 @@ document.addEventListener("click", function(e){
     case "share-msg": {
       var sm2=c.messages[+t.getAttribute("data-i")];
       if(sm2 && sm2.content)
-        shareOrCopy(c.title || "Prizora", sm2.content);
+        shareOrCopy(c.title || "Prizora", stripAppActions(sm2.content));
+      break; }
+    case "app-action": {
+      var am=c.messages[+t.getAttribute("data-i")];
+      var action=am && parseAppActions(am.content)[+t.getAttribute("data-a")];
+      if(!action) break;
+      if(!nativeHas("appAction")){
+        toast("App actions need the Android app"); break;
+      }
+      var result=nativeCall("appAction", JSON.stringify(action));
+      if(result && result!=="ok") toast(result);
       break; }
     case "export-menu":
       overlay={kind:"exportReply", i:+t.getAttribute("data-i")};
@@ -13789,7 +14004,7 @@ document.addEventListener("click", function(e){
     case "preview-reload": renderOverlay(); break;
     case "copy-msg": {
       var m=c.messages[+t.getAttribute("data-i")];
-      if(m) copyText(m.content||"", ()=>toast("Copied")); break; }
+      if(m) copyText(stripAppActions(m.content||""), ()=>toast("Copied")); break; }
     case "keep-partial": {
       var lm=c.messages[c.messages.length-1];
       if(lm){ delete lm.interrupted;

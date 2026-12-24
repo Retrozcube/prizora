@@ -132,6 +132,10 @@ import javax.net.ssl.SSLException;
  *   previewPdf(titleHint, markdown) (0.11.11) the same PDF in an
  *            in-app viewer first, nothing saved; Save/Share tapped
  *            there come back here and run as above
+ *   appAction(actionJson) -> "ok" | plain reason (0.11.13) one
+ *            tap-to-confirm app action (calendar/maps/alarm/timer/
+ *            text draft/dialer/open app/share); validated again in
+ *            AppActionCore before any intent is built
  *   exportFile(kind, action, titleHint, markdown) (0.11.12) the
  *            same three actions for kind "pdf"|"docx"|"xlsx": a real
  *            Word document or spreadsheet made on the phone, saved
@@ -3557,6 +3561,11 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+        }
+
+        @JavascriptInterface
+        public String appAction(final String actionJson) {
+            return AppActions.run(MainActivity.this, actionJson);
         }
 
         @JavascriptInterface

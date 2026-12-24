@@ -105,6 +105,13 @@ chats and keys never leave your phone.
   Downloads or share in one tap. Every reply has one Export button
   with all three formats, so any answer can become a file. No
   server, no key.
+- **Ask it to use your apps, tap to confirm.** Calendar events,
+  Maps directions, alarms, timers, text drafts, the dialer, opening
+  an app by name, sharing: the model proposes a card under its
+  reply, nothing happens until you tap, and your own app shows its
+  screen before anything is saved, set, sent or called. Texts are
+  drafts only and calls open the dialer only -- Prizora has no
+  calendar, contacts, SMS or phone permission.
 - **Share anything to Prizora, and attach files.** A link from your
   browser, selected text, photos, a PDF from email — shared into a new
   chat, never auto-sent, your old draft untouched. PDFs, Word, Excel,

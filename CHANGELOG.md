@@ -1410,3 +1410,20 @@ Every reply's Preview + PDF buttons became one Export button
 opening a sheet with all three formats, so the row stays calm.
 Files are written on the phone (hand-rolled OOXML, no library, no
 server, no key). Same signing key, no new permissions.
+
+## 0.11.13 (versionCode 54)
+App actions: the model proposes, you tap, your own app confirms.
+Ask Prizora to add a calendar event, open Maps directions, set an
+alarm or timer, draft a text, call a number, open an app by name,
+or share something, and the reply carries a card for it -- nothing
+happens until you tap, and the calendar/clock/messaging/dialer app
+shows its own screen before anything is saved, set, sent or called.
+Texts are drafts only (no send path), calls open the dialer only
+(never auto-call), and models are told never to invent a phone
+number, address or time. Actions are validated in the app and
+again natively before any intent is built; unknown or malformed
+actions are dropped. Works in chat and in the assistant pill
+(typed). No calendar, contacts, SMS or phone permission, and no
+QUERY_ALL_PACKAGES -- the manifest names just the intent shapes a
+tapped card can open, plus the normal alarm permission so the
+clock app accepts the request. Same signing key.

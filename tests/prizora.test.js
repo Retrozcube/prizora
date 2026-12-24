@@ -242,13 +242,15 @@ eq(P.chatTokens([{role:"note",content:"x".repeat(4000)}],""),0,"notes never sent
 
 console.log("memory, clauses, speech text");
 ok(P.buildSystemPrompt({memories:[{text:"Prefers concise answers"}]}).includes("- Prefers concise answers"),"memory injected");
-eq(P.buildSystemPrompt({memories:[]}),P.PDF_INSTRUCTION,"typed chat always carries the file note");
+eq(P.buildSystemPrompt({memories:[]}),P.PDF_INSTRUCTION+"\n\n"+P.ACTION_INSTRUCTION,"typed chat always carries the file + app-action notes");
 ok(/You CAN create files in Prizora: PDF, Word documents/.test(P.PDF_INSTRUCTION)
    && /spreadsheets/.test(P.PDF_INSTRUCTION)
    && /Never say/.test(P.PDF_INSTRUCTION),
    "models are told they can make PDFs, Word docs and spreadsheets, never to refuse");
 ok(!P.buildSystemPrompt({voice:true}).includes("PDF"),
    "spoken replies carry no PDF note");
+ok(!P.buildSystemPrompt({voice:true}).includes("prizora-action"),
+   "spoken replies carry no app-action note");
 ok(P.wantsPdf("make a PDF of common Linux commands"),"PDF request detected");
 ok(P.wantsPdf("Can u turn this into a document please"),"document request detected");
 ok(P.wantsPdf("give me that as a pdf"),"as-a-pdf detected");
@@ -265,6 +267,29 @@ eq(P.wantsExport("Can u turn this into a document please"),"pdf","generic docume
 eq(P.wantsExport("what is a spreadsheet?"),null,"mentioning a spreadsheet is not asking for one");
 eq(P.wantsExport("hello how are u"),null,"greeting wants no file");
 eq(P.wantsExport("make a word doc and a pdf of this"),"docx","first format named gets the card");
+{
+  const soon=new Date(Date.now()+7*24*3600*1000).toISOString().slice(0,16);
+  const fence=j=>"Ready.\n```prizora-action\n"+j+"\n```";
+  const cal=P.parseAppActions(fence(JSON.stringify(
+    {type:"calendar",title:"Halo",start:soon,durationMinutes:60})));
+  eq(cal.length,1,"calendar action parsed");
+  eq(cal[0].endMs-cal[0].startMs,3600000,"duration becomes end time");
+  eq(P.appActionTitle(cal[0]),"Add to calendar","calendar card title");
+  ok(P.validateAppAction(cal[0]),"normalised action re-validates on tap");
+  eq(P.parseAppActions(fence('[{"type":"alarm","hour":7,"minute":30,"days":["mon","fri"]},{"type":"timer","seconds":600}]')).length,2,"action array parsed");
+  eq(P.parseAppActions(fence('{"type":"alarm","hour":25,"minute":0}')).length,0,"impossible alarm dropped");
+  eq(P.parseAppActions(fence('{"type":"sms","to":"not a number","body":"hi"}')).length,0,"text to non-number dropped");
+  eq(P.parseAppActions(fence('{"type":"call","number":"+1 555 010 1234"}')).length,1,"call parsed");
+  eq(P.parseAppActions(fence('{"type":"open_app","app":"Spotify"}')).length,1,"open app parsed");
+  eq(P.parseAppActions(fence('{"type":"delete_everything"}')).length,0,"unknown action dropped");
+  eq(P.parseAppActions(fence("not json")).length,0,"malformed action JSON dropped");
+  eq(P.stripAppActions(fence('{"type":"timer","seconds":60}')),"Ready.","action JSON stripped from reply");
+  ok(!P.stripAppActions("One sec.\n```prizora-action\n{\"type\":\"tim").includes("prizora-action"),"half-streamed fence hidden");
+  ok(/Nothing happens until the user taps/.test(P.ACTION_INSTRUCTION)
+     && /never auto-calls/.test(P.ACTION_INSTRUCTION)
+     && /Never invent a phone number/.test(P.ACTION_INSTRUCTION),
+     "models told: tap to confirm, never invent numbers");
+}
 ok(P.buildSystemPrompt({voice:true,fastVoice:true,memories:[{text:"X"}]}).includes("read aloud"),"voice instruction + memory together");
 eq(P.stripForSpeech("**Hi** there.\n```js\nsecret()\n```\nSee [docs](https://x.y/z) and https://a.b/c"),
    "Hi there. See docs and","markdown/code/URLs stripped for voice");
@@ -1109,7 +1134,7 @@ console.log("custom assistants");
      liveSys.indexOf("spoken conversation")<liveSys.indexOf("Always give full code."),
      "live talk keeps the spoken-style rule on top of the assistant");
   ok(liveSys.includes("I like short answers"),"live talk keeps memory too");
-  eq(P.buildSystemPrompt({}),P.PDF_INSTRUCTION,"no assistant, no memory: file note only");
+  eq(P.buildSystemPrompt({}),P.PDF_INSTRUCTION+"\n\n"+P.ACTION_INSTRUCTION,"no assistant, no memory: file + app-action notes only");
 
   const old=P.migrateDB(JSON.parse(JSON.stringify(V1)));
   eq([old.assistants,old.chats[0].assistantId,old.chats[0].assistantSnapshot],[[],null,null],
@@ -4333,8 +4358,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="53"/.test(manifest) && /versionName="0\.11\.12"/.test(manifest),
-     "0.11.12, versionCode 53");
+  ok(/versionCode="54"/.test(manifest) && /versionName="0\.11\.13"/.test(manifest),
+     "0.11.13, versionCode 54");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -6122,6 +6147,66 @@ console.log("Word + spreadsheet export (0.11.12)");
     n += +said.match(/OfficeExport: (\d+) checks/)[1];
   }catch(e){
     if(e.code==="ENOENT") console.log("  skip - no JDK here, Office tests not run");
+    else throw e;
+  }
+}
+
+console.log("app actions (0.11.13)");
+{
+  const main=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  const exec=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AppActions.java"),"utf8");
+  const core=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantCore.java"),"utf8");
+  const session=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8");
+  const manifest=fs.readFileSync(path.join(__dirname,
+    "../AndroidManifest.xml"),"utf8");
+  ok(/appAction\(final String actionJson\)/.test(main)
+     && /AppActions\.run/.test(main),
+     "appAction bridge runs one tapped action");
+  ok(/ACTION_INSERT/.test(exec) && /CalendarContract/.test(exec)
+     && /geo:/.test(exec) && /ACTION_SET_ALARM/.test(exec)
+     && /ACTION_SET_TIMER/.test(exec) && /EXTRA_SKIP_UI, false/.test(exec),
+     "calendar/maps/alarm/timer intents, clock confirms");
+  ok(/ACTION_SENDTO/.test(exec) && /smsto:/.test(exec)
+     && !/sendTextMessage|SmsManager/.test(exec),
+     "text is a draft only, no send path");
+  ok(/Intent\.ACTION_DIAL/.test(exec) && !/Intent\.ACTION_CALL/.test(exec),
+     "dialer only, never auto-call");
+  ok(/queryIntentActivities/.test(exec) && /matchScore/.test(exec)
+     && !/uses-permission[^>]*QUERY_ALL_PACKAGES/.test(manifest),
+     "open-app by fuzzy launcher match, no broad package permission");
+  ok(!/READ_CALENDAR|WRITE_CALENDAR|SEND_SMS|CALL_PHONE|READ_CONTACTS/.test(manifest)
+     && /com\.android\.alarm\.permission\.SET_ALARM/.test(manifest)
+     && /<queries>/.test(manifest),
+     "no calendar/SMS/phone permission; alarm permission + queries only");
+  ok(/ACTION_INSTRUCTION/.test(core) && /AppActionCore\.parseActions/.test(session)
+     && /AppActions\.run/.test(session)
+     && /stripActions\(msg\.content\)/.test(session),
+     "assistant pill: same instruction, cards, stripped JSON");
+  ok(/data-act="app-action"/.test(html) && /parseAppActions\(m\.content\)/.test(html),
+     "action cards under the reply in chat");
+
+  const cp=require("child_process"), os=require("os");
+  const jdk=path.join(__dirname,"../toolchain/jdk/bin");
+  const javac=fs.existsSync(path.join(jdk,"javac")) ? path.join(jdk,"javac") : "javac";
+  const java=fs.existsSync(path.join(jdk,"java")) ? path.join(jdk,"java") : "java";
+  try{
+    cp.execFileSync(javac,["-version"],{stdio:"pipe"});
+    const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-atest-"));
+    cp.execFileSync(javac,["-d",out,
+      path.join(__dirname,"../src/com/retrozcube/prizora/AssistantJson.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/AppActionCore.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/AppActionTest.java")],
+      {stdio:"pipe"});
+    const said=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.AppActionTest"],{encoding:"utf8"});
+    console.log(said.trimEnd());
+    n += +said.match(/AppAction: (\d+) checks/)[1];
+  }catch(e){
+    if(e.code==="ENOENT") console.log("  skip - no JDK here, app action tests not run");
     else throw e;
   }
 }

@@ -1,0 +1,502 @@
+package com.retrozcube.prizora;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * App actions (0.11.13): the model proposes, the user taps, Android
+ * hands the job to the user's own app. A reply may carry a fenced
+ * ```prizora-action block holding one JSON object (or a short array).
+ * Nothing in here runs anything -- this class only extracts,
+ * validates and labels. Validation is strict and shared: the web UI
+ * mirrors it to draw cards, and the native executor runs it again
+ * before any intent is built, because model output is never trusted
+ * just because it parsed. Unknown types and malformed fields are
+ * dropped silently; a bad action must never break a reply.
+ *
+ * Pure Java (AssistantJson, no Android types) so the rules are driven
+ * on a plain JVM in tests/java.
+ */
+final class AppActionCore {
+
+    private AppActionCore() { }
+
+    static final int MAX_ACTIONS = 4;
+
+    private static final Pattern FENCE = Pattern.compile(
+            "```prizora-action[ \\t]*\\r?\\n(.*?)```",
+            Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
+    /* A fence still streaming in (no closing ``` yet): hidden from
+       the reader so half-written JSON never shows in the reply. */
+    private static final Pattern OPEN_FENCE = Pattern.compile(
+            "```prizora-action[ \\t]*\\r?\\n[\\s\\S]*$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern PHONE = Pattern.compile(
+            "^\\+?[0-9][0-9\\s\\-().]{2,24}$");
+
+    /** Every valid action in a reply, in order, capped. */
+    static List<Map<String, Object>> parseActions(String content) {
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+        if (content == null) {
+            return out;
+        }
+        Matcher m = FENCE.matcher(content);
+        while (m.find() && out.size() < MAX_ACTIONS) {
+            Object parsed;
+            try {
+                parsed = AssistantJson.parse(m.group(1).trim());
+            } catch (Exception e) {
+                continue;
+            }
+            List<Object> items = AssistantJson.array(parsed);
+            if (items == null) {
+                items = new ArrayList<Object>();
+                items.add(parsed);
+            }
+            for (Object item : items) {
+                if (out.size() >= MAX_ACTIONS) {
+                    break;
+                }
+                Map<String, Object> valid =
+                        validate(AssistantJson.object(item));
+                if (valid != null) {
+                    out.add(valid);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** The reply as the reader should see it: no action JSON. */
+    static String stripActions(String content) {
+        if (content == null) {
+            return "";
+        }
+        String out = FENCE.matcher(content).replaceAll("");
+        out = OPEN_FENCE.matcher(out).replaceAll("");
+        return out.replaceAll("\\n{3,}", "\n\n").trim();
+    }
+
+    /**
+     * One action, checked field by field, or null. The returned map
+     * is a fresh, normalised copy holding only known fields -- the
+     * executor reads this, never the model's raw object.
+     */
+    static Map<String, Object> validate(Map<String, Object> raw) {
+        if (raw == null) {
+            return null;
+        }
+        String type = text(raw, "type", 24);
+        if (type == null) {
+            return null;
+        }
+        type = type.toLowerCase(Locale.US).replace('-', '_');
+        Map<String, Object> a = new LinkedHashMap<String, Object>();
+        a.put("type", type);
+
+        if ("calendar".equals(type)) {
+            String title = text(raw, "title", 200);
+            Long start = parseWhen(text(raw, "start", 40));
+            if (start == null) {
+                /* A card carries the normalised form; its tap comes
+                   back through here and must validate the same. */
+                long ms = whole(raw, "startMs", -1);
+                long year = 365L * 24 * 3600 * 1000;
+                long now = System.currentTimeMillis();
+                if (ms >= now - year && ms <= now + 5 * year) {
+                    start = Long.valueOf(ms);
+                }
+            }
+            if (title == null || start == null) {
+                return null;
+            }
+            a.put("title", title);
+            a.put("startMs", start);
+            Long end = parseWhen(text(raw, "end", 40));
+            if (end == null && whole(raw, "endMs", -1) > 0) {
+                end = Long.valueOf(whole(raw, "endMs", -1));
+            }
+            long duration = whole(raw, "durationMinutes", 60);
+            if (duration < 1 || duration > 7 * 24 * 60) {
+                duration = 60;
+            }
+            a.put("endMs", end != null && end.longValue() > start.longValue()
+                    ? end : Long.valueOf(start.longValue() + duration * 60000L));
+            putText(a, raw, "location", 300);
+            putText(a, raw, "description", 2000);
+            return a;
+        }
+        if ("maps".equals(type)) {
+            String query = text(raw, "query", 300);
+            Double lat = numberOrNull(raw, "lat");
+            Double lng = numberOrNull(raw, "lng");
+            boolean coords = lat != null && lng != null
+                    && lat.doubleValue() >= -90 && lat.doubleValue() <= 90
+                    && lng.doubleValue() >= -180 && lng.doubleValue() <= 180;
+            if (query == null && !coords) {
+                return null;
+            }
+            if (query != null) {
+                a.put("query", query);
+            }
+            if (coords) {
+                a.put("lat", lat);
+                a.put("lng", lng);
+            }
+            putText(a, raw, "label", 120);
+            return a;
+        }
+        if ("alarm".equals(type)) {
+            long hour = whole(raw, "hour", -1);
+            long minute = whole(raw, "minute", -1);
+            if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+                return null;
+            }
+            a.put("hour", Long.valueOf(hour));
+            a.put("minute", Long.valueOf(minute));
+            putText(a, raw, "label", 120);
+            List<Object> days = new ArrayList<Object>();
+            List<Object> rawDays = AssistantJson.array(raw.get("days"));
+            if (rawDays != null) {
+                for (Object d : rawDays) {
+                    Integer day = dayOf(d);
+                    if (day != null && !days.contains(day)) {
+                        days.add(day);
+                    }
+                }
+            }
+            if (!days.isEmpty()) {
+                a.put("days", days);
+            }
+            return a;
+        }
+        if ("timer".equals(type)) {
+            long seconds = whole(raw, "seconds", -1);
+            if (seconds < 1 || seconds > 24 * 3600) {
+                return null;
+            }
+            a.put("seconds", Long.valueOf(seconds));
+            putText(a, raw, "label", 120);
+            return a;
+        }
+        if ("sms".equals(type)) {
+            String body = text(raw, "body", 2000);
+            String to = text(raw, "to", 32);
+            if (body == null && to == null) {
+                return null;
+            }
+            if (to != null && !PHONE.matcher(to).matches()) {
+                return null;
+            }
+            if (to != null) {
+                a.put("to", to);
+            }
+            a.put("body", body == null ? "" : body);
+            return a;
+        }
+        if ("call".equals(type)) {
+            String number = text(raw, "number", 32);
+            if (number == null || !PHONE.matcher(number).matches()) {
+                return null;
+            }
+            a.put("number", number);
+            putText(a, raw, "label", 120);
+            return a;
+        }
+        if ("open_app".equals(type)) {
+            String app = text(raw, "app", 80);
+            if (app == null) {
+                return null;
+            }
+            a.put("app", app);
+            return a;
+        }
+        if ("share".equals(type)) {
+            String shareText = text(raw, "text", 10000);
+            if (shareText == null) {
+                return null;
+            }
+            a.put("text", shareText);
+            putText(a, raw, "title", 200);
+            return a;
+        }
+        return null;
+    }
+
+    /** Card heading, plain words. */
+    static String title(Map<String, Object> a) {
+        String type = String.valueOf(a.get("type"));
+        if ("calendar".equals(type)) {
+            return "Add to calendar";
+        }
+        if ("maps".equals(type)) {
+            return "Open in Maps";
+        }
+        if ("alarm".equals(type)) {
+            return "Set an alarm";
+        }
+        if ("timer".equals(type)) {
+            return "Start a timer";
+        }
+        if ("sms".equals(type)) {
+            return "Draft a text";
+        }
+        if ("call".equals(type)) {
+            return "Call";
+        }
+        if ("open_app".equals(type)) {
+            return "Open " + a.get("app");
+        }
+        if ("share".equals(type)) {
+            return "Share";
+        }
+        return "App action";
+    }
+
+    /** Card detail line: exactly what the tap will hand over. */
+    static String detail(Map<String, Object> a) {
+        String type = String.valueOf(a.get("type"));
+        if ("calendar".equals(type)) {
+            String when = new SimpleDateFormat("EEE d MMM, h:mm a",
+                    Locale.getDefault()).format(
+                    new java.util.Date(((Number) a.get("startMs")).longValue()));
+            String loc = text(a, "location", 300);
+            return a.get("title") + " \u00b7 " + when
+                    + (loc == null ? "" : " \u00b7 " + loc);
+        }
+        if ("maps".equals(type)) {
+            String label = text(a, "label", 120);
+            String query = text(a, "query", 300);
+            return label != null ? label
+                    : query != null ? query
+                    : a.get("lat") + ", " + a.get("lng");
+        }
+        if ("alarm".equals(type)) {
+            long hour = ((Number) a.get("hour")).longValue();
+            long minute = ((Number) a.get("minute")).longValue();
+            String label = text(a, "label", 120);
+            return clock(hour, minute) + (label == null ? "" : " \u00b7 " + label);
+        }
+        if ("timer".equals(type)) {
+            long s = ((Number) a.get("seconds")).longValue();
+            String label = text(a, "label", 120);
+            String amount = s < 60 ? s + " seconds"
+                    : s % 3600 == 0 ? (s / 3600) + (s == 3600 ? " hour" : " hours")
+                    : s % 60 == 0 ? (s / 60) + (s == 60 ? " minute" : " minutes")
+                    : (s / 60) + " min " + (s % 60) + " sec";
+            return amount + (label == null ? "" : " \u00b7 " + label);
+        }
+        if ("sms".equals(type)) {
+            String to = text(a, "to", 32);
+            String body = text(a, "body", 2000);
+            return (to == null ? "" : "To " + to + " \u00b7 ")
+                    + (body == null || body.length() == 0
+                            ? "Opens your messaging app"
+                            : "\u201c" + shorten(body, 90) + "\u201d");
+        }
+        if ("call".equals(type)) {
+            String label = text(a, "label", 120);
+            return (label == null ? "" : label + " \u00b7 ") + a.get("number")
+                    + " \u00b7 opens the dialer, never auto-calls";
+        }
+        if ("open_app".equals(type)) {
+            return "Opens the app on this phone";
+        }
+        if ("share".equals(type)) {
+            return "\u201c" + shorten(String.valueOf(a.get("text")), 90) + "\u201d";
+        }
+        return "";
+    }
+
+    private static String clock(long hour, long minute) {
+        long h12 = hour % 12 == 0 ? 12 : hour % 12;
+        return h12 + ":" + (minute < 10 ? "0" : "") + minute
+                + (hour < 12 ? " AM" : " PM");
+    }
+
+    private static String shorten(String s, int max) {
+        String one = s.replaceAll("\\s+", " ").trim();
+        return one.length() <= max ? one : one.substring(0, max - 1) + "\u2026";
+    }
+
+    /* "mon".."sun" (or full names, or Calendar numbers) to the
+       Calendar constants AlarmClock expects: SUNDAY=1 .. SATURDAY=7. */
+    private static Integer dayOf(Object value) {
+        if (value instanceof Number) {
+            int n = ((Number) value).intValue();
+            return n >= 1 && n <= 7 ? Integer.valueOf(n) : null;
+        }
+        if (!(value instanceof String)) {
+            return null;
+        }
+        String d = ((String) value).trim().toLowerCase(Locale.US);
+        if (d.startsWith("sun")) return Integer.valueOf(Calendar.SUNDAY);
+        if (d.startsWith("mon")) return Integer.valueOf(Calendar.MONDAY);
+        if (d.startsWith("tue")) return Integer.valueOf(Calendar.TUESDAY);
+        if (d.startsWith("wed")) return Integer.valueOf(Calendar.WEDNESDAY);
+        if (d.startsWith("thu")) return Integer.valueOf(Calendar.THURSDAY);
+        if (d.startsWith("fri")) return Integer.valueOf(Calendar.FRIDAY);
+        if (d.startsWith("sat")) return Integer.valueOf(Calendar.SATURDAY);
+        return null;
+    }
+
+    /**
+     * "2026-12-25T18:00", with optional seconds and offset, or a bare
+     * date (9 AM local -- a reminder with no time still lands
+     * somewhere sensible, and the calendar app shows it for editing
+     * before anything is saved). Local time unless an offset says
+     * otherwise; the model is told to write local time.
+     */
+    static Long parseWhen(String when) {
+        if (when == null) {
+            return null;
+        }
+        String w = when.trim().replace(' ', 'T');
+        String[] patterns = {
+                "yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mmXXX",
+                "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm",
+                "yyyy-MM-dd'T'HH", "yyyy-MM-dd"};
+        for (String pattern : patterns) {
+            try {
+                SimpleDateFormat f = new SimpleDateFormat(pattern, Locale.US);
+                f.setLenient(false);
+                if (!pattern.contains("XXX")) {
+                    f.setTimeZone(TimeZone.getDefault());
+                }
+                java.util.Date d = f.parse(w);
+                if (d == null) {
+                    continue;
+                }
+                long ms = d.getTime();
+                if ("yyyy-MM-dd".equals(pattern)) {
+                    Calendar c = Calendar.getInstance();
+                    c.setTimeInMillis(ms);
+                    c.set(Calendar.HOUR_OF_DAY, 9);
+                    c.set(Calendar.MINUTE, 0);
+                    ms = c.getTimeInMillis();
+                }
+                /* Sane window only: a hallucinated year must not
+                   become a calendar entry in 1970 or 9999. */
+                long now = System.currentTimeMillis();
+                long year = 365L * 24 * 3600 * 1000;
+                if (ms < now - year || ms > now + 5 * year) {
+                    return null;
+                }
+                return Long.valueOf(ms);
+            } catch (Exception ignored) {
+                // try the next shape
+            }
+        }
+        return null;
+    }
+
+    /* ---- open-app matching ---------------------------------------- */
+
+    static String normalizeName(String name) {
+        return name == null ? ""
+                : name.toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
+    }
+
+    /**
+     * How well an installed app's label matches what was asked for:
+     * exact > starts-with > contains > close edit distance. 0 means
+     * no match worth offering -- opening the wrong app is worse than
+     * saying it was not found.
+     */
+    static int matchScore(String wanted, String label) {
+        String w = normalizeName(wanted);
+        String l = normalizeName(label);
+        if (w.length() == 0 || l.length() == 0) {
+            return 0;
+        }
+        if (w.equals(l)) {
+            return 100;
+        }
+        if (l.startsWith(w) || w.startsWith(l)) {
+            return 80;
+        }
+        if (l.contains(w) || w.contains(l)) {
+            return 60;
+        }
+        int distance = editDistance(w, l);
+        int longest = Math.max(w.length(), l.length());
+        if (longest >= 4 && distance <= Math.max(1, longest / 4)) {
+            return 45 - distance;
+        }
+        return 0;
+    }
+
+    private static int editDistance(String a, String b) {
+        int[] prev = new int[b.length() + 1];
+        int[] cur = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) {
+            prev[j] = j;
+        }
+        for (int i = 1; i <= a.length(); i++) {
+            cur[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1),
+                        prev[j - 1] + cost);
+            }
+            int[] swap = prev;
+            prev = cur;
+            cur = swap;
+        }
+        return prev[b.length()];
+    }
+
+    /* ---- field helpers --------------------------------------------- */
+
+    private static String text(Map<String, Object> map, String key, int max) {
+        Object v = map == null ? null : map.get(key);
+        if (!(v instanceof String)) {
+            return null;
+        }
+        String s = ((String) v).trim();
+        if (s.length() == 0 || s.length() > max) {
+            return null;
+        }
+        return s;
+    }
+
+    private static void putText(Map<String, Object> into,
+                                Map<String, Object> from,
+                                String key, int max) {
+        String s = text(from, key, max);
+        if (s != null) {
+            into.put(key, s);
+        }
+    }
+
+    private static long whole(Map<String, Object> map, String key,
+                              long fallback) {
+        Object v = map == null ? null : map.get(key);
+        if (!(v instanceof Number)) {
+            return fallback;
+        }
+        double d = ((Number) v).doubleValue();
+        if (d != Math.floor(d) || Double.isNaN(d) || Double.isInfinite(d)) {
+            return fallback;
+        }
+        return ((Number) v).longValue();
+    }
+
+    private static Double numberOrNull(Map<String, Object> map, String key) {
+        Object v = map == null ? null : map.get(key);
+        if (!(v instanceof Number)) {
+            return null;
+        }
+        double d = ((Number) v).doubleValue();
+        return Double.isNaN(d) || Double.isInfinite(d)
+                ? null : Double.valueOf(d);
+    }
+}

@@ -565,10 +565,47 @@ final class AssistantCore {
             + "your text into another app to make one. Keep any chat "
             + "preamble outside the content to one short line at most.";
 
+    // App actions (0.11.13), same promise as the main app: propose
+    // with a fenced block, Prizora draws a tap-to-confirm card, the
+    // user's own app confirms. Typed dialog only, like files.
+    static final String ACTION_INSTRUCTION =
+            "You CAN interact with the user's other apps in Prizora: "
+            + "calendar, Maps, alarms, timers, text drafts, the "
+            + "dialer, opening apps, and sharing. When the user asks "
+            + "for one of those, say briefly what you have set up "
+            + "and end your reply with a fenced block like:\n"
+            + "```prizora-action\n"
+            + "{\"type\":\"calendar\",\"title\":\"Halo\","
+            + "\"start\":\"2026-12-25T18:00\",\"durationMinutes\":60}\n"
+            + "```\n"
+            + "Prizora turns it into a button card under your reply. "
+            + "Nothing happens until the user taps it, and their own "
+            + "app asks them to confirm, so never say the "
+            + "event/alarm/text is already done -- say it is ready "
+            + "to add. One object, or a JSON array of up to 4. "
+            + "Types and fields: "
+            + "calendar {title, start (local time, YYYY-MM-DDTHH:MM), "
+            + "durationMinutes, location, description}; "
+            + "maps {query, or lat and lng, label}; "
+            + "alarm {hour (0-23), minute, label, days like "
+            + "[\"mon\",\"fri\"]}; "
+            + "timer {seconds, label}; "
+            + "sms {to (only a number the user gave you), body} -- a "
+            + "draft, never sent for them; "
+            + "call {number (only a number the user gave you), label} "
+            + "-- opens the dialer, never auto-calls; "
+            + "open_app {app (the app's name)}; "
+            + "share {title, text}. "
+            + "Only add a block when the user asked for that action "
+            + "or clearly wants it. Never invent a phone number, "
+            + "address or time they did not give; ask instead. Do "
+            + "not mention the block or JSON itself.";
+
     static String systemPrompt(Config config, boolean voice) {
         List<String> parts = new ArrayList<String>();
         if (!voice) {
             parts.add(PDF_INSTRUCTION);
+            parts.add(ACTION_INSTRUCTION);
         }
         if (voice) {
             parts.add(VOICE_INSTRUCTION + (config.fastVoice
