@@ -1460,6 +1460,12 @@ function defaultSettings(){
     searchOffByDefaultMigrated:true,
     webSearch:false,  /* the one switch -- assistant always, new chats by default */
     searchService:{kind:"tavily", apiKey:"", url:"", keys:{tavily:"",brave:"",serper:""}},
+    /* 0.11.8: Prizora's own Tavily search count for this phone/month,
+       plus an optional dashboard sync. Tavily's /usage can report
+       less than its dashboard (seen live: API 3, dashboard 8, every
+       counter in the response agreeing on 3), so the display shows
+       both numbers and never under-reports a synced total. */
+    tavilyCount:{keyTag:"", month:"", local:0, synced:0, syncedLocal:0},
     /* 0.11.1: the phone's voice, or a voice server the user brings
        (Kokoro on their own computer). Blank address, phone default:
        Prizora has no voice server, exactly like it has no models. */
@@ -1561,6 +1567,7 @@ function migrateDB(d){
   if(svc.apiKey && svc.keys[svc.kind]!==undefined && !svc.keys[svc.kind])
     svc.keys[svc.kind]=String(svc.apiKey);
   svc.apiKey = svc.keys[svc.kind] || "";
+  d.settings.tavilyCount = normalizeTavilyCount(d.settings.tavilyCount);
   d.chats = d.chats.filter(function(c){ return c && typeof c==="object"; });
   d.chats.forEach(function(c){
     if(!c.id) c.id=uid();
@@ -2143,6 +2150,55 @@ function parseTavilyUsage(json){
   return {plan:String(a.current_plan||"").trim(), used:used,
     limit:isFinite(limit)&&limit>0?limit:0,
     paygo:isFinite(+a.paygo_usage)?+a.paygo_usage:0};
+}
+function usageKeyTag(key){ /* fingerprint only, never the key itself */
+  var h=0; key=String(key||"");
+  for(var i=0;i<key.length;i++) h=((h*31)+key.charCodeAt(i))>>>0;
+  return key.length+":"+h;
+}
+function tavilyMonth(now){
+  var d=new Date(now||Date.now());
+  return d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2);
+}
+function normalizeTavilyCount(c){
+  if(!c || typeof c!=="object") c={};
+  function n(v){ v=Math.floor(+v); return isFinite(v)&&v>0?v:0; }
+  return {keyTag:String(c.keyTag||""), month:String(c.month||""),
+    local:n(c.local), synced:n(c.synced), syncedLocal:n(c.syncedLocal)};
+}
+/* The count only ever describes one key in one month; a new month or
+   a different key starts clean instead of carrying a stale total. */
+function tavilyCountFor(settings, key, now){
+  var c=normalizeTavilyCount(settings && settings.tavilyCount);
+  if(c.keyTag!==usageKeyTag(key) || c.month!==tavilyMonth(now))
+    c={keyTag:usageKeyTag(key), month:tavilyMonth(now), local:0, synced:0, syncedLocal:0};
+  if(settings) settings.tavilyCount=c;
+  return c;
+}
+function noteTavilySearch(settings, key, now){
+  var c=tavilyCountFor(settings, key, now);
+  c.local+=1;   /* Prizora always asks Tavily for basic depth: 1 credit */
+  return c;
+}
+function syncTavilyCount(settings, key, dashboardUsed, now){
+  var c=tavilyCountFor(settings, key, now);
+  var v=Math.floor(+dashboardUsed);
+  if(!isFinite(v) || v<0) return null;
+  c.synced=v; c.syncedLocal=c.local;
+  return c;
+}
+/* What to show: Tavily's API number, Prizora's own count, and -- once
+   synced to the dashboard -- a total that keeps pace with every
+   search Prizora makes after the sync and never drops below what
+   Tavily itself reports. No fake precision: both raw numbers are
+   returned so the UI can show them plainly. */
+function displayTavilyUsage(api, settings, key, now){
+  if(!api) return null;
+  var c=tavilyCountFor(settings, key, now);
+  var syncedTotal = c.synced>0 ? c.synced+Math.max(0,c.local-c.syncedLocal) : 0;
+  return {plan:api.plan, limit:api.limit, paygo:api.paygo,
+    used:Math.max(api.used, syncedTotal),
+    apiUsed:api.used, local:c.local, synced:c.synced>0};
 }
 function searchContextText(query, results, label){
   if(!results || !results.length) return "";
@@ -5545,7 +5601,7 @@ if(typeof module!=="undefined" && module.exports){
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
-    buildSearchRequest:buildSearchRequest,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,
+    buildSearchRequest:buildSearchRequest,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,
     searchContextText:searchContextText,parseSearchTrigger:parseSearchTrigger,
     needsWebVerification:needsWebVerification,isSmallTalk:isSmallTalk,webVerifyInstruction:webVerifyInstruction,todayText:todayText,
     stripForSpeech:stripForSpeech,extractClause:extractClause,createSpeechStreamer:createSpeechStreamer,
@@ -6943,6 +6999,7 @@ async function runSearchService(query, setReq){
   if(r.cancelled) throw new Error("the search took too long");
   if(r.status<200 || r.status>=300)
     throw new Error(friendlyHttpError(r.status, r.text, "search"));
+  if(svc.kind==="tavily"){ noteTavilySearch(DB.settings, searchKey(svc)); save(); }
   var j; try{ j=JSON.parse(r.text); }
   catch(e){ throw new Error("the search service answered with something Prizora couldn't read"+
     (svc.kind==="searxng" ? " (SearXNG needs format=json enabled in its settings)" : "")); }
@@ -10190,11 +10247,6 @@ function renderSettingsSection(id){
     '<div class="card small">Prizora '+esc(appVersion())+" — one app, every AI model. Bring your own model: "+
     "cloud providers, or your own computer. Token counts and tokens/sec marked ~ are close estimates.</div>");
 }
-function usageKeyTag(key){ /* fingerprint only, never the key itself */
-  var h=0; key=String(key||"");
-  for(var i=0;i<key.length;i++) h=((h*31)+key.charCodeAt(i))>>>0;
-  return key.length+":"+h;
-}
 function refreshSearchUsage(force){
   var svc=DB.settings.searchService;
   var req0=buildUsageRequest(svc);
@@ -10232,7 +10284,8 @@ function searchUsageHtml(svc){
   if(!u || (u.busy && !u.data))
     return '<p class="hint">Checking Tavily usage…</p>';
   if(!u.data) return '<p class="hint">'+esc(u.err||"Couldn't check usage just now.")+'</p>';
-  var d=u.data, fmt=function(n){ return Math.round(n).toLocaleString("en-US"); };
+  var d=displayTavilyUsage(u.data, DB.settings, searchKey(svc)) || u.data,
+      fmt=function(n){ return Math.round(n).toLocaleString("en-US"); };
   var line=(d.plan?esc(d.plan)+" plan · ":"")+fmt(d.used)+
     (d.limit?" / "+fmt(d.limit):"")+" credits this month"+
     (d.limit?" · "+fmt(Math.max(0,d.limit-d.used))+" left":"")+
@@ -10242,7 +10295,10 @@ function searchUsageHtml(svc){
     (d.limit?'<div class="meter" style="padding:6px 0 2px"><span class="track"><span class="fill'+
       (pct>=90?" hot":"")+'" style="display:block;width:'+pct+'%"></span></span>'+
       '<span class="mlabel">'+pct+'%</span></div>':"")+
-    '<p class="hint">Tavily can take a little while to update this count, so their dashboard may be a few credits ahead right after searching.</p>'+
+    '<p class="hint">Tavily\'s API reports '+fmt(d.apiUsed)+' — it can lag, and credits spent on their dashboard or playground may never show in it. Prizora counted '+fmt(d.local)+' search'+(d.local===1?"":"es")+' in the app this month.'+
+    (d.synced?" Synced to your dashboard; Prizora keeps pace from there.":" If their dashboard shows a different number, sync it once and Prizora keeps pace from there.")+'</p>'+
+    '<div class="keyrow" style="margin:4px 0 8px"><input class="field" id="svc-usage-sync" type="number" min="0" inputmode="numeric" placeholder="Dashboard shows…" aria-label="Credits used on Tavily dashboard">'+
+    '<button class="btn" data-act="search-usage-sync">Sync</button></div>'+
     (u.err?'<p class="hint">'+esc(u.err)+'</p>':"")+'</div>';
 }
 function readSearchFields(){
@@ -13153,6 +13209,12 @@ document.addEventListener("click", function(e){
     case "search-mode": readSearchFields(); s.searchMode=t.getAttribute("data-v"); save(); renderSettings(); break;
     case "search-kind": readSearchFields(); s.searchService.kind=t.getAttribute("data-v"); s.searchService.apiKey=searchKey(s.searchService); searchTest=null; save(); renderSettings(); break;
     case "search-save": readSearchFields(); toast("Web search saved"); refreshSearchUsage(true); renderSettings(); break;
+    case "search-usage-sync": {
+      readSearchFields();
+      var v=el("svc-usage-sync") ? el("svc-usage-sync").value : "";
+      if(syncTavilyCount(s, searchKey(s.searchService), v)){ save(); toast("Synced to your Tavily dashboard"); }
+      else toast("Type the number Tavily's dashboard shows first");
+      renderSettings(); break; }
     case "search-test": {
       readSearchFields();
       if(!searchServiceConfigured(s.searchService)){

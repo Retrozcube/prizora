@@ -185,6 +185,27 @@ eq(P.parseSearchResults("serper",{organic:[{title:"T",link:"https://a.b",snippet
   eq(P.buildUsageRequest({kind:"brave",keys:{brave:"br"}}),null,"no Brave usage endpoint");
   eq(P.buildUsageRequest({kind:"searxng",url:"https://s.example"}),null,"SearXNG no usage");
   eq(P.buildUsageRequest({kind:"tavily",keys:{tavily:""}}),null,"no key, no usage call");
+  /* 0.11.8: live again -- dashboard 8, EVERY /usage counter said 3.
+     Prizora counts its own searches and can sync to the dashboard;
+     display never under-reports either number. */
+  const now=new Date(2026,11,23).getTime(), st={};
+  const api={plan:"Researcher",used:3,limit:1000,paygo:0};
+  let d=P.displayTavilyUsage(api,st,"tv-key",now);
+  ok(d.used===3&&d.apiUsed===3&&d.local===0&&!d.synced,"before sync, API number shown plainly");
+  P.syncTavilyCount(st,"tv-key",8,now);
+  d=P.displayTavilyUsage(api,st,"tv-key",now);
+  eq(d.used,8,"synced display matches dashboard 8, not API 3");
+  P.noteTavilySearch(st,"tv-key",now); P.noteTavilySearch(st,"tv-key",now);
+  d=P.displayTavilyUsage(api,st,"tv-key",now);
+  ok(d.used===10&&d.local===2,"local searches keep pace after sync");
+  d=P.displayTavilyUsage({plan:"Researcher",used:12,limit:1000,paygo:0},st,"tv-key",now);
+  eq(d.used,12,"API catching up past sync wins, never under-reports");
+  d=P.displayTavilyUsage(api,st,"other-key",now);
+  ok(d.used===3&&d.local===0&&!d.synced,"different key starts clean");
+  d=P.displayTavilyUsage(api,st,"tv-key",new Date(2027,0,1).getTime());
+  ok(d.used===3&&d.local===0&&!d.synced,"new month starts clean");
+  eq(P.syncTavilyCount({},"k","nope",now),null,"sync rejects junk");
+  eq(P.migrateDB({settings:{}}).settings.tavilyCount.local,0,"count migrates in");
 }
 eq(P.parseSearchTrigger("search the web for the game score"),"the game score","spoken trigger");
 eq(P.parseSearchTrigger("what is a web browser"),null,"no false trigger");
@@ -4288,8 +4309,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="48"/.test(manifest) && /versionName="0\.11\.7"/.test(manifest),
-     "0.11.7, versionCode 48");
+  ok(/versionCode="49"/.test(manifest) && /versionName="0\.11\.8"/.test(manifest),
+     "0.11.8, versionCode 49");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
