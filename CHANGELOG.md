@@ -1473,3 +1473,6 @@ its own icon (no more reused brain/help icons). Long text walls
 context) trimmed to a short line plus Details. Nothing removed
 or moved; Connections still lives inside Connections. Driven
 test clicks all 17 sections and checks the shared pattern.
+
+## 0.99.0 (versionCode 59)
+Version bump toward 1.0. No feature changes.
