@@ -2120,9 +2120,26 @@ function buildUsageRequest(service){
 function parseTavilyUsage(json){
   if(!json || typeof json!=="object") return null;
   var a=json.account||{}, k=json.key||{};
-  var used=+(a.plan_usage!==undefined?a.plan_usage:k.usage);
+  /* Tavily's counters do not all move at once: the dashboard total can
+     be ahead of account.plan_usage while key.usage (or the per-endpoint
+     breakdown) already shows it -- seen live: dashboard 8, plan_usage 3.
+     Every field below is a total of an overlapping scope, never a part
+     to add to another total, so the dashboard-matching figure is the
+     largest of them, not their sum. */
+  var totals=[];
+  function addTotal(v){ v=+v; if(isFinite(v)&&v>=0) totals.push(v); }
+  function breakdown(o){
+    var fields=["search_usage","extract_usage","crawl_usage","map_usage","research_usage"];
+    var sum=0, seen=false;
+    fields.forEach(function(f){ var v=+o[f];
+      if(o[f]!==undefined&&o[f]!==null&&isFinite(v)&&v>=0){ sum+=v; seen=true; } });
+    if(seen) totals.push(sum);
+  }
+  addTotal(a.plan_usage); addTotal(k.usage);
+  breakdown(a); breakdown(k);
+  if(!totals.length) return null;
+  var used=Math.max.apply(null,totals);
   var limit=+(a.plan_limit!==undefined?a.plan_limit:k.limit);
-  if(!isFinite(used)) return null;
   return {plan:String(a.current_plan||"").trim(), used:used,
     limit:isFinite(limit)&&limit>0?limit:0,
     paygo:isFinite(+a.paygo_usage)?+a.paygo_usage:0};
@@ -10225,6 +10242,7 @@ function searchUsageHtml(svc){
     (d.limit?'<div class="meter" style="padding:6px 0 2px"><span class="track"><span class="fill'+
       (pct>=90?" hot":"")+'" style="display:block;width:'+pct+'%"></span></span>'+
       '<span class="mlabel">'+pct+'%</span></div>':"")+
+    '<p class="hint">Tavily can take a little while to update this count, so their dashboard may be a few credits ahead right after searching.</p>'+
     (u.err?'<p class="hint">'+esc(u.err)+'</p>':"")+'</div>';
 }
 function readSearchFields(){

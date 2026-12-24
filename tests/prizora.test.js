@@ -166,6 +166,18 @@ eq(P.parseSearchResults("serper",{organic:[{title:"T",link:"https://a.b",snippet
 {
   const u=P.parseTavilyUsage({key:{usage:8},account:{current_plan:"Researcher",plan_usage:8,plan_limit:1000,paygo_usage:0}});
   ok(u.plan==="Researcher"&&u.used===8&&u.limit===1000&&u.paygo===0,"Tavily usage parsed");
+  /* Live mismatch: dashboard 8 while plan_usage still said 3 -- the
+     key total / breakdown had already caught up. Display must match
+     the dashboard, and totals must never be summed (that double-counts). */
+  eq(P.parseTavilyUsage({key:{usage:8,limit:null,search_usage:8,extract_usage:0,crawl_usage:0,map_usage:0,research_usage:0},
+    account:{current_plan:"Researcher",plan_usage:3,plan_limit:1000,paygo_usage:0,search_usage:3}}).used,8,
+    "usage matches dashboard when plan_usage lags key total");
+  eq(P.parseTavilyUsage({key:{usage:3,search_usage:8},
+    account:{current_plan:"Researcher",plan_usage:3,plan_limit:1000}}).used,8,
+    "usage matches dashboard when only breakdown caught up");
+  eq(P.parseTavilyUsage({key:{usage:150,search_usage:100,extract_usage:25,crawl_usage:15,map_usage:7,research_usage:3},
+    account:{current_plan:"Bootstrap",plan_usage:500,plan_limit:15000,search_usage:350,extract_usage:75,crawl_usage:50,map_usage:15,research_usage:10}}).used,500,
+    "multi-key account total wins, overlapping totals not summed");
   eq(P.parseTavilyUsage(null),null,"usage null safe");
   eq(P.parseTavilyUsage({account:{}}),null,"usage missing numbers safe");
   const r=P.buildUsageRequest({kind:"tavily",keys:{tavily:"tv-key",brave:"br"}});
@@ -4276,8 +4288,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="47"/.test(manifest) && /versionName="0\.11\.6"/.test(manifest),
-     "0.11.6, versionCode 47");
+  ok(/versionCode="48"/.test(manifest) && /versionName="0\.11\.7"/.test(manifest),
+     "0.11.7, versionCode 48");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
