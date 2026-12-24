@@ -1453,3 +1453,11 @@ Moved both helpers into the app closure; added a driven
 regression test that clicks Permissions (and every other
 Settings row) and checks the screen and its nine switches
 render. Same signing key, no new permissions.
+
+## 0.11.16 (versionCode 57)
+Permissions screen decluttered: one short line per switch, full
+explanation collapsed under Details, short header note, mismatch
+notes only when Prizora and Android disagree. Example names in
+copy/tests genericized, and release.sh now runs a privacy scan
+(local untracked name list + personal-email patterns) before
+publishing.

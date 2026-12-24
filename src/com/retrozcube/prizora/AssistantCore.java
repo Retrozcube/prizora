@@ -579,7 +579,7 @@ final class AssistantCore {
             + "for one of those, say briefly what you have set up "
             + "and end your reply with a fenced block like:\n"
             + "```prizora-action\n"
-            + "{\"type\":\"calendar\",\"title\":\"Halo\","
+            + "{\"type\":\"calendar\",\"title\":\"Team practice\","
             + "\"start\":\"2026-12-25T18:00\",\"durationMinutes\":60}\n"
             + "```\n"
             + "Prizora turns it into a button card under your reply. "

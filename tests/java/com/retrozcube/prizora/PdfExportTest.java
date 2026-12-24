@@ -84,7 +84,7 @@ public class PdfExportTest {
         ok(plain.toString().contains("my_file_name"),
                 "snake_case is not italicised away");
 
-        // The refusal Tyler saw must never become the title, and a
+        // The refusal a user saw must never become the title, and a
         // preamble must not either.
         List<PdfExportCore.Block> preamble = PdfExportCore.parse(
                 "Here is your PDF:\n\n# Linux Commands\n\n- ls");

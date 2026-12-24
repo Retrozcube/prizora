@@ -21,3 +21,6 @@ build/
 local.properties
 .env
 .env.*
+
+# Local privacy-scan name list — never commit the names it protects
+.privacy-names

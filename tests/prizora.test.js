@@ -218,13 +218,13 @@ eq(P.parseSearchTrigger("search the web for the game score"),"the game score","s
 eq(P.parseSearchTrigger("what is a web browser"),null,"no false trigger");
 /* Sources said like a person (0.9.2), never the raw address */
 {
-  const e=P.sourceDisplay("https://www.espn.com/nba/story/_/id/12345678/blazers-win-at-home");
-  ok(e.site==="ESPN · espn.com" && /Blazers win at home/.test(e.title),
+  const e=P.sourceDisplay("https://www.espn.com/nba/story/_/id/12345678/rovers-win-at-home");
+  ok(e.site==="ESPN · espn.com" && /Rovers win at home/.test(e.title),
      "a bare ESPN address becomes its story and site");
-  eq(P.sourceDisplay("https://www.nytimes.com/2026/12/17/sports/basketball/blazers-lillard.html").site,
+  eq(P.sourceDisplay("https://www.nytimes.com/2026/12/17/sports/basketball/rovers-player.html").site,
      "New York Times · nytimes.com","known sites get their real names");
-  const t=P.sourceDisplay({title:"Dame update",url:"https://www.si.com/nba/trailblazers/x"});
-  ok(t.title==="Dame update" && /Sports Illustrated/.test(t.site),
+  const t=P.sourceDisplay({title:"Player update",url:"https://www.si.com/nba/rovers/x"});
+  ok(t.title==="Player update" && /Sports Illustrated/.test(t.site),
      "a provider title wins, site underneath");
   const bare=P.sourceDisplay("https://example.com/123456");
   ok(bare.title==="Example" && bare.site==="example.com",
@@ -278,7 +278,7 @@ eq(P.wantsExport("make a word doc and a pdf of this"),"docx","first format named
   const soon=new Date(Date.now()+7*24*3600*1000).toISOString().slice(0,16);
   const fence=j=>"Ready.\n```prizora-action\n"+j+"\n```";
   const cal=P.parseAppActions(fence(JSON.stringify(
-    {type:"calendar",title:"Halo",start:soon,durationMinutes:60})));
+    {type:"calendar",title:"Team practice",start:soon,durationMinutes:60})));
   eq(cal.length,1,"calendar action parsed");
   eq(cal[0].endMs-cal[0].startMs,3600000,"duration becomes end time");
   eq(P.appActionTitle(cal[0]),"Add to calendar","calendar card title");
@@ -4365,8 +4365,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="56"/.test(manifest) && /versionName="0\.11\.15"/.test(manifest),
-     "0.11.15, versionCode 56");
+  ok(/versionCode="57"/.test(manifest) && /versionName="0\.11\.16"/.test(manifest),
+     "0.11.16, versionCode 57");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5115,15 +5115,15 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
 
 
   /* Sources as one chip (0.9.2): five raw addresses was the clutter */
-  inbox("asrc1",1,[{role:"user",content:"Blazers news?"},
+  inbox("asrc1",1,[{role:"user",content:"Rovers news?"},
     {role:"assistant",content:"Here is the latest.",model:"qwen-example",
      searchLabel:"Searched with Unsloth",
-     sources:["https://www.espn.com/nba/story/_/id/12345678/blazers-win-at-home",
-       "https://www.si.com/nba/trailblazers/news/dame-injury-update",
-       "https://www.vavel.com/en-us/nba/2026/12/17/blazers-recap.html",
-       {title:"CBS game recap",url:"https://www.cbssports.com/nba/news/blazers/"},
-       "https://www.nytimes.com/2026/12/17/sports/basketball/blazers-lillard.html"]}],
-    {title:"Blazers news"});
+     sources:["https://www.espn.com/nba/story/_/id/12345678/rovers-win-at-home",
+       "https://www.si.com/nba/rovers/news/player-injury-update",
+       "https://www.vavel.com/en-us/nba/2026/12/17/rovers-recap.html",
+       {title:"CBS game recap",url:"https://www.cbssports.com/nba/news/rovers/"},
+       "https://www.nytimes.com/2026/12/17/sports/basketball/rovers-player.html"]}],
+    {title:"Rovers news"});
   A.emit("incoming","assistant",{action:"open-chat",chatId:"asrc1"});
   await sleep(60);
   {
@@ -6230,7 +6230,7 @@ console.log("phone access (0.11.14)");
   eq(P.phoneAccessKinds("hello how are u"), [], "greeting shares nothing");
   eq(P.phoneAccessKinds("write a poem about the sea"), [], "poem shares nothing");
   eq(P.phoneAccessKinds("what's on my calendar Friday?"), ["calendar"], "calendar question");
-  eq(P.phoneAccessKinds("text Helen that I'm late"), ["contacts"], "text-a-name looks up contacts only");
+  eq(P.phoneAccessKinds("text Alex that I'm late"), ["contacts"], "text-a-name looks up contacts only");
   eq(P.phoneAccessKinds("any good coffee near me?"), ["location"], "near-me is location");
   eq(P.phoneAccessKinds("what did I miss?"), ["notifications"], "missed is notifications");
   eq(P.phoneAccessKinds("who texted me?"), ["sms"], "who texted is sms");
@@ -6250,8 +6250,8 @@ console.log("phone access (0.11.14)");
   eq(P.PHONE_ACCESS.map(x=>x.id),
      ["calendar","contacts","location","photos","notifications","usage","sms","calllog","accessibility"],
      "all nine kinds in the tab");
-  ok(P.PHONE_ACCESS.every(x=>x.d && x.d.length>40),
-     "every kind explains what the AI gets");
+  ok(P.PHONE_ACCESS.every(x=>x.d && x.d.length<=70 && x.more && x.more.length>40),
+     "every kind: one short line up front, detail collapsed");
   const tap=P.validateAppAction({type:"screen_tap",text:"Send"});
   ok(tap && tap.text==="Send" && P.appActionTitle(tap)==="Tap on screen",
      "screen tap validates and labels");
@@ -6332,8 +6332,10 @@ console.log("Permissions tab opens (0.11.15 regression, driven)");
      "Safe / Sensitive / Powerful groups render");
   ok((h.match(/data-act="toggle-phone"/g)||[]).length===9,
      "all nine phone-access switches render");
-  ok(/What the AI can access on your phone/.test(h),
-     "plain explanation at the top");
+  ok(/Shared only when your question needs it/.test(h)
+     && (h.match(/<details class="permdet">/g)||[]).length===9
+     && /text Alex/.test(h),
+     "short header, details collapsed, generic example name");
   /* A switch tap asks Android (via the bridge), nothing silent. */
   click({"data-act":"toggle-phone","data-id":"calendar"});
   await sleep(30);

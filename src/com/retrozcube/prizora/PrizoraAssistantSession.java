@@ -790,7 +790,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 });
         circleButton = circleChip;
         actionsRow.addView(circleChip);
-        // The web switch, in the + row where Tyler asked for it:
+        // The web switch, in the + row where the user asked for it:
         // plain words, current state on the chip, one tap flips
         // it for this chat. Off is the normal state.
         LinearLayout webRow = new LinearLayout(context);

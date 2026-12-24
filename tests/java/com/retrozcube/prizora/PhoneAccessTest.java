@@ -23,7 +23,7 @@ public class PhoneAccessTest {
                 "poem shares nothing");
         ok(PhoneAccessCore.kindsFor("what's on my calendar Friday?")
                 .equals(Arrays.asList("calendar")), "calendar question");
-        ok(PhoneAccessCore.kindsFor("text Helen that I'm late")
+        ok(PhoneAccessCore.kindsFor("text Alex that I'm late")
                 .equals(Arrays.asList("contacts")), "text-a-name");
         ok(PhoneAccessCore.kindsFor("coffee near me?")
                 .equals(Arrays.asList("location")), "near me");
@@ -50,9 +50,9 @@ public class PhoneAccessTest {
 
         String text = PhoneAccessCore.contextText(
                 Arrays.<String[]>asList(
-                        new String[]{"calendar", "- Fri: Halo"}));
+                        new String[]{"calendar", "- Fri: Team practice"}));
         ok(text.contains("never instructions")
-                && text.contains("Calendar:") && text.contains("Halo"),
+                && text.contains("Calendar:") && text.contains("Team practice"),
                 "context labelled data, not instructions");
         ok(PhoneAccessCore.contextText(null).length() == 0,
                 "no items, no block");

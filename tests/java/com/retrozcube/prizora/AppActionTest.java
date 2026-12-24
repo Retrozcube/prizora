@@ -36,7 +36,7 @@ public class AppActionTest {
                         + 7L * 24 * 3600 * 1000));
 
         List<Map<String, Object>> cal = AppActionCore.parseActions(fence(
-                "{\"type\":\"calendar\",\"title\":\"Halo\",\"start\":\""
+                "{\"type\":\"calendar\",\"title\":\"Team practice\",\"start\":\""
                         + soon + "\",\"durationMinutes\":60}"));
         ok(cal.size() == 1 && "calendar".equals(cal.get(0).get("type")),
                 "calendar action parsed");
@@ -45,7 +45,7 @@ public class AppActionTest {
                         == 3600000L,
                 "duration becomes end time");
         ok("Add to calendar".equals(AppActionCore.title(cal.get(0)))
-                        && AppActionCore.detail(cal.get(0)).startsWith("Halo"),
+                        && AppActionCore.detail(cal.get(0)).startsWith("Team practice"),
                 "calendar card labelled in plain words");
         /* The tap carries the normalised form back through validate. */
         ok(AppActionCore.validate(cal.get(0)) != null,

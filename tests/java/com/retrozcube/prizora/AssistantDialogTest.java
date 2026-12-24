@@ -686,7 +686,7 @@ public class AssistantDialogTest {
         AssistantCore.Config config = new AssistantCore.Config();
         AssistantCore.Chat c = chat("unsloth/gemma-4", "What is the score?");
         c.messages.get(0).image = "data:image/jpeg;base64,Q1JPUA==";
-        c.messages.add(new AssistantCore.Message("assistant", "Blazers by 4."));
+        c.messages.add(new AssistantCore.Message("assistant", "Rovers by 4."));
         c.messages.add(new AssistantCore.Message("user", "And the quarter?"));
         AssistantCore.Message gen = new AssistantCore.Message("assistant", "");
         c.messages.add(gen);
@@ -733,11 +733,11 @@ public class AssistantDialogTest {
                 && !AssistantSearch.needsVerification("how much is 12 times 9"),
                 "polite code and maths asks skip too");
         String q = AssistantSearch.queryFrom(
-                "```code sk-secretsecretsecret```\nWho won the Blazers game tonight?");
+                "```code sk-secretsecretsecret```\nWho won the Rovers game tonight?");
         ok(q.contains("Who won") && !q.contains("sk-") && q.length() <= 240,
                 "a capped query, never code or anything key-shaped");
 
-        AssistantCore.Chat c = chat("unsloth/gemma-4", "Latest Blazers score?");
+        AssistantCore.Chat c = chat("unsloth/gemma-4", "Latest Rovers score?");
         AssistantCore.Message gen = new AssistantCore.Message("assistant", "");
         c.messages.add(gen);
         AssistantCore.Request r = AssistantCore.buildRequest(config,

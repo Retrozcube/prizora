@@ -28,6 +28,23 @@ if [ "$MANIFEST_VERSION" != "$VERSION" ]; then
   exit 1
 fi
 
+# Privacy scan: personal names/details must never ship in public
+# copy, code, tests or docs. The names themselves live in an
+# untracked local file (.privacy-names, one word per line) so the
+# list never enters the repo it protects. Generic personal-email
+# patterns are always checked.
+if [ -f .privacy-names ]; then
+  if git ls-files -z | xargs -0 grep -I -i -w -f .privacy-names >/dev/null 2>&1; then
+    echo "Refusing: a personal name from .privacy-names appears in tracked files:" >&2
+    git ls-files -z | xargs -0 grep -I -i -w -n -f .privacy-names >&2 || true
+    exit 1
+  fi
+fi
+if git ls-files -z | xargs -0 grep -I -E '[A-Za-z0-9._%+-]+@(gmail|yahoo|hotmail|outlook|icloud)\.com' >/dev/null 2>&1; then
+  echo "Refusing: a personal email address appears in tracked files." >&2
+  exit 1
+fi
+
 # Never let a signing key or APK slip into git.
 if git ls-files | grep -E '\.(keystore|jks|apk|aab)$' >/dev/null; then
   echo "Refusing: a keystore or APK is tracked by git." >&2

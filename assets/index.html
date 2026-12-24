@@ -353,6 +353,8 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .menuitem .grow{flex:1;min-width:0}.menuitem .t{font-weight:640}
 .menuitem .d{font-size:13px;color:var(--muted);line-height:1.4}
 .menuitem.danger .t{color:#ff8a8a}
+.permdet summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:640;list-style:none;padding:3px 0}
+.permdet summary::-webkit-details-marker{display:none}
 .check{color:var(--violet2);font-size:19px;flex:none;width:26px;text-align:center}
 .groupt{font-size:12px;font-weight:740;letter-spacing:.8px;color:var(--faint);margin:20px 4px 7px;text-transform:uppercase}
 .spinner{width:20px;height:20px;border-radius:50%;border:2.5px solid var(--surface3);
@@ -1958,7 +1960,7 @@ var ACTION_INSTRUCTION =
   "sharing. When the user asks for one of those, say briefly what "+
   "you have set up and end your reply with a fenced block like:\n"+
   "```prizora-action\n"+
-  "{\"type\":\"calendar\",\"title\":\"Halo\",\"start\":\"2026-12-25T18:00\",\"durationMinutes\":60}\n"+
+  "{\"type\":\"calendar\",\"title\":\"Team practice\",\"start\":\"2026-12-25T18:00\",\"durationMinutes\":60}\n"+
   "```\n"+
   "Prizora turns it into a button card under your reply. Nothing "+
   "happens until the user taps it, and their own app asks them to "+
@@ -2176,23 +2178,32 @@ function appActionDetail(a){
    relevance rules for the assistant pill -- keep them in step. */
 var PHONE_ACCESS = [
   {id:"calendar", group:"Safe", t:"Calendar",
-   d:"Upcoming events, so \u201cwhat's on Friday?\u201d works. Next 14 days, at most 20 events, only when you ask about your schedule."},
+   d:"Upcoming events, when you ask about your schedule.",
+   more:"Next 14 days, at most 20 events, only when you ask about your schedule."},
   {id:"contacts", group:"Safe", t:"Contacts",
-   d:"Name lookup, so \u201ctext Helen\u201d can find the number. Only contacts matching a name in your question, at most 5."},
+   d:"Find a number by name, like \u201ctext Alex\u201d.",
+   more:"Only contacts matching a name in your question, at most 5."},
   {id:"location", group:"Safe", t:"Location",
-   d:"Where the phone is, for \u201cnear me\u201d questions. One fix, only when you ask something nearby."},
+   d:"For \u201cnear me\u201d questions.",
+   more:"One location fix, only when you ask something nearby."},
   {id:"photos", group:"Safe", t:"Photos & files",
-   d:"The photo and file pickers in chat. No broad permission: Android's picker asks every time, and only what you pick is shared. On already, because it already worked this way; off hides the picker buttons."},
+   d:"Photo and file pickers in chat.",
+   more:"No broad permission: Android's picker asks every time, and only what you pick is shared. On already, because it already worked this way; off hides the picker buttons."},
   {id:"notifications", group:"Sensitive", t:"Notifications",
-   d:"Recent notifications, so \u201cwhat did I miss?\u201d works. Android sends these to a special access screen to grant. Prizora keeps the last 15 on this phone; they are shared only when you ask."},
+   d:"Recent notifications, when you ask what you missed.",
+   more:"Android grants this on a special access screen. Prizora keeps the last 15 on this phone; they are shared only when you ask."},
   {id:"usage", group:"Sensitive", t:"App usage",
-   d:"Screen time per app, last 7 days, top 10. Android sends this to a special access screen to grant."},
+   d:"Screen time per app, when you ask.",
+   more:"Last 7 days, top 10 apps. Android grants this on a special access screen."},
   {id:"sms", group:"Sensitive", t:"Text messages",
-   d:"Your 10 most recent texts, only when you ask about them. This is other people's words too -- think before switching it on, and remember a cloud model would see them."},
+   d:"Recent texts. Sensitive: other people's words too.",
+   more:"Your 10 most recent texts, only when you ask about them. Think before switching it on, and remember a cloud model would see them."},
   {id:"calllog", group:"Sensitive", t:"Call log",
-   d:"Your 10 most recent calls -- who, when, how long -- only when you ask. Same warning as texts."},
-  {id:"accessibility", group:"Powerful", t:"Screen access (accessibility)",
-   d:"The strongest switch. Prizora can read the words on the current screen when you ask about it, and tap or scroll -- but only one action at a time, from a card you tap to confirm, never silently. Password fields are never read. Android grants this in its accessibility settings. Honest warning: Google Play restricts accessibility to apps that need it for accessibility, so this could block a Play Store release; sideloading is unaffected."}
+   d:"Recent calls. Sensitive, like texts.",
+   more:"Your 10 most recent calls -- who, when, how long -- only when you ask."},
+  {id:"accessibility", group:"Powerful", t:"Screen access",
+   d:"Read and tap the screen, only with your OK each time.",
+   more:"The strongest switch. Prizora can read the words on the current screen when you ask about it, and tap or scroll -- but only one action at a time, from a card you tap to confirm, never silently. Password fields are never read. Android grants this in its accessibility settings. Honest warning: Google Play restricts accessibility to apps that need it for accessibility, so this could block a Play Store release; sideloading is unaffected."}
 ];
 function phoneAccessOn(settings, kind){
   return !!(settings && settings.phoneAccess &&
@@ -3481,8 +3492,7 @@ var SOURCE_SITE_NAMES = {espn:"ESPN", si:"Sports Illustrated",
   arxiv:"arXiv", nvidia:"NVIDIA", theverge:"The Verge",
   arstechnica:"Ars Technica", ign:"IGN", polygon:"Polygon",
   eurogamer:"Eurogamer", gamespot:"GameSpot", xbox:"Xbox",
-  playstation:"PlayStation", nintendo:"Nintendo", steam:"Steam",
-  oregonlive:"OregonLive", blazersedge:"Blazer's Edge", katu:"KATU"};
+  playstation:"PlayStation", nintendo:"Nintendo", steam:"Steam"};
 function sourceDisplay(src){
   var u = sourceUrl(src), t = sourceLabel(src), host = "", path = "";
   try{ var p = new URL(u); host = p.hostname.replace(/^www\./,"");
@@ -6119,7 +6129,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.11.15";
+var VERSION = "0.11.16";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -10744,37 +10754,34 @@ function renderSettingsSection(id){
     if(!status) return sectionPage("Permissions",
       '<div class="card small">Phone access needs the Prizora Android app -- this copy is running in a browser, so there is no phone to share.</div>');
     var groups = ["Safe","Sensitive","Powerful"];
-    var body = '<p class="sub">What the AI can access on your phone. '+
-      'Every switch starts off. Turning one on asks Android for that '+
-      'permission then, and only then. Data is read on this phone, '+
-      'only when your question is about it, in small capped amounts, '+
-      'and goes only to the model you chose for that chat -- a cloud '+
-      'model would see it, your own computer keeps it at home. The '+
-      'reply shows a chip naming what was shared. No telemetry, '+
-      'ever: Prizora has no server to send it to.</p>';
+    var body = '<p class="sub">Shared only when your question needs it, '+
+      'and only to your chosen model. A chip on the reply shows '+
+      'what was shared.</p>';
     groups.forEach(function(g){
       body += "<h2>"+g+"</h2>"+'<div class="card">';
       PHONE_ACCESS.filter(function(x){ return x.group===g; })
         .forEach(function(x){
           var on = phoneAccessOn(s, x.id);
           var granted = status[x.id]===true;
-          var state = on && granted ? "On"
-            : on ? "On in Prizora, waiting for Android -- tap the switch off and on, or grant it in Android Settings"
-            : granted ? "Off in Prizora (Android permission still granted; Prizora will not read or share it)"
-            : "Off";
+          /* The switch already says on/off; only flag a mismatch
+             between Prizora and Android, in short form. */
+          var note = on && !granted ? "Waiting for Android"
+            : !on && granted ? "Android still allows it; Prizora won't read it"
+            : "";
           body += '<div class="menuitem" style="padding-left:2px;padding-right:2px;align-items:flex-start">'+
             '<span class="grow"><div class="t">'+esc(x.t)+'</div>'+
             '<div class="d" style="white-space:normal">'+esc(x.d)+'</div>'+
-            '<div class="d" style="white-space:normal;margin-top:4px"><b>'+esc(state)+'</b></div></span>'+
+            (note ? '<div class="d" style="white-space:normal;margin-top:2px"><b>'+esc(note)+'</b></div>' : '')+
+            '<details class="permdet"><summary>Details</summary>'+
+            '<div class="d" style="white-space:normal">'+esc(x.more)+'</div></details></span>'+
             '<button class="switch'+(on?" on":"")+'" data-act="toggle-phone" data-id="'+x.id+
             '" aria-label="'+esc(x.t)+'"></button></div>';
         });
       body += "</div>";
     });
-    body += '<p class="hint">Turning a switch off stops sharing at once. '+
-      'To take the Android permission itself back, use Android Settings '+
-      '-- Apps -- Prizora -- Permissions (special access lives in its '+
-      'own Android screens). Either gate being off means nothing is read.</p>';
+    body += '<p class="hint">Off stops sharing at once. To take the '+
+      'Android permission itself back: Android Settings, Apps, '+
+      'Prizora, Permissions.</p>';
     return sectionPage("Permissions", body);
   }
   /* privacy */
