@@ -162,6 +162,18 @@ eq(P.buildSearchRequest({kind:"brave",apiKey:"k"},"x").headers["X-Subscription-T
 eq(P.parseSearchResults("tavily",{results:[{title:"T",url:"https://a.b",content:"c"},{title:"dup",url:"https://a.b"}]}).length,1,"results deduped");
 eq(P.parseSearchResults("brave",{web:{results:[{title:"T",url:"https://a.b",description:"<b>d</b>"}]}})[0].snippet,"d","Brave shape + html stripped");
 eq(P.parseSearchResults("serper",{organic:[{title:"T",link:"https://a.b",snippet:"s"}]}).length,1,"Serper shape");
+/* Tavily usage display (0.11.6) */
+{
+  const u=P.parseTavilyUsage({key:{usage:8},account:{current_plan:"Researcher",plan_usage:8,plan_limit:1000,paygo_usage:0}});
+  ok(u.plan==="Researcher"&&u.used===8&&u.limit===1000&&u.paygo===0,"Tavily usage parsed");
+  eq(P.parseTavilyUsage(null),null,"usage null safe");
+  eq(P.parseTavilyUsage({account:{}}),null,"usage missing numbers safe");
+  const r=P.buildUsageRequest({kind:"tavily",keys:{tavily:"tv-key",brave:"br"}});
+  ok(r.url==="https://api.tavily.com/usage"&&r.headers.Authorization==="Bearer tv-key","usage request uses Tavily key only");
+  eq(P.buildUsageRequest({kind:"brave",keys:{brave:"br"}}),null,"no Brave usage endpoint");
+  eq(P.buildUsageRequest({kind:"searxng",url:"https://s.example"}),null,"SearXNG no usage");
+  eq(P.buildUsageRequest({kind:"tavily",keys:{tavily:""}}),null,"no key, no usage call");
+}
 eq(P.parseSearchTrigger("search the web for the game score"),"the game score","spoken trigger");
 eq(P.parseSearchTrigger("what is a web browser"),null,"no false trigger");
 /* Sources said like a person (0.9.2), never the raw address */
@@ -4264,8 +4276,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="46"/.test(manifest) && /versionName="0\.11\.5"/.test(manifest),
-     "0.11.5, versionCode 46");
+  ok(/versionCode="47"/.test(manifest) && /versionName="0\.11\.6"/.test(manifest),
+     "0.11.6, versionCode 47");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */

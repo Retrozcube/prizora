@@ -1353,3 +1353,13 @@ one exact phrase at a time. Small talk is recognised whole-message
 now, in typed chat, live talk and the assistant dialog, while a
 factual question wrapped in a greeting still searches first.
 Same signing key, no new permissions.
+
+## 0.11.6 (versionCode 47)
+Tavily usage now shows right under the API key in Settings → Web
+search: plan name, credits used of the monthly limit, how many are
+left, and a small bar. It checks when the screen opens, after Save,
+and after Test search, cached for a minute; checking spends no
+credits, and if the check fails search still works. SearXNG says
+plainly that self-hosted means no credits to count; Brave and
+Serper offer no usage check Prizora can read, so their balance
+stays on their dashboard. Same signing key, no new permissions.

@@ -2106,6 +2106,27 @@ function parseSearchResults(kind, json){
   });
   return out.slice(0,6);
 }
+/* Tavily usage (0.11.6): GET /usage with the same Bearer key returns
+   account plan/usage/limit. Free to check, spends no credits, but
+   Tavily rate-limits it, so Prizora caches for a minute. Brave and
+   Serper offer no usage endpoint Prizora can read; SearXNG is the
+   user's own server, so there is nothing to count. */
+function buildUsageRequest(service){
+  var s=service||{};
+  if(s.kind!=="tavily" || !searchKey(s)) return null;
+  return {method:"GET", stream:false, url:"https://api.tavily.com/usage",
+    headers:{"Accept":"application/json","Authorization":"Bearer "+searchKey(s)}, body:""};
+}
+function parseTavilyUsage(json){
+  if(!json || typeof json!=="object") return null;
+  var a=json.account||{}, k=json.key||{};
+  var used=+(a.plan_usage!==undefined?a.plan_usage:k.usage);
+  var limit=+(a.plan_limit!==undefined?a.plan_limit:k.limit);
+  if(!isFinite(used)) return null;
+  return {plan:String(a.current_plan||"").trim(), used:used,
+    limit:isFinite(limit)&&limit>0?limit:0,
+    paygo:isFinite(+a.paygo_usage)?+a.paygo_usage:0};
+}
 function searchContextText(query, results, label){
   if(!results || !results.length) return "";
   return "[Web search results for \""+String(query||"").trim()+"\" ("+
@@ -5507,7 +5528,7 @@ if(typeof module!=="undefined" && module.exports){
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
-    buildSearchRequest:buildSearchRequest,parseSearchResults:parseSearchResults,
+    buildSearchRequest:buildSearchRequest,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,
     searchContextText:searchContextText,parseSearchTrigger:parseSearchTrigger,
     needsWebVerification:needsWebVerification,isSmallTalk:isSmallTalk,webVerifyInstruction:webVerifyInstruction,todayText:todayText,
     stripForSpeech:stripForSpeech,extractClause:extractClause,createSpeechStreamer:createSpeechStreamer,
@@ -6734,6 +6755,7 @@ var attachmentBusy = 0;     /* the shell is reading something */
 var attachmentTargetChatId = null;  /* the chat the picker was opened from */
 var attachmentTextCache = {};
 var searchTest = null;      /* {busy, ok, msg} */
+var searchUsage = null;     /* {keyTag, busy, data, err, at} Tavily only */
 var dictation = null;
 var refreshTimer = null;
 var chatViewId = null;      /* chat whose DOM is currently on screen */
@@ -9983,19 +10005,20 @@ function renderSettingsSection(id){
         ? '<label class="fl" for="svc-url">SEARXNG ADDRESS</label>'+
           '<input class="field" id="svc-url" value="'+esc(svc.url||"")+'" placeholder="https://search.example.com" '+
           'autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url">'+
-          '<p class="hint">No key needed. Your instance must allow JSON results (format=json in its settings).</p>'
+          '<p class="hint">No key needed. Your instance must allow JSON results (format=json in its settings).</p>'+searchUsageHtml(svc)
         : '<label class="fl" for="svc-key">'+SEARCH_SERVICE_NAMES[svc.kind].toUpperCase()+' API KEY</label>'+
           '<div class="keyrow"><input class="field" id="svc-key" type="password" value="'+esc(searchKey(svc))+
           '" placeholder="Paste it here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
           '<button class="btn" data-act="show-field" data-id="svc-key" style="padding:0 13px">Show</button>'+
           '<button class="btn" data-act="copy-field" data-id="svc-key">Copy</button></div>'+
-          '<p class="hint">Stored only on this device, sent only to '+SEARCH_SERVICE_NAMES[svc.kind]+".</p>")+
+          '<p class="hint">Stored only on this device, sent only to '+SEARCH_SERVICE_NAMES[svc.kind]+".</p>"+searchUsageHtml(svc))+
       (searchTest ? (searchTest.busy
           ? '<div class="notice info">Searching for a test result…</div>'
           : '<div class="notice '+(searchTest.ok?"ok":"err")+'">'+esc(searchTest.msg)+"</div>") : "")+
       '<div class="btnrow" style="margin-top:16px">'+
       '<button class="btn" data-act="search-test">Test search</button>'+
       '<button class="btn primary" data-act="search-save">Save</button></div>');
+    refreshSearchUsage(false);
     return;
   }
   if(id==="voice"){
@@ -10149,6 +10172,60 @@ function renderSettingsSection(id){
     "<h2>About</h2>"+
     '<div class="card small">Prizora '+esc(appVersion())+" — one app, every AI model. Bring your own model: "+
     "cloud providers, or your own computer. Token counts and tokens/sec marked ~ are close estimates.</div>");
+}
+function usageKeyTag(key){ /* fingerprint only, never the key itself */
+  var h=0; key=String(key||"");
+  for(var i=0;i<key.length;i++) h=((h*31)+key.charCodeAt(i))>>>0;
+  return key.length+":"+h;
+}
+function refreshSearchUsage(force){
+  var svc=DB.settings.searchService;
+  var req0=buildUsageRequest(svc);
+  if(!req0) return;
+  var tag=usageKeyTag(searchKey(svc)), now=Date.now();
+  if(searchUsage && searchUsage.keyTag===tag){
+    if(searchUsage.busy) return;
+    if(!force && now-searchUsage.at<60000) return;
+  }
+  searchUsage={keyTag:tag, busy:true, data:(searchUsage&&searchUsage.keyTag===tag)?searchUsage.data:null, err:"", at:now};
+  var req=httpRequest(Object.assign(req0,{timeoutMs:15000}));
+  req.promise.then(function(r){
+    var data=null, err="";
+    if(r.cancelled) err="Couldn't check usage just now.";
+    else if(r.status<200||r.status>=300) err="Couldn't check usage (Tavily said "+r.status+"). Search still works.";
+    else { try{ data=parseTavilyUsage(JSON.parse(r.text)); }catch(e){}
+      if(!data) err="Tavily answered, but Prizora couldn't read the usage."; }
+    if(!searchUsage || searchUsage.keyTag!==tag) return;
+    searchUsage={keyTag:tag, busy:false, data:data||searchUsage.data, err:err, at:Date.now()};
+    if(screen==="settings" && settingsSection==="search"){ readSearchFields(); renderSettings(); }
+  }, function(){
+    if(!searchUsage || searchUsage.keyTag!==tag) return;
+    searchUsage={keyTag:tag, busy:false, data:searchUsage.data,
+      err:"Couldn't check usage just now. Search still works.", at:Date.now()};
+    if(screen==="settings" && settingsSection==="search"){ readSearchFields(); renderSettings(); }
+  });
+}
+function searchUsageHtml(svc){
+  if(svc.kind==="searxng")
+    return '<p class="hint">Self-hosted, so no credits and no limit to show — searches are as unlimited as your server.</p>';
+  if(svc.kind!=="tavily")
+    return '<p class="hint">'+SEARCH_SERVICE_NAMES[svc.kind]+' doesn\'t offer a usage check Prizora can read — your balance lives on their dashboard.</p>';
+  if(!searchKey(svc)) return "";
+  var u=(searchUsage && searchUsage.keyTag===usageKeyTag(searchKey(svc))) ? searchUsage : null;
+  if(!u || (u.busy && !u.data))
+    return '<p class="hint">Checking Tavily usage…</p>';
+  if(!u.data) return '<p class="hint">'+esc(u.err||"Couldn't check usage just now.")+'</p>';
+  var d=u.data, fmt=function(n){ return Math.round(n).toLocaleString("en-US"); };
+  var line=(d.plan?esc(d.plan)+" plan · ":"")+fmt(d.used)+
+    (d.limit?" / "+fmt(d.limit):"")+" credits this month"+
+    (d.limit?" · "+fmt(Math.max(0,d.limit-d.used))+" left":"")+
+    (d.paygo>0?" · "+fmt(d.paygo)+" pay-as-you-go":"");
+  var pct=d.limit?Math.min(100,Math.round(d.used/d.limit*100)):0;
+  return '<div style="margin:10px 0 2px"><div class="small">'+line+'</div>'+
+    (d.limit?'<div class="meter" style="padding:6px 0 2px"><span class="track"><span class="fill'+
+      (pct>=90?" hot":"")+'" style="display:block;width:'+pct+'%"></span></span>'+
+      '<span class="mlabel">'+pct+'%</span></div>':"")+
+    (u.err?'<p class="hint">'+esc(u.err)+'</p>':"")+'</div>';
 }
 function readSearchFields(){
   var svc=DB.settings.searchService;
@@ -13057,7 +13134,7 @@ document.addEventListener("click", function(e){
     case "toggle-websearch": readSearchFields(); s.webSearch = s.webSearch!==true; save(); renderSettings(); break;
     case "search-mode": readSearchFields(); s.searchMode=t.getAttribute("data-v"); save(); renderSettings(); break;
     case "search-kind": readSearchFields(); s.searchService.kind=t.getAttribute("data-v"); s.searchService.apiKey=searchKey(s.searchService); searchTest=null; save(); renderSettings(); break;
-    case "search-save": readSearchFields(); toast("Web search saved"); renderSettings(); break;
+    case "search-save": readSearchFields(); toast("Web search saved"); refreshSearchUsage(true); renderSettings(); break;
     case "search-test": {
       readSearchFields();
       if(!searchServiceConfigured(s.searchService)){
@@ -13067,6 +13144,7 @@ document.addEventListener("click", function(e){
       }
       searchTest={busy:true}; renderSettings();
       runSearchService("artificial intelligence news").then(results=>{
+        refreshSearchUsage(true);
         searchTest = results.length
           ? {ok:true, msg:"It works — "+results.length+" results came back. First: "+results[0].title}
           : {ok:false, msg:"The service answered, but with no results. Check the key or address."};
