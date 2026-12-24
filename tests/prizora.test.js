@@ -4321,8 +4321,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="51"/.test(manifest) && /versionName="0\.11\.10"/.test(manifest),
-     "0.11.10, versionCode 51");
+  ok(/versionCode="52"/.test(manifest) && /versionName="0\.11\.11"/.test(manifest),
+     "0.11.11, versionCode 52");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5997,8 +5997,36 @@ console.log("PDF export (0.11.9)");
      "PDF card: icon+text row above the button row");
   ok(/\.pdfcard \.pdfbtns \.btn\{flex:1 1 0;width:auto/.test(html),
      "PDF card buttons override the global .btn width:100%");
-  ok(/@media \(max-width:340px\)\{\.pdfcard \.pdfbtns\{flex-direction:column\}/.test(html),
+  ok(/@media \(max-width:340px\)\{\.pdfcard \.pdfbtnrow\{flex-direction:column\}/.test(html),
      "PDF card buttons stack full-width on very narrow screens");
+  /* 0.11.11: Preview before downloading. Card gets Preview beside
+     Save as PDF with Share on its own row below; every reply gets a
+     Preview action beside PDF; native renders to private cache and
+     opens PdfPreviewActivity (PdfRenderer), saving nothing. Save /
+     Share inside the viewer return to MainActivity. */
+  ok(/data-act="preview-pdf"/.test(html) && />Preview<\/button>/.test(html)
+     && /pdfbtnrow/.test(html)
+     && html.indexOf('data-act="preview-pdf"')
+        < html.indexOf('data-act="save-pdf"'),
+     "PDF card: Preview beside Save as PDF, Share below");
+  ok(/previewPdf\(final String titleHint/.test(main)
+     && /PdfPreviewActivity/.test(main)
+     && /pdf-preview/.test(main)
+     && /ACTION_SAVE/.test(main) && /ACTION_SHARE/.test(main),
+     "previewPdf bridge renders to private cache, viewer actions return");
+  const viewer=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PdfPreviewActivity.java"),"utf8");
+  ok(/PdfRenderer/.test(viewer) && /RENDER_MODE_FOR_DISPLAY/.test(viewer)
+     && /ScaleGestureDetector/.test(viewer)
+     && /onDoubleTap/.test(viewer)
+     && /pdfFile\.delete\(\)/.test(viewer)
+     && !/MediaStore|DIRECTORY_DOWNLOADS/.test(viewer),
+     "viewer: PdfRenderer pages, pinch/double-tap zoom, cache deleted, saves nothing");
+  const manifest=fs.readFileSync(path.join(__dirname,
+    "../AndroidManifest.xml"),"utf8");
+  ok(/PdfPreviewActivity/.test(manifest)
+     && /android:name="\.PdfPreviewActivity"[^>]*android:exported="false"/.test(manifest.replace(/\s+/g," ")),
+     "PDF preview activity declared, not exported");
   ok(!/\.pdfcard \.btn\{flex:none/.test(html),
      "old one-row PDF card button rule is gone");
 

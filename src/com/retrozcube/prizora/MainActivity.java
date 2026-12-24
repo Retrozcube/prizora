@@ -129,6 +129,9 @@ import javax.net.ssl.SSLException;
  *            (0.11.9) a reply as a real PDF, made on the phone:
  *            save goes to Downloads, share to the system chooser;
  *            both answer on the "file" channel
+ *   previewPdf(titleHint, markdown) (0.11.11) the same PDF in an
+ *            in-app viewer first, nothing saved; Save/Share tapped
+ *            there come back here and run as above
  *   storageRead/Write/Delete/List/Size/ReadBase64/WriteBase64/Info
  *            (0.5.0) app-private files under prizora-data/, atomic
  *            writes with a .bak of the previous copy; paths validated
@@ -213,6 +216,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_PREVIEW = 1003;
     private static final int REQUEST_PICK_FILES = 1004;
     private static final int REQUEST_PICK_PHOTOS = 1005;
+    private static final int REQUEST_PDF_PREVIEW = 1006;
     private static final int REQUEST_PERMISSION_AUDIO = 2001;
     private static final int REQUEST_PERMISSION_CAMERA = 2002;
     private static final int REQUEST_PERMISSION_NOTIFICATIONS = 2003;
@@ -255,6 +259,11 @@ public class MainActivity extends Activity {
     private String pendingSaveName;
     private String pendingSaveText;
     private byte[] pendingSaveBytes;
+
+    // The reply behind the PDF preview on screen (0.11.11), so Save
+    // or Share tapped in the viewer runs on the same document.
+    private String pendingPdfTitleHint;
+    private String pendingPdfMarkdown;
 
     // UI thread only (notifyNative is posted there).
     private int lastNotificationId;
@@ -462,6 +471,24 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQUEST_PICK_FILES
                 || requestCode == REQUEST_PICK_PHOTOS) {
             finishPickFiles(resultCode, data);
+        } else if (requestCode == REQUEST_PDF_PREVIEW) {
+            // Save / Share tapped inside the PDF preview (0.11.11):
+            // run the same save/share the chat buttons run. Backing
+            // out of the preview does nothing at all.
+            String action = resultCode == RESULT_OK && data != null
+                    ? data.getStringExtra(PdfPreviewActivity.EXTRA_ACTION)
+                    : null;
+            String titleHint = pendingPdfTitleHint;
+            String markdown = pendingPdfMarkdown;
+            pendingPdfTitleHint = null;
+            pendingPdfMarkdown = null;
+            if (markdown != null
+                    && PdfPreviewActivity.ACTION_SAVE.equals(action)) {
+                savePdfNative(titleHint, markdown);
+            } else if (markdown != null
+                    && PdfPreviewActivity.ACTION_SHARE.equals(action)) {
+                sharePdfNative(titleHint, markdown);
+            }
         } else if (requestCode == REQUEST_PREVIEW && resultCode == RESULT_OK && data != null) {
             // "Ask model to fix" in the sealed preview: error text only,
             // capped here as well as there, and JS puts it in the composer
@@ -1660,6 +1687,66 @@ public class MainActivity extends Activity {
                                         put(new JSONObject(), "message",
                                                 "No app on this phone can "
                                                 + "take a PDF."));
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    emitNative("file", "error", put(new JSONObject(),
+                            "message", "That PDF could not be made."));
+                }
+            }
+        }, "prizora-pdf").start();
+    }
+
+    /**
+     * UI thread. The same PDF in an in-app viewer first (0.11.11),
+     * so the user can look before anything lands in Downloads. The
+     * rendered PDF goes to one fixed file in the private cache --
+     * never Downloads, never shared -- and the viewer deletes it
+     * when it closes. Save/Share tapped there return here through
+     * onActivityResult and run the ordinary paths above.
+     */
+    private void previewPdfNative(final String titleHint,
+                                  final String markdown) {
+        pendingPdfTitleHint = titleHint;
+        pendingPdfMarkdown = markdown;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final String filename =
+                            PdfExport.filename(markdown, titleHint);
+                    byte[] pdf = PdfExport.render(markdown, titleHint);
+                    File dir = new File(getCacheDir(), "pdf-preview");
+                    if (!dir.isDirectory() && !dir.mkdirs()) {
+                        throw new IllegalStateException("no preview folder");
+                    }
+                    final File file = new File(dir, "preview.pdf");
+                    FileOutputStream out = new FileOutputStream(file);
+                    try {
+                        out.write(pdf);
+                        out.flush();
+                    } finally {
+                        out.close();
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            PdfPreviewActivity.setPending(file,
+                                    filename.replaceAll(
+                                            "(?i)\\.pdf$", ""));
+                            try {
+                                startActivityForResult(new Intent(
+                                        MainActivity.this,
+                                        PdfPreviewActivity.class),
+                                        REQUEST_PDF_PREVIEW);
+                            } catch (Exception e) {
+                                PdfPreviewActivity.clearPending();
+                                emitNative("file", "error",
+                                        put(new JSONObject(), "message",
+                                                "That PDF could not "
+                                                + "be previewed."));
                             }
                         }
                     });
@@ -3312,6 +3399,16 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     sharePdfNative(titleHint, markdown);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void previewPdf(final String titleHint,
+                               final String markdown) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    previewPdfNative(titleHint, markdown);
                 }
             });
         }

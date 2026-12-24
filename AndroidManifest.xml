@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.retrozcube.prizora"
-    android:versionCode="51"
-    android:versionName="0.11.10">
+    android:versionCode="52"
+    android:versionName="0.11.11">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -116,6 +116,17 @@
             android:name=".PreviewActivity"
             android:exported="false"
             android:label="Preview"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- In-app PDF preview (0.11.11): pages of a PDF Prizora just
+             made, rendered with PdfRenderer from one fixed file in
+             the private cache, deleted when the screen closes.
+             Nothing is saved to Downloads unless the user taps Save
+             there. Not exported. -->
+        <activity
+            android:name=".PdfPreviewActivity"
+            android:exported="false"
+            android:label="PDF preview"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize" />
         <!-- Serves ONLY the downloaded update APK, and only to the

@@ -1382,3 +1382,14 @@ text into a one-word-per-line column on phone screens. Now the icon
 and text sit on their own row with Save as PDF and Share side by
 side underneath (stacked full-width on very narrow screens). Same
 signing key, no new permissions.
+
+## 0.11.11 (versionCode 52)
+Preview before downloading. The PDF card now has a Preview button
+beside Save as PDF (Share on its own row below), and every reply has
+a Preview action beside PDF. Preview opens the made PDF inside
+Prizora -- one page at a time, swipe or Prev/Next, pinch and
+double-tap zoom, pan when zoomed -- without saving anything to
+Downloads; the temporary copy lives in the app's private cache and
+is deleted when the viewer closes. Save as PDF and Share are right
+there in the viewer for when it looks good. Same signing key, no
+new permissions.
