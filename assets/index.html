@@ -2283,6 +2283,12 @@ function searchServiceConfigured(s){
   return !!searchKey(s);
 }
 var SEARCH_SERVICE_NAMES = {tavily:"Tavily", brave:"Brave", serper:"Serper", searxng:"SearXNG"};
+/* 0.99.1: up to 20 sources per search, and the model chooses how
+   many searches a reply needs -- one for a simple question, more
+   when sources conflict or don't cover it -- capped at 5 searches
+   per reply so a looping model can't burn the user's credits. */
+var SEARCH_MAX_SOURCES = 20;
+var SEARCH_MAX_ROUNDS = 5;
 /* What a connection really is, regardless of the card it was added
    under. A user added an Unsloth server as "Add your own provider", so
    Auto search/thinking must not trust the label alone. Reliable signals
@@ -2481,12 +2487,12 @@ function buildSearchRequest(service, query){
   var q = searchQueryFrom(query), s = service||{};   /* capped here too, whoever called */
   if(s.kind==="brave")
     return {method:"GET", stream:false,
-      url:"https://api.search.brave.com/res/v1/web/search?count=5&q="+encodeURIComponent(q),
+      url:"https://api.search.brave.com/res/v1/web/search?count="+SEARCH_MAX_SOURCES+"&q="+encodeURIComponent(q),
       headers:{"Accept":"application/json","X-Subscription-Token":searchKey(s)}, body:""};
   if(s.kind==="serper")
     return {method:"POST", stream:false, url:"https://google.serper.dev/search",
       headers:{"Content-Type":"application/json","X-API-KEY":searchKey(s)},
-      body:JSON.stringify({q:q, num:5})};
+      body:JSON.stringify({q:q, num:SEARCH_MAX_SOURCES})};
   if(s.kind==="searxng"){
     var base = withGuessedScheme(String(s.url||"").trim().split(/[?#]/)[0]).replace(/\/+$/,"");
     if(!/\/search$/i.test(base)) base += "/search";
@@ -2497,7 +2503,7 @@ function buildSearchRequest(service, query){
   return {method:"POST", stream:false, url:"https://api.tavily.com/search",
     headers:{"Content-Type":"application/json",
              "Authorization":"Bearer "+searchKey(s)},
-    body:JSON.stringify({query:q, max_results:5, search_depth:"basic", include_answer:false})};
+    body:JSON.stringify({query:q, max_results:SEARCH_MAX_SOURCES, search_depth:"basic", include_answer:false})};
 }
 function parseSearchResults(kind, json){
   var rows=[];
@@ -2514,7 +2520,7 @@ function parseSearchResults(kind, json){
     out.push({title:String(r.title||url).trim(), url:url,
               snippet:String(r.content||r.snippet||r.description||"").replace(/<[^>]+>/g,"").trim().slice(0,600)});
   });
-  return out.slice(0,6);
+  return out.slice(0,SEARCH_MAX_SOURCES);
 }
 /* Tavily usage (0.11.6): GET /usage with the same Bearer key returns
    account plan/usage/limit. Free to check, spends no credits, but
@@ -2719,14 +2725,51 @@ function webVerifyInstruction(kind, dateText){
       "released, or hasn't happened without searching first; your memory "+
       "not knowing it usually just means it is newer than you. Trust the "+
       "search results over your memory whenever they disagree, and answer "+
-      "from them. Only greetings, creative writing, writing or fixing code, "+
-      "maths, and things about this conversation itself skip the search.";
+      "from them. You choose how many searches this needs: one is enough "+
+      "for a simple question, but if the sources conflict, look thin, or "+
+      "don't cover part of the question, call web_search again with a "+
+      "different, sharper query to verify -- up to "+SEARCH_MAX_ROUNDS+
+      " searches for one reply. Stop as soon as the answer is verified; "+
+      "every extra search can spend the user's search credits. Only "+
+      "greetings, creative writing, writing or fixing code, maths, and "+
+      "things about this conversation itself skip the search.";
+  if(kind==="service-tool")
+    return head+"You have a web_search tool, and results from a first search "+
+      "are attached to the user's latest message when it found any, "+
+      "because the user wants checked answers. "+
+      "tool for more. Answer factual questions from the results, not from "+
+      "memory, and trust them over your training whenever they disagree — "+
+      "never say something doesn't exist or isn't released when the results "+
+      "show it does. You choose how many searches this needs: if the attached "+
+      "results already verify the answer, just answer. If they conflict, look "+
+      "thin, or don't cover part of the question, call web_search with a "+
+      "different, sharper query before answering -- up to "+SEARCH_MAX_ROUNDS+
+      " searches in total for one reply, counting the attached one. Stop as "+
+      "soon as the answer is verified; every extra search can spend the "+
+      "user's search credits. If the results still don't cover it, say so "+
+      "plainly instead of guessing from memory.";
   return head+"Web search results are attached to the user's latest message "+
     "because the user wants checked answers. Answer factual questions from "+
     "those results, not from memory, and trust them over your training "+
     "whenever they disagree — never say something doesn't exist or isn't "+
     "released when the results show it does. If the results don't cover it, "+
     "say so plainly instead of guessing from memory.";
+}
+/* The client web_search tool (0.99.1): offered in typed chat when
+   the user's own search service is the route, alongside any plugin
+   tools. The first search already ran before the model was asked
+   (search-first is guaranteed, not left to the model); this tool is
+   how the model chooses to search again to verify. No permission
+   sheet: the user already switched web search on for this chat, and
+   the round cap in generate() bounds the credits it can spend. */
+function webSearchTool(){
+  return {type:"function", function:{name:"web_search",
+    description:"Search the web again with a new query to verify or fill gaps. "+
+      "Up to "+SEARCH_MAX_SOURCES+" sources come back. Use it when the results "+
+      "you already have conflict, look thin, or don't cover part of the "+
+      "question; skip it when the answer is already verified.",
+    parameters:{type:"object", properties:{query:{type:"string",
+      description:"A short, specific search query."}}, required:["query"]}}};
 }
 /* Spoken trigger: "search the web for X", "look up X online", …
    Explicit only (0.6.0). "Search my memory", "check this chat" and
@@ -6009,6 +6052,7 @@ if(typeof module!=="undefined" && module.exports){
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
     buildSearchRequest:buildSearchRequest,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,
     searchContextText:searchContextText,parseSearchTrigger:parseSearchTrigger,
+    SEARCH_MAX_SOURCES:SEARCH_MAX_SOURCES,SEARCH_MAX_ROUNDS:SEARCH_MAX_ROUNDS,webSearchTool:webSearchTool,
     needsWebVerification:needsWebVerification,isSmallTalk:isSmallTalk,webVerifyInstruction:webVerifyInstruction,todayText:todayText,
     stripForSpeech:stripForSpeech,extractClause:extractClause,createSpeechStreamer:createSpeechStreamer,
     initialCallState:initialCallState,callTransition:callTransition,codeBlocksIn:codeBlocksIn,
@@ -6146,7 +6190,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.0";
+var VERSION = "0.99.1";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -7532,7 +7576,7 @@ async function generate(c, opts){
     !(lastUser && lastUser.images && lastUser.images.length) &&
     !opts.transientImage && !(lastUser && filesOf(lastUser).length);
   if(searchOn && !verifyWeb) route = {kind:"none"};
-  var notes = [], searchContext = "", serviceSources = [];
+  var notes = [], searchContext = "", serviceSources = [], searchRounds = 0;
   /* Plugins are typed-chat only: a permission sheet mid-sentence
      would wreck live talk, and the Plugins screen says so. */
   var toolset = (opts.voice || continuing) ? null : buildToolset(pluginsForChat(c));
@@ -7638,6 +7682,7 @@ async function generate(c, opts){
     setStatus("Searching the web…", "searching");
     try{
       var results = await runSearchService(query, r=>{ currentReq=r; });
+      searchRounds = 1; msg.searches = 1;
       if(results.length){
         serviceSources = results.map(r=>({title:r.title, url:r.url}));
         searchContext = searchContextText(query, results, route.label);
@@ -7655,6 +7700,23 @@ async function generate(c, opts){
   }
   if(stopRequested) return finish({cancelled:true});
 
+  /* AI-chosen extra searches (0.99.1): the first search above is
+     guaranteed; from here the model decides whether it needs more
+     to verify, through a client web_search tool on the user's own
+     service, capped at SEARCH_MAX_ROUNDS searches per reply in
+     runToolRound. Typed chat only, like plugins -- a spoken reply
+     keeps the one pre-search. Merged with any plugin tools; the
+     plugin system note is only for real plugins. */
+  var pluginToolCount = toolset ? toolset.tools.length : 0;
+  var searchToolOn = route.kind==="service" && !opts.voice && !continuing;
+  if(searchToolOn){
+    if(!toolset) toolset = {tools:[], map:{}, dropped:0};
+    if(!toolset.map.web_search){
+      toolset.tools.push(webSearchTool());
+      toolset.map.web_search = {search:true};
+    }
+  }
+
   /* Phone access (0.11.14): only kinds this question is about,
      switched on, and granted. The chip under the reply names
      what was shared; the data itself is never saved in the chat. */
@@ -7669,9 +7731,11 @@ async function generate(c, opts){
                                   assistant:chatAssistant(c),
                                   memories:DB.memories,
                                   extra:[webVerifyInstruction(
-                                           route.kind==="service" && !searchContext
-                                             ? "none" : route.kind),
-                                         toolset ? PLUGIN_SYSTEM_NOTE : ""]
+                                           route.kind==="service"
+                                             ? (searchToolOn ? "service-tool"
+                                                : searchContext ? "service" : "none")
+                                             : route.kind),
+                                         pluginToolCount ? PLUGIN_SYSTEM_NOTE : ""]
                                         .filter(Boolean).join("\n\n")});
   var hasImages = !!opts.transientImage || !!(opts.transientImages && opts.transientImages.length) ||
     !!(lastUser && lastUser.images && lastUser.images.length);
@@ -7705,7 +7769,7 @@ async function generate(c, opts){
     var optional = {};
     if(withOptional){
       optional = thinkingFields(detectProvider(conn,c.model), c.model, level, route.kind==="unsloth");
-      if(route.kind==="openrouter") optional.plugins = [{id:"web", max_results:5}];
+      if(route.kind==="openrouter") optional.plugins = [{id:"web", max_results:SEARCH_MAX_SOURCES}];
       if(fastVoice){
         var capField = (detectProvider(conn,c.model)==="openai" &&
           /(^|[\/\-_:])(o[134]|gpt-5)/i.test(c.model)) ? "max_completion_tokens" : "max_tokens";
@@ -7759,7 +7823,7 @@ async function generate(c, opts){
                       ev.calls && o.tools ? undefined : "searching");
           (ev.urls||[]).forEach(u=>{
             if(u.indexOf(conn.baseUrl)===0) return;
-            if(!msg.sources.some(s=>sourceUrl(s)===u) && msg.sources.length<12)
+            if(!msg.sources.some(s=>sourceUrl(s)===u) && msg.sources.length<SEARCH_MAX_SOURCES*SEARCH_MAX_ROUNDS)
               msg.sources.push(ev.titles && ev.titles[u] ? {title:ev.titles[u], url:u} : u);
           });
         } else if(ev.type==="usage"){ usage=ev.usage||usage; timings=ev.timings||timings; }
@@ -7787,7 +7851,7 @@ async function generate(c, opts){
               sawSearch=true;
               extractUrls(JSON.stringify(d.annotations)).forEach(u=>{
                 if(!msg.sources) msg.sources=[];
-                if(!msg.sources.some(x=>sourceUrl(x)===u) && msg.sources.length<12)
+                if(!msg.sources.some(x=>sourceUrl(x)===u) && msg.sources.length<SEARCH_MAX_SOURCES*SEARCH_MAX_ROUNDS)
                   msg.sources.push(u); });
             }
             if(d){
@@ -7884,6 +7948,65 @@ async function generate(c, opts){
                                 : truncateToolText(call.arguments||"", 4000);
       save(); refreshLive();
       var modelText = null;
+      if(target && target.search){
+        /* The model chose another search (0.99.1). No permission
+           sheet -- web search is already on for this chat -- but
+           the round cap is hard: past it the tool answers plainly
+           and no credit is spent. Sources join the reply's list,
+           deduped, and the card shows the query it ran. */
+        card.plugin = "Web search";
+        card.tool = SEARCH_SERVICE_NAMES[DB.settings.searchService.kind]||"service";
+        var sq = parsed.ok ? searchQueryFrom(parsed.args.query||"") : "";
+        card.argsSummary = sq || "unreadable query";
+        if(opts.searchOn===undefined && c.search!==true){
+          card.state="error";
+          modelText="Web search was switched off in this chat, so that search did not run. Answer with the results you already have.";
+        } else if(!sq){
+          card.state="error";
+          modelText="That web_search call did not run: it needs a short query string. Answer with the results you already have, or call again with a query.";
+        } else if(searchRounds>=SEARCH_MAX_ROUNDS){
+          card.state="error";
+          modelText="This reply has reached Prizora's search limit ("+SEARCH_MAX_ROUNDS+
+            " searches), so that search did not run and no credit was spent. Answer now with what you have, and say plainly if it was not enough to verify.";
+        } else {
+          searchRounds++; msg.searches = searchRounds;
+          setStatus("Searching the web… ("+searchRounds+" of up to "+
+            SEARCH_MAX_ROUNDS+")", "searching");
+          save(); refreshLive();
+          try{
+            var found = await runSearchService(sq, r=>{ currentReq=r; });
+            currentReq = null;
+            if(stopRequested){ card.state="error";
+              card.resultText="Stopped while this search was running.";
+              save(); refreshLive(); break; }
+            found.forEach(function(fr){
+              if(!msg.sources.some(x=>sourceUrl(x)===fr.url) &&
+                 msg.sources.length<SEARCH_MAX_SOURCES*SEARCH_MAX_ROUNDS)
+                msg.sources.push({title:fr.title, url:fr.url});
+            });
+            msg.searchLabel = route.label;
+            card.state="done";
+            card.resultText = found.length+" source"+(found.length===1?"":"s")+
+              " for \""+sq+"\"";
+            modelText = found.length
+              ? searchContextText(sq, found, route.label)
+              : "[Web search for \""+sq+"\" found nothing. Answer with what you have and say plainly what could not be verified.]";
+          }catch(e){
+            currentReq = null;
+            if(stopRequested){ card.state="error";
+              card.resultText="Stopped while this search was running.";
+              save(); refreshLive(); break; }
+            card.state="error";
+            modelText="That web search failed ("+(e.message||e)+
+              "). Answer with the results you already have, and say plainly what could not be verified.";
+          }
+        }
+        if(!card.resultText && modelText)
+          card.resultText = truncateToolText(modelText, PLUGIN_STORED_CHARS);
+        if(modelText) answer(call, modelText);
+        save(); refreshLive();
+        continue;
+      }
       if(c.plugins!==true){
         /* Switched off mid-reply means off (0.5.2), not "after this
            loop finishes asking". */
@@ -8069,7 +8192,9 @@ async function generate(c, opts){
     else if(continuing && !msg.truncated) delete msg.note;   /* the cut-off note did its job */
     if(!msg.sources || !msg.sources.length) delete msg.sources;
     if(!msg.reasoning) delete msg.reasoning;
-    if(msg.content && !msg.error && !continuing && !(msg.toolActivity && msg.toolActivity.length)){
+    if(msg.content && !msg.error && !continuing &&
+       !(msg.toolActivity && msg.toolActivity.some(function(a){
+         return a && a.plugin!=="Web search"; }))) {
       /* No tokens/sec on a plugin reply: the clock included tool
          calls and the user's own reading time at the sheet. */
       var stats = computeTokPerSec({content:msg.content, reasoning:msg.reasoning||"",
@@ -8141,7 +8266,7 @@ async function generate(c, opts){
           if(badTool){
             toolDrops++;
             var gone = toolset.map[badTool];
-            refusedTools.push(gone ? gone.pluginName+" · "+gone.toolName : badTool);
+            refusedTools.push(gone && gone.search ? "web search" : gone ? gone.pluginName+" · "+gone.toolName : badTool);
             toolset.tools = toolset.tools.filter(t=>t.function.name!==badTool);
             delete toolset.map[badTool];
             setStatus("Thinking…", "thinking");
@@ -8180,8 +8305,9 @@ async function generate(c, opts){
          reply, the whole-reply budget spent, or the round limit.
          Either way one last round with no tools, so the reply ends
          in an answer rather than a shrug. */
-      var endWhy = (toolLoop.off || c.plugins!==true || !pluginsForChat(c).length)
-          ? "off" : toolBudgetSpent() ? "budget" : null;
+      var endWhy = (pluginToolCount &&
+                    (toolLoop.off || c.plugins!==true || !pluginsForChat(c).length))
+          ? "off" : (pluginToolCount && toolBudgetSpent()) ? "budget" : null;
       if(endWhy==="off") offNoted = true;
       if(endWhy==="budget") budgetNoted = true;
       if(steps>=PLUGIN_MAX_STEPS) limitNoted = true;
@@ -8237,7 +8363,7 @@ async function generate(c, opts){
                    (nativeSearchWasOn ? " No web search ran for this reply." : ""));
         if(nativeSearchWasOn) route = {kind:"none"};
       }
-      if(droppedTools)
+      if(droppedTools && pluginToolCount)
         notes.push("This model or provider didn't accept plugin tools for this reply, so Prizora answered without them. Tool calling varies a lot by model — a coding model like Qwen usually does it best.");
       if(droppedImages)
         notes.push("This model or provider rejected the photo, so Prizora retried with text only. "+
@@ -8677,6 +8803,7 @@ function sourcesHtml(m){
   var n = m.sources.length;
   return '<details class="sources"><summary>'+ICON.globe+
     n+(n===1?" source":" sources")+
+    (m.searches>1 ? " · "+m.searches+" searches" : "")+
     (m.searchLabel ? ' <span class="searched">· '+esc(m.searchLabel)+"</span>" : "")+
     ICON.chev+'</summary><div class="slist">'+
     m.sources.map(function(src,i){
@@ -10621,7 +10748,7 @@ function renderSettingsSection(id){
       setIntro("Your provider's search, or a service you bring. Prizora runs no search server.")+
       switchCard(switchRow("Web search","Off by default, so nothing spends your search credits.",
         s.webSearch===true, "toggle-websearch", false,
-        "On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice. Every searched reply says which search ran."))+
+        "On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice. Every searched reply says which search ran. Each search pulls up to 20 sources, and the model chooses how many searches a reply needs to verify its answer — one for a simple question, up to 5 when sources conflict or don't cover it. More searches can use more of your search credits (on Tavily, each search is a credit); the sources line under a reply shows how many ran."))+
       setGroup("How it searches")+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+

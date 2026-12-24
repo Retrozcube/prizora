@@ -2313,7 +2313,10 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         holder.status.setVisibility(thinking ? View.VISIBLE : View.GONE);
         if (thinking && holder.status.getText().length() == 0) {
             holder.status.setText(msg.searching
-                    ? "Searching the web\u2026" : "Thinking\u2026");
+                    ? "Searching the web\u2026" + (msg.searches > 1
+                            ? " (" + msg.searches + " of up to "
+                            + AssistantSearch.MAX_ROUNDS + ")" : "")
+                    : "Thinking\u2026");
         }
         if (!thinking) {
             holder.status.setText("");
@@ -2343,6 +2346,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             if (have) {
                 String label = msg.sources.size()
                         + (msg.sources.size() == 1 ? " source" : " sources")
+                        + (msg.searches > 1
+                                ? " \u00b7 " + msg.searches + " searches" : "")
                         + (msg.searchLabel == null ? ""
                                 : " \u00b7 " + msg.searchLabel);
                 if (!holder.sourcesOpen) {

@@ -1476,3 +1476,19 @@ test clicks all 17 sections and checks the shared pattern.
 
 ## 0.99.0 (versionCode 59)
 Version bump toward 1.0. No feature changes.
+
+## 0.99.1 (versionCode 60)
+Web search upgrade: each search pulls up to 20 sources (was 5-6)
+on Tavily, Brave, Serper, SearXNG, OpenRouter and in the
+assistant dialog. The model chooses how many searches a reply
+needs to verify its answer -- one for a simple question, more
+when sources conflict or don't cover it -- capped at 5 searches
+per reply so credits stay bounded. On the user's own search
+service the first search still runs before the model is asked,
+then a client web_search tool lets it search again (typed chat
+and assistant dialog; voice keeps the one pre-search). Unsloth's
+own search gets the same choose-your-rounds guidance. Extra
+searches show as activity cards, the sources line counts them,
+and Settings -> Web search says plainly that more searches can
+use more credits. Search stays off by default. Same signing
+key, no new permissions.

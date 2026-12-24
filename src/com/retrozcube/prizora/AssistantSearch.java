@@ -26,6 +26,13 @@ final class AssistantSearch {
 
     private AssistantSearch() { }
 
+    // 0.99.1, the app's numbers: up to 20 sources per search, and
+    // the model chooses how many searches a reply needs -- one for
+    // a simple question, more to verify -- capped at 5 per reply
+    // so a looping model can't burn the user's credits.
+    static final int MAX_SOURCES = 20;
+    static final int MAX_ROUNDS = 5;
+
     static final class Source {
         String title;
         String url;
@@ -168,7 +175,7 @@ final class AssistantSearch {
         r.body = "";
         if ("brave".equals(c.searchKind)) {
             r.method = "GET";
-            r.url = "https://api.search.brave.com/res/v1/web/search?count=5&q="
+            r.url = "https://api.search.brave.com/res/v1/web/search?count=" + MAX_SOURCES + "&q="
                     + enc(q);
             r.headers.put("Accept", "application/json");
             r.headers.put("X-Subscription-Token", c.searchKey.trim());
@@ -179,7 +186,7 @@ final class AssistantSearch {
             r.headers.put("X-API-KEY", c.searchKey.trim());
             Map<String, Object> b = new LinkedHashMap<String, Object>();
             b.put("q", q);
-            b.put("num", Long.valueOf(5));
+            b.put("num", Long.valueOf(MAX_SOURCES));
             r.body = AssistantJson.write(b);
         } else if ("searxng".equals(c.searchKind)) {
             String base = AssistantCore.orEmpty(c.searchUrl).trim()
@@ -206,7 +213,7 @@ final class AssistantSearch {
             r.headers.put("Authorization", "Bearer " + c.searchKey.trim());
             Map<String, Object> b = new LinkedHashMap<String, Object>();
             b.put("query", q);
-            b.put("max_results", Long.valueOf(5));
+            b.put("max_results", Long.valueOf(MAX_SOURCES));
             b.put("search_depth", "basic");
             b.put("include_answer", Boolean.FALSE);
             r.body = AssistantJson.write(b);
@@ -251,7 +258,7 @@ final class AssistantSearch {
                     .replaceAll("<[^>]+>", "").trim();
             if (s.snippet.length() > 600) s.snippet = s.snippet.substring(0, 600);
             out.add(s);
-            if (out.size() >= 6) break;
+            if (out.size() >= MAX_SOURCES) break;
         }
         return out;
     }
@@ -390,8 +397,30 @@ final class AssistantSearch {
                     + "released, or hasn't happened without searching first; your memory "
                     + "not knowing it usually just means it is newer than you. Trust the "
                     + "search results over your memory whenever they disagree, and answer "
-                    + "from them. Only greetings, creative writing, writing or fixing code, "
-                    + "maths, and things about this conversation itself skip the search.";
+                    + "from them. You choose how many searches this needs: one is enough "
+                    + "for a simple question, but if the sources conflict, look thin, or "
+                    + "don't cover part of the question, call web_search again with a "
+                    + "different, sharper query to verify -- up to " + MAX_ROUNDS
+                    + " searches for one reply. Stop as soon as the answer is verified; "
+                    + "every extra search can spend the user's search credits. Only "
+                    + "greetings, creative writing, writing or fixing code, maths, and "
+                    + "things about this conversation itself skip the search.";
+        }
+        if ("service-tool".equals(kind)) {
+            return head + "You have a web_search tool, and results from a first search "
+                    + "are attached to the user's latest message when it found any, "
+                    + "because the user wants checked answers. "
+                    + "tool for more. Answer factual questions from the results, not from "
+                    + "memory, and trust them over your training whenever they disagree \u2014 "
+                    + "never say something doesn't exist or isn't released when the results "
+                    + "show it does. You choose how many searches this needs: if the attached "
+                    + "results already verify the answer, just answer. If they conflict, look "
+                    + "thin, or don't cover part of the question, call web_search with a "
+                    + "different, sharper query before answering -- up to " + MAX_ROUNDS
+                    + " searches in total for one reply, counting the attached one. Stop as "
+                    + "soon as the answer is verified; every extra search can spend the "
+                    + "user's search credits. If the results still don't cover it, say so "
+                    + "plainly instead of guessing from memory.";
         }
         return head + "Web search results are attached to the user's latest message "
                 + "because the user wants checked answers. Answer factual questions from "

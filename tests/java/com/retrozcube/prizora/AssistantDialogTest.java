@@ -758,6 +758,48 @@ public class AssistantDialogTest {
                         + "\"url\":\"https://example.com/g\",\"content\":\"Won 110-104\"}]}");
         ok(found.size() == 1 && "Game".equals(found.get(0).title),
                 "search service results read");
+        // 0.99.1: 20 sources a search, model-chosen rounds capped at 5.
+        ok(AssistantSearch.MAX_SOURCES == 20 && AssistantSearch.MAX_ROUNDS == 5,
+                "20 sources, up to 5 searches a reply");
+        ok(AssistantSearch.buildRequest(config, "score").body
+                        .contains("\"max_results\":20"),
+                "Tavily asked for 20 sources");
+        AssistantCore.Config brave = new AssistantCore.Config();
+        brave.searchKind = "brave";
+        brave.searchKey = "k";
+        ok(AssistantSearch.buildRequest(brave, "score").url.contains("count=20"),
+                "Brave asked for 20 sources");
+        StringBuilder many = new StringBuilder("{\"results\":[");
+        for (int i = 0; i < 30; i++) {
+            if (i > 0) many.append(",");
+            many.append("{\"title\":\"T").append(i)
+                    .append("\",\"url\":\"https://e.example/").append(i)
+                    .append("\",\"content\":\"c\"}");
+        }
+        many.append("]}");
+        ok(AssistantSearch.parse("searxng", many.toString()).size() == 20,
+                "SearXNG results capped at 20 sources");
+        ok(AssistantSearch.verifyInstruction("unsloth")
+                        .contains("choose how many searches")
+                && AssistantSearch.verifyInstruction("service-tool")
+                        .contains("counting the attached one"),
+                "the model chooses rounds, first search counted");
+        AssistantCore.Request toolReq = AssistantCore.buildRequest(config,
+                conn("ollama", "http://pc:11434/v1", ""), c, gen,
+                false, true, "none", AssistantSearch.contextText("score", found, "Searched with Tavily"), "", null, true);
+        ok(toolReq.body.contains("\"web_search\"")
+                && toolReq.body.contains("\"tool_choice\":\"auto\""),
+                "the client web_search tool is offered in the dialog");
+        AssistantCore.SseParser calls = new AssistantCore.SseParser();
+        calls.push("data: {\"choices\":[{\"delta\":{\"tool_calls\":"
+                + "[{\"index\":0,\"id\":\"call_1\",\"function\":"
+                + "{\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\\\"sco\"}}]}}]}\n"
+                + "data: {\"choices\":[{\"delta\":{\"tool_calls\":"
+                + "[{\"index\":0,\"function\":{\"arguments\":\"re\\\"}\"}}]}}]}\n");
+        ok(calls.toolCalls().size() == 1
+                && "web_search".equals(calls.toolCalls().get(0).name)
+                && calls.toolCalls().get(0).arguments.contains("score"),
+                "streamed web_search call fragments reassemble");
         String ctx = AssistantSearch.contextText("score", found, "Searched with Tavily");
         AssistantCore.Request with = AssistantCore.buildRequest(config,
                 conn("ollama", "http://pc:11434/v1", ""), c, gen,

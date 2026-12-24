@@ -323,6 +323,7 @@ final class AssistantCore {
         final List<AssistantSearch.Source> sources =
                 new ArrayList<AssistantSearch.Source>();
         String searchLabel;
+        int searches;   // searches run for this reply (0.99.1)
         boolean searching;
 
         Message(String role, String content) {
@@ -414,6 +415,9 @@ final class AssistantCore {
             }
             if (m.searchLabel != null) {
                 mm.put("searchLabel", m.searchLabel);
+            }
+            if (m.searches > 1) {
+                mm.put("searches", Long.valueOf(m.searches));
             }
             if (m.image != null && m.image.length() > 0) {
                 // Exactly the app's own field: its save moves the
@@ -677,6 +681,20 @@ final class AssistantCore {
                                 Message generating, boolean voice,
                                 boolean withOptional, String searchKind,
                                 String searchContext, String phoneContext) {
+        return buildRequest(config, conn, chat, generating, voice,
+                withOptional, searchKind, searchContext, phoneContext,
+                null, false);
+    }
+
+    // 0.99.1: extra carries the tool round (the model's web_search
+    // calls and their results) and searchTool offers the client
+    // web_search tool, so the model chooses how many searches a
+    // reply needs on the user's own service, as in the app.
+    static Request buildRequest(Config config, Connection conn, Chat chat,
+                                Message generating, boolean voice,
+                                boolean withOptional, String searchKind,
+                                String searchContext, String phoneContext,
+                                List<Object> extra, boolean searchTool) {
         String provider = detectProvider(conn, chat.model);
         List<Object> messages = new ArrayList<Object>();
         String system = systemPrompt(config, voice);
@@ -684,7 +702,8 @@ final class AssistantCore {
         // ride the turn as context, so context present means search
         // ran even though the route itself is finished.
         String verify = AssistantSearch.verifyInstruction(
-                searchContext != null && searchContext.length() > 0
+                searchTool ? "service-tool"
+                        : searchContext != null && searchContext.length() > 0
                         ? "service" : searchKind);
         if (verify.length() > 0) {
             system = system.length() > 0 ? system + "\n\n" + verify : verify;
@@ -737,10 +756,41 @@ final class AssistantCore {
             }
         }
 
+        if (extra != null) {
+            messages.addAll(extra);
+        }
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         body.put("model", chat.model);
         body.put("stream", Boolean.TRUE);
         body.put("messages", messages);
+        if (searchTool) {
+            Map<String, Object> query = new LinkedHashMap<String, Object>();
+            query.put("type", "string");
+            query.put("description", "A short, specific search query.");
+            Map<String, Object> props = new LinkedHashMap<String, Object>();
+            props.put("query", query);
+            List<Object> required = new ArrayList<Object>();
+            required.add("query");
+            Map<String, Object> params = new LinkedHashMap<String, Object>();
+            params.put("type", "object");
+            params.put("properties", props);
+            params.put("required", required);
+            Map<String, Object> fn = new LinkedHashMap<String, Object>();
+            fn.put("name", "web_search");
+            fn.put("description", "Search the web again with a new query to "
+                    + "verify or fill gaps. Up to " + AssistantSearch.MAX_SOURCES
+                    + " sources come back. Use it when the results you already "
+                    + "have conflict, look thin, or don't cover part of the "
+                    + "question; skip it when the answer is already verified.");
+            fn.put("parameters", params);
+            Map<String, Object> tool = new LinkedHashMap<String, Object>();
+            tool.put("type", "function");
+            tool.put("function", fn);
+            List<Object> tools = new ArrayList<Object>();
+            tools.add(tool);
+            body.put("tools", tools);
+            body.put("tool_choice", "auto");
+        }
         Map<String, Object> optional = new LinkedHashMap<String, Object>();
         if (withOptional) {
             boolean fastVoice = voice && config.fastVoice;
@@ -750,7 +800,7 @@ final class AssistantCore {
             if ("openrouter".equals(searchKind)) {
                 Map<String, Object> web = new LinkedHashMap<String, Object>();
                 web.put("id", "web");
-                web.put("max_results", Long.valueOf(5));
+                web.put("max_results", Long.valueOf(AssistantSearch.MAX_SOURCES));
                 List<Object> plugins = new ArrayList<Object>();
                 plugins.add(web);
                 optional.put("plugins", plugins);
@@ -830,6 +880,13 @@ final class AssistantCore {
     // ------------------------------------------------------------------
     // The stream that comes back
 
+    /** One client tool call the model asked for (0.99.1: web_search). */
+    static final class ToolCall {
+        String id = "";
+        String name = "";
+        String arguments = "";
+    }
+
     static final class Event {
         String type;      // delta | finish | error | done
         String content = "";
@@ -849,6 +906,59 @@ final class AssistantCore {
      */
     static final class SseParser {
         private final StringBuilder buffer = new StringBuilder();
+        // tool_calls arrive as fragments keyed by index, as in the app.
+        private final java.util.TreeMap<Integer, ToolCall> calls =
+                new java.util.TreeMap<Integer, ToolCall>();
+
+        List<ToolCall> toolCalls() {
+            List<ToolCall> out = new ArrayList<ToolCall>();
+            for (ToolCall c : calls.values()) {
+                if (c.name.length() > 0) {
+                    out.add(c);
+                }
+            }
+            return out;
+        }
+
+        private void accumulate(List<Object> deltas) {
+            if (deltas == null) {
+                return;
+            }
+            for (int at = 0; at < deltas.size(); at++) {
+                Map<String, Object> d = AssistantJson.object(deltas.get(at));
+                if (d == null) {
+                    continue;
+                }
+                Object idx = d.get("index");
+                int key = idx instanceof Number
+                        ? ((Number) idx).intValue() : at;
+                ToolCall cur = calls.get(Integer.valueOf(key));
+                if (cur == null) {
+                    cur = new ToolCall();
+                    calls.put(Integer.valueOf(key), cur);
+                }
+                String id = AssistantJson.string(d, "id");
+                if (id != null && id.length() > 0) {
+                    cur.id = id;
+                }
+                Map<String, Object> f = AssistantJson.object(d.get("function"));
+                if (f != null) {
+                    String name = AssistantJson.string(f, "name");
+                    if (name != null && name.length() > 0) {
+                        cur.name = cur.name.length() == 0
+                                || name.startsWith(cur.name) ? name
+                                : cur.name.startsWith(name) ? cur.name
+                                : cur.name + name;
+                    }
+                    Object args = f.get("arguments");
+                    if (args instanceof String) {
+                        cur.arguments += (String) args;
+                    } else if (args != null) {
+                        cur.arguments = AssistantJson.write(args);
+                    }
+                }
+            }
+        }
 
         List<Event> push(String chunk) {
             List<Event> events = new ArrayList<Event>();
@@ -954,6 +1064,9 @@ final class AssistantCore {
             if (delta == null && choice != null) {
                 delta = AssistantJson.object(choice.get("message"));
             }
+            if (delta != null) {
+                accumulate(AssistantJson.array(delta.get("tool_calls")));
+            }
             List<Object> notes = delta == null ? null
                     : AssistantJson.array(delta.get("annotations"));
             if (notes != null && !notes.isEmpty()) {
@@ -1051,6 +1164,26 @@ final class AssistantCore {
      *  Returns {content, reasoning, finishReason}, empty strings
      *  when the shape is not one Prizora knows -- the caller says
      *  so plainly and offers the app. */
+    /** Tool calls from a whole-JSON reply, same shape as streamed. */
+    static List<ToolCall> nonStreamToolCalls(String text) {
+        List<ToolCall> out = new ArrayList<ToolCall>();
+        try {
+            Map<String, Object> j = AssistantJson.object(
+                    AssistantJson.parse(orEmpty(text).trim()));
+            Map<String, Object> choice = j == null ? null : firstChoice(j);
+            Map<String, Object> d = choice == null ? null
+                    : AssistantJson.object(choice.get("message"));
+            List<Object> rows = d == null ? null
+                    : AssistantJson.array(d.get("tool_calls"));
+            if (rows != null) {
+                SseParser parser = new SseParser();
+                parser.accumulate(rows);
+                out.addAll(parser.toolCalls());
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
     static String[] nonStreamReply(String text) {
         try {
             Map<String, Object> j = AssistantJson.object(

@@ -98,6 +98,8 @@ final class AssistantModelClient {
         AssistantSearch.Route route = new AssistantSearch.Route();
         String searchContext = "";
         String searchNote = null;
+        String serviceLabel = null;
+        int searchRounds = 0;
         if (searchOn) {
             String provider = AssistantCore.detectProvider(conn, chat.model);
             route = AssistantSearch.route(config, provider);
@@ -125,6 +127,7 @@ final class AssistantModelClient {
                 route = new AssistantSearch.Route();
             } else if ("service".equals(route.kind)) {
                 chat.searchUnavailableNoted = null;
+                serviceLabel = route.label;
                 try {
                     java.util.List<AssistantSearch.Source> found =
                             runSearchService(config, query);
@@ -132,6 +135,8 @@ final class AssistantModelClient {
                         result.cancelled = true;
                         return result;
                     }
+                    searchRounds = 1;
+                    msg.searches = 1;
                     if (!found.isEmpty()) {
                         msg.sources.addAll(found);
                         msg.searchLabel = route.label;
@@ -159,12 +164,23 @@ final class AssistantModelClient {
         }
         final String searchKind = route.kind;
         final String context = searchContext;
+        // AI-chosen extra searches (0.99.1), typed dialog only: the
+        // first search above is guaranteed, then the model may call
+        // web_search again to verify, capped in the loop below. A
+        // spoken reply keeps the one pre-search.
+        boolean searchTool = serviceLabel != null && !voice;
+        boolean toolsDropped = false;
+        java.util.List<Object> extra = new java.util.ArrayList<Object>();
+        java.util.Set<String> usedCallIds = new java.util.HashSet<String>();
+        int callSeq = 0;
         boolean withOptional = true;
         while (true) {
+            int contentBefore = msg.content.length();
             AssistantCore.Request request = AssistantCore.buildRequest(
                     config, conn, chat, msg, voice, withOptional,
                     searchKind, context,
-                    phoneContext == null ? "" : phoneContext);
+                    phoneContext == null ? "" : phoneContext,
+                    extra, searchTool && !toolsDropped);
             Attempt attempt;
             try {
                 attempt = attempt(request, msg, listener);
@@ -208,6 +224,148 @@ final class AssistantModelClient {
                 withOptional = false;
                 result.droppedOptional = true;
                 msg.reasoning = "";
+                continue;
+            }
+            if ((attempt.status == 400 || attempt.status == 422)
+                    && searchTool && !toolsDropped && extra.isEmpty()
+                    && msg.content.length() == contentBefore) {
+                // This model/provider won't take client tools: the
+                // pre-search results already ride the turn, so drop
+                // the tool and answer from those, silently.
+                toolsDropped = true;
+                msg.reasoning = "";
+                continue;
+            }
+            if (attempt.status >= 200 && attempt.status < 300
+                    && attempt.sseError == null && searchTool && !toolsDropped
+                    && !attempt.toolCalls.isEmpty()) {
+                // The model chose more searches (or asked for a tool
+                // it wasn't given -- answered plainly either way, so
+                // every call gets its tool message).
+                java.util.List<AssistantCore.ToolCall> calls =
+                        attempt.toolCalls.size() > 4
+                        ? attempt.toolCalls.subList(0, 4)
+                        : attempt.toolCalls;
+                for (AssistantCore.ToolCall call : calls) {
+                    if (call.id == null || call.id.length() == 0
+                            || usedCallIds.contains(call.id)) {
+                        call.id = "call_prizora_" + (++callSeq);
+                    }
+                    usedCallIds.add(call.id);
+                }
+                java.util.Map<String, Object> assistantMsg =
+                        new java.util.LinkedHashMap<String, Object>();
+                assistantMsg.put("role", "assistant");
+                String roundText = msg.content.substring(contentBefore);
+                assistantMsg.put("content",
+                        roundText.length() > 0 ? roundText : null);
+                java.util.List<Object> echo = new java.util.ArrayList<Object>();
+                for (AssistantCore.ToolCall call : calls) {
+                    java.util.Map<String, Object> fn =
+                            new java.util.LinkedHashMap<String, Object>();
+                    fn.put("name", call.name);
+                    fn.put("arguments", call.arguments.length() > 0
+                            ? call.arguments : "{}");
+                    java.util.Map<String, Object> one =
+                            new java.util.LinkedHashMap<String, Object>();
+                    one.put("id", call.id);
+                    one.put("type", "function");
+                    one.put("function", fn);
+                    echo.add(one);
+                }
+                assistantMsg.put("tool_calls", echo);
+                extra.add(assistantMsg);
+                for (AssistantCore.ToolCall call : calls) {
+                    String modelText;
+                    if (!"web_search".equals(call.name)) {
+                        modelText = "There is no tool called " + call.name
+                                + " here. Use only web_search, or answer "
+                                + "with what you have.";
+                    } else {
+                        String q = "";
+                        try {
+                            java.util.Map<String, Object> args =
+                                    AssistantJson.object(AssistantJson.parse(
+                                            call.arguments));
+                            q = AssistantSearch.queryFrom(args == null ? ""
+                                    : AssistantCore.orEmpty(
+                                            AssistantJson.string(args, "query")));
+                        } catch (Exception ignored) { }
+                        if (q.length() == 0) {
+                            modelText = "That web_search call did not run: "
+                                    + "it needs a short query string. Answer "
+                                    + "with the results you already have, or "
+                                    + "call again with a query.";
+                        } else if (searchRounds >= AssistantSearch.MAX_ROUNDS) {
+                            modelText = "This reply has reached Prizora's "
+                                    + "search limit (" + AssistantSearch.MAX_ROUNDS
+                                    + " searches), so that search did not run "
+                                    + "and no credit was spent. Answer now "
+                                    + "with what you have, and say plainly if "
+                                    + "it was not enough to verify.";
+                        } else {
+                            searchRounds++;
+                            msg.searches = searchRounds;
+                            msg.searching = true;
+                            if (listener != null) {
+                                listener.onDelta();
+                            }
+                            try {
+                                java.util.List<AssistantSearch.Source> found =
+                                        runSearchService(config, q);
+                                if (cancelled.get()) {
+                                    result.cancelled = true;
+                                    return result;
+                                }
+                                for (AssistantSearch.Source src : found) {
+                                    boolean seen = false;
+                                    for (AssistantSearch.Source have : msg.sources) {
+                                        seen |= have.url.equals(src.url);
+                                    }
+                                    if (!seen && msg.sources.size()
+                                            < AssistantSearch.MAX_SOURCES
+                                            * AssistantSearch.MAX_ROUNDS) {
+                                        msg.sources.add(src);
+                                    }
+                                }
+                                msg.searchLabel = serviceLabel;
+                                modelText = found.isEmpty()
+                                        ? "[Web search for \"" + q + "\" found "
+                                        + "nothing. Answer with what you have "
+                                        + "and say plainly what could not be "
+                                        + "verified.]"
+                                        : AssistantSearch.contextText(
+                                                q, found, serviceLabel);
+                            } catch (Exception e) {
+                                if (cancelled.get()) {
+                                    result.cancelled = true;
+                                    return result;
+                                }
+                                modelText = "That web search failed ("
+                                        + AssistantCore.redactSecrets(
+                                                String.valueOf(e.getMessage()), 200)
+                                        + "). Answer with the results you "
+                                        + "already have, and say plainly what "
+                                        + "could not be verified.";
+                            } finally {
+                                msg.searching = false;
+                            }
+                        }
+                    }
+                    java.util.Map<String, Object> toolMsg =
+                            new java.util.LinkedHashMap<String, Object>();
+                    toolMsg.put("role", "tool");
+                    toolMsg.put("tool_call_id", call.id);
+                    toolMsg.put("content", modelText);
+                    extra.add(toolMsg);
+                }
+                if (msg.content.length() > 0
+                        && !msg.content.endsWith("\n\n")) {
+                    msg.content += "\n\n";
+                }
+                if (listener != null) {
+                    listener.onDelta();
+                }
                 continue;
             }
             result.capped = attempt.capped;
@@ -303,6 +461,8 @@ final class AssistantModelClient {
         boolean cancelled;
         boolean capped;
         String baseUrl;
+        java.util.List<AssistantCore.ToolCall> toolCalls =
+                new java.util.ArrayList<AssistantCore.ToolCall>();
     }
 
     private Attempt attempt(AssistantCore.Request request,
@@ -378,7 +538,10 @@ final class AssistantModelClient {
             attempt.text = whole.toString();
             if (ok && !attempt.cancelled) {
                 apply(parser.flush(), attempt, msg, listener);
+                attempt.toolCalls = parser.toolCalls();
                 if (!attempt.sawDelta) {
+                    attempt.toolCalls =
+                            AssistantCore.nonStreamToolCalls(attempt.text);
                     String[] reply = AssistantCore.nonStreamReply(attempt.text);
                     if (reply[0].length() > 0 || reply[1].length() > 0) {
                         msg.content += cap(reply[0],
@@ -430,7 +593,7 @@ final class AssistantModelClient {
                     for (AssistantSearch.Source have : msg.sources) {
                         seen |= have.url.equals(src.url);
                     }
-                    if (!seen && msg.sources.size() < 12) {
+                    if (!seen && msg.sources.size() < AssistantSearch.MAX_SOURCES * AssistantSearch.MAX_ROUNDS) {
                         msg.sources.add(src);
                         changed = true;
                     }

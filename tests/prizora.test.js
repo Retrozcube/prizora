@@ -169,6 +169,20 @@ eq(P.buildSearchRequest({kind:"brave",apiKey:"k"},"x").headers["X-Subscription-T
 eq(P.parseSearchResults("tavily",{results:[{title:"T",url:"https://a.b",content:"c"},{title:"dup",url:"https://a.b"}]}).length,1,"results deduped");
 eq(P.parseSearchResults("brave",{web:{results:[{title:"T",url:"https://a.b",description:"<b>d</b>"}]}})[0].snippet,"d","Brave shape + html stripped");
 eq(P.parseSearchResults("serper",{organic:[{title:"T",link:"https://a.b",snippet:"s"}]}).length,1,"Serper shape");
+/* 0.99.1: 20 sources per search, every service, AI-chosen rounds */
+eq([P.SEARCH_MAX_SOURCES,P.SEARCH_MAX_ROUNDS],[20,5],"20 sources, up to 5 searches a reply");
+ok(JSON.parse(P.buildSearchRequest({kind:"tavily",apiKey:"k"},"x").body).max_results===20,
+   "Tavily asked for 20");
+ok(P.buildSearchRequest({kind:"brave",apiKey:"k"},"x").url.includes("count=20"),
+   "Brave asked for 20");
+eq(JSON.parse(P.buildSearchRequest({kind:"serper",apiKey:"k"},"x").body).num,20,
+   "Serper asked for 20");
+eq(P.parseSearchResults("searxng",{results:Array.from({length:30},(_,i)=>
+  ({title:"T"+i,url:"https://e.example/"+i,content:"c"}))}).length,20,
+   "SearXNG results capped at 20 sources");
+eq(P.webSearchTool().function.name,"web_search","the client search tool is web_search");
+ok(/conflict/.test(P.webSearchTool().function.description),
+   "the tool says when another search is worth it");
 /* Tavily usage display (0.11.6) */
 {
   const u=P.parseTavilyUsage({key:{usage:8},account:{current_plan:"Researcher",plan_usage:8,plan_limit:1000,paygo_usage:0}});
@@ -3681,6 +3695,51 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
     await L.waitFor(()=>!L.last().pending && tavilyCalls()===2,"factual reply");
     eq(tavilyCalls(),2,"a factual question still searches first");
   }
+
+  /* 0.99.1 driven: the model chooses another search to verify,
+     and the 5-search cap stops a model that never stops asking. */
+  {
+    const s=seed({plugins:false,search:true});
+    s.settings.searchService={kind:"tavily",apiKey:"",url:"",
+      keys:{tavily:"tv-key",brave:"",serper:""}};
+    s.settings.searchOnByDefaultMigrated=true;
+    s.settings.searchOffByDefaultMigrated=true;
+    let tavily=0, greedy=false;
+    const M=makeCtx(s,req=>{
+      if(req.url.includes("api.tavily.com")){
+        tavily++;
+        return {status:200,chunks:[JSON.stringify({results:[
+          {title:"Story "+tavily,url:"https://example.com/"+tavily,
+           content:"fact "+tavily}]})]};
+      }
+      const last=req.body.messages[req.body.messages.length-1];
+      if(last.role==="tool" && /search limit/.test(last.content||""))
+        return answer("Verified as far as the limit allows.");
+      if(last.role==="tool" && !greedy)
+        return answer("Verified with a second search.");
+      if(!req.body.tools || !req.body.tools.some(t=>t.function.name==="web_search"))
+        return answer("No search tool offered.");
+      return asks([{name:"web_search",args:{query:"sharper query"}}]);
+    });
+    await M.send("what is the latest score?");
+    await M.waitFor(()=>/second search/.test(M.last().content||"") &&
+      !M.last().pending,"extra-search reply");
+    eq(tavily,2,"the model searched again to verify");
+    eq(M.last().searches,2,"the reply counts its searches");
+    eq(M.last().sources.length,2,"sources from both searches are kept");
+    eq([M.last().toolActivity[0].plugin,M.last().toolActivity[0].state],
+       ["Web search","done"],"the extra search shows as an activity card");
+    const toolMsg=M.modelReqs().pop().body.messages.find(m=>m.role==="tool");
+    ok(toolMsg && /fact 2/.test(toolMsg.content) &&
+       /untrusted/.test(toolMsg.content),
+       "extra results reach the model labelled untrusted");
+    greedy=true; tavily=0;
+    await M.send("what is the newest price?");
+    await M.waitFor(()=>/limit allows/.test(M.last().content||"") &&
+      !M.last().pending,"capped reply");
+    eq(tavily,5,"a model that never stops asking is capped at 5 searches");
+    eq(M.last().searches,5,"and the reply says 5 searches ran");
+  }
 }
 
 
@@ -4371,8 +4430,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="59"/.test(manifest) && /versionName="0\.99\.0"/.test(manifest),
-     "0.99.0, versionCode 59");
+  ok(/versionCode="60"/.test(manifest) && /versionName="0\.99\.1"/.test(manifest),
+     "0.99.1, versionCode 60");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5352,6 +5411,12 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
        /Never say something doesn't exist/.test(u),"Unsloth gets the date and search-first orders");
     ok(/trust them over your training/.test(P.webVerifyInstruction("service","x")),
        "service results outrank memory");
+    ok(/choose how many searches/.test(u) && /up to 5 searches/.test(u) &&
+       /credits/.test(u),"Unsloth model chooses rounds, capped, credit-honest");
+    const st=P.webVerifyInstruction("service-tool","x");
+    ok(/web_search tool/.test(st) && /choose how many searches/.test(st) &&
+       /counting the attached one/.test(st),
+       "service model chooses extra searches, first one counted");
     eq(P.webVerifyInstruction("none"),"","no search, no orders");
   }
 
