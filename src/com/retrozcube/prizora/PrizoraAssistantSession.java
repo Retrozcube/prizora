@@ -182,9 +182,15 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private ImageView cropThumb;
     private TextView cropText;
     private View circleButton;
-    // 0.10.6: no globe in the pill. Web search is one switch in
-    // Settings, read fresh with the config at every invocation.
-    private boolean webSearch = true;
+    // Web search (0.11.5): off by default -- it can spend the
+    // user's search-service credits. Settings holds the default,
+    // read fresh with the config at every invocation, and the +
+    // row carries the same switch for this chat: one tap on, one
+    // tap off, no Settings trip. The override lasts this
+    // invocation only; the next press follows Settings again.
+    private boolean webSearch = false;
+    private Boolean webSearchOverride;
+    private TextView webButton;
     private long screenShotAt;
     private int lastShowFlags;
     private boolean autoCaptureTried;
@@ -743,10 +749,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         pill.addView(buildInputRow(context));
 
         actions = new LinearLayout(context);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setOrientation(LinearLayout.VERTICAL);
         actions.setVisibility(View.GONE);
         actions.setPadding(dp(4), dp(8), dp(4), dp(2));
-        actions.addView(chip(context, "Attach in Prizora", false,
+        LinearLayout actionsRow = new LinearLayout(context);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        actions.addView(actionsRow);
+        actionsRow.addView(chip(context, "Attach in Prizora", false,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         // Photos and files are the app's pipeline, said
@@ -761,13 +770,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     }
                 }));
         View gap = new View(context);
-        actions.addView(gap, new LinearLayout.LayoutParams(dp(8), dp(1)));
-        actions.addView(chip(context, "New chat", false,
+        actionsRow.addView(gap, new LinearLayout.LayoutParams(dp(8), dp(1)));
+        actionsRow.addView(chip(context, "New chat", false,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) { freshChat(); }
                 }));
         View gap2 = new View(context);
-        actions.addView(gap2, new LinearLayout.LayoutParams(dp(8), dp(1)));
+        actionsRow.addView(gap2, new LinearLayout.LayoutParams(dp(8), dp(1)));
         // Circling is on open now and the web took its pill slot
         // (0.10.3); it lives here for circle-on-open off, and for
         // circling again after a cancel.
@@ -779,7 +788,31 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     }
                 });
         circleButton = circleChip;
-        actions.addView(circleChip);
+        actionsRow.addView(circleChip);
+        // The web switch, in the + row where Tyler asked for it:
+        // plain words, current state on the chip, one tap flips
+        // it for this chat. Off is the normal state.
+        LinearLayout webRow = new LinearLayout(context);
+        webRow.setOrientation(LinearLayout.HORIZONTAL);
+        webRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams webRowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        webRowParams.topMargin = dp(8);
+        webButton = chip(context, "Web search: Off", false,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (locked) return;
+                        webSearchOverride = Boolean.valueOf(
+                                !effectiveWebSearch());
+                        syncWebButton();
+                    }
+                });
+        webButton.setContentDescription(
+                "Web search for this chat. Tap to switch it on or off.");
+        webRow.addView(webButton);
+        actions.addView(webRow, webRowParams);
+        syncWebButton();
         pill.addView(actions);
 
         FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
@@ -1015,7 +1048,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         plus.setTextColor(INK);
         plus.setTextSize(26);
         plus.setGravity(Gravity.CENTER);
-        plus.setContentDescription("Attach or start a new chat");
+        plus.setContentDescription("Attach, new chat, circle, or web search on and off");
         plusButton = plus;
         plus.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -1280,7 +1313,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         shown = true;
         autoCaptureTried = false;
         circleDismissed = false;
-        webSearch = true;   // until the config lands; Settings then governs
+        webSearch = false;  // until the config lands; Settings then governs
+        webSearchOverride = null;
+        syncWebButton();
         // Fresh, every time (0.10.3): no layer, loop or crop from a
         // previous invocation, and the pill is the thing that rises.
         // Circle on open may freeze the screen a moment later, but
@@ -1601,6 +1636,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         stopListening(true);
         stopTts();
         chat = null;
+        webSearchOverride = null;
+        syncWebButton();
         awaitingAnswer = false;
         holders.clear();
         messagesLayout.removeAllViews();
@@ -1664,6 +1701,25 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (circleButton != null) {
             circleButton.setAlpha(streaming ? 0.35f : alpha);
         }
+    }
+
+    /** Settings by default, the + row switch when tapped. */
+    private boolean effectiveWebSearch() {
+        if (webSearchOverride != null) {
+            return webSearchOverride.booleanValue();
+        }
+        return config != null && config.webSearch;
+    }
+
+    private void syncWebButton() {
+        if (webButton == null) {
+            return;
+        }
+        boolean on = effectiveWebSearch();
+        webButton.setText(on ? "Web search: On" : "Web search: Off");
+        webButton.setTextColor(on ? Color.WHITE : INK);
+        webButton.setBackground(rounded(on ? VIOLET : CHIP,
+                on ? 0 : EDGE, dp(20)));
     }
 
     private void showNotice(String text, String[] labels,
@@ -1736,6 +1792,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                         }
                         config = loaded;
                         configLoading = false;
+                        syncWebButton();
                         if (chat != null) {
                             applySelection();
                         }
@@ -1959,7 +2016,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         t.msg = new AssistantCore.Message("assistant", "");
         t.msg.model = chat.model;
         t.msg.pending = true;
-        webSearch = config == null || config.webSearch;
+        webSearch = effectiveWebSearch();
         t.msg.searching = webSearch;
         chat.search = webSearch;
         final boolean search = webSearch;

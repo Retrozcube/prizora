@@ -51,9 +51,14 @@ chats and keys never leave your phone.
   call screen — interrupt it mid-sentence, flip the camera on so a
   vision model can see what you're holding, double-tap the preview to
   flip front/back, pinch to zoom the camera, or ask it to search the web.
-- **Get answers with sources.** Web search uses your provider's own
-  search where it exists, or your own search key or SearXNG instance.
-  Every searched reply says which search ran.
+- **Get answers with sources.** Web search is **off by default** —
+  it can spend your search-service credits, so it runs only when you
+  switch it on: Settings → Web search for the default, the + sheet
+  (or a chat's 3-dots menu) for one chat, the + row in the assistant
+  pill for that chat. It uses your provider's own search where it
+  exists, or your own search key or SearXNG instance, and greetings
+  and small talk never search at all. Every searched reply says
+  which search ran.
 - **Make the model list yours.** Fetch what a server offers, keep only
   the models you want, and rename `gemma-3-12b-it` to just "Gemma".
 - **Long chats that don't fall over.** A context meter that prefers the
@@ -280,8 +285,8 @@ in your drawer, so the chat you were in keeps its draft. Tap
 anywhere else, close, or end, and you are back in the app you were
 in.
 
-The dialog is deliberately the quick version: web search, plugins,
-photos, files and the live camera stay in the full app, and its
+The dialog is deliberately the quick version: plugins, photos,
+files and the live camera stay in the full app, and its
 buttons ("Attach in Prizora", "Camera in app") open the same chat
 there rather than pretending. A server that is off, a refused key
 or an answer in a shape Prizora does not know is a plain message in
@@ -435,7 +440,9 @@ Android's either way, and fast voice replies skip thinking so answers
 start quickly.
 
 **How does web search work without a Prizora server?**
-Auto mode uses your provider's native search first (Unsloth,
+It is off until you switch it on (Settings → Web search, the +
+sheet in a chat, or the + row in the assistant pill). Auto mode
+uses your provider's native search first (Unsloth,
 OpenRouter), then your own Tavily / Brave / Serper key (all have free
 tiers) or a no-key SearXNG instance. Bring your own model, bring your
 own search — nobody gets a server bill.

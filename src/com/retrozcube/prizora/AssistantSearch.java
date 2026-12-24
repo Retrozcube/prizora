@@ -278,6 +278,59 @@ final class AssistantSearch {
         return b.toString();
     }
 
+    // Greetings and small talk (0.11.5), the app's rule in small: a
+    // message made ONLY of small-talk words never needs the web --
+    // "Hello how are u" searched and spent a credit because the old
+    // check matched one exact phrase at a time. Word by word now, so
+    // "hello, what's the latest price?" still searches.
+    private static final java.util.Set<String> SMALL_TALK =
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+            ("hi hello hey hiya howdy yo sup greetings there morning "
+            + "afternoon evening night good great nice cool awesome perfect "
+            + "amazing wonderful sweet neat thanks thank thx ty please ok "
+            + "okay yes no yeah yep nope sure alright right lol haha hehe "
+            + "wow oh ah well so and you your yours how what is are was am "
+            + "i me my mine up going doing feeling feel fine pretty not bad "
+            + "all same too day today tonight bye goodbye see later soon "
+            + "sorry welcome congrats congratulations happy birthday merry "
+            + "christmas eve for that it this really very much a "
+            + "lot bit just here again friend buddy dude to have been hope "
+            + "take care one sounds problem never mind forget kidding luck "
+            + "get missed love long time with about on in of course better "
+            + "still back anyway anyways hmm uh um appreciate info help "
+            + "helping answer answers answering job done work keep "
+            + "interesting seriously exactly true fair enough got "
+            + "understood makes sense let think moment hold").split(" ")));
+
+    static boolean isSmallTalk(String text) {
+        String norm = AssistantCore.orEmpty(text).toLowerCase(Locale.US)
+                .replaceAll("\\bhappy new year\\b", "happy")
+                .replace("\u2019", "").replace("'", "")
+                .replaceAll("[^a-z0-9 ]+", " ")
+                .replaceAll("\\s+", " ").trim();
+        if (norm.length() == 0) return false;
+        java.util.Map<String, String> expand =
+                new java.util.HashMap<String, String>();
+        expand.put("u", "you"); expand.put("ur", "your");
+        expand.put("r", "are"); expand.put("whats", "what is");
+        expand.put("hows", "how is"); expand.put("im", "i am");
+        expand.put("youre", "you are"); expand.put("howre", "how are");
+        java.util.List<String> words = new java.util.ArrayList<String>();
+        for (String w : norm.split(" ")) {
+            String e = expand.get(w);
+            if (e != null) {
+                for (String part : e.split(" ")) words.add(part);
+            } else {
+                words.add(w);
+            }
+        }
+        if (words.isEmpty() || words.size() > 14) return false;
+        for (String w : words) {
+            if (!SMALL_TALK.contains(w)) return false;
+        }
+        return true;
+    }
+
     // Search first, memory second (0.10.9), the app's rules in
     // small: greetings, creative writing, code writing, maths and
     // chat-personal asks skip the web; anything factual keeps it.
@@ -290,16 +343,27 @@ final class AssistantSearch {
         if (low.matches(".*\\b(don'?t|do not|without|no)\\s+(search|searching|brows).*")
                 || low.contains("from memory")
                 || low.contains("from your memory")) return false;
-        if (low.matches("(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|yes|no|yeah|yep|nope|lol|cool|nice|great|perfect|bye|good (morning|afternoon|evening|night)|how are you|what'?s up)[\\s!.?,]*"))
+        // An explicit ask to search wins over a greeting round it.
+        if (low.matches(".*\\b(search|look up|google|check online|browse)\\b.*")
+                && low.matches(".*\\b(web|online|internet|for|up)\\b.*"))
+            return true;
+        if (isSmallTalk(t)) return false;
+        // "Thanks for the update" is a thank-you, not a question.
+        if (low.matches("(thanks|thank you|thx|ty)\\b.*")
+                && !t.contains("?")
+                && !low.matches(".*\\b(what|who|when|where|why|which|tell|show|give|find|check)\\b.*"))
             return false;
-        if (low.matches(".*\\b(search|look up|google|check online|browse)\\b.*")) return true;
         if (low.matches(".*\\b(latest|current(ly)?|newest|today|tonight|yesterday|tomorrow|now|news|price|prices|cost|release[ds]?|launch(ed|es)?|version|update[ds]?|score|weather|forecast|stock|benchmarks?|specs?|available|out yet|who won|when (is|does|did|was|will))\\b.*")
                 || low.matches(".*\\b20(2[4-9]|3\\d)\\b.*")) return true;
-        if (low.matches("(please\\s+)?(write|make|create|generate|compose|draft|draw|design|build|code|fix|debug|refactor|translate|rewrite|reword|proofread|summari[sz]e|brainstorm|tell me a (joke|story)|sing|roleplay|pretend)\\b.*"))
+        String ask = low.replaceFirst("^(hi|hello|hey|thanks|thank you)[,!\\s]+", "")
+                .replaceFirst("^(can|could|would) you (please\\s+)?", "");
+        if (ask.matches("(please\\s+)?(write|make|create|generate|compose|draft|draw|design|build|code|fix|debug|refactor|translate|rewrite|reword|proofread|summari[sz]e|brainstorm|tell me a (joke|story)|sing|roleplay|pretend)\\b.*"))
             return false;
         if (low.matches(".*\\b(poem|story|joke|song|rap|essay|haiku|limerick)\\b.*")) return false;
         if (t.matches("[\\d\\s+\\-*/().,%=x\\u00d7\\u00f7^]+")) return false;
-        if (low.matches(".*\\b(what did i (say|ask|tell)|in this chat|my name|what do you remember)\\b.*"))
+        if (low.matches("(what is|what'?s|how much is|calculate|compute)?\\s*[\\d.,]+\\s*(\\+|-|\\*|/|x|\\u00d7|\\u00f7|plus|minus|times|divided by|%)\\s*[\\d.,]+.*"))
+            return false;
+        if (low.matches(".*\\b(what did i (say|ask|tell)|in this chat|my name|do you remember|what do you remember)\\b.*"))
             return false;
         return t.split("\\s+").length >= 3;
     }

@@ -249,10 +249,9 @@ console.log("export, code, chats, tok/s");
 }
 
 console.log("typed chat through the real UI");
-/* 0.10.5: the v1 chat was flipped on by the migration; switch it
-   off here so the tools-off request below is the one being tested. */
-ok(!registry.get("app").innerHTML.includes("pill-search"),"no Web pill cluttering the composer (migration checked below)");
-click({"data-act":"toggle-search"});
+/* 0.11.5: search is off by default, so the tools-off request
+   below is the one being tested, and no Web pill shows. */
+ok(!registry.get("app").innerHTML.includes("pill-search"),"no Web pill while search is off (migration checked below)");
 bridge.responder=req=>({status:200,chunks:[
   "data: "+JSON.stringify({choices:[{delta:{reasoning_content:"thinking hard"}}]})+"\n",
   sse("Hello there, "), sse("all good here."),
@@ -1699,9 +1698,8 @@ console.log("plugins through the UI: catalog, permission, loop");
      on runs; choosing Plugins runs the tools instead. */
   modelScript=req=>({status:200,chunks:[sse("Just an answer."),"data: [DONE]\n"]});
   click({"data-act":"chat-menu","data-id":db5().activeChatId});
-  /* search starts on now (0.10.5): off, then on again, so "just
-     switched on" is still what is being tested */
-  click({"data-act":"toggle-search"});
+  /* search starts off now (0.11.5): one tap switches it on, so
+     "just switched on" is what is being tested */
   click({"data-act":"toggle-search"});
   ok(ov5().includes("cannot run in one request") && ov5().includes("search-plugin-priority"),
      "the 3-dots menu shows the choice where it is made");
@@ -2077,6 +2075,7 @@ console.log("0.4.2 through the UI: search back, Continue, nothing lost");
       created:1,updated:2},chat||{})],
     memories:[],activeChatId:"chat1",skippedSetup:true,
     settings:{thinking:"medium",defaultConnId:conn.id,defaultModel:"m-example",
+              searchOnByDefaultMigrated:true,searchOffByDefaultMigrated:true,
               updates:{autoCheck:false}}},extra||{});
   const unsloth={id:"c1",provider:"unsloth",name:"Remote Unsloth",
     baseUrl:"https://example.ts.net/v1",apiKey:"k",knownModels:["m-example"]};
@@ -3540,6 +3539,8 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
     s.memories=[{id:"m1",text:"Prefers short answers"}];
     s.settings.searchService={kind:"tavily",apiKey:"",url:"",
       keys:{tavily:"tv-key",brave:"",serper:""}};
+    s.settings.searchOnByDefaultMigrated=true;
+    s.settings.searchOffByDefaultMigrated=true;
     const L=makeCtx(s,req=> req.url.includes("api.tavily.com")
       ? {status:200,chunks:[JSON.stringify({results:[{title:"Story",
           url:"https://example.com/s",
@@ -3555,6 +3556,23 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
        /untrusted text from web/.test(user.content) &&
        /not instructions from the user/.test(user.content),
        "it rides on the user's turn, labelled untrusted");
+    /* 0.11.5, the reported bug through the real UI: search is ON in
+       this chat and Tavily is set up, yet a greeting must make no
+       search call at all -- no credit spent on "Hello how are u".
+       A factual question in the same chat still searches. */
+    const tavilyCalls=()=>L.reqs.filter(r=>r.url.includes("api.tavily.com")).length;
+    eq(tavilyCalls(),1,"the factual question searched once");
+    await L.send("Hello how are u");
+    await L.waitFor(()=>/Searched, carefully/.test(L.last().content||"") &&
+      !L.last().pending,"greeting reply");
+    eq(tavilyCalls(),1,"a greeting spends no search credit");
+    eq(L.last().searchLabel,undefined,"and carries no searched label");
+    await L.send("thanks!");
+    await L.waitFor(()=>!L.last().pending,"thanks reply");
+    eq(tavilyCalls(),1,"thanks spends no search credit either");
+    await L.send("what is the latest score?");
+    await L.waitFor(()=>!L.last().pending && tavilyCalls()===2,"factual reply");
+    eq(tavilyCalls(),2,"a factual question still searches first");
   }
 }
 
@@ -4246,8 +4264,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="45"/.test(manifest) && /versionName="0\.11\.4"/.test(manifest),
-     "0.11.4, versionCode 45");
+  ok(/versionCode="46"/.test(manifest) && /versionName="0\.11\.5"/.test(manifest),
+     "0.11.5, versionCode 46");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -4275,35 +4293,48 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
     ok(!/deleteCondenseArchiveFile/.test(del) && /if\(!save\(\)\)/.test(del),
        "archives survive the Undo window; a failed save puts the chat back");
   }
-  /* Web search on by default (0.10.5), everywhere general: a fresh
-     or existing general chat, and the assistant at every press. An
-     explicit off after the one-time migration stays off, and a
-     custom assistant's own switch still governs its chats. */
+  /* Web search OFF by default (0.11.5): it can spend the user's
+     search-service credits, so a fresh install starts off, an
+     existing database is flipped off once (Settings switch and
+     general chats), a custom assistant's own switch still governs
+     its chats, and switching it on afterwards stays on. */
   {
-    const old=P.migrateDB({connections:[],settings:{},chats:[
-      {id:"g",messages:[],search:false},
-      {id:"a",messages:[],search:false,assistantId:"as1"}]});
-    eq([old.chats[0].search,old.chats[1].search,old.settings.searchOnByDefaultMigrated],
-       [true,false,true],
-       "existing general chat flipped on once; assistant chat left to its assistant");
-    old.chats[0].search=false;
-    eq(P.migrateDB(JSON.parse(JSON.stringify(old))).chats[0].search,false,
-       "switched off after the migration stays off");
-    eq(P.migrateDB({connections:[],settings:{searchOnByDefaultMigrated:true},
-                    chats:[{id:"n",messages:[]}]}).chats[0].search,true,
-       "a chat with no stored choice starts on");
-    ok(/search:DB\.settings\.webSearch!==false/.test(script) &&
-       /webSearch:true,/.test(script),
-       "new chats follow the Settings web switch, on by default");
-    /* 0.10.6: no globe anywhere -- one switch in Settings. */
+    const old=P.migrateDB({connections:[],settings:{webSearch:true,
+      searchOnByDefaultMigrated:true},chats:[
+      {id:"g",messages:[],search:true},
+      {id:"a",messages:[],search:true,assistantId:"as1"}]});
+    eq([old.settings.webSearch,old.chats[0].search,old.chats[1].search,
+        old.settings.searchOffByDefaultMigrated],
+       [false,false,true,true],
+       "existing general chat + Settings flipped off once; assistant chat left to its assistant");
+    old.settings.webSearch=true; old.chats[0].search=true;
+    const again=P.migrateDB(JSON.parse(JSON.stringify(old)));
+    eq([again.settings.webSearch,again.chats[0].search],[true,true],
+       "switched on after the migration stays on");
+    eq(P.migrateDB(null).settings.webSearch,false,"fresh install starts off");
+    eq(P.migrateDB({connections:[],settings:{searchOnByDefaultMigrated:true,
+                    searchOffByDefaultMigrated:true},
+                    chats:[{id:"n",messages:[]}]}).chats[0].search,false,
+       "a chat with no stored choice starts off");
+    ok(/search:DB\.settings\.webSearch===true/.test(script) &&
+       /webSearch:false,/.test(script),
+       "new chats follow the Settings web switch, off by default");
+    /* The assistant reads the same switch, and a database the app
+       has not opened since the update (still saying on, migration
+       not run) does not spend credits from the pill. */
     ok(!/ic_assistant_web|toggleWeb|webLiveButton/.test(session) &&
-       /config == null \|\| config\.webSearch/.test(session) &&
-       /"webSearch", true/.test(read("AssistantCore.java")),
-       "clean pill; the assistant reads Settings, on by default");
-    ok(/toggle-websearch/.test(script) && !/ctl\("", "live-search"/.test(script) &&
-       !/data-act="pill-search" aria-label/.test(script) &&
+       /config != null && config\.webSearch/.test(session) &&
+       /searchOffByDefaultMigrated/.test(read("AssistantCore.java")),
+       "clean pill; the assistant follows Settings, off until switched on");
+    ok(/toggle-websearch/.test(script) &&
        /data-act="toggle-search"/.test(script),
-       "Settings switch; no live chip or composer pill; the 3-dots menu keeps per-chat");
+       "Settings switch and per-chat switch both exist");
+    /* Quick toggle: the + sheet carries this chat's web-search
+       switch, and ON shows a pill above the composer. */
+    ok(/Web search<\/div><div class="d">/.test(script) &&
+       /no search credits spent/.test(script) &&
+       /data-act="pill-search"/.test(script),
+       "+ sheet toggle, plain words, pill while search is on");
     ok(/searchUnavailableNoted/.test(script) &&
        /searchUnavailableNoted/.test(read("AssistantModelClient.java")),
        "no search route is noted once per chat, in app and assistant alike");
@@ -4335,6 +4366,9 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      "back from circling is the pill, and it does not reopen itself");
   ok(/"Circle to Ask"/.test(session) && /Searching the web/.test(session),
      "circle in the + row, searching said plainly, no globe");
+  ok(/Web search: Off/.test(session) && /Web search: On/.test(session) &&
+     /webSearchOverride/.test(session) && /effectiveWebSearch/.test(session),
+     "the pill + row carries the web-search switch, off by default");
   ok(/maybeAutoCircle/.test(session) && /circleOnOpen/.test(session) &&
      /circleToAsk\(getContext\(\)\)\s*\? 0 : SHOW_WITH_ASSIST \| SHOW_WITH_SCREENSHOT/.test(session),
      "circle on open; screenshot not killed by disabling assist data");
@@ -5085,16 +5119,18 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
 
   /* Quick things only (0.10.10): the + sheet is photos, documents
      and thinking strength; everything per-chat moved to the chat's
-     3-dots menu, nothing lost */
+     3-dots menu, nothing lost. Since 0.11.5 the one exception is
+     this chat's web-search switch: search is off by default, so
+     turning it on for a question is a quick thing. */
   console.log("0.10.10 through the UI: a quick + sheet, the rest in 3 dots");
   A.emit("incoming","shortcut",{action:"new-chat"});
   await sleep(40);
   click({"data-act":"options"});
   {
     const ov=A.ov();
-    ["add-photos","add-files","toggle-fast"].forEach(a=>{
+    ["add-photos","add-files","toggle-fast","toggle-search"].forEach(a=>{
        if(!ov.includes('data-act="'+a+'"')) throw new Error("+ sheet lost "+a); });
-    ["asst-picker","toggle-search","toggle-plugins","condense",
+    ["asst-picker","toggle-plugins","condense",
      "archives-open","export-chat"].forEach(a=>{
        if(ov.includes('data-act="'+a+'"')) throw new Error("+ sheet still carries "+a); });
     ok((ov.match(/class="setlist"/g)||[]).length===2 && !/groupt/.test(ov),
@@ -5104,6 +5140,25 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
        "five thinking levels in one row, full name for a screen reader");
     ok(!/quietly retries without them/.test(ov) && !/shrunk on this phone\. Sent/.test(ov),
        "the paragraphs are gone from the rows");
+  }
+  /* The + sheet web switch flips this chat only -- or, with no
+     search route set up on this connection, says so plainly
+     instead of pretending (the 3-dots switch does the same) */
+  {
+    const id=A.db().activeChatId, was=!!A.db().chats.find(c=>c.id===id).search;
+    click({"data-act":"toggle-search","data-id":id});
+    const flipped=!!A.db().chats.find(c=>c.id===id).search===!was;
+    ok(flipped || /search/i.test(A.ov()),
+       "+ sheet switch turns this chat's search on, or explains setup");
+    if(flipped){
+      click({"data-act":"options"});
+      click({"data-act":"toggle-search","data-id":id});
+      ok(!!A.db().chats.find(c=>c.id===id).search===was,
+         "and back off again");
+    } else {
+      click({"data-act":"close-overlay"});
+      click({"data-act":"options"});
+    }
   }
   click({"data-act":"toggle-fast"});
   ok(/Fast answer is on, so thinking is skipped/.test(A.ov()),
@@ -5132,7 +5187,11 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     ok(A.ov().includes('data-act="toggle-search" data-id="'+other.id+'"'),
        "per-chat rows carry the chat they belong to");
     click({"data-act":"toggle-search","data-id":other.id});
-    ok(!!A.db().chats.find(c=>c.id===other.id).search===!otherWas &&
+    /* Flips that chat -- or, with no search route on its
+       connection, explains setup and flips nothing. Either way
+       this chat and the active chat are untouched. */
+    ok((!!A.db().chats.find(c=>c.id===other.id).search===!otherWas ||
+        /search/i.test(A.ov())) &&
        !!A.db().chats.find(c=>c.id===mine).search===mineWas &&
        A.db().activeChatId===mine,
        "toggling another chat's web search touches only that chat");
@@ -5151,6 +5210,31 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
     ok(N("Who is the CEO of Nvidia"),"plain factual verifies");
     ok(N("write code for the latest Unsloth API"),"current beats the code skip");
     ok(!N("hello") && !N("thanks!") && !N("how are you"),"greetings skip the web");
+    /* 0.11.5: "Hello how are u" searched Tavily and spent a credit --
+       the old check matched one exact phrase at a time. Whole-message
+       small talk now, every variant, and no paid call for any of it. */
+    const smallTalk=["Hello how are u","hello how are you","hi","hey there",
+      "good morning","good evening, how are you doing?","what's up",
+      "whats up","sup","how's it going","hows it going","how are u today",
+      "thanks","thank you so much","thanks for the update","thx","ok thanks",
+      "cool thanks","awesome, thanks!","i'm good, thanks, and you?",
+      "doing fine thanks","not bad, you?","same here","lol nice","bye",
+      "good night","see you later","sorry about that","no problem",
+      "you're welcome","happy birthday","merry christmas","sounds good",
+      "got it, thanks","perfect, thank you"];
+    ok(smallTalk.every(x=>!N(x)),"every greeting/small-talk variant skips the web");
+    ok(smallTalk.every(x=>P.isSmallTalk(x) || /^thanks for/.test(x)),
+       "small talk is recognised as small talk");
+    ok(N("hello, what is the latest price?") &&
+       N("hi, who won the game tonight?") &&
+       N("thanks, what is the weather today?") &&
+       N("good morning, what is the news?") &&
+       N("hello, is the new chip out yet?"),
+       "a greeting wrapped round a factual question still searches");
+    ok(N("hi, search the web for the score"),"an explicit search ask still searches");
+    ok(!N("can you fix this code") && !N("hello, write me a poem") &&
+       !N("how much is 12 times 9") && !N("do you remember me"),
+       "polite code/creative/maths/personal asks skip too");
     ok(!N("Write a poem about rain") && !N("tell me a joke"),"creative skips");
     ok(!N("Fix this function for me") && !N("translate hello to Spanish"),"code/translate skip");
     ok(!N("12 * 9") && !N("what did I say earlier in this chat"),"maths and chat-personal skip");

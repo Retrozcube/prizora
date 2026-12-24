@@ -143,6 +143,8 @@ public class AssistantDialogTest {
                 && "en-us-x".equals(config.voiceName)
                 && config.memories.size() == 1,
                 "thinking, voice and memory come with it");
+        ok(!config.webSearch,
+                "no web-search setting saved means off, never on");
         ok("unsloth".equals(AssistantCore.detectProvider(
                         config.connections.get(0), selection[1])),
                 "a custom-added Unsloth is still Unsloth here");
@@ -172,7 +174,7 @@ public class AssistantDialogTest {
         ok("prizora-assistant-chat".equals(wrapper.get("format"))
                 && AssistantJson.array(savedChat.get("messages")).size() == 3
                 && savedChat.containsKey("pluginGrants")
-                && Boolean.TRUE.equals(savedChat.get("search")) // 0.10.5: on by default
+                && Boolean.FALSE.equals(savedChat.get("search")) // 0.11.5: off by default
                 && !saved.contains("sk-unsloth"),
                 "an ordinary chat shape, and no key anywhere in it");
 
@@ -707,6 +709,27 @@ public class AssistantDialogTest {
         config.searchMode = "service";
         ok("service".equals(AssistantSearch.route(config, "unsloth").kind),
                 "the Settings choice is honoured over auto");
+        // 0.11.5: "Hello how are u" must never spend a search credit,
+        // in the assistant dialog either; factual asks still search.
+        String[] smallTalk = {"Hello how are u", "hello how are you", "hi",
+                "hey there", "good morning", "what's up", "how's it going",
+                "how are u today", "thanks", "thank you so much",
+                "thanks for the update", "ok thanks", "i'm good, thanks, and you?",
+                "not bad, you?", "bye", "good night", "sounds good",
+                "got it, thanks", "perfect, thank you"};
+        boolean allSkip = true;
+        for (String x : smallTalk) {
+            allSkip &= !AssistantSearch.needsVerification(x);
+        }
+        ok(allSkip, "every greeting/small-talk variant skips the web");
+        ok(AssistantSearch.needsVerification("hello, what is the latest price?")
+                && AssistantSearch.needsVerification("hi, who won the game tonight?")
+                && AssistantSearch.needsVerification("thanks, what is the weather today?")
+                && AssistantSearch.needsVerification("hi, search the web for the score"),
+                "a greeting round a factual question still searches");
+        ok(!AssistantSearch.needsVerification("can you fix this code")
+                && !AssistantSearch.needsVerification("how much is 12 times 9"),
+                "polite code and maths asks skip too");
         String q = AssistantSearch.queryFrom(
                 "```code sk-secretsecretsecret```\nWho won the Blazers game tonight?");
         ok(q.contains("Who won") && !q.contains("sk-") && q.length() <= 240,

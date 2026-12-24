@@ -1450,11 +1450,15 @@ function defaultSettings(){
   return {thinking:"medium", defaultConnId:null, defaultModel:null,
     autoCompact:true, autoCompactPct:75,
     searchMode:"auto",                       /* auto | provider | service */
-    /* 0.10.5: web search starts on. Fresh installs are already
-       migrated; an older database is flipped once in migrateDB,
-       after which switching a chat off is respected. */
+    /* 0.11.5: web search starts OFF -- it can spend the user's
+       search-service credits, so it runs only when switched on.
+       Fresh installs are already migrated; an older database is
+       flipped off once in migrateDB, after which the user's own
+       choice is respected. (0.10.5 had flipped it on; that flag
+       stays so the old flip never runs again.) */
     searchOnByDefaultMigrated:true,
-    webSearch:true,   /* 0.10.6: the one switch -- assistant always, new chats by default */
+    searchOffByDefaultMigrated:true,
+    webSearch:false,  /* the one switch -- assistant always, new chats by default */
     searchService:{kind:"tavily", apiKey:"", url:"", keys:{tavily:"",brave:"",serper:""}},
     /* 0.11.1: the phone's voice, or a voice server the user brings
        (Kokoro on their own computer). Blank address, phone default:
@@ -1489,6 +1493,8 @@ function migrateDB(d){
      from before web search started on (0.10.5). */
   var searchDefaultMigration = !(d.settings &&
     typeof d.settings==="object" && d.settings.searchOnByDefaultMigrated===true);
+  var searchOffMigration = !(d.settings &&
+    typeof d.settings==="object" && d.settings.searchOffByDefaultMigrated===true);
   d.settings = (d.settings && typeof d.settings==="object") ? d.settings : {};
   Object.keys(def).forEach(function(k){
     if(d.settings[k]===undefined || d.settings[k]===null && def[k]!==null) d.settings[k]=def[k];
@@ -1591,7 +1597,7 @@ function migrateDB(d){
     if(typeof c.compactFailures!=="number" || c.compactFailures<0) c.compactFailures=0;
     if(typeof c.compactNotBefore!=="number") c.compactNotBefore=null;
     if(c.fast===undefined) c.fast=false;
-    if(c.search===undefined) c.search=true;   /* 0.10.5: on unless switched off */
+    if(c.search===undefined) c.search=false;  /* 0.11.5: off unless switched on */
     if(typeof c.searchUnavailableNoted!=="string") delete c.searchUnavailableNoted;
     if(c.thinking===undefined) c.thinking=null;
     /* 0.3.0 additive: which assistant a chat uses, plus a snapshot so
@@ -1616,7 +1622,18 @@ function migrateDB(d){
       .filter(function(g){ return g && typeof g.s==="string" && typeof g.t==="string"; })
       .slice(0,200);
   });
-  if(searchDefaultMigration){
+  if(searchOffMigration){
+    /* Once only (0.11.5): web search off everywhere general -- the
+       Settings switch and existing general chats -- because it can
+       spend search-service credits and the user asked for it off
+       until they switch it on. A custom assistant's chats keep
+       that assistant's own switch. After this, switching search
+       on (Settings, + sheet, or a chat's menu) stays on. */
+    d.settings.webSearch=false;
+    d.chats.forEach(function(c){ if(!c.assistantId) c.search=false; });
+    d.settings.searchOffByDefaultMigrated=true;
+    d.settings.searchOnByDefaultMigrated=true;
+  } else if(searchDefaultMigration){
     /* Once only (0.10.5): general chats that already exist get web
        search on too, so the update is there without hunting through
        settings. A custom assistant's chat is left alone -- that
@@ -2114,6 +2131,40 @@ function searchContextText(query, results, label){
    reply that skipped the search it was ordered to do is redone once.
    Greetings, creative writing, code writing, maths and chat-personal
    asks don't need the web and don't pay for it. */
+/* Greetings and small talk (0.11.5): a message made ONLY of small-talk
+   words never needs the web -- "Hello how are u" searched Tavily and
+   spent a credit because the old check matched one exact phrase at a
+   time ("hello" OR "how are you", never both, and never "u"). Now the
+   whole message must be small talk, word by word, so "hello, what's
+   the latest price?" still searches: latest/price aren't small talk. */
+var SMALL_TALK_WORDS = {};
+("hi hello hey hiya howdy yo sup greetings there morning afternoon "+
+ "evening night good great nice cool awesome perfect amazing wonderful "+
+ "sweet neat thanks thank thx ty please ok okay yes no yeah yep nope "+
+ "sure alright right lol haha hehe wow oh ah well so and you your yours "+
+ "how what is are was am i me my mine up going doing feeling feel fine "+
+ "pretty not bad all same too day today tonight bye goodbye see later "+
+ "soon sorry welcome congrats congratulations happy birthday merry "+
+ "christmas eve for that it this really very much a lot bit "+
+ "just here again friend buddy dude to have been hope take care one "+
+ "sounds problem never mind forget kidding luck get missed love long "+
+ "time with about on in of course better still back anyway anyways hmm "+
+ "uh um appreciate info help helping answer answers answering job done "+
+ "work keep interesting seriously exactly true fair enough got understood "+
+ "makes sense let think moment hold").split(" ").forEach(function(w){
+  SMALL_TALK_WORDS[w]=1; });
+function isSmallTalk(text){
+  var words = String(text==null?"":text).toLowerCase()
+    .replace(/\bhappy new year\b/g,"happy")
+    .replace(/[\u2019']/g,"").replace(/[^a-z0-9 ]+/g," ")
+    .replace(/\s+/g," ").trim().split(" ").filter(Boolean);
+  var expand = {u:"you", ur:"your", r:"are", whats:"what is",
+    hows:"how is", im:"i am", youre:"you are", howre:"how are"};
+  words = words.join(" ").split(" ").map(function(w){
+    return expand[w]||w; }).join(" ").split(" ");
+  if(!words.length || words.length>14) return false;
+  return words.every(function(w){ return SMALL_TALK_WORDS[w]; });
+}
 function needsWebVerification(text){
   var t = String(text==null?"":text).replace(/```[\s\S]*?(```|$)/g," ")
     .replace(/\s+/g," ").trim();
@@ -2121,21 +2172,29 @@ function needsWebVerification(text){
   var low = t.toLowerCase();
   if(/\b(don'?t|do not|without|no)\s+(search|searching|look(ing)?\s+(it\s+)?up|brows)/.test(low) ||
      /\bfrom (your )?memory\b/.test(low)) return false;
-  if(/^(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|yes|no|yeah|yep|nope|lol|cool|nice|great|perfect|bye|good (morning|afternoon|evening|night)|how are you|what'?s up)[\s!.?,]*$/i.test(t))
-    return false;
+  /* An explicit ask to search wins over a greeting wrapped round it:
+     "hi, search the web for the score" really does search. */
   if(/\b(search|look up|google|check online|browse)\b/.test(low) &&
      /\b(web|online|internet|for|up)\b/.test(low)) return true;
+  if(isSmallTalk(t)) return false;
+  /* "Thanks for the update" is a thank-you, not a question -- but
+     "thanks, what is the latest update?" asks, and searches below. */
+  if(/^(thanks|thank you|thx|ty)\b/.test(low) && !/\?/.test(t) &&
+     !/\b(what|who|when|where|why|which|tell|show|give|find|check)\b/.test(low))
+    return false;
   /* Plainly current or checkable wins over the creative/code skips:
      "write code for the latest API" really does need the web. */
   if(/\b(latest|current(ly)?|newest|today|tonight|yesterday|tomorrow|now|news|price|prices|cost|release[ds]?|launch(ed|es)?|version|update[ds]?|score|weather|forecast|stock|benchmarks?|specs?|available|out yet|who won|when (is|does|did|was|will))\b/.test(low) ||
      /\b20(2[4-9]|3\d)\b/.test(low)) return true;
-  if(/^(please\s+)?(write|make|create|generate|compose|draft|draw|design|build|code|fix|debug|refactor|translate|rewrite|reword|proofread|summari[sz]e|explain (this|the following)|brainstorm|give me (a|an|some|\d+)|tell me a (joke|story)|sing|roleplay|pretend)\b/.test(low))
+  var ask = low.replace(/^(hi|hello|hey|thanks|thank you)[,!\s]+/,"")
+    .replace(/^(can|could|would) you (please\s+)?/,"");
+  if(/^(please\s+)?(write|make|create|generate|compose|draft|draw|design|build|code|fix|debug|refactor|translate|rewrite|reword|proofread|summari[sz]e|explain (this|the following)|brainstorm|give me (a|an|some|\d+)|tell me a (joke|story)|sing|roleplay|pretend)\b/.test(ask))
     return false;
   if(/\b(poem|story|joke|song|rap|essay|haiku|limerick)\b/.test(low)) return false;
   if(/^[\d\s+\-*/().,%=x×÷^]+$/.test(t) ||
-     /^(what is|what'?s|calculate|compute)?\s*[\d.,]+\s*(\+|-|\*|\/|x|×|÷|plus|minus|times|divided by|%)\s*[\d.,]+/.test(low))
+     /^(what is|what'?s|how much is|calculate|compute)?\s*[\d.,]+\s*(\+|-|\*|\/|x|×|÷|plus|minus|times|divided by|%)\s*[\d.,]+/.test(low))
     return false;
-  if(/\b(what did i (say|ask|tell)|in this chat|you (just|already) said|my name|remember (that|when)|what do you remember)\b/.test(low))
+  if(/\b(what did i (say|ask|tell)|in this chat|you (just|already) said|my name|remember (that|when|me)|do you remember|what do you remember)\b/.test(low))
     return false;
   return t.split(/\s+/).length >= 3;
 }
@@ -5416,7 +5475,8 @@ function adoptAssistantChats(db, entries, activeIds){
        beyond being a chat. */
     var chat = migrateDB({connections:[], chats:[JSON.parse(JSON.stringify(w.chat))],
                           /* the dialog already chose: never re-migrate it on */
-                          settings:{searchOnByDefaultMigrated:true}}).chats[0];
+                          settings:{searchOnByDefaultMigrated:true,
+                            searchOffByDefaultMigrated:true}}).chats[0];
     if(!chat) return;
     chat.id = id;
     chat.assistantRevision = revision;
@@ -5449,7 +5509,7 @@ if(typeof module!=="undefined" && module.exports){
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
     buildSearchRequest:buildSearchRequest,parseSearchResults:parseSearchResults,
     searchContextText:searchContextText,parseSearchTrigger:parseSearchTrigger,
-    needsWebVerification:needsWebVerification,webVerifyInstruction:webVerifyInstruction,todayText:todayText,
+    needsWebVerification:needsWebVerification,isSmallTalk:isSmallTalk,webVerifyInstruction:webVerifyInstruction,todayText:todayText,
     stripForSpeech:stripForSpeech,extractClause:extractClause,createSpeechStreamer:createSpeechStreamer,
     initialCallState:initialCallState,callTransition:callTransition,codeBlocksIn:codeBlocksIn,
     newestCode:newestCode,codeFilename:codeFilename,codeMime:codeMime,
@@ -5999,7 +6059,7 @@ function activeChat(){ return chatById(DB.activeChatId); }
 function newChat(){
   var c = {id:uid(), title:"New chat", connId:DB.settings.defaultConnId,
            model:DB.settings.defaultModel, messages:[], thinking:null,
-           fast:false, search:DB.settings.webSearch!==false, plugins:null, pluginGrants:[], pinned:false, draft:"",
+           fast:false, search:DB.settings.webSearch===true, plugins:null, pluginGrants:[], pinned:false, draft:"",
            lastCompactAttemptTokens:null, created:Date.now(), updated:Date.now()};
   if(!connById(c.connId)){ c.connId = DB.connections[0] ? DB.connections[0].id : null; c.model=null; }
   DB.chats.unshift(c); DB.activeChatId=c.id; save(); return c;
@@ -8229,9 +8289,11 @@ function pillsHtml(c){
   else if(c.thinking && c.thinking!==(DB.settings.thinking||"medium"))
     pills += '<span class="pill" data-act="options">Thinking: '+esc(thinkingLabel(c.thinking))+
              '<button data-act="pill-thinking" aria-label="Reset thinking">&times;</button></span>';
-  /* 0.10.6: no Web search pill above the composer -- on is the
-     normal state. Settings holds the switch, the chat's 3-dots
-     menu its own (0.10.10); the plugins pill opens that menu. */
+  /* 0.11.5: search is off by default, so ON is the state worth
+     showing -- a pill above the composer, one tap to switch it
+     back off. The + sheet and the chat's 3-dots menu hold the
+     same switch; Settings holds the default for new chats. */
+  if(c.search) pills += '<span class="pill" data-act="options">Web search<button data-act="pill-search" aria-label="Turn off web search in this chat">&times;</button></span>';
   var activePlugins=pluginsForChat(c);
   if(activePlugins.length)
     pills += '<span class="pill" data-act="chat-menu" data-id="'+c.id+'">Plugins: '+
@@ -9657,7 +9719,7 @@ function settingsSections(){
      v:s.autoCompact ? "On at "+s.autoCompactPct+"%" : "Off", k:"condense summary summarize context"},
     {id:"search", t:"Web search", icon:ICON.globe,
      d:"Auto, provider's own, or your search service",
-     v:(s.webSearch===false ? "Off" : "On")+" · "+{auto:"Auto",provider:"Provider's own",service:"My service"}[s.searchMode]+" · "+svc,
+     v:(s.webSearch===true ? "On" : "Off")+" · "+{auto:"Auto",provider:"Provider's own",service:"My service"}[s.searchMode]+" · "+svc,
      k:"tavily brave serper searxng internet web"},
     {id:"voice", t:"AI voice", icon:ICON.wave.replace("<svg",'<svg width="20" height="20"'),
      d:"The voice live talk speaks with",
@@ -9907,7 +9969,7 @@ function renderSettingsSection(id){
       {id:"service",t:"My search service",d:"Always your Tavily, Brave, Serper or SearXNG, with sources handed to the model."}];
     sectionPage("Web search",
       '<p class="sub">Prizora has no search server of its own — that is the point of it. Search is either your provider\'s, or a service you bring. Every searched reply says which one ran. One switch controls it — no globe in the pill.</p>'+
-      switchRow("Web search","On: the assistant searches, and new chats start searching. A single chat can still be changed in its 3-dots menu in the drawer; chats you already have keep their own choice.", s.webSearch!==false, "toggle-websearch")+
+      switchRow("Web search","Off by default, so nothing spends your search credits. On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice.", s.webSearch===true, "toggle-websearch")+
       "<h2>How it searches</h2>"+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+
@@ -11271,9 +11333,12 @@ function renderOverlay(){
   if(k==="models") return renderModels();
   if(k==="options"){
     /* Quick things only (0.10.10): photos, documents, thinking
-       strength. Organised cards (0.10.8) still left a scrolling
+       strength -- plus, since 0.11.5, the web-search switch for
+       this chat, because search is off by default and switching
+       it on for one question should be one tap, not a Settings
+       trip. Organised cards (0.10.8) still left a scrolling
        menu of settings, so the rest moved to where it belongs --
-       web search and plugins to Settings plus this chat's 3-dots
+       plugins to Settings plus this chat's 3-dots
        menu in the drawer, condense / originals / export / the
        assistant picker to that same menu, assistants themselves
        to the drawer. Two small cards, no scrolling. */
@@ -11304,6 +11369,10 @@ function renderOverlay(){
           : nativeHas("pickFiles") ? "PDF · Word · code" : "")+"</span></button>"+
       "</div>"+
       '<div class="setlist" style="margin-top:12px">'+
+      '<div class="setitem static"><span class="brand">'+ICON.globe+'</span><span class="grow">'+
+        '<div class="t">Web search</div><div class="d">'+
+        (c.search ? "On for this chat" : "Off — no search credits spent")+'</div></span>'+
+        '<button class="switch'+(c.search?" on":"")+'" data-act="toggle-search" data-id="'+c.id+'" aria-label="Web search in this chat"></button></div>'+
       '<div class="setitem static"><span class="brand">'+ICON.bolt+'</span><span class="grow">'+
         '<div class="t">Fast answer</div><div class="d">Skip thinking</div></span>'+
         '<button class="switch'+(c.fast?" on":"")+'" data-act="toggle-fast" aria-label="Fast answer"></button></div>'+
@@ -12985,7 +13054,7 @@ document.addEventListener("click", function(e){
       var pr = pendingUpdate();
       if(pr){ s.updates.dismissedVersion = pr.version; save(); }
       hideUpdateNotice(); break; }
-    case "toggle-websearch": readSearchFields(); s.webSearch = s.webSearch===false; save(); renderSettings(); break;
+    case "toggle-websearch": readSearchFields(); s.webSearch = s.webSearch!==true; save(); renderSettings(); break;
     case "search-mode": readSearchFields(); s.searchMode=t.getAttribute("data-v"); save(); renderSettings(); break;
     case "search-kind": readSearchFields(); s.searchService.kind=t.getAttribute("data-v"); s.searchService.apiKey=searchKey(s.searchService); searchTest=null; save(); renderSettings(); break;
     case "search-save": readSearchFields(); toast("Web search saved"); renderSettings(); break;

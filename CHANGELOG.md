@@ -1335,3 +1335,21 @@ The delete-chat Undo bar gets out of the way faster: two seconds
 instead of six. Undo still restores the whole chat inside that
 window; when it passes, the chat's condensed archives are cleaned
 up as before. Same signing key, no new permissions.
+
+## 0.11.5 (versionCode 46)
+Web search is off by default now. It can spend your search-service
+credits (Tavily and friends), so it only runs when you switch it
+on: Settings → Web search sets the default for new chats and the
+assistant, the + sheet in a chat (or its 3-dots menu) switches one
+chat, and the assistant pill's + row has the same switch for that
+chat. A pill above the composer shows while a chat is searching.
+Updating flips the Settings switch and existing general chats off
+once; after that your choice stays yours. Custom assistants keep
+their own web-search switch, as before.
+
+And a greeting never searches, even with search on: "Hello how
+are u" was spending a Tavily credit because the skip check matched
+one exact phrase at a time. Small talk is recognised whole-message
+now, in typed chat, live talk and the assistant dialog, while a
+factual question wrapped in a greeting still searches first.
+Same signing key, no new permissions.

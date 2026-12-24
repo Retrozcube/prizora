@@ -69,7 +69,7 @@ final class AssistantCore {
         String activeConnId;
         String activeModel;
         String searchMode = "auto";
-        boolean webSearch = true;   // 0.10.6: Settings governs the assistant
+        boolean webSearch = false;  // 0.11.5: off by default; Settings governs
         String searchKind = "tavily";
         String searchKey = "";
         boolean searchKeyLocked;
@@ -238,7 +238,13 @@ final class AssistantCore {
                     || "extra".equals(thinking)) {
                 config.thinking = thinking;
             }
-            config.webSearch = AssistantJson.bool(settings, "webSearch", true);
+            // 0.11.5: off unless Settings says on AND the one-time
+            // off-by-default migration has run -- a database the
+            // app has not opened since the update still says on,
+            // and the pill must not spend credits on that.
+            config.webSearch = AssistantJson.bool(settings,
+                    "searchOffByDefaultMigrated", false)
+                    && AssistantJson.bool(settings, "webSearch", false);
             String mode = AssistantJson.string(settings, "searchMode");
             if ("auto".equals(mode) || "provider".equals(mode)
                     || "service".equals(mode)) {
@@ -330,7 +336,7 @@ final class AssistantCore {
         long created;
         long updated;
         long revision;
-        boolean search = true;   // 0.10.5: on unless this press turns it off
+        boolean search = false;  // 0.11.5: off unless Settings turns it on
         String searchUnavailableNoted;
 
         Message lastUser() {
