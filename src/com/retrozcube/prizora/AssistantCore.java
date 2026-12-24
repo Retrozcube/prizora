@@ -1546,6 +1546,7 @@ final class AssistantCore {
         s = s.replaceAll("\\[([^\\]]+)\\]\\([^)]*\\)", "$1");
         s = s.replaceAll("\\[[^\\]]*$", "");
         s = s.replaceAll("https?://\\S+", " ").replaceAll("www\\.\\S+", " ");
+        s = s.replaceAll("\\[\\d+(?:\\s*,\\s*\\d+)*\\]", " ");  // [3] citations
         s = s.replaceAll("`([^`]*)`", "$1");
         s = s.replaceAll("(?m)^\\s{0,3}#{1,6}\\s+", "");
         s = s.replaceAll("(?m)^\\s*[-*+]\\s+", "");

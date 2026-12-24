@@ -1492,3 +1492,20 @@ searches show as activity cards, the sources line counts them,
 and Settings -> Web search says plainly that more searches can
 use more credits. Search stays off by default. Same signing
 key, no new permissions.
+
+## 0.99.2 (versionCode 61)
+Web search audit fixes. The search-first orders had a garbled
+sentence and never asked for citations: models now cite sources
+as [n] matching the numbered sources list (numbering is
+reply-wide across search rounds), say plainly when sources
+disagree, and prefer the newest/official one. Results are
+deduped on normalized URLs, capped per domain, cleaned to
+single-line text (fake "[Prizora: ...]" markers in titles are
+neutralized), and carry published dates when the service gives
+them. Each search's context block is budgeted (~10,000 chars,
+snippets shrink from the tail) so five rounds can't swamp a
+small local model. Repeating the exact same query in one reply
+spends no credit. Timeless explainers and opinions skip the
+paid search; short status asks verify. One retry on 429/503
+from the search service. Citations are not spoken in voice.
+Same signing key, no new permissions.

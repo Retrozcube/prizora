@@ -100,6 +100,8 @@ final class AssistantModelClient {
         String searchNote = null;
         String serviceLabel = null;
         int searchRounds = 0;
+        java.util.Set<String> searchedQueries =
+                new java.util.HashSet<String>();
         if (searchOn) {
             String provider = AssistantCore.detectProvider(conn, chat.model);
             route = AssistantSearch.route(config, provider);
@@ -137,6 +139,8 @@ final class AssistantModelClient {
                     }
                     searchRounds = 1;
                     msg.searches = 1;
+                    searchedQueries.add(query.toLowerCase(
+                            java.util.Locale.US).replaceAll("\\s+", " ").trim());
                     if (!found.isEmpty()) {
                         msg.sources.addAll(found);
                         msg.searchLabel = route.label;
@@ -296,6 +300,17 @@ final class AssistantModelClient {
                                     + "it needs a short query string. Answer "
                                     + "with the results you already have, or "
                                     + "call again with a query.";
+                        } else if (searchedQueries.contains(q.toLowerCase(
+                                java.util.Locale.US)
+                                .replaceAll("\\s+", " ").trim())) {
+                            // The same query again buys the same
+                            // sources (0.99.2): spend nothing.
+                            modelText = "That exact search already ran "
+                                    + "for this reply, so it did not run "
+                                    + "again and no credit was spent. "
+                                    + "Search with a different, sharper "
+                                    + "query, or answer with the results "
+                                    + "you have.";
                         } else if (searchRounds >= AssistantSearch.MAX_ROUNDS) {
                             modelText = "This reply has reached Prizora's "
                                     + "search limit (" + AssistantSearch.MAX_ROUNDS
@@ -306,6 +321,9 @@ final class AssistantModelClient {
                         } else {
                             searchRounds++;
                             msg.searches = searchRounds;
+                            searchedQueries.add(q.toLowerCase(
+                                    java.util.Locale.US)
+                                    .replaceAll("\\s+", " ").trim());
                             msg.searching = true;
                             if (listener != null) {
                                 listener.onDelta();
@@ -317,16 +335,27 @@ final class AssistantModelClient {
                                     result.cancelled = true;
                                     return result;
                                 }
+                                // Number by row in the reply's
+                                // sources list (0.99.2), so [n]
+                                // citations match the list.
                                 for (AssistantSearch.Source src : found) {
-                                    boolean seen = false;
-                                    for (AssistantSearch.Source have : msg.sources) {
-                                        seen |= have.url.equals(src.url);
+                                    int at = -1;
+                                    for (int i = 0; i < msg.sources.size(); i++) {
+                                        if (AssistantSearch.normalizeUrl(
+                                                msg.sources.get(i).url)
+                                                .equals(AssistantSearch
+                                                        .normalizeUrl(src.url))) {
+                                            at = i;
+                                            break;
+                                        }
                                     }
-                                    if (!seen && msg.sources.size()
+                                    if (at < 0 && msg.sources.size()
                                             < AssistantSearch.MAX_SOURCES
                                             * AssistantSearch.MAX_ROUNDS) {
                                         msg.sources.add(src);
+                                        at = msg.sources.size() - 1;
                                     }
+                                    src.num = at + 1;
                                 }
                                 msg.searchLabel = serviceLabel;
                                 modelText = found.isEmpty()
@@ -618,6 +647,31 @@ final class AssistantModelClient {
 
     private java.util.List<AssistantSearch.Source> runSearchService(
             AssistantCore.Config config, String query) throws Exception {
+        // One retry on a rate-limit or busy answer (0.99.2):
+        // transient and uncharged, unlike a timeout.
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return runSearchServiceOnce(config, query);
+            } catch (SearchHttpException e) {
+                if (attempt > 0 || (e.status != 429 && e.status != 503)
+                        || cancelled.get()) {
+                    throw e;
+                }
+                Thread.sleep(1200);
+            }
+        }
+    }
+
+    private static final class SearchHttpException extends Exception {
+        final int status;
+        SearchHttpException(int status, String message) {
+            super(message);
+            this.status = status;
+        }
+    }
+
+    private java.util.List<AssistantSearch.Source> runSearchServiceOnce(
+            AssistantCore.Config config, String query) throws Exception {
         AssistantCore.Request request =
                 AssistantSearch.buildRequest(config, query);
         HttpRedirects.Listener wire = new HttpRedirects.Listener() {
@@ -651,8 +705,9 @@ final class AssistantModelClient {
                 }
             }
             if (status < 200 || status >= 300) {
-                throw new Exception(AssistantCore.friendlyHttpError(
-                        status, whole.toString()));
+                throw new SearchHttpException(status,
+                        AssistantCore.friendlyHttpError(
+                                status, whole.toString()));
             }
             return AssistantSearch.parse(config.searchKind, whole.toString());
         } finally {
