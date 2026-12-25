@@ -1569,3 +1569,23 @@ mid-reply can't redirect it, Continue survives a provider
 error, empty replies refuse export, and file timestamps and
 long filenames are correct. Same signing key, no new
 permissions.
+
+## 0.99.6 (versionCode 65)
+Deep audit round 2, batch 1. Phone-data prompt-injection guard: a
+turn sharing phone data gets no model-chosen search/plugin tools
+and no provider-side search. Texts/calls/notifications filter by
+the person named; contacts rank exact-first with ambiguity note;
+calendar shows ongoing events, end times and truncation honestly;
+notifications expire (48h), dedup by key, removal honoured,
+secret/group-summary skipped; app usage aggregated from events
+(no weekly-bucket double count); location single-flight with age
+cap. App actions: strict calendar times (DST gap rejected, JS and
+native agree), bounded end, phone/day/coordinate validation,
+honest card details (alarm days, calendar end, map coordinates),
+label spoofing stripped, screen cards expire after the latest
+reply, every card one-use, non-Latin app names match, weak
+lookalike matches refused. Accessibility tap refuses ambiguous,
+disabled or huge-ancestor targets. Voice-server fetch-ahead
+bounded (3 clauses / 24MB) so a hostile server cannot fill memory.
+Relevance rules tightened and synced JS/native (negation/meta
+mentions share nothing). 2002 checks.

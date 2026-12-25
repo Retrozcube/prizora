@@ -115,6 +115,7 @@ public class VoiceServerTest {
         queueOrderAndPrefetch();
         queueHaltsOnce();
         queueStopIsSilent();
+        queueFetchAheadBounded();
         assistantReadsIt();
 
         System.out.println("VoiceServer: " + checks + " checks");
@@ -294,6 +295,46 @@ public class VoiceServerTest {
         ok(events.log.isEmpty() && player.played.isEmpty()
                 && player.stops >= 1,
                 "interrupt is silent: no late start, done or error");
+    }
+
+    /** A server answering huge audio must not fill memory ahead. */
+    private static void queueFetchAheadBounded() throws Exception {
+        final List<String> fetched = Collections.synchronizedList(
+                new ArrayList<String>());
+        Events events = new Events();
+        final ManualPlayer player = new ManualPlayer();
+        VoiceServerCore.SpeechQueue q = new VoiceServerCore.SpeechQueue(
+                new VoiceServerCore.Fetcher() {
+                    @Override public byte[] fetch(VoiceServerCore.Config c,
+                            String text, HttpRedirects.Listener l) {
+                        fetched.add(text);
+                        return new byte[1024];
+                    }
+                }, player, events);
+        VoiceServerCore.Config cfg =
+                VoiceServerCore.config("my-pc:8880", "", "", "", 1);
+        for (int i = 0; i < 10; i++) {
+            q.enqueue("c" + i, cfg, "clause" + i);
+        }
+        waitFor("fetch-ahead cap", new Check() {
+            @Override public boolean done() {
+                return fetched.size()
+                        >= VoiceServerCore.MAX_FETCHED_AHEAD;
+            }
+        });
+        Thread.sleep(150);
+        ok(fetched.size() == VoiceServerCore.MAX_FETCHED_AHEAD,
+                "fetch-ahead stops at the cap while clause one plays: "
+                        + fetched.size());
+        player.finish(); // frees one slot
+        waitFor("fetch resumes", new Check() {
+            @Override public boolean done() {
+                return fetched.size()
+                        == VoiceServerCore.MAX_FETCHED_AHEAD + 1;
+            }
+        });
+        ok(true, "fetching resumes as clauses finish");
+        q.stop();
     }
 
     /** The dialog reads the same settings, key decrypted, locked never sent. */

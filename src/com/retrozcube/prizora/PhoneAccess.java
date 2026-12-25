@@ -2,7 +2,6 @@ package com.retrozcube.prizora;
 
 import android.Manifest;
 import android.app.AppOpsManager;
-import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.ComponentName;
 import android.content.ContentUris;
@@ -94,10 +93,8 @@ final class PhoneAccess {
                 String enabled = Settings.Secure.getString(
                         context.getContentResolver(),
                         "enabled_notification_listeners");
-                ComponentName me = new ComponentName(context,
-                        PrizoraNotificationListener.class);
-                return enabled != null
-                        && enabled.contains(me.flattenToString());
+                return componentEnabled(enabled, new ComponentName(
+                        context, PrizoraNotificationListener.class));
             }
             if ("usage".equals(kind)) {
                 AppOpsManager ops = (AppOpsManager) context
@@ -112,12 +109,27 @@ final class PhoneAccess {
                 String enabled = Settings.Secure.getString(
                         context.getContentResolver(),
                         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-                ComponentName me = new ComponentName(context,
-                        PrizoraAccessibilityService.class);
-                return enabled != null
-                        && enabled.contains(me.flattenToString());
+                return componentEnabled(enabled, new ComponentName(
+                        context, PrizoraAccessibilityService.class));
             }
         } catch (Exception ignored) { }
+        return false;
+    }
+
+    /** Exact component match in a colon-joined settings list:
+     *  substring matching can false-positive on a lookalike. */
+    private static boolean componentEnabled(String enabled,
+                                            ComponentName me) {
+        if (enabled == null) {
+            return false;
+        }
+        for (String part : enabled.split(":")) {
+            ComponentName c = ComponentName.unflattenFromString(
+                    part.trim());
+            if (me.equals(c)) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -212,11 +224,23 @@ final class PhoneAccess {
 
     private static String cap(String text, int max) {
         String t = text == null ? "" : text.trim();
-        return t.length() <= max ? t : t.substring(0, max) + "\n[more not shared]";
+        if (t.length() <= max) {
+            return t;
+        }
+        int cut = max;
+        if (cut > 0 && Character.isHighSurrogate(t.charAt(cut - 1))) {
+            cut--;
+        }
+        return t.substring(0, cut) + "\n[more not shared]";
     }
 
     private static String when(long ms) {
-        return new SimpleDateFormat("EEE d MMM, h:mm a", Locale.US)
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        int thisYear = c.get(java.util.Calendar.YEAR);
+        c.setTimeInMillis(ms);
+        String pattern = c.get(java.util.Calendar.YEAR) == thisYear
+                ? "EEE d MMM, h:mm a" : "EEE d MMM yyyy, h:mm a";
+        return new SimpleDateFormat(pattern, Locale.US)
                 .format(new Date(ms));
     }
 
@@ -233,10 +257,10 @@ final class PhoneAccess {
         if ("contacts".equals(kind)) return contacts(context, question);
         if ("location".equals(kind)) return location(context);
         if ("notifications".equals(kind)) {
-            return PrizoraNotificationListener.recentText(context);
+            return PrizoraNotificationListener.recentText(context, question);
         }
         if ("sms".equals(kind)) return sms(context, question);
-        if ("calllog".equals(kind)) return callLog(context);
+        if ("calllog".equals(kind)) return callLog(context, question);
         if ("usage".equals(kind)) return usage(context);
         if ("accessibility".equals(kind)) {
             return PrizoraAccessibilityService.screenSummary();
@@ -248,31 +272,57 @@ final class PhoneAccess {
         long now = System.currentTimeMillis();
         Uri.Builder builder = CalendarContract.Instances.CONTENT_URI
                 .buildUpon();
-        ContentUris.appendId(builder, now);
+        /* Start a day back so an event already under way is not
+           invisible; filter to end > now below. */
+        ContentUris.appendId(builder, now - 24L * 3600 * 1000);
         ContentUris.appendId(builder, now + 14L * 24 * 3600 * 1000);
         Cursor c = context.getContentResolver().query(builder.build(),
                 new String[]{CalendarContract.Instances.TITLE,
                         CalendarContract.Instances.BEGIN,
                         CalendarContract.Instances.END,
                         CalendarContract.Instances.EVENT_LOCATION,
-                        CalendarContract.Instances.ALL_DAY},
+                        CalendarContract.Instances.ALL_DAY,
+                        "eventStatus"},
                 null, null, CalendarContract.Instances.BEGIN + " ASC");
         if (c == null) return null;
         StringBuilder out = new StringBuilder();
         int n = 0;
+        boolean more = false;
+        java.util.Set<String> seen = new java.util.HashSet<String>();
         try {
-            while (c.moveToNext() && n < 20) {
-                String title = c.getString(0);
+            while (c.moveToNext()) {
                 long begin = c.getLong(1);
+                long end = c.getLong(2);
+                if (end <= now) continue; // already over
+                int status = c.isNull(5) ? -1 : c.getInt(5);
+                if (status == CalendarContract.Events.STATUS_CANCELED) {
+                    continue;
+                }
+                String title = c.getString(0);
+                String key = begin + "|" + end + "|" + title;
+                if (!seen.add(key)) continue; // duplicate calendar copy
+                if (n >= 20) {
+                    more = true;
+                    break;
+                }
                 String place = c.getString(3);
                 boolean allDay = c.getInt(4) != 0;
                 /* All-day instances begin at UTC midnight; local
                    formatting showed the previous evening. */
                 out.append("- ").append(allDay ? whenUtcDay(begin)
-                        : when(begin)).append(": ")
-                        .append(title == null ? "(no title)" : title);
+                        : when(begin));
+                if (!allDay && end > begin) {
+                    out.append(" to ").append(when(end));
+                }
+                if (begin <= now) {
+                    out.append(" (happening now)");
+                }
+                out.append(": ")
+                        .append(title == null ? "(no title)"
+                                : cap(title.replaceAll("\\s+", " "), 120));
                 if (place != null && place.trim().length() > 0) {
-                    out.append(" at ").append(place.trim());
+                    out.append(" at ").append(
+                            cap(place.trim().replaceAll("\\s+", " "), 80));
                 }
                 out.append("\n");
                 n++;
@@ -280,68 +330,168 @@ final class PhoneAccess {
         } finally {
             c.close();
         }
-        return n == 0 ? "Nothing on the calendar in the next 14 days."
-                : "Next 14 days:\n" + out.toString().trim();
+        if (n == 0) {
+            return "Nothing on the calendar in the next 14 days.";
+        }
+        return "Next 14 days" + (more
+                ? " (first 20 shown; more exist, so do not claim "
+                        + "the user is free from this alone)" : "")
+                + ":\n" + out.toString().trim();
     }
 
     private static String contacts(Context context, String question) {
-        // Names the question mentions: words that are not the ask.
-        String q = question == null ? "" : question;
-        List<String> words = new ArrayList<String>();
-        for (String w : q.replaceAll("[^\\p{L} ]", " ").split("\\s+")) {
-            String lower = w.toLowerCase(Locale.US);
-            if (w.length() > 2 && !lower.matches(
-                    "text|message|call|ring|phone|number|contact|"
-                    + "contacts|what|who|the|for|please|send|tell|ask")) {
-                words.add(w);
-            }
+        String asked = PhoneAccessCore.askedName(question);
+        if (asked == null) {
+            return "No name was given to look up in contacts.";
         }
+        String first = asked.split("\\s+")[0];
+        Cursor c = context.getContentResolver().query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[]{
+                        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        ContactsContract.CommonDataKinds.Phone.NUMBER,
+                        ContactsContract.CommonDataKinds.Phone.TYPE,
+                        ContactsContract.CommonDataKinds.Phone.CONTACT_ID},
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                        + " LIKE ?",
+                new String[]{"%" + first.replace("%", "").replace("_", "")
+                        + "%"}, null);
+        if (c == null) {
+            return "No contact matched \"" + asked + "\".";
+        }
+        // rank, name, number, type label
+        List<String[]> rows = new ArrayList<String[]>();
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        try {
+            int scanned = 0;
+            while (c.moveToNext() && scanned < 200) {
+                scanned++;
+                String name = c.getString(0);
+                String number = c.getString(1);
+                if (name == null || number == null) continue;
+                int rank = PhoneAccessCore.contactRank(asked, name);
+                if (rank == 0) continue;
+                String key = name.toLowerCase(Locale.US) + "|" + number;
+                if (!seen.add(key)) continue;
+                int type = c.isNull(2) ? 0 : c.getInt(2);
+                String typeLabel =
+                        type == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                                ? "mobile"
+                        : type == ContactsContract.CommonDataKinds.Phone.TYPE_HOME
+                                ? "home"
+                        : type == ContactsContract.CommonDataKinds.Phone.TYPE_WORK
+                                ? "work" : "";
+                rows.add(new String[]{String.valueOf(rank), name, number,
+                        typeLabel});
+            }
+        } finally {
+            c.close();
+        }
+        if (rows.isEmpty()) {
+            return "No contact matched \"" + asked + "\".";
+        }
+        Collections.sort(rows, new Comparator<String[]>() {
+            @Override public int compare(String[] a, String[] b) {
+                int byRank = Integer.parseInt(b[0])
+                        - Integer.parseInt(a[0]);
+                return byRank != 0 ? byRank
+                        : a[1].compareToIgnoreCase(b[1]);
+            }
+        });
         StringBuilder out = new StringBuilder();
-        int found = 0;
-        for (String word : words) {
-            if (found >= 5) break;
-            Cursor c = context.getContentResolver().query(
-                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                    new String[]{
-                            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                            ContactsContract.CommonDataKinds.Phone.NUMBER},
-                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
-                            + " LIKE ?",
-                    new String[]{"%" + word.replace("%", "").replace("_", "") + "%"}, null);
-            if (c == null) continue;
-            try {
-                while (c.moveToNext() && found < 5) {
-                    String name = c.getString(0);
-                    String number = c.getString(1);
-                    if (name == null || number == null) continue;
-                    String line = "- " + name + ": " + number;
-                    if (out.indexOf(line) < 0) {
-                        out.append(line).append("\n");
-                        found++;
-                    }
+        java.util.Set<String> people = new java.util.HashSet<String>();
+        int shown = 0;
+        for (String[] row : rows) {
+            if (shown >= 5) break;
+            out.append("- ").append(row[1]).append(": ").append(row[2]);
+            if (row[3].length() > 0) {
+                out.append(" (").append(row[3]).append(")");
+            }
+            out.append("\n");
+            people.add(row[1].toLowerCase(Locale.US));
+            shown++;
+        }
+        if (people.size() > 1) {
+            out.append("More than one person matches; ask which one "
+                    + "before using a number.\n");
+        }
+        return out.toString().trim();
+    }
+
+    /** Numbers for a named contact, for filtering texts/calls. */
+    private static List<String> numbersForName(Context context,
+                                               String asked) {
+        List<String> numbers = new ArrayList<String>();
+        if (asked == null) {
+            return numbers;
+        }
+        String first = asked.split("\\s+")[0];
+        Cursor c = context.getContentResolver().query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[]{
+                        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        ContactsContract.CommonDataKinds.Phone.NUMBER},
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                        + " LIKE ?",
+                new String[]{"%" + first.replace("%", "").replace("_", "")
+                        + "%"}, null);
+        if (c == null) return numbers;
+        try {
+            int scanned = 0;
+            while (c.moveToNext() && scanned < 200) {
+                scanned++;
+                if (PhoneAccessCore.contactRank(asked, c.getString(0)) >= 2
+                        && c.getString(1) != null) {
+                    numbers.add(c.getString(1).replaceAll("[^0-9]", ""));
                 }
-            } finally {
-                c.close();
+            }
+        } finally {
+            c.close();
+        }
+        return numbers;
+    }
+
+    private static boolean addressMatches(String address, String asked,
+                                          List<String> numbers) {
+        if (address == null) {
+            return false;
+        }
+        if (asked != null && address.toLowerCase(Locale.US)
+                .contains(asked.toLowerCase(Locale.US))) {
+            return true;
+        }
+        String digits = address.replaceAll("[^0-9]", "");
+        if (digits.length() < 7) {
+            return false;
+        }
+        for (String n : numbers) {
+            if (n.length() >= 7 && (digits.endsWith(n.substring(
+                    Math.max(0, n.length() - 10)))
+                    || n.endsWith(digits.substring(
+                            Math.max(0, digits.length() - 10))))) {
+                return true;
             }
         }
-        return found == 0
-                ? "No contact matched the name in the question."
-                : out.toString().trim();
+        return false;
     }
 
     private static volatile Location lastFix;
+    private static volatile boolean warming;
 
-    /** Ask for one fix in the background, for the next question. */
+    /** Ask for one fix in the background, for the next question.
+     *  Single-flight: repeated asks must not stack listeners. */
     static void warmLocation(final Context context) {
-        if (!granted(context, "location")) {
+        if (warming || !granted(context, "location")) {
             return;
         }
+        warming = true;
         try {
             final LocationManager lm = (LocationManager) context
                     .getSystemService(Context.LOCATION_SERVICE);
             LocationListener listener = new LocationListener() {
                 @Override public void onLocationChanged(Location l) {
                     lastFix = l;
+                    warming = false;
                     try { lm.removeUpdates(this); } catch (Exception ignored) { }
                 }
                 @Override public void onStatusChanged(String p, int s,
@@ -358,11 +508,14 @@ final class PhoneAccess {
             new Handler(Looper.getMainLooper()).postDelayed(
                     new Runnable() {
                         @Override public void run() {
+                            warming = false;
                             try { lm.removeUpdates(listener); }
                             catch (Exception ignored) { }
                         }
                     }, 30000);
-        } catch (Exception ignored) { }
+        } catch (Exception ignored) {
+            warming = false;
+        }
     }
 
     private static String location(Context context) {
@@ -385,27 +538,46 @@ final class PhoneAccess {
         }
         long ageMin = Math.max(0,
                 (System.currentTimeMillis() - best.getTime()) / 60000);
+        if (ageMin > 30) {
+            return "The phone's last location fix is " + ageMin
+                    + " minutes old, too old to call current. "
+                    + "A fresh fix was requested; ask again shortly.";
+        }
         /* Three decimals is about 100 m -- plenty for "near me",
            without handing the model a doorstep (audit 0.99.4). */
+        String accuracy = best.hasAccuracy() && best.getAccuracy() > 0
+                ? "about " + Math.round(best.getAccuracy())
+                        + " m accurate, " : "";
         return String.format(Locale.US,
-                "Latitude %.3f, longitude %.3f (about %d m accurate, "
-                + "fix %d minutes old).",
+                "Latitude %.3f, longitude %.3f (%sfix %d minutes old).",
                 best.getLatitude(), best.getLongitude(),
-                Math.round(best.getAccuracy()), ageMin);
+                accuracy, ageMin);
     }
 
     private static String sms(Context context, String question) {
+        String asked = PhoneAccessCore.askedName(question);
+        List<String> numbers = asked == null
+                ? new ArrayList<String>()
+                : numbersForName(context, asked);
         Cursor c = context.getContentResolver().query(
                 Telephony.Sms.Inbox.CONTENT_URI,
                 new String[]{Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
                         Telephony.Sms.DATE},
                 null, null, Telephony.Sms.DATE + " DESC");
         if (c == null) return null;
-        StringBuilder out = new StringBuilder("Most recent texts:\n");
+        StringBuilder out = new StringBuilder(asked == null
+                ? "Most recent texts:\n"
+                : "Most recent texts from " + asked + ":\n");
         int n = 0;
+        int scanned = 0;
         try {
-            while (c.moveToNext() && n < 10) {
+            while (c.moveToNext() && n < 10 && scanned < 300) {
+                scanned++;
                 String from = c.getString(0);
+                if (asked != null
+                        && !addressMatches(from, asked, numbers)) {
+                    continue; // never share other people's texts
+                }
                 String body = c.getString(1);
                 long date = c.getLong(2);
                 out.append("- ").append(when(date)).append(" from ")
@@ -418,11 +590,19 @@ final class PhoneAccess {
         } finally {
             c.close();
         }
-        return n == 0 ? "No text messages in the inbox."
-                : out.toString().trim();
+        if (n == 0) {
+            return asked == null ? "No text messages in the inbox."
+                    : "No texts from " + asked
+                            + " in the recent inbox.";
+        }
+        return out.toString().trim();
     }
 
-    private static String callLog(Context context) {
+    private static String callLog(Context context, String question) {
+        String asked = PhoneAccessCore.askedName(question);
+        List<String> numbers = asked == null
+                ? new ArrayList<String>()
+                : numbersForName(context, asked);
         Cursor c = context.getContentResolver().query(
                 CallLog.Calls.CONTENT_URI,
                 new String[]{CallLog.Calls.CACHED_NAME,
@@ -430,12 +610,21 @@ final class PhoneAccess {
                         CallLog.Calls.DATE, CallLog.Calls.DURATION},
                 null, null, CallLog.Calls.DATE + " DESC");
         if (c == null) return null;
-        StringBuilder out = new StringBuilder("Most recent calls:\n");
+        StringBuilder out = new StringBuilder(asked == null
+                ? "Most recent calls:\n"
+                : "Most recent calls with " + asked + ":\n");
         int n = 0;
+        int scanned = 0;
         try {
-            while (c.moveToNext() && n < 10) {
+            while (c.moveToNext() && n < 10 && scanned < 300) {
+                scanned++;
                 String name = c.getString(0);
                 String number = c.getString(1);
+                if (asked != null
+                        && PhoneAccessCore.contactRank(asked, name) == 0
+                        && !addressMatches(number, asked, numbers)) {
+                    continue;
+                }
                 int type = c.getInt(2);
                 long date = c.getLong(3);
                 long secs = c.getLong(4);
@@ -459,26 +648,64 @@ final class PhoneAccess {
         } finally {
             c.close();
         }
-        return n == 0 ? "No calls in the call log."
-                : out.toString().trim();
+        if (n == 0) {
+            return asked == null ? "No calls in the call log."
+                    : "No calls with " + asked + " in the recent log.";
+        }
+        return out.toString().trim();
     }
 
     private static String usage(Context context) {
         UsageStatsManager manager = (UsageStatsManager) context
                 .getSystemService(Context.USAGE_STATS_SERVICE);
         long now = System.currentTimeMillis();
-        List<UsageStats> stats = manager.queryUsageStats(
-                UsageStatsManager.INTERVAL_WEEKLY,
-                now - 7L * 24 * 3600 * 1000, now);
-        if (stats == null || stats.isEmpty()) {
-            return "No app usage recorded in the last 7 days yet.";
-        }
+        long from = now - 7L * 24 * 3600 * 1000;
+        /* Aggregate foreground events clipped to the window.
+           Summing INTERVAL_WEEKLY buckets double-counts: their
+           totals are not clipped to the asked window. */
         Map<String, Long> totals = new HashMap<String, Long>();
-        for (UsageStats s : stats) {
-            long fg = s.getTotalTimeInForeground();
-            if (fg <= 0) continue;
-            Long had = totals.get(s.getPackageName());
-            totals.put(s.getPackageName(), (had == null ? 0 : had) + fg);
+        Map<String, Long> foregroundSince = new HashMap<String, Long>();
+        try {
+            android.app.usage.UsageEvents events =
+                    manager.queryEvents(from, now);
+            android.app.usage.UsageEvents.Event e =
+                    new android.app.usage.UsageEvents.Event();
+            int guard = 0;
+            while (events.hasNextEvent() && guard++ < 200000) {
+                events.getNextEvent(e);
+                String pkg = e.getPackageName();
+                if (pkg == null) continue;
+                if (e.getEventType()
+                        == android.app.usage.UsageEvents.Event
+                                .MOVE_TO_FOREGROUND) {
+                    foregroundSince.put(pkg,
+                            Long.valueOf(Math.max(from, e.getTimeStamp())));
+                } else if (e.getEventType()
+                        == android.app.usage.UsageEvents.Event
+                                .MOVE_TO_BACKGROUND) {
+                    Long since = foregroundSince.remove(pkg);
+                    if (since != null) {
+                        long add = Math.min(now, e.getTimeStamp())
+                                - since.longValue();
+                        if (add > 0) {
+                            Long had = totals.get(pkg);
+                            totals.put(pkg, (had == null ? 0 : had) + add);
+                        }
+                    }
+                }
+            }
+            for (Map.Entry<String, Long> open
+                    : foregroundSince.entrySet()) {
+                long add = now - open.getValue().longValue();
+                if (add > 0) {
+                    Long had = totals.get(open.getKey());
+                    totals.put(open.getKey(),
+                            (had == null ? 0 : had) + add);
+                }
+            }
+        } catch (Exception ignored) { }
+        if (totals.isEmpty()) {
+            return "No app usage recorded in the last 7 days yet.";
         }
         List<Map.Entry<String, Long>> rows =
                 new ArrayList<Map.Entry<String, Long>>(totals.entrySet());
@@ -492,7 +719,8 @@ final class PhoneAccess {
                 });
         PackageManager pm = context.getPackageManager();
         StringBuilder out = new StringBuilder(
-                "Foreground time, last 7 days:\n");
+                "Foreground time, last 7 days"
+                + (rows.size() > 10 ? " (top 10 apps)" : "") + ":\n");
         int n = 0;
         for (Map.Entry<String, Long> row : rows) {
             if (n >= 10) break;
@@ -501,7 +729,8 @@ final class PhoneAccess {
                 label = String.valueOf(pm.getApplicationLabel(
                         pm.getApplicationInfo(row.getKey(), 0)));
             } catch (Exception ignored) { }
-            long mins = row.getValue() / 60000;
+            long mins = Math.min(row.getValue(), 7L * 24 * 3600 * 1000)
+                    / 60000;
             out.append("- ").append(label).append(": ")
                     .append(mins / 60).append("h ")
                     .append(mins % 60).append("m\n");

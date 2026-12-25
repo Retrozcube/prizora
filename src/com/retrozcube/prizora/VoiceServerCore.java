@@ -42,6 +42,12 @@ final class VoiceServerCore {
     static final int READ_MS = 30000;
     static final int MAX_AUDIO_BYTES = 16 * 1024 * 1024;
     static final int MAX_CLAUSES = 100;
+    /** Fetch-ahead bounds: a hostile/broken server answering every
+     *  clause at the 16MB cap must not fill memory while clause one
+     *  plays. Three clauses (playing + two ready) and 24MB held is
+     *  plenty of head start; fetching resumes as clauses finish. */
+    static final int MAX_FETCHED_AHEAD = 3;
+    static final int MAX_FETCHED_BYTES = 24 * 1024 * 1024;
 
     private VoiceServerCore() { }
 
@@ -446,6 +452,9 @@ final class VoiceServerCore {
                         if (gen != generation) {
                             return;
                         }
+                        if (!fetchAheadRoom()) {
+                            return; // resume when a clause finishes
+                        }
                         Item next = null;
                         for (Item candidate : items) {
                             if (!candidate.fetched && !candidate.fetching) {
@@ -498,16 +507,36 @@ final class VoiceServerCore {
                     if (fetchingGeneration == gen) {
                         fetchingGeneration = -1;
                         // A clause may have landed while this thread
-                        // was deciding to leave.
-                        for (Item candidate : items) {
-                            if (!candidate.fetched && !candidate.fetching) {
-                                pumpFetch();
-                                break;
+                        // was deciding to leave -- but only resume if
+                        // fetch-ahead room exists, or this respawns
+                        // forever against the cap.
+                        if (fetchAheadRoom()) {
+                            for (Item candidate : items) {
+                                if (!candidate.fetched
+                                        && !candidate.fetching) {
+                                    pumpFetch();
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+
+        /** Caller holds the lock. */
+        private boolean fetchAheadRoom() {
+            int fetchedCount = 0;
+            long fetchedBytes = 0;
+            for (Item candidate : items) {
+                if (candidate.fetched && candidate.audio != null) {
+                    fetchedCount++;
+                    fetchedBytes += candidate.audio.length;
+                }
+            }
+            return fetchedCount < MAX_FETCHED_AHEAD
+                    && (fetchedCount == 0
+                        || fetchedBytes < MAX_FETCHED_BYTES);
         }
 
         /** Caller holds the lock. */
@@ -536,6 +565,7 @@ final class VoiceServerCore {
                         playing = null;
                         events.onDone(head.id);
                         pumpPlay();
+                        pumpFetch(); // fetch-ahead room freed
                     }
                 }
             }, new ErrorHandler() {

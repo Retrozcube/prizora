@@ -40,7 +40,18 @@ final class AppActionCore {
             "```prizora-action[ \\t]*\\r?\\n[\\s\\S]*$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern PHONE = Pattern.compile(
-            "^\\+?[0-9][0-9\\s\\-().]{2,24}$");
+            "^\\+?[0-9(][0-9\\s\\-().]{4,24}$");
+
+    private static boolean phoneOk(String to) {
+        if (to == null || !PHONE.matcher(to).matches()) {
+            return false;
+        }
+        int digits = 0;
+        for (int i = 0; i < to.length(); i++) {
+            if (Character.isDigit(to.charAt(i))) digits++;
+        }
+        return digits >= 5 && digits <= 15;
+    }
 
     /** Every valid action in a reply, in order, capped. */
     static List<Map<String, Object>> parseActions(String content) {
@@ -93,7 +104,15 @@ final class AppActionCore {
             return "";
         }
         String out = FENCE.matcher(content).replaceAll("");
-        out = OPEN_FENCE.matcher(out).replaceAll("");
+        Matcher open = OPEN_FENCE.matcher(out);
+        if (open.find()) {
+            String rest = out.substring(open.start());
+            int nl = rest.indexOf('\n');
+            String after = nl >= 0 ? rest.substring(nl + 1).trim() : "";
+            if (after.startsWith("{") || after.startsWith("[")) {
+                out = out.substring(0, open.start());
+            }
+        }
         return out.replaceAll("\\n{3,}", "\n\n").trim();
     }
 
@@ -141,6 +160,8 @@ final class AppActionCore {
                 duration = 60;
             }
             a.put("endMs", end != null && end.longValue() > start.longValue()
+                    && end.longValue() - start.longValue()
+                            <= 7L * 24 * 3600 * 1000
                     ? end : Long.valueOf(start.longValue() + duration * 60000L));
             putText(a, raw, "location", 300);
             putText(a, raw, "description", 2000);
@@ -205,7 +226,7 @@ final class AppActionCore {
             if (body == null && to == null) {
                 return null;
             }
-            if (to != null && !PHONE.matcher(to).matches()) {
+            if (to != null && !phoneOk(to)) {
                 return null;
             }
             if (to != null) {
@@ -216,7 +237,7 @@ final class AppActionCore {
         }
         if ("call".equals(type)) {
             String number = text(raw, "number", 32);
-            if (number == null || !PHONE.matcher(number).matches()) {
+            if (number == null || !phoneOk(number)) {
                 return null;
             }
             a.put("number", number);
@@ -248,7 +269,7 @@ final class AppActionCore {
             Double x = numberOrNull(raw, "x");
             Double y = numberOrNull(raw, "y");
             boolean coords = x != null && y != null
-                    && x >= 0 && x <= 100 && y >= 0 && y <= 100;
+                    && x > 0 && x < 100 && y > 0 && y < 100;
             if (tapText == null && !coords) {
                 return null;
             }
@@ -325,21 +346,59 @@ final class AppActionCore {
                     Locale.getDefault()).format(
                     new java.util.Date(((Number) a.get("startMs")).longValue()));
             String loc = text(a, "location", 300);
+            String desc = text(a, "description", 2000);
+            String endWhen = a.get("endMs") instanceof Number
+                    ? new SimpleDateFormat("EEE d MMM, h:mm a",
+                            Locale.getDefault()).format(new java.util.Date(
+                            ((Number) a.get("endMs")).longValue()))
+                    : null;
             return a.get("title") + " \u00b7 " + when
-                    + (loc == null ? "" : " \u00b7 " + loc);
+                    + (endWhen == null ? "" : " \u2192 " + endWhen)
+                    + (loc == null ? "" : " \u00b7 " + loc)
+                    + (desc == null ? "" : " \u00b7 " + shorten(desc, 120));
         }
         if ("maps".equals(type)) {
             String label = text(a, "label", 120);
             String query = text(a, "query", 300);
-            return label != null ? label
-                    : query != null ? query
-                    : a.get("lat") + ", " + a.get("lng");
+            StringBuilder sb = new StringBuilder();
+            if (label != null) sb.append(label);
+            if (query != null && !query.equals(label)) {
+                if (sb.length() > 0) sb.append(" \u00b7 ");
+                sb.append(query);
+            }
+            if (a.get("lat") != null) {
+                if (sb.length() > 0) sb.append(" \u00b7 ");
+                sb.append(a.get("lat")).append(", ").append(a.get("lng"));
+            }
+            return sb.toString();
         }
         if ("alarm".equals(type)) {
             long hour = ((Number) a.get("hour")).longValue();
             long minute = ((Number) a.get("minute")).longValue();
             String label = text(a, "label", 120);
-            return clock(hour, minute) + (label == null ? "" : " \u00b7 " + label);
+            String[] dayNames = {"", "Sun", "Mon", "Tue", "Wed", "Thu",
+                    "Fri", "Sat"};
+            StringBuilder days = new StringBuilder();
+            List<Object> rawDays = AssistantJson.array(a.get("days"));
+            if (rawDays != null && !rawDays.isEmpty()) {
+                java.util.Collections.sort(rawDays,
+                        new java.util.Comparator<Object>() {
+                            @Override public int compare(Object x, Object y) {
+                                return ((Number) x).intValue()
+                                        - ((Number) y).intValue();
+                            }
+                        });
+                for (Object d : rawDays) {
+                    int n = ((Number) d).intValue();
+                    if (n >= 1 && n <= 7) {
+                        if (days.length() > 0) days.append(", ");
+                        days.append(dayNames[n]);
+                    }
+                }
+            }
+            return clock(hour, minute)
+                    + (days.length() == 0 ? "" : " \u00b7 " + days)
+                    + (label == null ? "" : " \u00b7 " + label);
         }
         if ("timer".equals(type)) {
             long s = ((Number) a.get("seconds")).longValue();
@@ -356,7 +415,7 @@ final class AppActionCore {
             return (to == null ? "" : "To " + to + " \u00b7 ")
                     + (body == null || body.length() == 0
                             ? "Opens your messaging app"
-                            : "\u201c" + shorten(body, 90) + "\u201d");
+                            : "\u201c" + shorten(body, 300) + "\u201d");
         }
         if ("call".equals(type)) {
             String label = text(a, "label", 120);
@@ -367,7 +426,7 @@ final class AppActionCore {
             return "Opens the app on this phone";
         }
         if ("share".equals(type)) {
-            return "\u201c" + shorten(String.valueOf(a.get("text")), 90) + "\u201d";
+            return "\u201c" + shorten(String.valueOf(a.get("text")), 300) + "\u201d";
         }
         if ("screen_tap".equals(type)) {
             String tapText = text(a, "text", 120);
@@ -396,27 +455,31 @@ final class AppActionCore {
 
     private static String shorten(String s, int max) {
         String one = s.replaceAll("\\s+", " ").trim();
-        return one.length() <= max ? one : one.substring(0, max - 1) + "\u2026";
+        return one.length() <= max ? one
+                : one.substring(0, max - 1) + "\u2026 (+"
+                        + (one.length() - max + 1) + " more characters)";
     }
 
     /* "mon".."sun" (or full names, or Calendar numbers) to the
        Calendar constants AlarmClock expects: SUNDAY=1 .. SATURDAY=7. */
     private static Integer dayOf(Object value) {
         if (value instanceof Number) {
+            double dv = ((Number) value).doubleValue();
             int n = ((Number) value).intValue();
-            return n >= 1 && n <= 7 ? Integer.valueOf(n) : null;
+            return dv == Math.floor(dv) && n >= 1 && n <= 7
+                    ? Integer.valueOf(n) : null;
         }
         if (!(value instanceof String)) {
             return null;
         }
         String d = ((String) value).trim().toLowerCase(Locale.US);
-        if (d.startsWith("sun")) return Integer.valueOf(Calendar.SUNDAY);
-        if (d.startsWith("mon")) return Integer.valueOf(Calendar.MONDAY);
-        if (d.startsWith("tue")) return Integer.valueOf(Calendar.TUESDAY);
-        if (d.startsWith("wed")) return Integer.valueOf(Calendar.WEDNESDAY);
-        if (d.startsWith("thu")) return Integer.valueOf(Calendar.THURSDAY);
-        if (d.startsWith("fri")) return Integer.valueOf(Calendar.FRIDAY);
-        if (d.startsWith("sat")) return Integer.valueOf(Calendar.SATURDAY);
+        if (d.equals("sun") || d.equals("sunday")) return Integer.valueOf(Calendar.SUNDAY);
+        if (d.equals("mon") || d.equals("monday")) return Integer.valueOf(Calendar.MONDAY);
+        if (d.equals("tue") || d.equals("tues") || d.equals("tuesday")) return Integer.valueOf(Calendar.TUESDAY);
+        if (d.equals("wed") || d.equals("wednesday")) return Integer.valueOf(Calendar.WEDNESDAY);
+        if (d.equals("thu") || d.equals("thur") || d.equals("thurs") || d.equals("thursday")) return Integer.valueOf(Calendar.THURSDAY);
+        if (d.equals("fri") || d.equals("friday")) return Integer.valueOf(Calendar.FRIDAY);
+        if (d.equals("sat") || d.equals("saturday")) return Integer.valueOf(Calendar.SATURDAY);
         return null;
     }
 
@@ -427,54 +490,106 @@ final class AppActionCore {
      * before anything is saved). Local time unless an offset says
      * otherwise; the model is told to write local time.
      */
+    private static final Pattern WHEN = Pattern.compile(
+            "^(\\d{4})-(\\d{2})-(\\d{2})"
+            + "(?:T(\\d{2})(?::(\\d{2})(?::(\\d{2}))?)?"
+            + "(Z|[+-]\\d{2}:\\d{2})?)?$");
+
     static Long parseWhen(String when) {
         if (when == null) {
             return null;
         }
         String w = when.trim().replace(' ', 'T');
-        String[] patterns = {
-                "yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mmXXX",
-                "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm",
-                "yyyy-MM-dd'T'HH", "yyyy-MM-dd"};
-        for (String pattern : patterns) {
-            try {
-                SimpleDateFormat f = new SimpleDateFormat(pattern, Locale.US);
-                f.setLenient(false);
-                if (!pattern.contains("XXX")) {
-                    f.setTimeZone(TimeZone.getDefault());
-                }
-                java.util.Date d = f.parse(w);
-                if (d == null) {
-                    continue;
-                }
-                long ms = d.getTime();
-                if ("yyyy-MM-dd".equals(pattern)) {
-                    Calendar c = Calendar.getInstance();
-                    c.setTimeInMillis(ms);
-                    c.set(Calendar.HOUR_OF_DAY, 9);
-                    c.set(Calendar.MINUTE, 0);
-                    ms = c.getTimeInMillis();
-                }
-                /* Sane window only: a hallucinated year must not
-                   become a calendar entry in 1970 or 9999. */
-                long now = System.currentTimeMillis();
-                long year = 365L * 24 * 3600 * 1000;
-                if (ms < now - year || ms > now + 5 * year) {
+        Matcher m = WHEN.matcher(w);
+        if (!m.matches()) {
+            return null;
+        }
+        int year = Integer.parseInt(m.group(1));
+        int month = Integer.parseInt(m.group(2));
+        int day = Integer.parseInt(m.group(3));
+        int hour = m.group(4) == null ? 9 : Integer.parseInt(m.group(4));
+        int minute = m.group(5) == null ? 0 : Integer.parseInt(m.group(5));
+        int second = m.group(6) == null ? 0 : Integer.parseInt(m.group(6));
+        if (month < 1 || month > 12 || day < 1 || day > 31
+                || hour > 23 || minute > 59 || second > 59) {
+            return null;
+        }
+        String offset = m.group(7);
+        long ms;
+        if (offset != null) {
+            int oh = 0, om = 0, sign = 1;
+            if (!"Z".equals(offset)) {
+                sign = offset.charAt(0) == '-' ? -1 : 1;
+                oh = Integer.parseInt(offset.substring(1, 3));
+                om = Integer.parseInt(offset.substring(4, 6));
+                if (oh > 14 || om > 59 || (oh == 14 && om > 0)) {
                     return null;
                 }
-                return Long.valueOf(ms);
-            } catch (Exception ignored) {
-                // try the next shape
+            }
+            Calendar c = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+            c.setLenient(false);
+            try {
+                c.set(year, month - 1, day, hour, minute, second);
+                c.set(Calendar.MILLISECOND, 0);
+                ms = c.getTimeInMillis()
+                        - sign * (oh * 3600000L + om * 60000L);
+            } catch (Exception e) {
+                return null;
+            }
+        } else {
+            Calendar c = Calendar.getInstance();
+            c.setLenient(false);
+            try {
+                c.set(year, month - 1, day, hour, minute, second);
+                c.set(Calendar.MILLISECOND, 0);
+                ms = c.getTimeInMillis();
+            } catch (Exception e) {
+                return null;
+            }
+            /* Nonexistent local time (DST gap): Calendar shifts it.
+               Reject rather than promise a time that never happens;
+               the JS validator does the same. */
+            Calendar back = Calendar.getInstance();
+            back.setTimeInMillis(ms);
+            if (back.get(Calendar.YEAR) != year
+                    || back.get(Calendar.MONTH) != month - 1
+                    || back.get(Calendar.DAY_OF_MONTH) != day
+                    || back.get(Calendar.HOUR_OF_DAY) != hour
+                    || back.get(Calendar.MINUTE) != minute
+                    || back.get(Calendar.SECOND) != second) {
+                return null;
             }
         }
-        return null;
+        long now = System.currentTimeMillis();
+        long yearMs = 365L * 24 * 3600 * 1000;
+        if (ms < now - yearMs || ms > now + 5 * yearMs) {
+            return null;
+        }
+        return Long.valueOf(ms);
     }
 
     /* ---- open-app matching ---------------------------------------- */
 
     static String normalizeName(String name) {
-        return name == null ? ""
-                : name.toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
+        if (name == null) {
+            return "";
+        }
+        String n = java.text.Normalizer.normalize(
+                name.toLowerCase(Locale.US),
+                java.text.Normalizer.Form.NFKD)
+                .replaceAll("\\p{Mn}+", "");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n.length();) {
+            int cp = n.codePointAt(i);
+            if (Character.isLetterOrDigit(cp)) {
+                sb.appendCodePoint(cp);
+            } else if (sb.length() > 0
+                    && sb.charAt(sb.length() - 1) != ' ') {
+                sb.append(' ');
+            }
+            i += Character.charCount(cp);
+        }
+        return sb.toString().trim();
     }
 
     /**
@@ -484,18 +599,28 @@ final class AppActionCore {
      * saying it was not found.
      */
     static int matchScore(String wanted, String label) {
-        String w = normalizeName(wanted);
-        String l = normalizeName(label);
+        String wWords = normalizeName(wanted);
+        String lWords = normalizeName(label);
+        String w = wWords.replace(" ", "");
+        String l = lWords.replace(" ", "");
         if (w.length() == 0 || l.length() == 0) {
             return 0;
         }
         if (w.equals(l)) {
             return 100;
         }
+        /* Short fragments match half the launcher ("a", "Go",
+           "Bank" inside a lookalike): only exact counts there. */
+        if (w.length() < 3 || l.length() < 3) {
+            return 0;
+        }
         if (l.startsWith(w) || w.startsWith(l)) {
             return 80;
         }
-        if (l.contains(w) || w.contains(l)) {
+        /* Contains only at a word boundary: "Bank" inside
+           "FakeBank" is a lookalike, not a match. */
+        if ((" " + lWords + " ").contains(" " + wWords + " ")
+                || (" " + wWords + " ").contains(" " + lWords + " ")) {
             return 60;
         }
         int distance = editDistance(w, l);
@@ -533,7 +658,14 @@ final class AppActionCore {
         if (!(v instanceof String)) {
             return null;
         }
-        String s = ((String) v).trim();
+        String s = ((String) v)
+                .replaceAll("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F"
+                        + "\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]", "");
+        if (!"body".equals(key) && !"description".equals(key)
+                && !"text".equals(key)) {
+            s = s.replaceAll("\\s+", " ");
+        }
+        s = s.trim();
         if (s.length() == 0 || s.length() > max) {
             return null;
         }

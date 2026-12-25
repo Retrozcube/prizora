@@ -69,11 +69,18 @@ public class PrizoraAccessibilityService extends AccessibilityService {
             String app = root.getPackageName() == null ? ""
                     : root.getPackageName().toString();
             List<String> lines = new ArrayList<String>();
+            java.util.Set<String> seenLines =
+                    new java.util.HashSet<String>();
+            boolean truncated = false;
             ArrayDeque<AccessibilityNodeInfo> queue =
                     new ArrayDeque<AccessibilityNodeInfo>();
             queue.add(root);
             int seen = 0;
-            while (!queue.isEmpty() && seen < 400 && lines.size() < 60) {
+            while (!queue.isEmpty() && seen < 400) {
+                if (lines.size() >= 60) {
+                    truncated = true;
+                    break;
+                }
                 AccessibilityNodeInfo node = queue.poll();
                 seen++;
                 if (node.isPassword() || !node.isVisibleToUser()) {
@@ -88,8 +95,11 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                     if (line.length() > 200) {
                         line = line.substring(0, 200);
                     }
-                    lines.add((node.isClickable() ? "[tappable] " : "")
-                            + line);
+                    String entry = (node.isClickable()
+                            ? "[tappable] " : "") + line;
+                    if (seenLines.add(entry)) {
+                        lines.add(entry);
+                    }
                 }
                 for (int i = 0; i < node.getChildCount(); i++) {
                     AccessibilityNodeInfo child = node.getChild(i);
@@ -106,6 +116,10 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                     "Words on the current screen (" + app + "):\n");
             for (String line : lines) {
                 out.append("- ").append(line).append("\n");
+            }
+            if (truncated || seen >= 400) {
+                out.append("[Screen text truncated; more is on "
+                        + "the screen than shown.]\n");
             }
             return out.toString().trim();
         } catch (Exception e) {
@@ -135,29 +149,59 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                 if (root == null) {
                     return "No app window is in front right now.";
                 }
-                AccessibilityNodeInfo found = findByText(root,
+                List<AccessibilityNodeInfo> matches = findByText(root,
                         text.trim().toLowerCase(Locale.US));
-                if (found == null) {
+                if (matches.isEmpty()) {
                     return "Nothing on this screen says \""
                             + text.trim() + "\", so nothing was tapped.";
                 }
+                if (matches.size() > 1) {
+                    return "More than one thing on this screen says \""
+                            + text.trim() + "\", so nothing was tapped. "
+                            + "Tap the right one yourself, or ask "
+                            + "more specifically.";
+                }
+                AccessibilityNodeInfo found = matches.get(0);
+                Rect foundBounds = new Rect();
+                found.getBoundsInScreen(foundBounds);
                 AccessibilityNodeInfo target = found;
-                while (target != null && !target.isClickable()) {
+                int climbs = 0;
+                while (target != null && !target.isClickable()
+                        && climbs < 4) {
                     target = target.getParent();
+                    climbs++;
                 }
-                if (target != null && target.performAction(
-                        AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return "ok";
+                if (target != null && target.isClickable()) {
+                    if (!target.isEnabled() || !target.isVisibleToUser()) {
+                        return "That is on the screen but disabled, "
+                                + "so nothing was tapped.";
+                    }
+                    Rect targetBounds = new Rect();
+                    target.getBoundsInScreen(targetBounds);
+                    /* A huge clickable ancestor (a whole card or
+                       ad) is not the button the card promised. */
+                    long foundArea = (long) Math.max(1, foundBounds.width())
+                            * Math.max(1, foundBounds.height());
+                    long targetArea = (long) targetBounds.width()
+                            * targetBounds.height();
+                    if (targetArea > foundArea * 12) {
+                        return "That words sits inside a much bigger "
+                                + "tappable area, so nothing was tapped.";
+                    }
+                    return target.performAction(
+                            AccessibilityNodeInfo.ACTION_CLICK)
+                            ? "ok"
+                            : "That tap was refused by the app, so "
+                                    + "nothing else was tapped.";
                 }
-                Rect bounds = new Rect();
-                found.getBoundsInScreen(bounds);
-                if (bounds.width() <= 0 || bounds.height() <= 0
-                        || bounds.centerX() < 0 || bounds.centerY() < 0) {
+                if (foundBounds.width() <= 0 || foundBounds.height() <= 0
+                        || foundBounds.centerX() < 0
+                        || foundBounds.centerY() < 0) {
                     return "That is on the screen but not somewhere "
                             + "tappable, so nothing was tapped.";
                 }
-                return gestureTap(service, bounds.centerX(),
-                        bounds.centerY());
+                return gestureTap(service, foundBounds.centerX(),
+                        foundBounds.centerY());
             }
             if (xPct != null && yPct != null) {
                 android.util.DisplayMetrics dm = service.getResources()
@@ -172,8 +216,10 @@ public class PrizoraAccessibilityService extends AccessibilityService {
         }
     }
 
-    private static AccessibilityNodeInfo findByText(
+    private static List<AccessibilityNodeInfo> findByText(
             AccessibilityNodeInfo root, String wanted) {
+        List<AccessibilityNodeInfo> matches =
+                new ArrayList<AccessibilityNodeInfo>();
         ArrayDeque<AccessibilityNodeInfo> queue =
                 new ArrayDeque<AccessibilityNodeInfo>();
         queue.add(root);
@@ -194,9 +240,15 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                        tap "Book"; Taps "Delete" could tap
                        "Delete account permanently". */
                     if (value.equals(wanted)) {
-                        return node;
+                        matches.add(node);
+                        if (matches.size() > 1) {
+                            return matches;
+                        }
                     }
                 }
+            }
+            if (node.isPassword() || !node.isVisibleToUser()) {
+                continue; // never descend into hidden/password trees
             }
             for (int i = 0; i < node.getChildCount(); i++) {
                 AccessibilityNodeInfo child = node.getChild(i);
@@ -205,7 +257,7 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                 }
             }
         }
-        return null;
+        return matches;
     }
 
     private static String gestureTap(PrizoraAccessibilityService service,

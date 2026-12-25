@@ -124,6 +124,52 @@ public class AppActionTest {
         ok(AppActionCore.matchScore("", "Spotify") == 0,
                 "empty app name does not match");
 
+
+        // Round-2 audit: strict times, bounds, honest details.
+        java.util.TimeZone oldTz = java.util.TimeZone.getDefault();
+        java.util.TimeZone.setDefault(
+                java.util.TimeZone.getTimeZone("America/Los_Angeles"));
+        ok(AppActionCore.parseWhen("2027-03-14T02:30") == null,
+                "DST-gap time rejected, never 9am");
+        ok(AppActionCore.parseWhen("2027-01-01T25:00") == null,
+                "hour 25 rejected");
+        ok(AppActionCore.parseWhen("2027-01-01T10:60") == null,
+                "minute 60 rejected");
+        ok(AppActionCore.parseWhen("2027-01-01T10:00junk") == null,
+                "trailing junk rejected");
+        ok(AppActionCore.parseWhen("2027-01-01T10:00+99:99") == null,
+                "impossible offset rejected");
+        ok(AppActionCore.parseWhen("2027-01-01T10:00+0530") == null,
+                "colon-less offset rejected like JS");
+        ok(AppActionCore.parseWhen("2027-01-01T10:00+05:30") != null,
+                "real offset accepted");
+        java.util.TimeZone.setDefault(oldTz);
+        ok(AppActionCore.parseActions(fence(
+                "{\"type\":\"call\",\"number\":\"123\"}")).isEmpty(),
+                "3-digit call number dropped");
+        ok(AppActionCore.parseActions(fence(
+                "{\"type\":\"alarm\",\"hour\":7,\"minute\":0,"
+                        + "\"days\":[\"monsoon\",\"fri\",2.9]}"))
+                        .get(0).get("days").toString().equals("[6]"),
+                "alarm days exact names only");
+        ok(AppActionCore.matchScore("\u5fae\u4fe1", "\u5fae\u4fe1") == 100,
+                "non-Latin app name matches exactly");
+        ok(AppActionCore.matchScore("a", "WhatsApp") == 0,
+                "one-letter fragment opens nothing");
+        ok(AppActionCore.matchScore("Bank", "FakeBank") == 0,
+                "short contains match refused");
+        ok(AppActionCore.matchScore("Cafe", "Caf\u00e9") == 100,
+                "accented app name matches plain spelling");
+        List<Map<String, Object>> alarm = AppActionCore.parseActions(fence(
+                "{\"type\":\"alarm\",\"hour\":7,\"minute\":0,"
+                        + "\"days\":[\"mon\",\"fri\"],\"label\":\"gym\"}"));
+        ok(AppActionCore.detail(alarm.get(0)).contains("Mon, Fri"),
+                "alarm card shows repeat days");
+        ok(AppActionCore.stripActions(
+                "Use this:\n```prizora-action\nthen explain it")
+                .contains("then explain it"),
+                "discussing action syntax keeps the text");
+
         System.out.println("AppAction: " + checks + " checks");
     }
 }

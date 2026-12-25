@@ -186,13 +186,26 @@ final class AssistantModelClient {
                 msg.searchLabel = route.label;
             }
         }
+        /* Injection guard (round-2 audit), as in the app: phone
+           data is untrusted text, so on a turn that shares it the
+           model gets no model-chosen search and no provider-side
+           search that could carry private data into a query. The
+           guaranteed first pre-search above used only the user's
+           own words. */
+        boolean phoneShared = phoneContext != null
+                && phoneContext.trim().length() > 0;
+        if (phoneShared && ("unsloth".equals(route.kind)
+                || "openrouter".equals(route.kind))) {
+            route = new AssistantSearch.Route();
+            msg.searchLabel = null;
+        }
         final String searchKind = route.kind;
         final String context = searchContext;
         // AI-chosen extra searches (0.99.1), typed dialog only: the
         // first search above is guaranteed, then the model may call
         // web_search again to verify, capped in the loop below. A
         // spoken reply keeps the one pre-search.
-        boolean searchTool = serviceLabel != null && !voice;
+        boolean searchTool = serviceLabel != null && !voice && !phoneShared;
         boolean toolsDropped = false;
         java.util.List<Object> extra = new java.util.ArrayList<Object>();
         java.util.Set<String> usedCallIds = new java.util.HashSet<String>();

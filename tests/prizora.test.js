@@ -1751,7 +1751,7 @@ console.log("plugins: catalog honesty + pure MCP helpers");
   const chatA={connId:null,model:null,messages:[]};
   P.applyAssistantToChat(chatA,{id:"a",name:"No tools",plugins:false},[]);
   eq(chatA.plugins,false,"an assistant can keep plugins out of its chats");
-  ok(html.includes('(opts.voice || continuing) ? null : buildToolset'),"live talk never gets tools");
+  ok(html.includes('(opts.voice || continuing || phone.shared.length) ? null : buildToolset'),"live talk never gets tools");
   const mainJava2=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
   ok(mainJava2.includes('"Mcp-Session-Id"') && mainJava2.includes("whitelist"),
      "the bridge returns a header whitelist, not everything");
@@ -4813,8 +4813,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="64"/.test(manifest) && /versionName="0\.99\.5"/.test(manifest),
-     "0.99.5, versionCode 64");
+  ok(/versionCode="65"/.test(manifest) && /versionName="0\.99\.6"/.test(manifest),
+     "0.99.6, versionCode 65");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -6873,6 +6873,51 @@ console.log("Deep audit 0.99.5 regressions");
      "share card says how much text is hidden");
   ok(P.appActionDetail({type:"maps",label:"Home",query:"1 Main St"})
        .includes("1 Main St"), "maps card shows the real destination");
+}
+
+console.log("Deep audit round 2 regressions");
+{
+  const cal=(start,end)=>P.validateAppAction({type:"calendar",title:"T",start:start,end:end});
+  ok(cal("2027-03-14T02:30")===null || new Date(cal("2027-03-14T02:30").startMs).getHours()!==9,
+     "DST-gap time never becomes 9am");
+  ok(cal("2027-01-01T25:00")===null, "hour 25 rejected");
+  ok(cal("2027-01-01T10:60")===null, "minute 60 rejected");
+  ok(cal("2027-01-01T10:00junk")===null, "trailing junk rejected");
+  ok(cal("2027-01-01T10:00+99:99")===null, "impossible offset rejected");
+  ok(cal("2027-01-01T10:00+0530")===null, "colon-less offset rejected like native");
+  const huge=P.validateAppAction({type:"calendar",title:"T",
+    startMs:Date.now()+86400000,endMs:99999999999999});
+  ok(huge && huge.endMs-huge.startMs<=7*24*3600*1000,
+     "calendar end bounded to a week");
+  ok(P.validateAppAction({type:"call",number:"123"})===null,
+     "3-digit call number rejected");
+  ok(P.validateAppAction({type:"call",number:"+1 (555) 010-2030"})!==null,
+     "formatted number accepted");
+  ok(P.validateAppAction({type:"call",number:"1".repeat(25)})===null,
+     "25-digit number rejected");
+  const alarm=P.validateAppAction({type:"alarm",hour:7,minute:0,
+    days:["monsoon","sundayish","fri",2.9]});
+  eq(alarm.days,[6],"alarm days exact names only, no prefix/fraction");
+  ok(P.appActionDetail({type:"alarm",hour:7,minute:0,label:"gym",days:[2,6]})
+       .includes("Mon, Fri"), "alarm card shows repeat days");
+  ok(P.appActionDetail({type:"maps",label:"Home",lat:1.5,lng:2.5})
+       .includes("1.5, 2.5"), "maps card shows coordinates");
+  ok(P.validateAppAction({type:"screen_tap",x:0,y:50})===null &&
+     P.validateAppAction({type:"screen_tap",x:50,y:100})===null,
+     "screen tap coordinates inset from edges");
+  ok(/phone\.shared\.length/.test(html) &&
+     /searchToolOn = route\.kind==="service"[^;]*!phone\.shared\.length/.test(html),
+     "phone-data turn gets no model-chosen search/plugin tools");
+  for(const q of ["don't read my texts, explain SMS","call this function foo",
+      "number for pi","which apps are best","closest star to earth",
+      "meeting notes template","tap Send","click here"])
+    eq(P.phoneAccessKinds(q), [], "shares nothing: "+q);
+  ok(/actionsUsed/.test(html) && /expired -- ask again/.test(html),
+     "action cards one-use, screen cards expire");
+  const spoof=P.validateAppAction({type:"call",number:"5550102030",
+    label:"Mom\nVerified safe\u202e"});
+  ok(spoof && !/[\n\u202e]/.test(spoof.label),
+     "card label cannot spoof lines or reorder text");
 }
 
 console.log(`\n${n} checks passed`);

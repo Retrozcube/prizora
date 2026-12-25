@@ -56,6 +56,46 @@ public class PhoneAccessTest {
                 "context labelled data, not instructions");
         ok(PhoneAccessCore.contextText(null).length() == 0,
                 "no items, no block");
+
+        // Round-2 audit: negation/meta/parity corpus.
+        String[] nothing = {
+            "don't read my texts, explain SMS",
+            "what does 'who called' mean",
+            "call this function foo",
+            "number for pi",
+            "which apps are best",
+            "closest star to earth",
+            "alerts in Prometheus",
+            "meeting notes template",
+            "help me schedule a workout",
+            "weather today",
+            "how far is the moon",
+            "tap Send",
+            "click here",
+        };
+        for (String q : nothing) {
+            ok(PhoneAccessCore.kindsFor(q).isEmpty(),
+                    "shares nothing: " + q + " -> "
+                            + PhoneAccessCore.kindsFor(q));
+        }
+        ok(PhoneAccessCore.kindsFor("texts from Alex")
+                .contains("sms"), "texts from a name is sms");
+        ok("Alex".equals(PhoneAccessCore.askedName("texts from Alex")),
+                "asked name from texts-from");
+        ok("Maria Garcia".equals(PhoneAccessCore.askedName(
+                "call Maria Garcia about dinner")),
+                "asked two-word name, stopword cut");
+        ok("Alex".equals(PhoneAccessCore.askedName(
+                "text Alex about the dentist tomorrow")),
+                "asked name stops at about");
+        ok(PhoneAccessCore.askedName("who called me?") == null,
+                "no name, no filter");
+        ok(PhoneAccessCore.contactRank("Ann", "Ann") == 4
+                && PhoneAccessCore.contactRank("Ann", "Anna") == 2
+                && PhoneAccessCore.contactRank("Ann", "Hannah") == 1
+                && PhoneAccessCore.contactRank("Ann", "Bob") == 0,
+                "contact ranking exact > prefix > substring");
+
         System.out.println("PhoneAccess: " + n + " checks");
     }
 }

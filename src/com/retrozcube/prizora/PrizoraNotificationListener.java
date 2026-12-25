@@ -29,13 +29,43 @@ public class PrizoraNotificationListener
     private static final String PREFS = "prizora_notifications";
     private static final String KEY = "recent";
     private static final int MAX = 15;
+    private static final long MAX_AGE_MS = 48L * 3600 * 1000;
+    /* Serializes read-modify-write against purge: a post in
+       flight during toggle-off must not resurrect the list. */
+    private static final Object LOCK = new Object();
 
     /** Forget everything kept. Called when the switch goes off. */
     static void purge(Context context) {
-        try {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().remove(KEY).apply();
-        } catch (Exception ignored) { }
+        synchronized (LOCK) {
+            try {
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .edit().remove(KEY).commit();
+            } catch (Exception ignored) { }
+        }
+    }
+
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn) {
+        if (sbn == null) {
+            return;
+        }
+        synchronized (LOCK) {
+            try {
+                SharedPreferences prefs =
+                        getSharedPreferences(PREFS, MODE_PRIVATE);
+                JSONArray list = new JSONArray(
+                        prefs.getString(KEY, "[]"));
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject item = list.optJSONObject(i);
+                    if (item != null && !sbn.getKey().equals(
+                            item.optString("key"))) {
+                        next.put(item);
+                    }
+                }
+                prefs.edit().putString(KEY, next.toString()).apply();
+            } catch (Exception ignored) { }
+        }
     }
 
     @Override
@@ -53,16 +83,22 @@ public class PrizoraNotificationListener
                 return;
             }
             Notification n = sbn.getNotification();
-            if (n == null || (n.flags & Notification.FLAG_ONGOING_EVENT) != 0) {
+            if (n == null || (n.flags & Notification.FLAG_ONGOING_EVENT) != 0
+                    || n.visibility == Notification.VISIBILITY_SECRET
+                    || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
                 return;
             }
             Bundle extras = n.extras;
-            String title = extras == null ? ""
-                    : String.valueOf(extras.getCharSequence(
-                            Notification.EXTRA_TITLE, ""));
-            String text = extras == null ? ""
-                    : String.valueOf(extras.getCharSequence(
-                            Notification.EXTRA_TEXT, ""));
+            CharSequence titleCs = extras == null ? null
+                    : extras.getCharSequence(Notification.EXTRA_TITLE);
+            CharSequence textCs = extras == null ? null
+                    : extras.getCharSequence(Notification.EXTRA_TEXT);
+            if (textCs == null && extras != null) {
+                textCs = extras.getCharSequence(
+                        Notification.EXTRA_BIG_TEXT);
+            }
+            String title = titleCs == null ? "" : titleCs.toString();
+            String text = textCs == null ? "" : textCs.toString();
             if (title.trim().length() == 0 && text.trim().length() == 0) {
                 return;
             }
@@ -72,44 +108,83 @@ public class PrizoraNotificationListener
                         .getApplicationLabel(getPackageManager()
                                 .getApplicationInfo(app, 0)));
             } catch (Exception ignored) { }
-            SharedPreferences prefs =
-                    getSharedPreferences(PREFS, MODE_PRIVATE);
-            JSONArray list;
-            try {
-                list = new JSONArray(prefs.getString(KEY, "[]"));
-            } catch (Exception e) {
-                list = new JSONArray();
+            synchronized (LOCK) {
+                if (!PhoneAccess.enabled(this, "notifications")) {
+                    purge(this);
+                    return;
+                }
+                SharedPreferences prefs =
+                        getSharedPreferences(PREFS, MODE_PRIVATE);
+                JSONArray list;
+                try {
+                    list = new JSONArray(prefs.getString(KEY, "[]"));
+                } catch (Exception e) {
+                    list = new JSONArray();
+                }
+                JSONArray next = new JSONArray();
+                JSONObject item = new JSONObject();
+                item.put("key", sbn.getKey());
+                item.put("app", app);
+                item.put("title", cap(title.trim(), 200));
+                item.put("text", cap(text.trim(), 300));
+                item.put("at", sbn.getPostTime());
+                next.put(item);
+                long cutoff = System.currentTimeMillis() - MAX_AGE_MS;
+                for (int i = 0; i < list.length()
+                        && next.length() < MAX; i++) {
+                    JSONObject old = list.optJSONObject(i);
+                    if (old == null
+                            || sbn.getKey().equals(old.optString("key"))
+                            || old.optLong("at") < cutoff) {
+                        continue; // update replaces, stale expires
+                    }
+                    next.put(old);
+                }
+                prefs.edit().putString(KEY, next.toString()).apply();
             }
-            JSONArray next = new JSONArray();
-            JSONObject item = new JSONObject();
-            item.put("app", app);
-            item.put("title", title.trim().length() > 200
-                    ? title.trim().substring(0, 200) : title.trim());
-            item.put("text", text.trim().length() > 300
-                    ? text.trim().substring(0, 300) : text.trim());
-            item.put("at", sbn.getPostTime());
-            next.put(item);
-            for (int i = 0; i < list.length() && next.length() < MAX; i++) {
-                next.put(list.get(i));
-            }
-            prefs.edit().putString(KEY, next.toString()).apply();
         } catch (Exception ignored) { }
     }
 
+    private static String cap(String t, int max) {
+        if (t.length() <= max) {
+            return t;
+        }
+        int cut = max;
+        if (cut > 0 && Character.isHighSurrogate(t.charAt(cut - 1))) {
+            cut--;
+        }
+        return t.substring(0, cut);
+    }
+
     static String recentText(Context context) {
+        return recentText(context, null);
+    }
+
+    static String recentText(Context context, String question) {
         try {
             SharedPreferences prefs = context.getSharedPreferences(
                     PREFS, Context.MODE_PRIVATE);
             JSONArray list = new JSONArray(prefs.getString(KEY, "[]"));
-            if (list.length() == 0) {
-                return "No notifications have arrived since "
-                        + "notification access was switched on.";
-            }
-            StringBuilder out = new StringBuilder("Recent notifications:\n");
+            String asked = PhoneAccessCore.askedName(question);
+            long cutoff = System.currentTimeMillis() - MAX_AGE_MS;
+            StringBuilder out = new StringBuilder(
+                    "Recent notifications:\n");
             SimpleDateFormat fmt = new SimpleDateFormat(
                     "EEE d MMM, h:mm a", Locale.US);
+            int shown = 0;
             for (int i = 0; i < list.length(); i++) {
                 JSONObject item = list.getJSONObject(i);
+                if (item.optLong("at") < cutoff) {
+                    continue;
+                }
+                if (asked != null
+                        && !(item.optString("app") + " "
+                                + item.optString("title"))
+                                .toLowerCase(Locale.US)
+                                .contains(asked.toLowerCase(Locale.US))) {
+                    continue;
+                }
+                shown++;
                 out.append("- ")
                         .append(fmt.format(new Date(item.optLong("at"))))
                         .append(" ").append(item.optString("app"))
@@ -119,6 +194,12 @@ public class PrizoraNotificationListener
                     out.append(" -- ").append(text);
                 }
                 out.append("\n");
+            }
+            if (shown == 0) {
+                return asked == null
+                        ? "No notifications in the last 48 hours."
+                        : "No notifications from " + asked
+                                + " in the last 48 hours.";
             }
             return out.toString().trim();
         } catch (Exception e) {

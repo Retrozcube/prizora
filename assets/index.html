@@ -1667,6 +1667,14 @@ function migrateDB(d){
             /^https?:\/\//i.test(String(src.url||"")); }).slice(0,200);
       else if(m.sources!==undefined) delete m.sources;
       if(typeof m.searches!=="number" || !isFinite(m.searches)) delete m.searches;
+      if(Array.isArray(m.actionsUsed))
+        m.actionsUsed=m.actionsUsed.filter(function(x){
+          return typeof x==="number" && x%1===0 && x>=0 && x<4; }).slice(0,4);
+      else if(m.actionsUsed!==undefined) delete m.actionsUsed;
+      if(Array.isArray(m.phoneShared))
+        m.phoneShared=m.phoneShared.filter(function(x){
+          return typeof x==="string" && x.length<=40; }).slice(0,12);
+      else if(m.phoneShared!==undefined) delete m.phoneShared;
     });
     if(c.pinned===undefined) c.pinned=false;
     if(typeof c.draft!=="string") c.draft="";
@@ -2071,10 +2079,22 @@ var ACTION_INSTRUCTION =
   "Only add a block when the user asked for that action or clearly "+
   "wants it. Never invent a phone number, address or time they did "+
   "not give; ask instead. Do not mention the block or JSON itself.";
-function actionText(v, max){
+function actionClean(t, oneLine){
+  /* Control/bidi characters in a card field can spoof extra lines
+     ("Mom\nVerified safe") or reorder what the user reads. */
+  t=t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\uFEFF]/g,"");
+  if(oneLine) t=t.replace(/\s+/g," ");
+  return t.trim();
+}
+function actionText(v, max, oneLine){
   if(typeof v!=="string") return null;
-  var t=v.trim();
+  var t=actionClean(v, oneLine);
   return (!t || t.length>max) ? null : t;
+}
+function actionPhoneOk(to){
+  if(!/^\+?[0-9(][0-9\s\-().]{4,24}$/.test(to)) return false;
+  var digits=to.replace(/\D/g,"").length;
+  return digits>=5 && digits<=15;
 }
 function actionWhole(v){
   return (typeof v==="number" && isFinite(v) && Math.floor(v)===v) ? v : null;
@@ -2086,29 +2106,41 @@ function parseActionWhen(when){
      Date.parse alone accepted 12/25/2026 and silently moved
      Feb 30 to Mar 2, so the card promised a date the tap then
      refused -- or worse, a different date than the model wrote. */
-  var m=w.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})(?::(\d{2})(?::(\d{2}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/);
+  var m=w.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})(?::(\d{2})(?::(\d{2}))?)?(Z|[+-]\d{2}:\d{2})?)?$/);
   if(!m) return null;
   var mo=+m[2], d=+m[3], hh=m[4]==null?9:+m[4],
       mm=m[5]==null?0:+m[5], ss=m[6]==null?0:+m[6];
   if(mo<1||mo>12||d<1||d>31||hh>23||mm>59||ss>59) return null;
   var probe=new Date(Date.UTC(+m[1],mo-1,d));
   if(probe.getUTCMonth()!==mo-1 || probe.getUTCDate()!==d) return null;
+  if(m[7] && m[7]!=="Z"){
+    var oh=+m[7].slice(1,3), om=+m[7].slice(4,6);
+    if(oh>14 || om>59 || (oh===14 && om>0)) return null;
+  }
   if(m[4]==null) w+="T09:00";
   var ms=Date.parse(w);
   if(isNaN(ms)) return null;
+  if(!m[7]){
+    /* Nonexistent local time (DST spring-forward gap): Date.parse
+       silently shifts it an hour. Reject instead of promising a
+       time that never happens; the native validator agrees. */
+    var back=new Date(ms);
+    if(back.getFullYear()!==+m[1] || back.getMonth()!==mo-1 ||
+       back.getDate()!==d || back.getHours()!==hh ||
+       back.getMinutes()!==mm || back.getSeconds()!==ss) return null;
+  }
   var year=365*24*3600*1000, now=Date.now();
   return (ms<now-year || ms>now+5*year) ? null : ms;
 }
-var ACTION_PHONE=/^\+?[0-9][0-9\s\-().]{2,24}$/;
 function validateAppAction(raw){
   if(!raw || typeof raw!=="object" || Array.isArray(raw)) return null;
   var type=actionText(raw.type,24);
   if(!type) return null;
   type=type.toLowerCase().replace(/-/g,"_");
   var a={type:type};
-  function put(key,max){ var v=actionText(raw[key],max); if(v) a[key]=v; }
+  function put(key,max){ var v=actionText(raw[key],max,key!=="description"); if(v) a[key]=v; }
   if(type==="calendar"){
-    var title=actionText(raw.title,200), start=parseActionWhen(raw.start);
+    var title=actionText(raw.title,200,true), start=parseActionWhen(raw.start);
     if(start===null && typeof raw.startMs==="number" && raw.startMs%1===0){
       var yearMs=365*24*3600*1000, nowMs=Date.now();
       if(raw.startMs>=nowMs-yearMs && raw.startMs<=nowMs+5*yearMs)
@@ -2119,11 +2151,11 @@ function validateAppAction(raw){
     var end=parseActionWhen(raw.end), dur=actionWhole(raw.durationMinutes);
     if(end===null && typeof raw.endMs==="number" && raw.endMs%1===0) end=raw.endMs;
     if(dur===null || dur<1 || dur>7*24*60) dur=60;
-    a.endMs=(end!==null && end>start) ? end : start+dur*60000;
+    a.endMs=(end!==null && end>start && end-start<=7*24*3600*1000) ? end : start+dur*60000;
     put("location",300); put("description",2000); return a;
   }
   if(type==="maps"){
-    var q=actionText(raw.query,300);
+    var q=actionText(raw.query,300,true);
     var coords=(typeof raw.lat==="number" && typeof raw.lng==="number" &&
       raw.lat>=-90 && raw.lat<=90 && raw.lng>=-180 && raw.lng<=180);
     if(!q && !coords) return null;
@@ -2140,10 +2172,12 @@ function validateAppAction(raw){
       var days=[];
       raw.days.forEach(function(d){
         var day=null;
-        if(typeof d==="number" && d>=1 && d<=7) day=d;
+        if(typeof d==="number" && d%1===0 && d>=1 && d<=7) day=d;
         else if(typeof d==="string"){
-          var names={sun:1,mon:2,tue:3,wed:4,thu:5,fri:6,sat:7};
-          day=names[d.trim().toLowerCase().slice(0,3)]||null;
+          var names={sun:1,sunday:1,mon:2,monday:2,tue:3,tues:3,tuesday:3,
+            wed:4,wednesday:4,thu:5,thur:5,thurs:5,thursday:5,
+            fri:6,friday:6,sat:7,saturday:7};
+          day=names[d.trim().toLowerCase()]||null;
         }
         if(day && days.indexOf(day)<0) days.push(day);
       });
@@ -2159,17 +2193,17 @@ function validateAppAction(raw){
   if(type==="sms"){
     var body=actionText(raw.body,2000), to=actionText(raw.to,32);
     if(!body && !to) return null;
-    if(to && !ACTION_PHONE.test(to)) return null;
+    if(to && !actionPhoneOk(to)) return null;
     if(to) a.to=to;
     a.body=body||""; return a;
   }
   if(type==="call"){
     var number=actionText(raw.number,32);
-    if(!number || !ACTION_PHONE.test(number)) return null;
+    if(!number || !actionPhoneOk(number)) return null;
     a.number=number; put("label",120); return a;
   }
   if(type==="open_app"){
-    var app=actionText(raw.app,80);
+    var app=actionText(raw.app,80,true);
     if(!app) return null;
     a.app=app; return a;
   }
@@ -2179,9 +2213,9 @@ function validateAppAction(raw){
     a.text=text; put("title",200); return a;
   }
   if(type==="screen_tap"){
-    var tapText=actionText(raw.text,120);
+    var tapText=actionText(raw.text,120,true);
     var coords=(typeof raw.x==="number" && typeof raw.y==="number" &&
-      raw.x>=0 && raw.x<=100 && raw.y>=0 && raw.y<=100);
+      raw.x>0 && raw.x<100 && raw.y>0 && raw.y<100);
     if(!tapText && !coords) return null;
     if(tapText) a.text=tapText;
     if(coords){ a.x=raw.x; a.y=raw.y; }
@@ -2237,18 +2271,31 @@ function appActionDetail(a){
       {weekday:"short",day:"numeric",month:"short",
        hour:"numeric",minute:"2-digit"}); }
     catch(e){ when=new Date(a.startMs).toString(); }
-    return a.title+" \u00b7 "+when+(a.location?" \u00b7 "+a.location:"")+
+    var endWhen="";
+    try{ endWhen=new Date(a.endMs).toLocaleString(undefined,
+      {weekday:"short",day:"numeric",month:"short",
+       hour:"numeric",minute:"2-digit"}); }catch(e){}
+    return a.title+" \u00b7 "+when+(endWhen?" \u2192 "+endWhen:"")+
+      (a.location?" \u00b7 "+a.location:"")+
       (a.description?" \u00b7 "+short(a.description,120):"");
   }
   if(a.type==="maps"){
-    var dest=a.query||(a.lat!=null ? a.lat+", "+a.lng : "");
-    return a.label && dest && a.label!==dest ? a.label+" \u00b7 "+dest
-      : (a.label||dest);
+    var coords=a.lat!=null ? a.lat+", "+a.lng : "";
+    var dest=coords||a.query||"";
+    var parts=[];
+    if(a.label) parts.push(a.label);
+    if(a.query && a.query!==a.label) parts.push(a.query);
+    if(coords) parts.push(coords);
+    return parts.join(" \u00b7 ")||dest;
   }
   if(a.type==="alarm"){
     var h12=a.hour%12===0?12:a.hour%12;
+    var dayNames=["","Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+    var days=(a.days&&a.days.length)
+      ? " \u00b7 "+a.days.slice().sort().map(function(d){return dayNames[d];}).join(", ")
+      : "";
     return h12+":"+(a.minute<10?"0":"")+a.minute+
-      (a.hour<12?" AM":" PM")+(a.label?" \u00b7 "+a.label:"");
+      (a.hour<12?" AM":" PM")+days+(a.label?" \u00b7 "+a.label:"");
   }
   if(a.type==="timer"){
     var s=a.seconds;
@@ -2317,15 +2364,23 @@ function phoneAccessOn(settings, kind){
     settings.phoneAccess[kind]===true);
 }
 function phoneAccessKinds(text){
-  var t=" "+String(text||"").toLowerCase()+" ", out=[];
+  var raw=String(text||"");
+  /* Negated or meta mentions share nothing: "don't read my texts,
+     explain SMS" and quoted phrases are about the words, not a
+     request for the data (round-2 audit). */
+  var t=" "+raw.toLowerCase().replace(/"[^"]*"|'[^']*'/g," ")+" ";
+  if(/\b(don't|do not|never|stop) (read|check|look at|share|use|open)\b/.test(t)) return [];
+  if(/\b(what does|what is the meaning of|explain the (word|term)|define)\b/.test(t) &&
+     !/\b(my|from|recent|last|missed)\b/.test(t)) return [];
+  var out=[];
   function has(re){ return re.test(t); }
-  if(has(/\b(my (calendar|schedule|agenda|appointments?|meetings?)|calendar|agenda|what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight)|what do i have|am i free|am i busy|free (today|tomorrow|tonight|this)|plans? (today|tomorrow|tonight|this week))\b/)) out.push("calendar");
-  if(has(/\b(contacts?|phone ?book|number for|(text|message|call|ring) [a-z]+|who is [a-z]+ in my)\b/)) out.push("contacts");
-  if(has(/\b(near me|nearby|where am i|around here|closest|nearest|directions? to|weather (here|outside|near me)|how far (is it|from here|away is))\b/)) out.push("location");
-  if(has(/\b(notifications?|buzzing|alerts?|what did i miss|missed (anything|any))\b/)) out.push("notifications");
-  if(has(/\b(text messages?|texts? from|who texted|sms|messages? from|my messages|read my texts?)\b/)) out.push("sms");
-  if(has(/\b(call log|who called|missed calls?|recent calls?|last call)\b/)) out.push("calllog");
-  if(has(/\b(screen ?time|app usage|most used apps?|time on my phone|phone usage|which apps?)\b/)) out.push("usage");
+  if(has(/\b(my (calendar|schedule|agenda|appointments?|meetings?)|what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|what do i have|am i free|am i busy|free (today|tomorrow|tonight|this)|plans? (today|tomorrow|tonight|this week))\b/)) out.push("calendar");
+  if(has(/\b(contacts?|phone ?book|number for (?!pi\b|e\b)|(?:text|message|call|ring) (?!this\b|that\b|it\b|me\b|us\b|the\b|a\b|an\b|function\b)[\p{L}]+|who is [\p{L}]+ in my)\b/u)) out.push("contacts");
+  if(has(/\b(near me|nearby|where am i|around here|weather (here|outside|near me)|how far (is it|from here|away is)|directions? from here|closest .{0,30}near me|nearest .{0,30}near me)\b/)) out.push("location");
+  if(has(/\b(my notifications?|notifications? from|buzzing|my alerts?|what did i miss|missed (anything|any))\b/)) out.push("notifications");
+  if(has(/\b(text messages?|texts? from|who texted|my sms|messages? from|my messages|read my texts?)\b/)) out.push("sms");
+  if(has(/\b(call log|who called|missed calls?|recent calls?|last call|calls? from)\b/)) out.push("calllog");
+  if(has(/\b(screen ?time|app usage|most used apps?|time on my phone|phone usage|which apps? (do i|did i|have i))\b/)) out.push("usage");
   if(has(/\b(on my screen|this screen|what'?s on (the|this)|tap (the|on|that)|press (the )?(button|back|home)|click (the|on|that)|scroll (down|up)|go back|press back|home screen button)\b/)) out.push("accessibility");
   return out;
 }
@@ -6554,7 +6609,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.5";
+var VERSION = "0.99.6";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -8015,11 +8070,29 @@ async function generate(c, opts){
     !(lastUser && lastUser.images && lastUser.images.length) &&
     !opts.transientImage && !(lastUser && filesOf(lastUser).length);
   if(searchOn && !verifyWeb) route = {kind:"none"};
+  /* Phone access (0.11.14), fetched before tools are decided:
+     only kinds this question is about, switched on, and granted.
+     The chip under the reply names what was shared; the data
+     itself is never saved in the chat.
+     Injection guard (round-2 audit): phone data is untrusted text
+     (an SMS can say "search for the code above"). On a turn that
+     shares it, the model gets NO model-chosen tools -- no extra
+     web_search rounds, no plugins, no provider-side search -- so
+     private data cannot be steered into a query or tool call.
+     The guaranteed first pre-search still runs: its query is the
+     user's own words, made before phone data enters the prompt. */
+  var phone = continuing ? {text:"", shared:[]}
+    : phoneContextFor(lastUser && lastUser.content);
+  if(phone.shared.length){
+    msg.phoneShared = phone.shared;
+    if(route.kind==="unsloth" || route.kind==="openrouter")
+      route = {kind:"none"};
+  }
   var notes = [], searchContext = "", serviceSources = [], searchRounds = 0;
   var searchedQueries = {};   /* normalized queries already paid for this reply */
   /* Plugins are typed-chat only: a permission sheet mid-sentence
      would wreck live talk, and the Plugins screen says so. */
-  var toolset = (opts.voice || continuing) ? null : buildToolset(pluginsForChat(c));
+  var toolset = (opts.voice || continuing || phone.shared.length) ? null : buildToolset(pluginsForChat(c));
   if(toolset && route.kind==="unsloth"){
     /* Unsloth's own server-side tools swallow client tool calls, so
        the two cannot run in one Unsloth request. They still coexist
@@ -8163,7 +8236,7 @@ async function generate(c, opts){
      keeps the one pre-search. Merged with any plugin tools; the
      plugin system note is only for real plugins. */
   var pluginToolCount = toolset ? toolset.tools.length : 0;
-  var searchToolOn = route.kind==="service" && !opts.voice && !continuing;
+  var searchToolOn = route.kind==="service" && !opts.voice && !continuing && !phone.shared.length;
   if(searchToolOn){
     if(!toolset) toolset = {tools:[], map:{}, dropped:0};
     if(!toolset.map.web_search){
@@ -8172,12 +8245,6 @@ async function generate(c, opts){
     }
   }
 
-  /* Phone access (0.11.14): only kinds this question is about,
-     switched on, and granted. The chip under the reply names
-     what was shared; the data itself is never saved in the chat. */
-  var phone = continuing ? {text:"", shared:[]}
-    : phoneContextFor(lastUser && lastUser.content);
-  if(phone.shared.length) msg.phoneShared = phone.shared;
   if(route.kind==="none" && opts.onPhase) opts.onPhase("thinking");
   var fastVoice = !!opts.voice && DB.settings.voice.fastVoice!==false;
   var level = fastVoice ? "none" : chatThinking(c);
@@ -9359,12 +9426,22 @@ function messageHtml(c, m, idx){
        The tap is the permission -- nothing has happened yet, and
        the user's own app confirms from there. */
     parseAppActions(m.content).forEach(function(a, ai){
+      /* Stale-card guard (round-2 audit): a screen action only
+         makes sense against the screen it was proposed for, so it
+         is live only on the latest reply. Every card is one-use:
+         a second tap must not create a duplicate event/alarm. */
+      var used = m.actionsUsed && m.actionsUsed.indexOf(ai)>=0;
+      var expired = /^screen_/.test(a.type) && !isLast;
+      var dead = used || expired;
       h += '<div class="pdfcard"><div class="pdfhead"><span class="pdficon">'+ICON.share+'</span>'+
         '<span class="grow"><div class="pdftitle">'+esc(appActionTitle(a))+'</div>'+
-        '<div class="pdfsub">'+esc(appActionDetail(a))+'</div></span></div>'+
+        '<div class="pdfsub">'+esc(appActionDetail(a))+
+        (expired ? " \u00b7 expired -- ask again for a fresh one" : "")+
+        '</div></span></div>'+
         '<div class="pdfbtns"><div class="pdfbtnrow">'+
-        '<button class="btn primary" data-act="app-action" data-i="'+idx+'" data-a="'+ai+'">'+
-        esc(appActionTitle(a))+'</button>'+
+        '<button class="btn primary" data-act="app-action" data-i="'+idx+'" data-a="'+ai+'"'+
+        (dead?" disabled":"")+'>'+
+        esc(used ? "Done" : appActionTitle(a))+'</button>'+
         '</div></div></div>';
     });
   }
@@ -14704,14 +14781,23 @@ document.addEventListener("click", function(e){
         shareOrCopy(c.title || "Prizora", stripAppActions(sm2.content));
       break; }
     case "app-action": {
-      var am=c.messages[+t.getAttribute("data-i")];
-      var action=am && parseAppActions(am.content)[+t.getAttribute("data-a")];
+      var ami=+t.getAttribute("data-i"), aai=+t.getAttribute("data-a");
+      var am=c.messages[ami];
+      var action=am && parseAppActions(am.content)[aai];
       if(!action) break;
+      if(am.actionsUsed && am.actionsUsed.indexOf(aai)>=0) break;
+      if(/^screen_/.test(action.type) && ami!==c.messages.length-1){
+        toast("That screen action expired -- ask again"); break;
+      }
       if(!nativeHas("appAction")){
         toast("App actions need the Android app"); break;
       }
       var result=nativeCall("appAction", JSON.stringify(action));
       if(result && result!=="ok") toast(result);
+      else {
+        am.actionsUsed=(am.actionsUsed||[]).concat([aai]);
+        save(); render();
+      }
       break; }
     case "export-menu":
       overlay={kind:"exportReply", i:+t.getAttribute("data-i")};

@@ -37,49 +37,125 @@ final class PhoneAccessCore {
         return Pattern.compile(regex).matcher(text).find();
     }
 
-    /** Kinds a question is about, in KINDS order. */
+    /** Kinds a question is about, in KINDS order. Mirrors
+     *  phoneAccessKinds in the web UI -- keep them in step. */
     static List<String> kindsFor(String question) {
-        String t = " " + (question == null ? ""
-                : question.toLowerCase(Locale.US)) + " ";
+        String raw = question == null ? "" : question;
+        String t = " " + raw.toLowerCase(Locale.US)
+                .replaceAll("\"[^\"]*\"|'[^']*'", " ") + " ";
         List<String> out = new ArrayList<String>();
-        if (has(t, "\\b(calendar|schedule|agenda|appointments?|meetings?|"
-                + "what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight)|what do i have|am i free|am i busy|"
+        if (has(t, "\\b(don't|do not|never|stop) "
+                + "(read|check|look at|share|use|open)\\b")) {
+            return out;
+        }
+        if (has(t, "\\b(what does|what is the meaning of|"
+                + "explain the (word|term)|define)\\b")
+                && !has(t, "\\b(my|from|recent|last|missed)\\b")) {
+            return out;
+        }
+        if (has(t, "\\b(my (calendar|schedule|agenda|appointments?|meetings?)|"
+                + "what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+                + "what do i have|am i free|am i busy|"
                 + "free (today|tomorrow|tonight|this)|"
-                + "plans? (today|tomorrow|tonight|this week|for))\\b")) {
+                + "plans? (today|tomorrow|tonight|this week))\\b")) {
             out.add("calendar");
         }
-        if (has(t, "\\b(contacts?|phone ?book|number for|"
-                + "(text|message|call|ring|phone) [a-z]+|"
-                + "who is [a-z]+ in my)\\b")) {
+        if (has(t, "\\b(contacts?|phone ?book|number for (?!pi\\b|e\\b)|"
+                + "(text|message|call|ring) "
+                + "(?!this\\b|that\\b|it\\b|me\\b|us\\b|the\\b|a\\b|an\\b|function\\b)"
+                + "[\\p{L}]+|who is [\\p{L}]+ in my)\\b")) {
             out.add("contacts");
         }
-        if (has(t, "\\b(near me|nearby|where am i|around here|closest|"
-                + "nearest|directions? to|weather (here|today|outside)|"
-                + "how far (is|to))\\b")) {
+        if (has(t, "\\b(near me|nearby|where am i|around here|"
+                + "weather (here|outside|near me)|"
+                + "how far (is it|from here|away is)|directions? from here|"
+                + "closest .{0,30}near me|nearest .{0,30}near me)\\b")) {
             out.add("location");
         }
-        if (has(t, "\\b(notifications?|buzzing|alerts?|"
-                + "what did i miss|missed (anything|any))\\b")) {
+        if (has(t, "\\b(my notifications?|notifications? from|buzzing|"
+                + "my alerts?|what did i miss|missed (anything|any))\\b")) {
             out.add("notifications");
         }
-        if (has(t, "\\b(text messages?|texts? from|who texted|sms|"
+        if (has(t, "\\b(text messages?|texts? from|who texted|my sms|"
                 + "messages? from|my messages|read my texts?)\\b")) {
             out.add("sms");
         }
         if (has(t, "\\b(call log|who called|missed calls?|"
-                + "recent calls?|last call)\\b")) {
+                + "recent calls?|last call|calls? from)\\b")) {
             out.add("calllog");
         }
         if (has(t, "\\b(screen ?time|app usage|most used apps?|"
-                + "time on my phone|phone usage|which apps?)\\b")) {
+                + "time on my phone|phone usage|"
+                + "which apps? (do i|did i|have i))\\b")) {
             out.add("usage");
         }
         if (has(t, "\\b(on my screen|this screen|what'?s on (the|this)|"
-                + "tap |press the|click |scroll (down|up)|"
-                + "go back|press back|home screen button)\\b")) {
+                + "tap (the|on|that)|press (the )?(button|back|home)|"
+                + "click (the|on|that)|scroll (down|up)|go back|"
+                + "press back|home screen button)\\b")) {
             out.add("accessibility");
         }
         return out;
+    }
+
+    private static final String[] NAME_STOP = {
+            "about", "and", "the", "today", "tomorrow", "tonight",
+            "please", "for", "with", "saying", "that", "this",
+            "when", "what", "where", "recently", "lately", "again"
+    };
+
+    /**
+     * The person a question names -- "texts from Alex", "call
+     * Maria Garcia", "number for Sam" -- or null. Filtering by
+     * this name is what stops "texts from Alex" sharing the
+     * latest ten texts from anyone (round-2 audit).
+     */
+    static String askedName(String question) {
+        if (question == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = Pattern.compile(
+                "(?i)\\b(?:texts? from|messages? from|calls? from|"
+                + "notifications? from|text|message|call|ring|"
+                + "number for|contact)\\s+"
+                + "([\\p{L}][\\p{L}'-]*(?:\\s+[\\p{L}][\\p{L}'-]*)?)")
+                .matcher(question);
+        if (!m.find()) {
+            return null;
+        }
+        String[] words = m.group(1).trim().split("\\s+");
+        StringBuilder name = new StringBuilder();
+        for (String w : words) {
+            boolean stop = false;
+            for (String s : NAME_STOP) {
+                if (s.equalsIgnoreCase(w)) stop = true;
+            }
+            if (stop) break;
+            if (name.length() > 0) name.append(' ');
+            name.append(w);
+        }
+        String out = name.toString().trim();
+        return out.length() == 0 ? null : out;
+    }
+
+    /** Contact match rank: exact > first-name exact > prefix >
+     *  substring > none. Higher is better. */
+    static int contactRank(String asked, String displayName) {
+        if (asked == null || displayName == null) {
+            return 0;
+        }
+        String a = asked.trim().toLowerCase(Locale.US);
+        String d = displayName.trim().toLowerCase(Locale.US);
+        if (a.length() == 0 || d.length() == 0) {
+            return 0;
+        }
+        if (d.equals(a)) return 4;
+        String first = d.split("\\s+")[0];
+        String askedFirst = a.split("\\s+")[0];
+        if (first.equals(a) || d.equals(askedFirst)) return 3;
+        if (d.startsWith(a) || first.startsWith(askedFirst)) return 2;
+        if (d.contains(a) || d.contains(askedFirst)) return 1;
+        return 0;
     }
 
     /** The kinds switched on in settings.phoneAccess, or none. */
