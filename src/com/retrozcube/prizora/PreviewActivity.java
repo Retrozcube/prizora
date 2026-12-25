@@ -15,6 +15,7 @@ import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -100,6 +101,7 @@ public class PreviewActivity extends Activity {
     private static final int MAX_ERRORS = 20;
 
     private WebView webView;
+    private LinearLayout rootLayout;
     private String html;
     private String sourceCode;
     private final List<String> errors = new ArrayList<String>();
@@ -118,10 +120,34 @@ public class PreviewActivity extends Activity {
         pendingHtml = null; // cleared once taken, whatever happens next
         pendingSource = null;
 
-        webView = new WebView(this);
-        webView.setBackgroundColor(BACKGROUND);
+        webView = createWebView();
 
-        WebSettings s = webView.getSettings();
+        setContentView(buildLayout());
+
+        if (html == null || html.trim().length() == 0) {
+            // Android recreated this screen after the HTML was taken (for
+            // example the process was reclaimed in the background). Say so
+            // rather than showing a blank page; the chat still has the code.
+            html = "<!doctype html><html><head><meta charset=\"utf-8\">"
+                    + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+                    + "</head><body style=\"background:#0b0b12;color:#e8e8f0;"
+                    + "font-family:sans-serif;padding:24px;line-height:1.5\">"
+                    + "<p>This preview is no longer loaded.</p>"
+                    + "<p style=\"color:#a6a6b8\">Go back and tap Preview again.</p>"
+                    + "</body></html>";
+        }
+        // Null base URL: an opaque origin with no relationship to the app's
+        // own pages, so there is no storage or same-origin reach to share.
+        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+    }
+
+    /** A fresh sealed WebView. Also used to replace one whose
+     *  render process died (M9), so the screen survives it. */
+    private WebView createWebView() {
+        WebView view = new WebView(this);
+        view.setBackgroundColor(BACKGROUND);
+
+        WebSettings s = view.getSettings();
         s.setJavaScriptEnabled(true); // the point of a preview; it is sandboxed
         s.setDomStorageEnabled(false);
         s.setDatabaseEnabled(false);
@@ -147,12 +173,12 @@ public class PreviewActivity extends Activity {
         // CookieManager is app-wide; refusing other sites' cookies for this
         // WebView keeps preview subresources out of it.
         try {
-            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
         } catch (Exception ignored) { }
 
         // Deliberately no bridge of any kind, no download listener, and the
         // default file chooser (which shows nothing) is left in place.
-        webView.setWebChromeClient(new WebChromeClient() {
+        view.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onPermissionRequest(PermissionRequest request) {
                 request.deny(); // camera, microphone, anything else: no
@@ -176,7 +202,7 @@ public class PreviewActivity extends Activity {
             }
         });
 
-        webView.setWebViewClient(new WebViewClient() {
+        view.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view,
                                                     WebResourceRequest request) {
@@ -188,6 +214,27 @@ public class PreviewActivity extends Activity {
             }
 
             @Override
+            public boolean onRenderProcessGone(WebView view,
+                                               RenderProcessGoneDetail detail) {
+                // The renderer died (M9): without this the whole app
+                // dies with it. Replace the WebView, keep the screen
+                // and its Close/Copy controls, and let Reload retry
+                // -- never auto-reload code that just crashed it.
+                if (view == webView && rootLayout != null) {
+                    int at = rootLayout.indexOfChild(view);
+                    rootLayout.removeView(view);
+                    try { view.destroy(); } catch (Exception ignored) { }
+                    webView = createWebView();
+                    webView.setLayoutParams(new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                    rootLayout.addView(webView, Math.max(0, at));
+                }
+                addError("The preview renderer stopped. "
+                        + "Tap Reload to try again, or Close to go back.");
+                return true;
+            }
+
+            @Override
             public WebResourceResponse shouldInterceptRequest(WebView view,
                                                               WebResourceRequest request) {
                 // Covers what shouldOverrideUrlLoading does not: POST
@@ -196,23 +243,7 @@ public class PreviewActivity extends Activity {
             }
         });
 
-        setContentView(buildLayout());
-
-        if (html == null || html.trim().length() == 0) {
-            // Android recreated this screen after the HTML was taken (for
-            // example the process was reclaimed in the background). Say so
-            // rather than showing a blank page; the chat still has the code.
-            html = "<!doctype html><html><head><meta charset=\"utf-8\">"
-                    + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-                    + "</head><body style=\"background:#0b0b12;color:#e8e8f0;"
-                    + "font-family:sans-serif;padding:24px;line-height:1.5\">"
-                    + "<p>This preview is no longer loaded.</p>"
-                    + "<p style=\"color:#a6a6b8\">Go back and tap Preview again.</p>"
-                    + "</body></html>";
-        }
-        // Null base URL: an opaque origin with no relationship to the app's
-        // own pages, so there is no storage or same-origin reach to share.
-        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+        return view;
     }
 
     private Button barButton(String text, String description, View.OnClickListener onClick) {
@@ -280,26 +311,35 @@ public class PreviewActivity extends Activity {
                 || data == null || data.getData() == null) {
             return;
         }
-        OutputStream out = null;
-        try {
-            out = getContentResolver().openOutputStream(data.getData());
-            if (out == null) throw new Exception("no stream");
-            String toSave = sourceCode != null
-                    && sourceCode.trim().length() > 0 ? sourceCode : html;
-            out.write((toSave == null ? "" : toSave).getBytes("UTF-8"));
-            Toast.makeText(this, "Code saved", Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Toast.makeText(this, "That preview could not be saved.",
-                    Toast.LENGTH_SHORT).show();
-        } finally {
-            if (out != null) {
-                try { out.close(); } catch (Exception ignored) { }
+        final android.net.Uri uri = data.getData();
+        final String toSave = sourceCode != null
+                && sourceCode.trim().length() > 0 ? sourceCode : html;
+        // Off the UI thread, temp-then-replace where possible (M12).
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String message;
+                try {
+                    SaveFiles.writeUri(PreviewActivity.this, uri,
+                            (toSave == null ? "" : toSave).getBytes("UTF-8"),
+                            "prizora-preview.html", "text/html");
+                    message = "Code saved";
+                } catch (Exception e) {
+                    message = "That preview could not be saved.";
+                }
+                final String toast = message;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        Toast.makeText(PreviewActivity.this, toast,
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
             }
-        }
+        }, "prizora-preview-save").start();
     }
 
     private View buildLayout() {
         LinearLayout root = new LinearLayout(this);
+        rootLayout = root;
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BACKGROUND);
         root.setLayoutParams(new ViewGroup.LayoutParams(
@@ -508,92 +548,11 @@ public class PreviewActivity extends Activity {
     }
 
     /**
-     * This phone, the LAN, and the user's own private networks. Hostnames
-     * are checked by name and IP literals by range; names are deliberately
-     * not resolved here (that would be a DNS lookup per request, and the
-     * answer could change before the real request). Public CDNs, fonts and
-     * images are unaffected.
+     * This phone, the LAN, and the user's own private networks.
+     * The ranges live in HostGuard, where the IPv6 spellings are
+     * parsed properly and tested (M9).
      */
     private static boolean isPrivateHost(String host) {
-        if (host == null || host.length() == 0) {
-            return true;
-        }
-        String h = host.toLowerCase(Locale.US);
-        while (h.endsWith(".")) {
-            h = h.substring(0, h.length() - 1);
-        }
-        if (h.length() == 0) {
-            return true;
-        }
-        if (h.indexOf(':') >= 0) {
-            return isPrivateIpv6(h);
-        }
-        int[] v4 = parseIpv4(h);
-        if (v4 != null) {
-            return isPrivateIpv4(v4[0], v4[1], v4[2]);
-        }
-        if (h.indexOf('.') < 0) {
-            return true; // a bare name is a LAN / MagicDNS short name, or a
-                         // numeric IP in disguise; no public host looks like this
-        }
-        return h.equals("localhost") || h.endsWith(".localhost")
-                || h.endsWith(".local") || h.endsWith(".internal")
-                || h.endsWith(".home.arpa") || h.endsWith(".ts.net");
-    }
-
-    private static int[] parseIpv4(String host) {
-        String[] parts = host.split("\\.", -1);
-        if (parts.length != 4) {
-            return null;
-        }
-        int[] out = new int[4];
-        for (int i = 0; i < 4; i++) {
-            String part = parts[i];
-            if (part.length() == 0 || part.length() > 3) {
-                return null;
-            }
-            for (int j = 0; j < part.length(); j++) {
-                if (!Character.isDigit(part.charAt(j))) {
-                    return null;
-                }
-            }
-            out[i] = Integer.parseInt(part);
-            if (out[i] > 255) {
-                return null;
-            }
-        }
-        return out;
-    }
-
-    private static boolean isPrivateIpv4(int a, int b, int c) {
-        return a == 0 || a == 10 || a == 127          // this network, private, loopback
-                || (a == 169 && b == 254)             // link-local
-                || (a == 172 && b >= 16 && b <= 31)   // private
-                || (a == 192 && b == 168)             // private
-                || (a == 192 && b == 0 && (c == 0 || c == 2))
-                || (a == 100 && b >= 64 && b <= 127)  // CGNAT, which is Tailscale
-                || (a == 198 && (b == 18 || b == 19)) // benchmarking
-                || (a == 198 && b == 51 && c == 100)  // TEST-NET-2
-                || (a == 203 && b == 0 && c == 113)   // TEST-NET-3
-                || a >= 224;                          // multicast and reserved
-    }
-
-    private static boolean isPrivateIpv6(String host) {
-        String h = host.startsWith("[") && host.endsWith("]")
-                ? host.substring(1, host.length() - 1) : host;
-        // An IPv4-mapped address is judged by the address inside it.
-        int lastColon = h.lastIndexOf(':');
-        if (lastColon >= 0 && h.indexOf('.') > lastColon) {
-            int[] v4 = parseIpv4(h.substring(lastColon + 1));
-            if (v4 != null) {
-                return isPrivateIpv4(v4[0], v4[1], v4[2]);
-            }
-        }
-        return h.equals("::") || h.equals("::1")
-                || h.startsWith("::ffff:")
-                || h.startsWith("fc") || h.startsWith("fd")          // unique local
-                || h.startsWith("fe8") || h.startsWith("fe9")        // link-local
-                || h.startsWith("fea") || h.startsWith("feb")
-                || h.startsWith("ff");                                // multicast
+        return HostGuard.isPrivateHost(host);
     }
 }

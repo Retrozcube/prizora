@@ -71,10 +71,30 @@ final class PdfExportCore {
             Pattern.compile("^(\\s*)(\\d{1,3})[.)]\\s+(.*)$");
     private static final Pattern TABLE_SEP_RE =
             Pattern.compile("^\\s*\\|?[\\s:|-]+\\|?\\s*$");
+    private static final Pattern EMAIL_RE =
+            Pattern.compile("[^@\\s<>]+@[^@\\s<>]+\\.[^@\\s<>]+");
+    private static final Pattern NUM_ENTITY_RE =
+            Pattern.compile("&#(x[0-9a-fA-F]+|\\d+);");
+    private static final Pattern FILENAME_BAD_RE =
+            Pattern.compile("[\\\\/:*?\"<>|\\p{Cntrl}\\p{Cf}]");
+    private static final Pattern WHITESPACE_RE = Pattern.compile("\\s+");
+    private static final Pattern LEADING_DOTS_RE = Pattern.compile("^[. ]+");
+    private static final Pattern TRAILING_DOTS_RE = Pattern.compile("[. ]+$");
+
+    /** Export input cap (H4): a reply past this is cut, and the
+     *  document says so, instead of the parser and renderer chewing
+     *  unbounded markdown on the phone. */
+    static final int MAX_MARKDOWN_CHARS = 1000000;
 
     static List<Block> parse(String markdown) {
         List<Block> blocks = new ArrayList<Block>();
         if (markdown == null) return blocks;
+        boolean truncated = markdown.length() > MAX_MARKDOWN_CHARS;
+        if (truncated) {
+            int take = MAX_MARKDOWN_CHARS;
+            if (Character.isHighSurrogate(markdown.charAt(take - 1))) take--;
+            markdown = markdown.substring(0, take);
+        }
         String[] lines = markdown.replace("\r\n", "\n").replace('\r', '\n')
                 .split("\n", -1);
         StringBuilder para = new StringBuilder();
@@ -132,6 +152,7 @@ final class PdfExportCore {
 
             // Table: a pipe row followed by a --- separator row.
             if (trimmed.contains("|") && i + 1 < lines.length
+                    && lines[i + 1].length() <= 8192
                     && TABLE_SEP_RE.matcher(lines[i + 1]).matches()
                     && lines[i + 1].contains("-")) {
                 flushPara(blocks, para);
@@ -218,6 +239,13 @@ final class PdfExportCore {
             i++;
         }
         flushPara(blocks, para);
+        if (truncated) {
+            Block note = new Block(PARAGRAPH);
+            note.runs.add(new Run("[Export truncated: only the first "
+                    + MAX_MARKDOWN_CHARS + " characters of this reply "
+                    + "were exported.]", false, true, false));
+            blocks.add(note);
+        }
         return blocks;
     }
 
@@ -302,7 +330,7 @@ final class PdfExportCore {
             char c = s.charAt(i);
             // `code` -- verbatim, no styling inside.
             if (c == '`') {
-                int end = s.indexOf('`', i + 1);
+                int end = indexOfBounded(s, '`', i + 1, 10000);
                 if (end > i + 1) {
                     flushPlain(out, plain, bold, italic);
                     out.add(new Run(s.substring(i + 1, end), false, false, true));
@@ -346,7 +374,7 @@ final class PdfExportCore {
                 }
             }
             // ![alt](url) and [text](url)
-            if (c == '!' && i + 1 < s.length() && s.charAt(i + 1) == '[') {
+            if (depth < 16 && c == '!' && i + 1 < s.length() && s.charAt(i + 1) == '[') {
                 int[] link = linkAt(s, i + 1);
                 if (link != null) {
                     String alt = s.substring(i + 2, link[0]).trim();
@@ -356,7 +384,7 @@ final class PdfExportCore {
                     continue;
                 }
             }
-            if (c == '[') {
+            if (depth < 16 && c == '[') {
                 int[] link = linkAt(s, i);
                 if (link != null) {
                     String label = s.substring(i + 1, link[0]);
@@ -378,13 +406,13 @@ final class PdfExportCore {
             if (c == '<' && i + 1 < s.length()
                     && (Character.isLetter(s.charAt(i + 1))
                         || s.charAt(i + 1) == '/')) {
-                int end = s.indexOf('>', i + 1);
+                int end = indexOfBounded(s, '>', i + 1, 300);
                 if (end > i && end - i < 300) {
                     String inside = s.substring(i + 1, end).trim();
                     String tag = inside.toLowerCase();
                     if (tag.startsWith("http://") || tag.startsWith("https://")
                             || tag.startsWith("mailto:")
-                            || inside.matches("[^@\\s<>]+@[^@\\s<>]+\\.[^@\\s<>]+")) {
+                            || EMAIL_RE.matcher(inside).matches()) {
                         plain.append(inside);
                         i = end + 1;
                         continue;
@@ -418,8 +446,23 @@ final class PdfExportCore {
     private static final int INLINE_WINDOW = 4000;
 
     private static int boundedIndexOf(String s, String mark, int from) {
-        int end = s.indexOf(mark, from);
-        return end >= 0 && end - from <= INLINE_WINDOW ? end : -1;
+        int limit = Math.min(s.length(), from + INLINE_WINDOW);
+        for (int i = from; i + mark.length() <= limit; i++) {
+            if (s.startsWith(mark, i)) return i;
+        }
+        return -1;
+    }
+
+    /** indexOf that gives up after maxDist chars: an unbounded scan
+     *  from every '[' or '<' is quadratic on "[a](" / "<a" floods
+     *  (H4), and no real label, URL or tag is thousands of chars. */
+    private static int indexOfBounded(String s, char wanted, int from,
+                                      int maxDist) {
+        int limit = Math.min(s.length(), from + maxDist);
+        for (int i = from; i < limit; i++) {
+            if (s.charAt(i) == wanted) return i;
+        }
+        return -1;
     }
 
     private static int findClosing(String s, char mark, int from) {
@@ -438,10 +481,10 @@ final class PdfExportCore {
 
     /** [label](url) starting at s[open]=='[' -> {labelEnd, afterParen}. */
     private static int[] linkAt(String s, int open) {
-        int close = s.indexOf(']', open + 1);
+        int close = indexOfBounded(s, ']', open + 1, 2000);
         if (close < 0 || close + 1 >= s.length()
                 || s.charAt(close + 1) != '(') return null;
-        int paren = s.indexOf(')', close + 2);
+        int paren = indexOfBounded(s, ')', close + 2, 2000);
         if (paren < 0) return null;
         return new int[]{close, paren + 1};
     }
@@ -450,8 +493,7 @@ final class PdfExportCore {
         if (!s.contains("&")) return s;
         /* &amp; last: decoding it first double-decodes &amp;lt;
            into a real < that then gets eaten as a tag. */
-        java.util.regex.Matcher num = Pattern.compile(
-                "&#(x[0-9a-fA-F]+|\\d+);").matcher(s);
+        java.util.regex.Matcher num = NUM_ENTITY_RE.matcher(s);
         StringBuffer decoded = new StringBuffer();
         while (num.find()) {
             String body = num.group(1);
@@ -530,9 +572,12 @@ final class PdfExportCore {
     /** Same, for the other exports (0.11.12): ".docx", ".xlsx". */
     static String filenameFor(String title, String ext) {
         String base = title == null ? "" : title;
-        base = base.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}\\p{Cf}]", " ")
-                .replaceAll("\\s+", " ").trim();
-        base = base.replaceAll("^[. ]+", "").replaceAll("[. ]+$", "");
+        base = WHITESPACE_RE.matcher(
+                FILENAME_BAD_RE.matcher(base).replaceAll(" "))
+                .replaceAll(" ").trim();
+        base = TRAILING_DOTS_RE.matcher(
+                LEADING_DOTS_RE.matcher(base).replaceAll(""))
+                .replaceAll("");
         if (base.length() > 80) base = base.substring(0, 80).trim();
         /* Byte cap too: 80 multibyte chars can pass 255 bytes,
            and a substring can split a surrogate pair. */

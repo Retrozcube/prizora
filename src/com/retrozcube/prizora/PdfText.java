@@ -1240,6 +1240,9 @@ public final class PdfText {
         double scaleY = 1;        // Tm can carry the size instead
         double leading;
         Font font = new Font();
+        int renderMode;           // Tr: 3 and 7 paint nothing
+        final java.util.List<Integer> modeStack =
+                new ArrayList<Integer>();
     }
 
     private void runContent(String s, Map<String, String> resources,
@@ -1326,7 +1329,28 @@ public final class PdfText {
     private void operator(String op, List<Object> stack, Canvas canvas,
                           Map<String, String> fontDict, Map<String, Font> pageFonts,
                           Map<String, String> resources, int depth) {
-        if ("BT".equals(op)) {
+        if ("Tr".equals(op)) {
+            canvas.renderMode = (int) num(stack, 0, 0);
+        } else if ("q".equals(op)) {
+            canvas.modeStack.add(canvas.renderMode);
+        } else if ("Q".equals(op)) {
+            if (!canvas.modeStack.isEmpty()) {
+                canvas.renderMode = canvas.modeStack.remove(
+                        canvas.modeStack.size() - 1);
+            }
+        } else if ("gs".equals(op)) {
+            // An ExtGState can carry the render mode as /TR.
+            for (Object o : stack) {
+                if (o instanceof Name) {
+                    Map<String, String> states =
+                            dictOf(resources.get("ExtGState"));
+                    Map<String, String> state =
+                            dictOf(states.get(((Name) o).name));
+                    Integer mode = directInt(state.get("TR"));
+                    if (mode != null) canvas.renderMode = mode;
+                }
+            }
+        } else if ("BT".equals(op)) {
             canvas.x = 0;
             canvas.y = 0;
             canvas.scaleY = 1;
@@ -1375,6 +1399,7 @@ public final class PdfText {
                 operator("T*", new ArrayList<Object>(), canvas, fontDict,
                         pageFonts, resources, depth);
             }
+            if (invisible(canvas)) return;
             for (int i = stack.size() - 1; i >= 0; i--) {
                 if (stack.get(i) instanceof Str) {
                     show(canvas, decode(canvas.font, ((Str) stack.get(i)).bytes));
@@ -1382,6 +1407,7 @@ public final class PdfText {
                 }
             }
         } else if ("TJ".equals(op)) {
+            if (invisible(canvas)) return;
             for (Object o : stack) {
                 if (o instanceof List) {
                     StringBuilder run = new StringBuilder();
@@ -1416,8 +1442,10 @@ public final class PdfText {
                         byte[] data = decodedStream(form);
                         if (data != null) {
                             Map<String, String> own = dictOf(dict(form).get("Resources"));
+                            int savedMode = canvas.renderMode;
                             runContent(new String(data, LATIN1),
                                     own.isEmpty() ? resources : own, canvas, depth + 1);
+                            canvas.renderMode = savedMode;
                             canvas.moved = true;
                         }
                     }
@@ -1425,6 +1453,13 @@ public final class PdfText {
             }
         }
         // Everything else draws; drawing is PdfRenderer's job.
+    }
+
+    /** Tr 3 (invisible, the OCR-layer mode) and Tr 7 (clip only)
+     *  paint no glyphs: text under them is not what the reader
+     *  sees, so it is not extracted either (M1). */
+    private static boolean invisible(Canvas canvas) {
+        return canvas.renderMode == 3 || canvas.renderMode == 7;
     }
 
     /**

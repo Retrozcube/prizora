@@ -1438,9 +1438,15 @@ console.log("code preview tabs");
   ok(!previewJava.includes("addJavascriptInterface"),
      "sealed preview still has no JavaScript bridge, ever");
   for(const needle of ["setDomStorageEnabled(false)","setAllowFileAccess(false)",
-      "LOAD_NO_CACHE","loadDataWithBaseURL(null",".ts.net","isPrivateHost",
-      "a == 100 && b >= 64","onConsoleMessage","request.deny()"])
+      "LOAD_NO_CACHE","loadDataWithBaseURL(null","isPrivateHost",
+      "onConsoleMessage","request.deny()"])
     ok(previewJava.includes(needle),"preview security kept: "+needle);
+  /* The private-host ranges moved to HostGuard (0.99.15), where
+     they are parsed and tested; the invariants move with them. */
+  const hostGuardJava=fs.readFileSync(
+    path.join(__dirname,"../src/com/retrozcube/prizora/HostGuard.java"),"utf8");
+  for(const needle of [".ts.net","a == 100 && b >= 64"])
+    ok(hostGuardJava.includes(needle),"preview security kept: "+needle);
   ok(mainJava.includes("REQUEST_PREVIEW") && mainJava.includes("EXTRA_FIX_ERRORS"),
      "fix flow is an activity result, not a bridge");
   const fixHandler=html.slice(html.indexOf('channel==="preview"'),
@@ -4819,11 +4825,11 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="73"/.test(manifest) && /versionName="0\.99\.14"/.test(manifest),
-     "0.99.14, versionCode 73");
+  ok(/versionCode="74"/.test(manifest) && /versionName="0\.99\.15"/.test(manifest),
+     "0.99.15, versionCode 74");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
-     /urisFrom\(intent, false\)/.test(main) && /allowFile/.test(main),
-     "shares are content-only and extraction is one bounded queue");
+     /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
+     "shares and picker are content-only, extraction one bounded queue");
   ok(/attachmentTargets/.test(script) && !/^\s*attachmentBusy = 0;/m.test(script),
      "overlapping attachments keep their own chat and busy state");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
@@ -5533,7 +5539,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
       "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
     ok(/pickPhotosNative/.test(main) && /ACTION_GET_CONTENT/.test(main) &&
        /"image\/\*"/.test(main) && /REQUEST_PICK_PHOTOS/.test(main) &&
-       /didn't hand anything over/.test(main),
+       /didn.t hand over anything/.test(main),
        "the shell reads picker Uris itself and says an empty result plainly");
     ok(/if\(attachmentBusy\)\{ toast\("Still loading/.test(script) &&
        /function pickPhotosUi/.test(script),
@@ -7509,6 +7515,72 @@ console.log("Deep audit 0.99.14 regressions");
     ok(/will not trim them silently/.test(html)
        && /PLUGIN_HEADERS_MAX/.test(html),
        "the plugin form enforces the limit with a message");
+  }
+}
+
+
+console.log("batch 2 exports/imports (0.99.15)");
+{
+  const read=n=>fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/"+n),"utf8");
+  const main=read("MainActivity.java"), preview=read("PreviewActivity.java"),
+        pdfPreview=read("PdfPreviewActivity.java"),
+        pdfExport=read("PdfExport.java"), saveFiles=read("SaveFiles.java");
+  // H5: picker/share URIs are content:// only, never file://.
+  ok(!/allowFile/.test(main)
+     && /"content"\.equals\(uri\.getScheme\(\)\)/.test(main),
+     "H5: picker and share URIs read content:// only");
+  // M8: PDF header-repeat guard + document closed on throw.
+  ok(/repeatHeader\(\)/.test(pdfExport)
+     && /headerHeight > \(BOTTOM - TOP\) \/ 2f/.test(pdfExport)
+     && /drawingHeaderRepeat/.test(pdfExport),
+     "M8: PDF header repeat cannot loop on a tall header");
+  ok(/finally \{[\s\S]{0,200}doc\.close\(\)/.test(pdfExport),
+     "M8: PdfDocument closed even when drawing throws");
+  ok(/tableFontSize = cols > 16/.test(pdfExport),
+     "M8: wide PDF tables shrink type and padding");
+  // M9: preview host guard + render-process recovery.
+  ok(/HostGuard\.isPrivateHost/.test(preview)
+     && /onRenderProcessGone/.test(preview)
+     && /createWebView\(\)/.test(preview),
+     "M9: preview delegates host guard, survives renderer death");
+  // M10: render coalescing, non-blocking destroy.
+  ok(/pendingPage/.test(pdfPreview) && /renderLoop\(\)/.test(pdfPreview)
+     && !/synchronized \(this\)/.test(pdfPreview),
+     "M10: PDF preview renders coalesce, destroy does not block");
+  // M12: temp-then-replace saves, pending sweep, backup off UI.
+  ok(/createSiblingTemp/.test(saveFiles)
+     && /SaveFiles\.writeUri/.test(main)
+     && /SaveFiles\.writeUri/.test(preview)
+     && /sweepPendingDownloads/.test(main)
+     && /IS_PENDING/.test(main),
+     "M12: saves write temp first, pending Downloads swept");
+  ok(/prizora-share-backup/.test(main)
+     && !/shareBackupNative\(text\)\) \{/.test(main),
+     "M12: share-backup writes off the UI thread");
+  // M13: transparent photos on white, honest HEIC failure.
+  ok(/flattenOnWhite/.test(main) && /drawColor\(Color\.WHITE\)/.test(main)
+     && /isHeicLike/.test(main) && /couldn't decode/.test(main),
+     "M13: transparent photo flattened on white, HEIC named");
+
+  const cp=require("child_process"), os=require("os");
+  const jdk=path.join(__dirname,"../toolchain/jdk/bin");
+  const javac=fs.existsSync(path.join(jdk,"javac")) ? path.join(jdk,"javac") : "javac";
+  const java=fs.existsSync(path.join(jdk,"java")) ? path.join(jdk,"java") : "java";
+  try{
+    cp.execFileSync(javac,["-version"],{stdio:"pipe"});
+    const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-htest-"));
+    cp.execFileSync(javac,["-d",out,
+      path.join(__dirname,"../src/com/retrozcube/prizora/HostGuard.java"),
+      path.join(__dirname,"java/com/retrozcube/prizora/HostGuardTest.java")],
+      {stdio:"pipe"});
+    const said=cp.execFileSync(java,["-cp",out,
+      "com.retrozcube.prizora.HostGuardTest"],{encoding:"utf8"});
+    console.log(said.trimEnd());
+    n += +said.match(/HostGuard: (\d+) checks/)[1];
+  }catch(e){
+    if(e.code==="ENOENT") console.log("  skip - no JDK here, host guard tests not run");
+    else throw e;
   }
 }
 

@@ -382,6 +382,7 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(bridge, "PrizoraNative");
         clearStaleUpdate();
         sweepPreviewCache();
+        sweepPendingDownloads();
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -499,8 +500,22 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_FILE_CHOOSER && fileChooserCallback != null) {
-            fileChooserCallback.onReceiveValue(
-                    WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+            Uri[] picked = WebChromeClient.FileChooserParams
+                    .parseResult(resultCode, data);
+            // content:// only (H5): a file:// result would be read
+            // with the app's own privileges, and a picker can name
+            // any path on the phone, including Prizora's private
+            // storage. The system picker grants content Uris.
+            java.util.List<Uri> granted = new ArrayList<Uri>();
+            if (picked != null) {
+                for (Uri uri : picked) {
+                    if (uri != null && "content".equals(uri.getScheme())) {
+                        granted.add(uri);
+                    }
+                }
+            }
+            fileChooserCallback.onReceiveValue(granted.isEmpty() ? null
+                    : granted.toArray(new Uri[0]));
             fileChooserCallback = null;
         } else if (requestCode == REQUEST_SAVE_FILE) {
             finishSaveTextFile(resultCode, data);
@@ -1661,17 +1676,13 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 try {
-                    OutputStream out = getContentResolver().openOutputStream(uri, "wt");
-                    if (out == null) {
-                        throw new IllegalStateException("the chosen place is not writable");
-                    }
-                    try {
-                        out.write(bytes != null ? bytes
-                                : text.getBytes(Charset.forName("UTF-8")));
-                        out.flush();
-                    } finally {
-                        out.close();
-                    }
+                    // Temp-then-replace where the provider allows it,
+                    // so a failed save cannot truncate the file the
+                    // user chose to overwrite (M12).
+                    SaveFiles.writeUri(MainActivity.this, uri,
+                            bytes != null ? bytes
+                                    : text.getBytes(Charset.forName("UTF-8")),
+                            fallbackName, "application/octet-stream");
                     JSONObject saved = put(new JSONObject(), "name",
                             displayName(uri, fallbackName));
                     if (wasExport) {
@@ -1834,8 +1845,60 @@ public class MainActivity extends Activity {
         }, "prizora-export").start();
     }
 
+    /**
+     * IS_PENDING orphans (M12): a save interrupted by the process
+     * dying leaves an invisible pending Downloads row forever.
+     * Pending rows are only visible to their owner, and no export
+     * is in flight when this runs, so any pending row here is an
+     * orphan and is deleted. Background thread; best effort.
+     */
+    private void sweepPendingDownloads() {
+        if (Build.VERSION.SDK_INT < 29) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                Cursor cursor = null;
+                try {
+                    // Only rows old enough to be orphans: a save in
+                    // flight right now is pending too, and sweeping
+                    // it would delete the file being written.
+                    long cutoff = System.currentTimeMillis() / 1000L - 600;
+                    cursor = getContentResolver().query(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            new String[]{MediaStore.MediaColumns._ID},
+                            MediaStore.MediaColumns.IS_PENDING + "=1 AND "
+                                    + MediaStore.MediaColumns.DATE_ADDED
+                                    + "<" + cutoff,
+                            null, null);
+                    if (cursor == null) return;
+                    java.util.List<Long> orphans =
+                            new ArrayList<Long>();
+                    while (cursor.moveToNext()) {
+                        orphans.add(cursor.getLong(0));
+                    }
+                    cursor.close();
+                    cursor = null;
+                    for (Long id : orphans) {
+                        try {
+                            getContentResolver().delete(
+                                    android.content.ContentUris
+                                            .withAppendedId(
+                                                    MediaStore.Downloads
+                                                            .EXTERNAL_CONTENT_URI,
+                                                    id),
+                                    null, null);
+                        } catch (Exception ignored) { }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (cursor != null) cursor.close();
+                }
+            }
+        }, "prizora-downloads-sweep").start();
+    }
+
     private void saveExportToDownloads(String kind, String filename,
                                        byte[] bytes) throws Exception {
+        sweepPendingDownloads();
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
         values.put(MediaStore.MediaColumns.MIME_TYPE, exportMime(kind));
@@ -1921,23 +1984,11 @@ public class MainActivity extends Activity {
                     if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
                         throw new IllegalStateException("no share folder");
                     }
-                    FileOutputStream out = new FileOutputStream(file);
-                    try {
-                        out.write(bytes);
-                        out.flush();
-                    } finally {
-                        out.close();
-                    }
+                    SaveFiles.writeFile(file, bytes);
                     // The name the receiving app sees; the URI is fixed.
-                    FileOutputStream nameOut = new FileOutputStream(
-                            UpdateProvider.exportNameFile(
-                                    MainActivity.this, kind, token));
-                    try {
-                        nameOut.write(filename.getBytes(
-                                Charset.forName("UTF-8")));
-                    } finally {
-                        nameOut.close();
-                    }
+                    SaveFiles.writeFile(UpdateProvider.exportNameFile(
+                                    MainActivity.this, kind, token),
+                            filename.getBytes(Charset.forName("UTF-8")));
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
                             Intent intent = new Intent(Intent.ACTION_SEND);
@@ -2056,13 +2107,7 @@ public class MainActivity extends Activity {
                     final File file = new File(dir,
                             "preview-" + UpdateProvider.newShareToken()
                                     + ".pdf");
-                    FileOutputStream out = new FileOutputStream(file);
-                    try {
-                        out.write(pdf);
-                        out.flush();
-                    } finally {
-                        out.close();
-                    }
+                    SaveFiles.writeFile(file, pdf);
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
                             if (isFinishing() || isDestroyed()) {
@@ -2854,39 +2899,59 @@ public class MainActivity extends Activity {
         return put(put(new JSONObject(), "files", files), "freeBytes", free).toString();
     }
 
-    /** UI thread. One tokenised share file per share, served by
-     *  UpdateProvider only to the app the user picks. */
-    private boolean shareBackupNative(String text) {
-        try {
-            String token = UpdateProvider.newShareToken();
-            UpdateProvider.pruneShareDir(this, token);
-            File file = UpdateProvider.backupFile(this, token);
-            File dir = file.getParentFile();
-            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
-                return false;
+    /** One tokenised share file per share, served by UpdateProvider
+     *  only to the app the user picks. The file is written off the
+     *  UI thread (M12) -- a backup can be megabytes -- and only the
+     *  chooser itself is shown on it. */
+    private void shareBackupNative(final String text) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String token;
+                try {
+                    token = UpdateProvider.newShareToken();
+                    UpdateProvider.pruneShareDir(MainActivity.this, token);
+                    File file = UpdateProvider.backupFile(
+                            MainActivity.this, token);
+                    SaveFiles.writeFile(file, orEmpty(text)
+                            .getBytes(Charset.forName("UTF-8")));
+                } catch (Exception e) {
+                    emitBackupShareError();
+                    return;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Intent intent = new Intent(Intent.ACTION_SEND);
+                            intent.setType("application/json");
+                            intent.putExtra(Intent.EXTRA_SUBJECT,
+                                    "Prizora backup");
+                            android.net.Uri backupUri =
+                                    UpdateProvider.backupUri(token);
+                            intent.putExtra(Intent.EXTRA_STREAM, backupUri);
+                            intent.setClipData(ClipData.newRawUri(
+                                    "Prizora backup", backupUri));
+                            intent.addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            Intent chooser = Intent.createChooser(intent,
+                                    "Share Prizora backup");
+                            chooser.addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            startActivity(chooser);
+                        } catch (Exception e) {
+                            emitBackupShareError();
+                        }
+                    }
+                });
             }
-            FileOutputStream out = new FileOutputStream(file);
-            try {
-                out.write(orEmpty(text).getBytes(Charset.forName("UTF-8")));
-                out.flush();
-            } finally {
-                out.close();
-            }
-            Intent intent = new Intent(Intent.ACTION_SEND);
-            intent.setType("application/json");
-            intent.putExtra(Intent.EXTRA_SUBJECT, "Prizora backup");
-            android.net.Uri backupUri = UpdateProvider.backupUri(token);
-            intent.putExtra(Intent.EXTRA_STREAM, backupUri);
-            intent.setClipData(ClipData.newRawUri(
-                    "Prizora backup", backupUri));
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            Intent chooser = Intent.createChooser(intent, "Share Prizora backup");
-            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(chooser);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+        }, "prizora-share-backup").start();
+    }
+
+    private void emitBackupShareError() {
+        /* Tagged not-an-export: this answer must never release an
+           export's guard. */
+        emitNative("file", "error", put(put(new JSONObject(), "message",
+                "That backup could not be shared. Saving it to a file still works."),
+                "exportId", "not-an-export"));
     }
 
     // ------------------------------------------------------------------
@@ -3005,7 +3070,7 @@ public class MainActivity extends Activity {
                 : safeCharSequenceExtra(intent, Intent.EXTRA_TEXT);
         String text = shared == null ? "" : shared.toString();
         String subject = orEmpty(safeStringExtra(intent, Intent.EXTRA_SUBJECT));
-        List<Uri> uris = urisFrom(intent, false);
+        List<Uri> uris = urisFrom(intent);
         if (text.trim().length() == 0 && subject.trim().length() == 0 && uris.isEmpty()) {
             return;
         }
@@ -3055,17 +3120,18 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Stream extras and clip data, de-duplicated, capped. External
-     *  shares may name content:// only -- a file:// Uri is not a
-     *  grant and could point at Prizora's own private files. The
-     *  system picker result is the user's own choice, so file://
-     *  from a file manager still works there. */
-    private List<Uri> urisFrom(Intent intent, boolean allowFile) {
+    /** Stream extras and clip data, de-duplicated, capped.
+     *  content:// only, from shares and the picker alike (H5): a
+     *  file:// Uri is not a grant, and reading it would use the
+     *  app's own privileges on whatever path it names -- including
+     *  Prizora's private storage, which a hostile picker or share
+     *  could point straight at. */
+    private List<Uri> urisFrom(Intent intent) {
         List<Uri> out = new ArrayList<Uri>();
         Set<String> seen = new HashSet<String>();
         try {
             Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-            if (stream instanceof Uri) addUri(out, seen, (Uri) stream, allowFile);
+            if (stream instanceof Uri) addUri(out, seen, (Uri) stream);
         } catch (Throwable ignored) { }
         if (out.size() < MAX_INCOMING_FILES) {
             try {
@@ -3075,7 +3141,7 @@ public class MainActivity extends Activity {
                     for (Uri uri : many) {
                         if (++examined > MAX_INCOMING_FILES * 4
                                 || out.size() >= MAX_INCOMING_FILES) break;
-                        addUri(out, seen, uri, allowFile);
+                        addUri(out, seen, uri);
                     }
                 }
             } catch (Throwable ignored) { }
@@ -3086,7 +3152,7 @@ public class MainActivity extends Activity {
                 if (clip != null) {
                     int most = Math.min(clip.getItemCount(), MAX_INCOMING_FILES * 4);
                     for (int i = 0; i < most && out.size() < MAX_INCOMING_FILES; i++) {
-                        try { addUri(out, seen, clip.getItemAt(i).getUri(), allowFile); }
+                        try { addUri(out, seen, clip.getItemAt(i).getUri()); }
                         catch (Throwable ignored) { }
                     }
                 }
@@ -3094,16 +3160,15 @@ public class MainActivity extends Activity {
         }
         try {
             if (intent.getData() != null && out.isEmpty()) {
-                addUri(out, seen, intent.getData(), allowFile);
+                addUri(out, seen, intent.getData());
             }
         } catch (Throwable ignored) { }
         return out;
     }
 
-    private static void addUri(List<Uri> out, Set<String> seen, Uri uri, boolean allowFile) {
+    private static void addUri(List<Uri> out, Set<String> seen, Uri uri) {
         if (uri == null || out.size() >= MAX_INCOMING_FILES) return;
-        String scheme = uri.getScheme();
-        if (!"content".equals(scheme) && !(allowFile && "file".equals(scheme))) return;
+        if (!"content".equals(uri.getScheme())) return;
         String key = uri.toString();
         if (key.length() > 4096) return;
         if (seen.add(key)) out.add(uri);
@@ -3160,12 +3225,14 @@ public class MainActivity extends Activity {
             emitNative("attachments", "cancelled", new JSONObject());
             return;
         }
-        final List<Uri> uris = urisFrom(data, true);
+        final List<Uri> uris = urisFrom(data);
         if (uris.isEmpty()) {
             // Said yes, handed over nothing: plain, never a silent
             // composer with the attachment missing.
             emitNative("attachments", "error", put(new JSONObject(), "message",
-                    "The picker didn't hand anything over. Try picking it again."));
+                    "The picker didn't hand over anything Prizora can "
+                            + "safely read. Try picking it again from "
+                            + "Documents or Downloads."));
             return;
         }
         emitNative("attachments", "working", put(new JSONObject(), "count", uris.size()));
@@ -3217,7 +3284,12 @@ public class MainActivity extends Activity {
                 if ("image".equals(got.kind)) {
                     String stored = storePhoto(bytes);
                     if (stored == null) {
-                        errors.put(name + " couldn't be read as a photo. A JPG or PNG works.");
+                        errors.put(isHeicLike(name, mime, bytes)
+                                ? name + " is a HEIC/HEIF photo this phone "
+                                        + "couldn't decode. A JPG copy of "
+                                        + "it will work."
+                                : name + " couldn't be read as a photo. "
+                                        + "A JPG or PNG works.");
                     } else {
                         photos.put(put(put(new JSONObject(), "ref", stored), "name", name));
                     }
@@ -3364,6 +3436,29 @@ public class MainActivity extends Activity {
      * stored as a plain JPEG -- which also leaves the original's
      * location and camera metadata behind, as it should.
      */
+    /** HEIC/HEIF/AVIF by magic, name or type: phones that cannot
+     *  decode them should say that, not "not a photo" (M13). */
+    private static boolean isHeicLike(String name, String mime, byte[] bytes) {
+        String type = mime == null ? "" : mime.toLowerCase(Locale.US);
+        if (type.contains("heic") || type.contains("heif")
+                || type.contains("avif")) {
+            return true;
+        }
+        String ext = FileExtract.extensionOf(name);
+        if ("heic".equals(ext) || "heif".equals(ext) || "avif".equals(ext)) {
+            return true;
+        }
+        if (bytes != null && bytes.length >= 12) {
+            String brand = new String(bytes, 4, 8,
+                    Charset.forName("ISO-8859-1"));
+            return brand.startsWith("ftypheic") || brand.startsWith("ftypheix")
+                    || brand.startsWith("ftyphevc")
+                    || brand.startsWith("ftypmif1")
+                    || brand.startsWith("ftypavif");
+        }
+        return false;
+    }
+
     private String storePhoto(byte[] bytes) {
         Bitmap bitmap = null;
         try {
@@ -3387,6 +3482,7 @@ public class MainActivity extends Activity {
             }
             bitmap = upright(bitmap, bytes);
             bitmap = fitWithin(bitmap, 1280);
+            bitmap = flattenOnWhite(bitmap);
             byte[] jpeg = encodeJpeg(bitmap, 85);
             int side = 1024;
             while (jpeg != null && jpeg.length > 1100000 && side >= 320) {
@@ -3456,6 +3552,25 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return bitmap;
         }
+    }
+
+    /**
+     * JPEG has no transparency, and the encoder turns clear pixels
+     * black (M13): a transparent logo arrived as a black box.
+     * Composite onto white first, the way it would print.
+     */
+    private static Bitmap flattenOnWhite(Bitmap bitmap) {
+        if (bitmap == null || !bitmap.hasAlpha()) {
+            return bitmap;
+        }
+        Bitmap flat = Bitmap.createBitmap(bitmap.getWidth(),
+                bitmap.getHeight(), Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas = new android.graphics.Canvas(flat);
+        canvas.drawColor(Color.WHITE);
+        canvas.drawBitmap(bitmap, 0, 0, null);
+        flat.setHasAlpha(false);
+        bitmap.recycle();
+        return flat;
     }
 
     private static byte[] encodeJpeg(Bitmap bitmap, int quality) {
@@ -4044,18 +4159,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void shareBackupFile(final String text) {
-            runOnUiThread(new Runnable() {
-                @Override public void run() {
-                    if (!shareBackupNative(text)) {
-                        /* Tagged not-an-export: this answer must
-                           never release an export's guard. */
-                        emitNative("file", "error", put(put(
-                                new JSONObject(), "message",
-                                "That backup could not be shared. Saving it to a file still works."),
-                                "exportId", "not-an-export"));
-                    }
-                }
-            });
+            shareBackupNative(text);
         }
 
         // ---- Share, attachments, shortcuts (0.7.0)

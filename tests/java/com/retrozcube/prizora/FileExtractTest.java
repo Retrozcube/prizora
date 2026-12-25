@@ -129,6 +129,18 @@ public class FileExtractTest {
         return out.toByteArray();
     }
 
+    private static byte[] zipBytes(Object... nameThenBytes) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ZipOutputStream zip = new ZipOutputStream(out);
+        for (int i = 0; i + 1 < nameThenBytes.length; i += 2) {
+            zip.putNextEntry(new ZipEntry((String) nameThenBytes[i]));
+            zip.write((byte[]) nameThenBytes[i + 1]);
+            zip.closeEntry();
+        }
+        zip.close();
+        return out.toByteArray();
+    }
+
     public static void main(String[] args) throws Exception {
         // -- a plain text PDF: lines, escapes, WinAnsi ----------------
         PdfText.Result r = PdfText.extract(simplePdf(
@@ -523,6 +535,183 @@ public class FileExtractTest {
         ok(r.text.length() <= 100000 && r.truncated
                 && System.currentTimeMillis() - started < 5000,
                 "repeated PDF forms stop at the text cap");
+
+
+        // -- batch 2: H1 single budget spend ---------------------------
+        // 1.5M chars of Word text fits the 2M cap whole; double
+        // spending used to cut it near 1M and call it truncated.
+        StringBuilder longRun = new StringBuilder(
+                "<w:document><w:body><w:p><w:r><w:t>");
+        for (int i = 0; i < 1500000; i++) longRun.append('a');
+        longRun.append("</w:t></w:r></w:p></w:body></w:document>");
+        f = FileExtract.extract("long.docx", "",
+                zip("word/document.xml", longRun.toString()));
+        ok(f.error == null && f.text.length() == 1500000 && !f.truncated,
+                "H1: docx text spends the budget once, not twice");
+        StringBuilder longSheet = new StringBuilder("<worksheet><sheetData>");
+        for (int row = 1; row <= 30; row++) {
+            longSheet.append("<row><c r=\"A").append(row)
+                    .append("\" t=\"inlineStr\"><is><t>");
+            for (int i = 0; i < 50000; i++) longSheet.append('b');
+            longSheet.append("</t></is></c></row>");
+        }
+        longSheet.append("</sheetData></worksheet>");
+        f = FileExtract.extract("long.xlsx", "", zip(
+                "xl/worksheets/sheet1.xml", longSheet.toString()));
+        ok(f.error == null && f.text.contains("bbbb") && !f.truncated
+                && f.text.length() > 1500000,
+                "H1: xlsx sheet text spends the budget once");
+        StringBuilder longSlide = new StringBuilder(
+                "<p:sld><a:p><a:r><a:t>");
+        for (int i = 0; i < 1500000; i++) longSlide.append('c');
+        longSlide.append("</a:t></a:r></a:p></p:sld>");
+        f = FileExtract.extract("long.pptx", "",
+                zip("ppt/slides/slide1.xml", longSlide.toString()));
+        ok(f.error == null && !f.truncated && f.text.length() > 1500000,
+                "H1: pptx slide text spends the budget once");
+
+        // -- batch 2: H2 oversize XML part says truncated --------------
+        StringBuilder padded = new StringBuilder(
+                "<w:document><w:body><w:p><w:r><w:t>Start here.</w:t>"
+                        + "</w:r></w:p><!--");
+        for (int i = 0; i < 5 * 1024 * 1024; i++) padded.append('x');
+        padded.append("--><w:p><w:r><w:t>After the cut.</w:t></w:r></w:p>"
+                + "</w:body></w:document>");
+        f = FileExtract.extract("padded.docx", "",
+                zip("word/document.xml", padded.toString()));
+        ok(f.error == null && f.text.contains("Start here.")
+                && !f.text.contains("After the cut.") && f.truncated,
+                "H2: XML part over 4MiB is cut and reported truncated");
+        // Same part in UTF-16: the clipped bytes decode the same way.
+        String utf16Xml = "<w:document><w:body><w:p><w:r><w:t>"
+                + "Caf\u00E9 start.</w:t></w:r></w:p><!--"
+                + padded.substring(padded.indexOf("<!--") + 4,
+                        padded.indexOf("<!--") + 4 + 3 * 1024 * 1024)
+                + "--></w:body></w:document>";
+        ByteArrayOutputStream marked16 = new ByteArrayOutputStream();
+        marked16.write(0xFF); marked16.write(0xFE);
+        marked16.write(utf16Xml.getBytes("UTF-16LE"));
+        f = FileExtract.extract("padded16.docx", "",
+                zipBytes("word/document.xml", marked16.toByteArray()));
+        ok(f.error == null && f.text.contains("Caf\u00E9 start.")
+                && f.truncated,
+                "H2: oversize UTF-16 part decodes consistently, truncated");
+
+        // -- batch 2: M1 invisible text stays out ----------------------
+        r = PdfText.extract(simplePdf(
+                "BT /F1 12 Tf 72 720 Td (Visible words here.) Tj ET\n"
+                        + "BT /F1 12 Tf 3 Tr 72 700 Td (secret layer words) Tj ET\n"
+                        + "BT /F1 12 Tf 0 Tr 72 680 Td (Back to visible.) Tj ET\n"
+                        + "q 3 Tr BT /F1 12 Tf 72 660 Td (clipped secret) Tj ET Q\n"
+                        + "BT /F1 12 Tf 72 640 Td (After restore.) Tj ET\n",
+                false), 100000);
+        ok(r.text.contains("Visible words")
+                && r.text.contains("Back to visible")
+                && r.text.contains("After restore")
+                && !r.text.contains("secret"),
+                "M1: PDF Tr 3 invisible text is not extracted");
+        f = FileExtract.extract("vanish.docx", "", zip("word/document.xml",
+                "<w:document><w:body><w:p>"
+                        + "<w:r><w:t>Shown </w:t></w:r>"
+                        + "<w:r><w:rPr><w:vanish/></w:rPr>"
+                        + "<w:t>hidden words </w:t></w:r>"
+                        + "<w:r><w:rPr><w:vanish w:val=\"false\"/></w:rPr>"
+                        + "<w:t>unhidden.</w:t></w:r>"
+                        + "</w:p></w:body></w:document>"));
+        ok(f.text.contains("Shown unhidden.")
+                && !f.text.contains("hidden words"),
+                "M1: docx w:vanish runs excluded, val=false kept");
+
+        // -- batch 2: M2 xlsx number formats ---------------------------
+        f = FileExtract.extract("formats.xlsx", "", zip(
+                "xl/workbook.xml",
+                "<workbook><workbookPr/><sheets>"
+                        + "<sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/>"
+                        + "</sheets></workbook>",
+                "xl/_rels/workbook.xml.rels",
+                "<Relationships><Relationship Id=\"rId1\" "
+                        + "Target=\"worksheets/sheet1.xml\"/></Relationships>",
+                "xl/styles.xml",
+                "<styleSheet><numFmts count=\"2\">"
+                        + "<numFmt numFmtId=\"164\" formatCode=\"&quot;$&quot;#,##0.00\"/>"
+                        + "<numFmt numFmtId=\"165\" formatCode=\"yyyy-mm-dd\"/>"
+                        + "</numFmts><cellStyleXfs count=\"1\">"
+                        + "<xf numFmtId=\"0\"/></cellStyleXfs>"
+                        + "<cellXfs count=\"5\">"
+                        + "<xf numFmtId=\"0\"/><xf numFmtId=\"165\"/>"
+                        + "<xf numFmtId=\"10\"/><xf numFmtId=\"164\"/>"
+                        + "<xf numFmtId=\"20\"/>"
+                        + "</cellXfs></styleSheet>",
+                "xl/worksheets/sheet1.xml",
+                "<worksheet><sheetData><row>"
+                        + "<c r=\"A1\" s=\"1\"><v>44927</v></c>"
+                        + "<c r=\"B1\" s=\"2\"><v>0.15</v></c>"
+                        + "<c r=\"C1\" s=\"3\"><v>1234.5</v></c>"
+                        + "<c r=\"D1\" s=\"3\"><v>-50</v></c>"
+                        + "<c r=\"E1\" s=\"4\"><v>0.5</v></c>"
+                        + "<c r=\"F1\"><v>42</v></c>"
+                        + "</row></sheetData></worksheet>"));
+        ok(f.text.contains("2023-01-01"),
+                "M2: date serial reads as a date (" + f.text + ")");
+        ok(f.text.contains("15.00%"), "M2: percent serial reads as percent");
+        ok(f.text.contains("$1,234.50") && f.text.contains("-$50.00"),
+                "M2: currency keeps symbol, grouping and sign");
+        ok(f.text.contains("12:00") && f.text.contains("42"),
+                "M2: time serial reads as a time, plain stays plain");
+        ok("2023-01-01".equals(FileExtract.formatCellNumber(
+                        "44927", "m/d/yyyy", false))
+                && "1900-03-01".equals(FileExtract.formatCellNumber(
+                        "61", "yyyy-mm-dd", false))
+                && "1904-01-01".equals(FileExtract.formatCellNumber(
+                        "0", "yyyy-mm-dd", true))
+                && "($1,234.50)".equals(FileExtract.formatCellNumber(
+                        "-1234.5", "_(\"$\"* #,##0.00_);_(\"$\"* (#,##0.00)",
+                        false)),
+                "M2: Lotus-bug serial, 1904 epoch, accounting parens");
+
+        // -- batch 2: M3 zip paths, rel targets, all-hidden ------------
+        f = FileExtract.extract("case.docx", "", zip(
+                "./Word\\Document.XML",
+                "<w:document><w:body><w:p><w:r><w:t>Case and slashes.</w:t>"
+                        + "</w:r></w:p></w:body></w:document>"));
+        ok("docx".equals(f.kind) && f.text.contains("Case and slashes."),
+                "M3: zip entry case/backslash/dot segments normalised");
+        f = FileExtract.extract("rel.xlsx", "", zip(
+                "xl/workbook.xml",
+                "<workbook><sheets><sheet name=\"Data\" sheetId=\"1\" "
+                        + "r:id=\"rId1\"/></sheets></workbook>",
+                "xl/_rels/workbook.xml.rels",
+                "<Relationships><Relationship Id=\"rId1\" "
+                        + "Target=\"/XL/Worksheets/../Worksheets/Sheet1.XML\"/>"
+                        + "</Relationships>",
+                "xl/worksheets/sheet1.xml",
+                "<worksheet><sheetData><row><c r=\"A1\" t=\"inlineStr\">"
+                        + "<is><t>rel target</t></is></c></row>"
+                        + "</sheetData></worksheet>"));
+        ok(f.text.contains("rel target"),
+                "M3: sheet rel target normalised to the part");
+        f = FileExtract.extract("missing.xlsx", "", zip(
+                "xl/workbook.xml",
+                "<workbook><sheets><sheet name=\"Data\" sheetId=\"1\" "
+                        + "r:id=\"rId9\"/></sheets></workbook>",
+                "xl/_rels/workbook.xml.rels",
+                "<Relationships><Relationship Id=\"rId9\" "
+                        + "Target=\"worksheets/gone.xml\"/></Relationships>",
+                "xl/worksheets/sheet1.xml",
+                "<worksheet><sheetData><row><c r=\"A1\" t=\"inlineStr\">"
+                        + "<is><t>fallback sheet</t></is></c></row>"
+                        + "</sheetData></worksheet>"));
+        ok(f.text.contains("fallback sheet"),
+                "M3: missing rel target falls back to workbook order");
+        f = FileExtract.extract("hidden.pptx", "", zip(
+                "ppt/slides/slide1.xml",
+                "<p:sld show=\"0\"><a:p><a:r><a:t>hidden one</a:t>"
+                        + "</a:r></a:p></p:sld>",
+                "ppt/slides/slide2.xml",
+                "<p:sld show=\"0\"><a:p><a:r><a:t>hidden two</a:t>"
+                        + "</a:r></a:p></p:sld>"));
+        ok(f.error != null && f.error.contains("hidden"),
+                "M3: all-hidden presentation is an honest error");
 
         System.out.println("FileExtract: " + checks + " checks");
     }

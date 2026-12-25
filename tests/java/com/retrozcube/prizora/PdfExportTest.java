@@ -154,6 +154,43 @@ public class PdfExportTest {
         ok(PdfExportCore.titleBlockIndex(h2) == 1,
                 "title block index finds the H2");
 
+
+        // Batch 2 H4: quadratic inline floods stay linear.
+        StringBuilder linkFlood = new StringBuilder();
+        for (int i = 0; i < 50000; i++) linkFlood.append("[a](");
+        t0 = System.nanoTime();
+        PdfExportCore.parse(linkFlood.toString());
+        ok((System.nanoTime() - t0) / 1000000 < 5000,
+                "H4: [a]( flood parses in bounded time");
+        StringBuilder tagFlood = new StringBuilder();
+        for (int i = 0; i < 50000; i++) tagFlood.append("<a ");
+        t0 = System.nanoTime();
+        PdfExportCore.parse(tagFlood.toString());
+        ok((System.nanoTime() - t0) / 1000000 < 5000,
+                "H4: <a flood parses in bounded time");
+        // Deeply nested links: recursion is depth-capped, not a crash.
+        StringBuilder nested = new StringBuilder();
+        for (int i = 0; i < 5000; i++) nested.append('[');
+        nested.append("label");
+        for (int i = 0; i < 5000; i++) nested.append("](https://example.com)");
+        ok(PdfExportCore.parse(nested.toString()) != null,
+                "H4: nested links do not overflow the stack");
+        // A real link still links after the bounds.
+        ok(PdfExportCore.parse("See [docs](https://example.com/x).")
+                        .get(0).plainText()
+                        .contains("docs (https://example.com/x)"),
+                "H4: ordinary links still render label and URL");
+        // Markdown size cap, said in the document.
+        StringBuilder huge = new StringBuilder();
+        for (int i = 0; i < PdfExportCore.MAX_MARKDOWN_CHARS + 5000; i++) {
+            huge.append('x');
+        }
+        List<PdfExportCore.Block> capped =
+                PdfExportCore.parse(huge.toString());
+        String lastText = capped.get(capped.size() - 1).plainText();
+        ok(lastText.contains("Export truncated"),
+                "H4: markdown past the export cap is cut and labelled");
+
         System.out.println("PdfExport: " + checks + " checks");
     }
 }

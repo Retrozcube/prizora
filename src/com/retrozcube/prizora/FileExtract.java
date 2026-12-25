@@ -95,6 +95,12 @@ public final class FileExtract {
             if (left <= 0) { truncated = true; return false; }
             out.append(c); left--; return true;
         }
+        /** Text a sub-parser already spent this budget on (officeText,
+         *  sheetText): appending it to the document must not spend
+         *  again, or every document shrinks as it grows (H1). */
+        void appendPrepaid(StringBuilder out, String text) {
+            if (text != null) out.append(text);
+        }
     }
 
     private static final class ZipData {
@@ -341,7 +347,7 @@ public final class FileExtract {
                     out.truncated = true;
                     break;
                 }
-                String name = entry.getName() == null ? "" : entry.getName();
+                String name = normalizeZipName(entry.getName());
                 boolean wanted = !entry.isDirectory()
                         && (name.endsWith(".xml") || name.endsWith(".rels")
                         || "mimetype".equals(name))
@@ -384,6 +390,63 @@ public final class FileExtract {
         return out;
     }
 
+    /** Zip entry names as generators actually write them: backslashes,
+     *  ./ and ../ segments, doubled slashes, a leading slash, and
+     *  case that differs from the spec's (Word/Document.XML). All
+     *  lookups here are by the normalised lowercase name; no name
+     *  from inside a zip ever touches the filesystem. */
+    static String normalizeZipName(String name) {
+        if (name == null) return "";
+        String path = name.replace('\\', '/');
+        List<String> parts = new ArrayList<String>();
+        for (String part : path.split("/")) {
+            if (part.length() == 0 || ".".equals(part)) continue;
+            if ("..".equals(part)) {
+                if (!parts.isEmpty()) parts.remove(parts.size() - 1);
+                continue;
+            }
+            parts.add(part);
+        }
+        StringBuilder out = new StringBuilder();
+        for (String part : parts) {
+            if (out.length() > 0) out.append('/');
+            out.append(part);
+        }
+        return out.toString().toLowerCase(Locale.US);
+    }
+
+    /** A relationship target, resolved against its part's folder:
+     *  absolute (/xl/...), relative with ./ ../ segments, backslashes
+     *  and percent-escapes all land on the normalised zip name.
+     *  An external target (a URL) resolves to "" -- never fetched. */
+    static String normalizeRelTarget(String target, String baseDir) {
+        if (target == null) return "";
+        String t = percentDecode(target.trim()).replace('\\', '/');
+        if (t.length() == 0 || t.contains("://")) return "";
+        if (t.startsWith("/")) return normalizeZipName(t);
+        return normalizeZipName(baseDir + "/" + t);
+    }
+
+    private static String percentDecode(String s) {
+        if (s.indexOf('%') < 0) return s;
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '%' && i + 2 < s.length()) {
+                int hi = Character.digit(s.charAt(i + 1), 16);
+                int lo = Character.digit(s.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    bytes.write((hi << 4) | lo);
+                    i += 2;
+                    continue;
+                }
+            }
+            byte[] encoded = String.valueOf(c).getBytes(Charset.forName("UTF-8"));
+            bytes.write(encoded, 0, encoded.length);
+        }
+        return new String(bytes.toByteArray(), Charset.forName("UTF-8"));
+    }
+
     private static final class SheetInfo {
         String name = "";
         String state = "visible";
@@ -394,22 +457,27 @@ public final class FileExtract {
         ZipData zip = unzip(data);
         Map<String, byte[]> files = zip.files;
         Budget budget = new Budget(MAX_TEXT_CHARS);
+        boolean partTruncated = false;
         if (files.containsKey("word/document.xml")) {
             Result r = new Result();
             r.kind = "docx";
             StringBuilder text = new StringBuilder();
-            budget.append(text, officeText(xml(files.get("word/document.xml")), "w", budget));
+            XmlPart document = xmlPart(files.get("word/document.xml"));
+            partTruncated |= document.truncated;
+            budget.appendPrepaid(text, officeText(document.text, "w", budget));
             for (String extra : new String[]{"word/footnotes.xml", "word/endnotes.xml"}) {
                 if (files.containsKey(extra) && budget.left > 0) {
-                    String notes = officeText(xml(files.get(extra)), "w", budget).trim();
+                    XmlPart notesPart = xmlPart(files.get(extra));
+                    partTruncated |= notesPart.truncated;
+                    String notes = officeText(notesPart.text, "w", budget).trim();
                     if (notes.length() > 0) {
                         budget.append(text, "\n\n[Notes]\n");
-                        budget.append(text, notes);
+                        budget.appendPrepaid(text, notes);
                     }
                 }
             }
             r.text = tidy(text.toString());
-            r.truncated = zip.truncated || budget.truncated;
+            r.truncated = zip.truncated || budget.truncated || partTruncated;
             return r.text.trim().length() == 0
                     ? fail("No readable text came out of that Word document -- it may be pictures of pages. A PDF copy would let Prizora offer page photos instead.")
                     : r;
@@ -430,57 +498,102 @@ public final class FileExtract {
             StringBuilder text = new StringBuilder();
             int shown = 0;
             for (int i = 0; i < slides.size() && budget.left > 0; i++) {
-                String slideXml = xml(files.get(slides.get(i)));
-                if (isHiddenSlide(slideXml)) continue;
+                XmlPart slidePart = xmlPart(files.get(slides.get(i)));
+                partTruncated |= slidePart.truncated;
+                if (isHiddenSlide(slidePart.text)) continue;
                 shown++;
                 if (text.length() > 0) budget.append(text, "\n\n");
                 budget.append(text, "[Slide " + shown + "]\n");
-                String slide = officeText(slideXml, "a", budget).trim();
-                budget.append(text, slide.length() == 0 ? "[no text on this slide]" : slide);
+                String slide = officeText(slidePart.text, "a", budget).trim();
+                if (slide.length() == 0) {
+                    budget.append(text, "[no text on this slide]");
+                } else {
+                    budget.appendPrepaid(text, slide);
+                }
+            }
+            if (shown == 0) {
+                return fail("Every slide in that presentation is hidden, "
+                        + "so there is no slide text to read. Unhide a slide "
+                        + "or attach a PDF copy instead.");
             }
             r.pages = shown;
             r.text = tidy(text.toString());
-            r.truncated = zip.truncated || budget.truncated;
+            r.truncated = zip.truncated || budget.truncated || partTruncated;
             return r;
         }
         if (!sheets.isEmpty()) {
             Result r = new Result();
             r.kind = "xlsx";
-            SharedStrings shared = sharedStrings(files.get("xl/sharedStrings.xml"));
-            List<SheetInfo> infos = sheetInfos(files);
+            SharedStrings shared = sharedStrings(files.get("xl/sharedstrings.xml"));
+            SheetInfos infos = sheetInfos(files);
+            XlsxStyles styles = xlsxStyles(files.get("xl/styles.xml"));
+            partTruncated |= shared.truncated || infos.truncated
+                    || styles.truncated;
             StringBuilder text = new StringBuilder();
             int shown = 0;
-            if (!infos.isEmpty()) {
-                for (SheetInfo info : infos) {
+            if (!infos.infos.isEmpty()) {
+                Collections.sort(sheets, BY_NUMBER);
+                java.util.Set<String> used = new HashSet<String>();
+                for (int idx = 0; idx < infos.infos.size(); idx++) {
+                    SheetInfo info = infos.infos.get(idx);
                     if (budget.left <= 0) break;
                     if (!"visible".equals(info.state)) continue;
-                    byte[] sheet = files.get(info.target);
-                    if (sheet == null) continue;
+                    String target = info.target;
+                    if (target == null || !files.containsKey(target)
+                            || used.contains(target)) {
+                        /* The relationship named a part that is not
+                           in the package (or named one twice): fall
+                           back to workbook order rather than silently
+                           dropping the sheet (M3). */
+                        target = null;
+                        String byOrder = "xl/worksheets/sheet"
+                                + (idx + 1) + ".xml";
+                        if (files.containsKey(byOrder)
+                                && !used.contains(byOrder)) {
+                            target = byOrder;
+                        } else {
+                            for (String candidate : sheets) {
+                                if (!used.contains(candidate)) {
+                                    target = candidate;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (target == null) continue;
+                    used.add(target);
+                    XmlPart sheetPart = xmlPart(files.get(target));
+                    partTruncated |= sheetPart.truncated;
                     shown++;
                     if (text.length() > 0) budget.append(text, "\n\n");
                     budget.append(text, "[Sheet: " + info.name + "]\n");
-                    budget.append(text, sheetText(xml(sheet), shared.values, budget));
+                    budget.appendPrepaid(text, sheetText(sheetPart.text,
+                            shared.values, budget, styles, infos.date1904));
                 }
             } else {
                 Collections.sort(sheets, BY_NUMBER);
                 for (int i = 0; i < sheets.size() && budget.left > 0; i++) {
+                    XmlPart sheetPart = xmlPart(files.get(sheets.get(i)));
+                    partTruncated |= sheetPart.truncated;
                     shown++;
                     if (text.length() > 0) budget.append(text, "\n\n");
                     budget.append(text, "[Sheet: " + (i + 1) + "]\n");
-                    budget.append(text, sheetText(xml(files.get(sheets.get(i))), shared.values, budget));
+                    budget.appendPrepaid(text, sheetText(sheetPart.text,
+                            shared.values, budget, styles, infos.date1904));
                 }
             }
             r.pages = shown;
             r.text = tidy(text.toString());
-            r.truncated = zip.truncated || budget.truncated || shared.truncated;
+            r.truncated = zip.truncated || budget.truncated || partTruncated;
             return r.text.trim().length() == 0
                     ? fail("That spreadsheet came out empty.") : r;
         }
         if (files.containsKey("content.xml")) {
             Result r = new Result();
             r.kind = "odt";
-            r.text = tidy(openDocumentText(xml(files.get("content.xml")), budget));
-            r.truncated = zip.truncated || budget.truncated;
+            XmlPart content = xmlPart(files.get("content.xml"));
+            r.text = tidy(openDocumentText(content.text, budget));
+            r.truncated = zip.truncated || budget.truncated || content.truncated;
             return r.text.trim().length() == 0
                     ? fail("No readable text came out of that document.") : r;
         }
@@ -519,22 +632,42 @@ public final class FileExtract {
         return last;
     }
 
-    private static String xml(byte[] data) {
-        if (data == null) {
-            return "";
-        }
+    /** One XML part, decoded. A part over the decode cap is cut --
+     *  and says so in truncated, instead of the cut text posing as
+     *  the whole document (H2). The same clipped bytes are decoded
+     *  whichever way they decode; the old code fell back to decoding
+     *  the full part as UTF-8, so one document could come out in
+     *  two different encodings depending on where the cut fell. */
+    static final class XmlPart {
+        String text = "";
+        boolean truncated;
+    }
+
+    private static final int MAX_XML_PART_BYTES = 4 * 1024 * 1024;
+
+    static XmlPart xmlPart(byte[] data) {
+        XmlPart part = new XmlPart();
+        if (data == null) return part;
         byte[] textData = data;
-        boolean textClipped = false;
-        if (data.length > 4 * 1024 * 1024) {
-            // Stored text is capped at 2M chars; decoding a whole
-            // 64 MB text file first only spends memory to throw it away.
-            int take = 4 * 1024 * 1024;
+        if (data.length > MAX_XML_PART_BYTES) {
+            int take = MAX_XML_PART_BYTES;
             if ((data[0] & 0xFF) == 0xFF || (data[0] & 0xFF) == 0xFE) take &= ~1;
             textData = java.util.Arrays.copyOf(data, take);
-            textClipped = true;
+            part.truncated = true;
         }
         String text = decodeText(textData);
-        return text == null ? new String(data, Charset.forName("UTF-8")) : text;
+        if (text == null && part.truncated) {
+            // The cut may have split a UTF-8 sequence at the tail;
+            // dropping those few bytes beats re-reading the whole
+            // part as windows-1252 soup.
+            for (int drop = 1; drop <= 4 && text == null; drop++) {
+                text = decodeText(java.util.Arrays.copyOf(
+                        textData, textData.length - drop));
+            }
+        }
+        part.text = text == null
+                ? new String(textData, Charset.forName("UTF-8")) : text;
+        return part;
     }
 
     static String unescapeXml(String s) {
@@ -666,11 +799,14 @@ public final class FileExtract {
         boolean inText = false;
         int deleted = 0;
         int fallback = 0;
+        boolean inRun = false;
+        boolean inRunProps = false;
+        boolean runHidden = false;
         int pos = 0;
         while (pos < xml.length() && budget.left > 0) {
             Tag tag = nextTag(xml, pos);
             int textEnd = tag == null ? xml.length() : tag.start;
-            if (inText && deleted == 0 && fallback == 0 && textEnd > pos) {
+            if (inText && !runHidden && deleted == 0 && fallback == 0 && textEnd > pos) {
                 if (!budget.append(out, unescapeXml(xml.substring(pos, textEnd)))) break;
             }
             if (tag == null) break;
@@ -682,7 +818,26 @@ public final class FileExtract {
                 continue;
             }
             if (local == null) continue;
-            if ("del".equals(local) || "instrText".equals(local)) {
+            if ("r".equals(local)) {
+                if (tag.closing) {
+                    inRun = false; inRunProps = false; runHidden = false;
+                } else if (!tag.selfClosing) {
+                    inRun = true; inRunProps = false; runHidden = false;
+                }
+            } else if ("rPr".equals(local)) {
+                // Only a run's own properties hide its text; a
+                // paragraph mark's rPr (inside pPr) does not.
+                inRunProps = inRun && !tag.closing && !tag.selfClosing;
+            } else if ("vanish".equals(local) && inRunProps && !tag.closing) {
+                // w:vanish: hidden text the reader never sees (M1).
+                // w:val="false" explicitly un-hides it.
+                String val = attr(tag.attrs, "w:val");
+                if (val == null) val = attr(tag.attrs, "val");
+                if (!"0".equals(val) && !"false".equalsIgnoreCase(val == null ? "" : val)
+                        && !"off".equalsIgnoreCase(val == null ? "" : val)) {
+                    runHidden = true;
+                }
+            } else if ("del".equals(local) || "instrText".equals(local)) {
                 if (!tag.selfClosing) deleted = Math.max(0, deleted + (tag.closing ? -1 : 1));
             } else if ("t".equals(local)) {
                 inText = !tag.closing && !tag.selfClosing;
@@ -721,7 +876,9 @@ public final class FileExtract {
     private static SharedStrings sharedStrings(byte[] data) {
         SharedStrings out = new SharedStrings();
         if (data == null) return out;
-        String xml = xml(data);
+        XmlPart part = xmlPart(data);
+        out.truncated = part.truncated;
+        String xml = part.text;
         StringBuilder current = null;
         boolean inText = false;
         long total = 0;
@@ -759,14 +916,23 @@ public final class FileExtract {
         return out;
     }
 
-    private static List<SheetInfo> sheetInfos(Map<String, byte[]> files) {
-        List<SheetInfo> out = new ArrayList<SheetInfo>();
+    private static final class SheetInfos {
+        final List<SheetInfo> infos = new ArrayList<SheetInfo>();
+        boolean truncated;
+        boolean date1904;
+    }
+
+    private static SheetInfos sheetInfos(Map<String, byte[]> files) {
+        SheetInfos result = new SheetInfos();
+        List<SheetInfo> out = result.infos;
         byte[] workbook = files.get("xl/workbook.xml");
-        if (workbook == null) return out;
+        if (workbook == null) return result;
         Map<String, String> rels = new LinkedHashMap<String, String>();
         byte[] relData = files.get("xl/_rels/workbook.xml.rels");
         if (relData != null) {
-            String relXml = xml(relData);
+            XmlPart relPart = xmlPart(relData);
+            result.truncated |= relPart.truncated;
+            String relXml = relPart.text;
             int pos = 0;
             Tag tag;
             while ((tag = nextTag(relXml, pos)) != null) {
@@ -775,18 +941,24 @@ public final class FileExtract {
                     String id = attr(tag.attrs, "Id");
                     String target = attr(tag.attrs, "Target");
                     if (id != null && target != null) {
-                        if (target.startsWith("/")) target = target.substring(1);
-                        else if (!target.startsWith("xl/")) target = "xl/" + target;
-                        rels.put(id, target.replace("/./", "/"));
+                        rels.put(id, normalizeRelTarget(target, "xl"));
                     }
                 }
             }
         }
-        String xml = xml(workbook);
+        XmlPart workbookPart = xmlPart(workbook);
+        result.truncated |= workbookPart.truncated;
+        String xml = workbookPart.text;
         int pos = 0;
         Tag tag;
         while ((tag = nextTag(xml, pos)) != null && out.size() < 1000) {
             pos = tag.end;
+            if ("workbookPr".equals(tag.name) && !tag.closing) {
+                String date1904 = attr(tag.attrs, "date1904");
+                result.date1904 = "1".equals(date1904)
+                        || "true".equalsIgnoreCase(date1904 == null ? "" : date1904);
+                continue;
+            }
             if (!"sheet".equals(tag.name) || tag.closing) continue;
             SheetInfo info = new SheetInfo();
             info.name = attr(tag.attrs, "name");
@@ -803,7 +975,7 @@ public final class FileExtract {
             }
             out.add(info);
         }
-        return out;
+        return result;
     }
 
     /**
@@ -811,7 +983,8 @@ public final class FileExtract {
      * budget: a tiny file repeating one huge shared string stops at
      * the stored-text cap instead of expanding without bound.
      */
-    static String sheetText(String xml, List<String> shared, Budget budget) {
+    static String sheetText(String xml, List<String> shared, Budget budget,
+                            XlsxStyles styles, boolean date1904) {
         StringBuilder out = new StringBuilder();
         java.util.Set<Integer> hiddenCols = new HashSet<Integer>();
         List<String> cells = null;
@@ -831,6 +1004,7 @@ public final class FileExtract {
                 String text = unescapeXml(xml.substring(pos, textEnd));
                 int room = MAX_SHARED_ITEM - cellText.length();
                 cellText.append(text, 0, Math.min(room, text.length()));
+                if (text.length() > room) budget.truncated = true;
             }
             if (tag == null) break;
             pos = tag.end;
@@ -865,13 +1039,14 @@ public final class FileExtract {
                 inValue = false;
                 inInline = false;
                 if (tag.selfClosing) {
-                    finishCell(cells, cellAttrs, "", "", hiddenCols);
+                    finishCell(cells, cellAttrs, "", "", hiddenCols, shared,
+                            styles, date1904);
                     cellAttrs = null;
                     cellText = null;
                 }
             } else if ("c".equals(tag.name) && tag.closing && cells != null && cellAttrs != null) {
                 finishCell(cells, cellAttrs, cellText == null ? "" : cellText.toString(),
-                        valueKind, hiddenCols, shared);
+                        valueKind, hiddenCols, shared, styles, date1904);
                 cellAttrs = null;
                 cellText = null;
                 inValue = false;
@@ -888,13 +1063,9 @@ public final class FileExtract {
     }
 
     private static void finishCell(List<String> cells, String attrs, String raw,
-                                   String valueKind, java.util.Set<Integer> hiddenCols) {
-        finishCell(cells, attrs, raw, valueKind, hiddenCols, null);
-    }
-
-    private static void finishCell(List<String> cells, String attrs, String raw,
                                    String valueKind, java.util.Set<Integer> hiddenCols,
-                                   List<String> shared) {
+                                   List<String> shared, XlsxStyles styles,
+                                   boolean date1904) {
         String ref = attr(attrs, "r");
         int column = cells.size();
         if (ref != null) {
@@ -911,10 +1082,283 @@ public final class FileExtract {
             value = at >= 0 && at < shared.size() ? shared.get(at) : "";
         } else if ("b".equals(kind)) {
             value = "1".equals(value.trim()) ? "TRUE" : "FALSE";
+        } else if (kind == null || "n".equals(kind)) {
+            // A bare serial is not what the reader sees: the cell's
+            // number format says date, percent or currency (M2).
+            value = formatCellNumber(value.trim(),
+                    styles == null ? "" : styles.formatFor(attrs), date1904);
         }
         value = oneLine(value);
         if (column < cells.size()) cells.set(column, value);
         else cells.add(value);
+    }
+
+    /** xl/styles.xml: the number format each cell style (s="n")
+     *  carries, custom formats and the built-in ids alike. */
+    static final class XlsxStyles {
+        final List<String> xfFormats = new ArrayList<String>();
+        boolean truncated;
+
+        String formatFor(String cellAttrs) {
+            int at = parseInt(attr(cellAttrs, "s"), -1);
+            return at >= 0 && at < xfFormats.size() ? xfFormats.get(at) : "";
+        }
+    }
+
+    private static XlsxStyles xlsxStyles(byte[] data) {
+        XlsxStyles out = new XlsxStyles();
+        if (data == null) return out;
+        XmlPart part = xmlPart(data);
+        out.truncated = part.truncated;
+        String xml = part.text;
+        Map<Integer, String> custom = new LinkedHashMap<Integer, String>();
+        boolean inCellXfs = false;
+        int pos = 0;
+        Tag tag;
+        while ((tag = nextTag(xml, pos)) != null) {
+            pos = tag.end;
+            if ("numFmt".equals(tag.name) && !tag.closing) {
+                int id = parseInt(attr(tag.attrs, "numFmtId"), -1);
+                String code = attr(tag.attrs, "formatCode");
+                if (id >= 0 && code != null) custom.put(id, code);
+            } else if ("cellXfs".equals(tag.name)) {
+                inCellXfs = !tag.closing && !tag.selfClosing;
+            } else if (inCellXfs && "xf".equals(tag.name) && !tag.closing
+                    && out.xfFormats.size() < 10000) {
+                int id = parseInt(attr(tag.attrs, "numFmtId"), 0);
+                String code = custom.get(id);
+                out.xfFormats.add(code != null ? code : builtinFormat(id));
+            }
+        }
+        return out;
+    }
+
+    private static String builtinFormat(int id) {
+        switch (id) {
+            case 1: return "0";
+            case 2: return "0.00";
+            case 3: return "#,##0";
+            case 4: return "#,##0.00";
+            case 9: return "0%";
+            case 10: return "0.00%";
+            case 11: return "0.00E+00";
+            case 14: return "m/d/yyyy";
+            case 15: return "d-mmm-yy";
+            case 16: return "d-mmm";
+            case 17: return "mmm-yy";
+            case 18: return "h:mm AM/PM";
+            case 19: return "h:mm:ss AM/PM";
+            case 20: return "h:mm";
+            case 21: return "h:mm:ss";
+            case 22: return "m/d/yy h:mm";
+            case 37: return "#,##0;(#,##0)";
+            case 38: return "#,##0;[Red](#,##0)";
+            case 39: return "#,##0.00;(#,##0.00)";
+            case 40: return "#,##0.00;[Red](#,##0.00)";
+            case 44: return "_(\"$\"* #,##0.00_);_(\"$\"* (#,##0.00);_(\"$\"* \"-\"??_);_(@_)";
+            case 45: return "mm:ss";
+            case 46: return "[h]:mm:ss";
+            case 47: return "mm:ss.0";
+            case 48: return "##0.0E+0";
+            default: return "";
+        }
+    }
+
+    /**
+     * A numeric cell as its format shows it: a date serial becomes
+     * a date, 0.15 under 0.00% becomes 15.00%, money keeps its
+     * symbol and grouping. Anything unrecognised stays the raw
+     * value -- a plain number needs no dressing up.
+     */
+    static String formatCellNumber(String raw, String format, boolean date1904) {
+        if (raw == null || raw.length() == 0 || format == null
+                || format.length() == 0) {
+            return raw == null ? "" : raw;
+        }
+        double value;
+        try {
+            value = Double.parseDouble(raw);
+        } catch (NumberFormatException e) {
+            return raw;
+        }
+        if (Double.isNaN(value) || Double.isInfinite(value)) return raw;
+        String code = format;
+        // First section only, unless it is the negative section of
+        // an accounting format, which the parens check below reads.
+        boolean accountingParens = code.contains(";(")
+                || code.contains(" (") && code.contains(")");
+        String first = code;
+        int semi = sectionBreak(code);
+        if (semi >= 0) first = code.substring(0, semi);
+        String currency = currencySymbol(first);
+        boolean elapsed = first.contains("[h]") || first.contains("[H]")
+                || first.contains("[m]") || first.contains("[s]");
+        String clean = cleanFormat(first).toLowerCase(Locale.US);
+        if (clean.contains("%")) {
+            int decimals = decimalsIn(clean, clean.indexOf('%'));
+            return grouped(value * 100.0, decimals, clean.contains(",")) + "%";
+        }
+        if (currency != null) {
+            int decimals = decimalsIn(clean, clean.length());
+            String amount = grouped(Math.abs(value), decimals, true);
+            if (value < 0) {
+                return accountingParens
+                        ? "(" + currency + amount + ")"
+                        : "-" + currency + amount;
+            }
+            return currency + amount;
+        }
+        if (elapsed) {
+            long totalSeconds = Math.round(Math.abs(value) * 86400.0);
+            long hours = totalSeconds / 3600;
+            long minutes = (totalSeconds % 3600) / 60;
+            long seconds = totalSeconds % 60;
+            return (value < 0 ? "-" : "") + hours + ":"
+                    + two(minutes) + ":" + two(seconds);
+        }
+        boolean hasDate = clean.contains("y") || clean.contains("d")
+                || (clean.contains("m") && (clean.contains("/")
+                        || clean.contains("-")));
+        boolean hasTime = clean.contains("h") || clean.contains(":m")
+                || clean.contains(":s") || clean.contains("am/pm")
+                || clean.contains("a/p");
+        if ((hasDate || hasTime) && value >= 0) {
+            return formatSerial(value, date1904, hasDate, hasTime,
+                    clean.contains("s"));
+        }
+        if (clean.contains("e+") || clean.contains("e-")) {
+            int decimals = decimalsIn(clean, clean.indexOf('e'));
+            return String.format(Locale.US, "%." + decimals + "E", value);
+        }
+        if (clean.contains("0") || clean.contains("#")) {
+            if (clean.contains("?/")) return raw;   // fractions stay raw
+            int decimals = decimalsIn(clean, clean.length());
+            boolean grouping = clean.contains(",");
+            if (!grouping && decimals == 0 && clean.indexOf('.') < 0) {
+                return raw;     // a plain integer format changes nothing
+            }
+            String out = grouped(Math.abs(value), decimals, grouping);
+            if (value < 0) {
+                return accountingParens ? "(" + out + ")" : "-" + out;
+            }
+            return out;
+        }
+        return raw;
+    }
+
+    /** ';' outside quotes/brackets separates format sections. */
+    private static int sectionBreak(String code) {
+        boolean quoted = false;
+        int brackets = 0;
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == '"') quoted = !quoted;
+            else if (!quoted && c == '[') brackets++;
+            else if (!quoted && c == ']') brackets = Math.max(0, brackets - 1);
+            else if (!quoted && brackets == 0 && c == ';') return i;
+        }
+        return -1;
+    }
+
+    private static String currencySymbol(String code) {
+        int at = code.indexOf("[$");
+        if (at >= 0) {
+            int end = code.indexOf(']', at);
+            String inside = end > at ? code.substring(at + 2, end) : "";
+            int dash = inside.indexOf('-');
+            String symbol = (dash >= 0 ? inside.substring(0, dash) : inside).trim();
+            if (symbol.length() > 0) return symbol;
+        }
+        // The symbol is usually a quoted literal: "$"#,##0.00.
+        for (String symbol : new String[]{"$", "\u20AC", "\u00A3", "\u00A5"}) {
+            if (code.contains("\"" + symbol + "\"")
+                    || code.contains("\\" + symbol)) return symbol;
+        }
+        String clean = cleanFormat(code);
+        for (String symbol : new String[]{"$", "\u20AC", "\u00A3", "\u00A5"}) {
+            if (clean.contains(symbol)) return symbol;
+        }
+        return null;
+    }
+
+    /** Format code with quoted literals, [colour]/[locale] blocks
+     *  and backslash escapes removed, so token checks see only the
+     *  pattern itself. */
+    private static String cleanFormat(String code) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == '"') {
+                int end = code.indexOf('"', i + 1);
+                i = end < 0 ? code.length() : end;
+            } else if (c == '[') {
+                int end = code.indexOf(']', i + 1);
+                i = end < 0 ? code.length() : end;
+            } else if (c == '\\' || c == '_' || c == '*') {
+                i++;    // escape / pad / fill: the next char is literal
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    private static int decimalsIn(String clean, int before) {
+        int dot = clean.indexOf('.');
+        if (dot < 0 || dot >= before) return 0;
+        int decimals = 0;
+        for (int i = dot + 1; i < before && i < clean.length(); i++) {
+            char c = clean.charAt(i);
+            if (c == '0' || c == '#') decimals++;
+            else break;
+        }
+        return Math.min(decimals, 10);
+    }
+
+    private static String grouped(double value, int decimals, boolean grouping) {
+        return String.format(Locale.US,
+                (grouping ? "%," : "%") + "." + decimals + "f", value);
+    }
+
+    private static String two(long value) {
+        return value < 10 ? "0" + value : String.valueOf(value);
+    }
+
+    /** Excel serial -> ISO date/time, the unambiguous form. The
+     *  1900 system keeps its famous fake 29 Feb 1900 (serial 60)
+     *  mapped to 28 Feb so serial 61 is 1 Mar as Excel shows it. */
+    private static String formatSerial(double serial, boolean date1904,
+                                       boolean hasDate, boolean hasTime,
+                                       boolean hasSeconds) {
+        long days = (long) Math.floor(serial);
+        long seconds = Math.round((serial - days) * 86400.0);
+        if (seconds >= 86400) { days++; seconds -= 86400; }
+        String time = two(seconds / 3600) + ":"
+                + two((seconds % 3600) / 60)
+                + (hasSeconds || seconds % 60 != 0
+                        ? ":" + two(seconds % 60) : "");
+        if (!hasDate) return time;
+        long unixDays = date1904 ? days - 24107
+                : days <= 59 ? days - 25568 : days - 25569;
+        int[] ymd = civilFromDays(unixDays);
+        String date = String.format(Locale.US, "%04d-%02d-%02d",
+                ymd[0], ymd[1], ymd[2]);
+        return hasTime ? date + " " + time : date;
+    }
+
+    /** Days since 1970-01-01 -> {year, month, day} (Hinnant's
+     *  civil-from-days; no timezone anywhere near a spreadsheet). */
+    private static int[] civilFromDays(long z) {
+        z += 719468;
+        long era = (z >= 0 ? z : z - 146096) / 146097;
+        long doe = z - era * 146097;
+        long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        long y = yoe + era * 400;
+        long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        long mp = (5 * doy + 2) / 153;
+        long d = doy - (153 * mp + 2) / 5 + 1;
+        long m = mp < 10 ? mp + 3 : mp - 9;
+        return new int[]{(int) (y + (m <= 2 ? 1 : 0)), (int) m, (int) d};
     }
 
     private static int parseInt(String s, int fallback) {

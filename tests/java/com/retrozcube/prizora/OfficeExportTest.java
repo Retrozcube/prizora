@@ -356,6 +356,72 @@ public class OfficeExportTest {
                 && numBook.get("xl/styles.xml").contains("0.000%"),
                 "percent keeps the decimals it was written with");
 
+
+        // Batch 2 M7: code-only / heading fallback, order preserved.
+        List<OfficeExportCore.Sheet> codeOnly = OfficeExportCore.sheetsOf(
+                "# Script\n\n```python\nprint('one')\nprint('two')\n```\n\n"
+                        + "## Notes\n\nRun it twice.\n", "");
+        StringBuilder codeRows = new StringBuilder();
+        for (List<String> row : codeOnly.get(0).rows) {
+            codeRows.append(row.get(0)).append('|');
+        }
+        ok(codeRows.toString().contains("print('one')|print('two')|")
+                && codeRows.toString().contains("Notes|Run it twice.|")
+                && !codeRows.toString().contains("(empty)"),
+                "M7: code-only reply exports code and headings in order");
+        List<OfficeExportCore.Sheet> ordered = OfficeExportCore.sheetsOf(
+                "# Costs\n\nBefore the list.\n\n- Rent: $900\n\n"
+                        + "```\ncode line\n```\n\nAfter everything.\n", "");
+        StringBuilder orderedRows = new StringBuilder();
+        for (List<String> row : ordered.get(0).rows) {
+            orderedRows.append(row.get(0)).append('|');
+        }
+        ok(orderedRows.toString().equals(
+                        "Item|Before the list.|Rent|code line|After everything.|"),
+                "M7: prose and code keep their place around a list");
+
+        // Batch 2 M6: total spreadsheet work is capped.
+        StringBuilder bigCsv = new StringBuilder("# Big\n\n```csv\n");
+        for (int i = 0; i < 40000; i++) bigCsv.append("a,b,c,d,e,f,g,h\n");
+        bigCsv.append("```\n");
+        List<OfficeExportCore.Sheet> cappedSheets =
+                OfficeExportCore.sheetsOf(bigCsv.toString(), "");
+        long totalCells = 0;
+        for (OfficeExportCore.Sheet sh : cappedSheets) {
+            for (List<String> row : sh.rows) totalCells += row.size();
+        }
+        ok(totalCells <= OfficeExportCore.MAX_TOTAL_CELLS,
+                "M6: spreadsheet cells capped in total, not per sheet");
+        long t0 = System.nanoTime();
+        StringBuilder formulaCells = new StringBuilder("| A |\n|-|\n");
+        for (int i = 0; i < 5000; i++) formulaCells.append("| =SUM(A1:A9) |\n");
+        unzip(OfficeExportCore.xlsx(formulaCells.toString(), ""));
+        ok((System.nanoTime() - t0) / 1000000 < 10000,
+                "M6: formula-heavy sheet builds in bounded time");
+
+        // Batch 2 M8: a wide table fits the Word page width.
+        StringBuilder wide = new StringBuilder("# Wide\n\n|");
+        for (int c = 0; c < 32; c++) wide.append(" C").append(c).append(" |");
+        wide.append("\n|");
+        for (int c = 0; c < 32; c++) wide.append("---|");
+        wide.append("\n|");
+        for (int c = 0; c < 32; c++) wide.append(" v").append(c).append(" |");
+        wide.append("\n");
+        String wideDoc = unzip(OfficeExportCore.docx(
+                wide.toString(), "")).get("word/document.xml");
+        java.util.regex.Matcher grid = java.util.regex.Pattern
+                .compile("<w:gridCol w:w=\"(\\d+)\"/>").matcher(wideDoc);
+        int gridSum = 0;
+        int gridCols = 0;
+        while (grid.find()) {
+            gridSum += Integer.parseInt(grid.group(1));
+            gridCols++;
+        }
+        ok(gridCols == 32 && gridSum == 9638
+                && wideDoc.contains("<w:tblW w:w=\"9638\"")
+                && wideDoc.contains("<w:sz w:val=\"14\"/>"),
+                "M8: 32-column Word table sums to the page, type shrinks");
+
         System.out.println("OfficeExport: " + checks + " checks");
     }
 }

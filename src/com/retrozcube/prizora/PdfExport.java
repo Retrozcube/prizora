@@ -81,22 +81,25 @@ final class PdfExport {
 
     private byte[] run() throws IOException {
         doc = new PdfDocument();
-        pageNo = 0;
-        startPage(true);
-        drawTitleBlock();
-        int titleIndex = PdfExportCore.titleBlockIndex(blocks);
-        for (int i = 0; i < blocks.size(); i++) {
-            if (i == titleIndex) continue;
-            drawBlock(blocks.get(i));
-        }
-        finishPage();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
         try {
+            pageNo = 0;
+            startPage(true);
+            drawTitleBlock();
+            int titleIndex = PdfExportCore.titleBlockIndex(blocks);
+            for (int i = 0; i < blocks.size(); i++) {
+                if (i == titleIndex) continue;
+                drawBlock(blocks.get(i));
+            }
+            finishPage();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
             doc.writeTo(out);
+            return out.toByteArray();
         } finally {
-            doc.close();
+            // Closed on every path, including a throw mid-draw (M8):
+            // an unclosed PdfDocument leaks its native pages.
+            try { doc.close(); } catch (Exception ignored) { }
+            doc = null;
         }
-        return out.toByteArray();
     }
 
     // ---- pages -------------------------------------------------------
@@ -298,37 +301,79 @@ final class PdfExport {
         int cols = Math.max(1, b.columns);
         int rows = b.rows.size() / cols;
         if (rows == 0) return;
+        // Wide tables (M8): shrink the type and padding with the
+        // column count so cells wrap inside their own column
+        // instead of overlapping the next one.
+        tableFontSize = cols > 16 ? 6f : cols > 10 ? 7f
+                : cols > 6 ? 8f : 9.5f;
         float[] widths = columnWidths(b, cols);
         for (int r = 0; r < rows; r++) {
+            float before = y;
             drawTableRow(b, r, widths, r == 0);
             if (r == 0) {
                 // Header repeats if the table runs over a page; handled
                 // inside drawTableRow's page break via this flag.
                 headerRow = b;
                 headerWidths = widths;
+                headerHeight = y - before;
             }
         }
         headerRow = null;
         headerWidths = null;
+        headerHeight = 0f;
+        tableFontSize = 9.5f;
         y += 9f;
     }
 
     private PdfExportCore.Block headerRow;
     private float[] headerWidths;
+    private float headerHeight;
+    private boolean drawingHeaderRepeat;
+    private float tableFontSize = 9.5f;
+
+    /**
+     * Repeat the header at a page break -- but only when it fits
+     * comfortably on a page. A header taller than half the page
+     * would fill every fresh page and the row that triggered the
+     * break would never advance: an endless header loop until the
+     * page cap threw (M8).
+     */
+    private void repeatHeader() {
+        if (headerRow == null || headerWidths == null
+                || drawingHeaderRepeat
+                || headerHeight > (BOTTOM - TOP) / 2f) {
+            return;
+        }
+        drawingHeaderRepeat = true;
+        try {
+            drawTableRow(headerRow, 0, headerWidths, true);
+        } finally {
+            drawingHeaderRepeat = false;
+        }
+    }
 
     private float[] columnWidths(PdfExportCore.Block b, int cols) {
         float[] want = new float[cols];
-        Paint measure = paint(9.5f, INK, false, false);
+        Paint measure = paint(tableFontSize, INK, false, false);
+        float minWant = cols > 16 ? 14f : cols > 10 ? 20f : 30f;
         for (int i = 0; i < b.rows.size(); i++) {
-            String text = "";
-            for (PdfExportCore.Run run : b.rows.get(i)) text += run.text;
-            float w = measure.measureText(clean(text)) + 14f;
+            // Only the first stretch of a cell can affect its width
+            // (capped below); measuring a huge cell whole is waste.
+            StringBuilder text = new StringBuilder();
+            for (PdfExportCore.Run run : b.rows.get(i)) {
+                if (text.length() >= 200) break;
+                text.append(run.text);
+            }
+            float w = measure.measureText(clean(
+                    text.length() > 200
+                            ? text.substring(0, 200) : text.toString()))
+                    + 14f;
             int col = i % cols;
             want[col] = Math.max(want[col], Math.min(w, 230f));
         }
         float total = 0f;
         for (int i = 0; i < cols; i++) {
-            want[i] = Math.max(want[i], 30f);
+            want[i] = Math.max(want[i], minWant);
             total += want[i];
         }
         float scale = CONTENT_W / total;
@@ -339,6 +384,8 @@ final class PdfExport {
     private void drawTableRow(PdfExportCore.Block b, int row,
                               float[] widths, boolean header) {
         int cols = widths.length;
+        float pad = cols > 16 ? 2f : cols > 10 ? 3f : 6f;
+        float lineHeight = tableFontSize * 1.37f;
         List<List<Line>> cells = new ArrayList<List<Line>>();
         int maxLines = 1;
         for (int c = 0; c < cols; c++) {
@@ -352,8 +399,8 @@ final class PdfExport {
                 }
                 runs = bold;
             }
-            List<Line> lines = wrapRuns(runs, 9.5f,
-                    Math.max(18f, widths[c] - 12f), 0f, 0f);
+            List<Line> lines = wrapRuns(runs, tableFontSize,
+                    Math.max(4f, widths[c] - pad * 2f), 0f, 0f);
             cells.add(lines);
             maxLines = Math.max(maxLines, lines.size());
         }
@@ -363,21 +410,18 @@ final class PdfExport {
            text off the page with no sign anything was lost. */
         int offset = 0;
         while (offset < maxLines) {
-            float height = (maxLines - offset) * 13f + 8f;
+            float height = (maxLines - offset) * lineHeight + 8f;
             if (y + height > BOTTOM) {
-                int fit = (int) ((BOTTOM - y - 8f) / 13f);
+                int fit = (int) ((BOTTOM - y - 8f) / lineHeight);
                 if (fit < 1) {
                     newPage();
-                    if (!header && headerRow != null
-                            && headerWidths != null) {
-                        drawTableRow(headerRow, 0, headerWidths, true);
-                    }
+                    if (!header) repeatHeader();
                     continue;
                 }
-                height = fit * 13f + 8f;
+                height = fit * lineHeight + 8f;
             }
             int take = Math.min(maxLines - offset,
-                    Math.max(1, (int) ((height - 8f) / 13f)));
+                    Math.max(1, (int) ((height - 8f) / lineHeight)));
             float x = MARGIN;
             Paint bg = new Paint();
             bg.setColor(header ? CODE_BG : Color.WHITE);
@@ -391,8 +435,8 @@ final class PdfExport {
                 List<Line> lines = cells.get(c);
                 for (int li = offset;
                         li < Math.min(lines.size(), offset + take); li++) {
-                    drawLine(lines.get(li), x + 6f, lineY + 9.5f);
-                    lineY += 13f;
+                    drawLine(lines.get(li), x + pad, lineY + tableFontSize);
+                    lineY += lineHeight;
                 }
                 x += widths[c];
             }
@@ -404,9 +448,7 @@ final class PdfExport {
             offset += take;
             if (offset < maxLines) {
                 newPage();
-                if (!header && headerRow != null && headerWidths != null) {
-                    drawTableRow(headerRow, 0, headerWidths, true);
-                }
+                if (!header) repeatHeader();
             }
         }
     }

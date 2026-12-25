@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.zip.ZipEntry;
+import java.util.regex.Pattern;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -46,6 +47,44 @@ final class OfficeExportCore {
                     + ".wordprocessingml.document";
 
     private OfficeExportCore() { }
+
+    /* Precompiled (M6): these ran per cell / per formula token,
+       recompiling the same patterns thousands of times a sheet. */
+    private static final Pattern SHEET_NAME_BAD_RE =
+            Pattern.compile("[\\[\\]:*?/\\\\]");
+    private static final Pattern WHITESPACE_RE = Pattern.compile("\\s+");
+    private static final Pattern APOSTROPHES_RE =
+            Pattern.compile("^'+|'+$");
+    private static final Pattern CELL_REF_NAME_RE =
+            Pattern.compile("(?i)[A-Za-z]{1,3}[0-9]+");
+    private static final Pattern RC_NAME_RE =
+            Pattern.compile("(?i)R[0-9]*C[0-9]*");
+    private static final Pattern NUMBER_RE = Pattern.compile(
+            "[+-]?(\\d{1,3}(,\\d{3})+|\\d+)(\\.\\d*)?([eE][+-]?\\d+)?");
+    private static final Pattern FRACTION_RE =
+            Pattern.compile("[+-]?\\.\\d+([eE][+-]?\\d+)?");
+    private static final Pattern LEADING_ZERO_RE =
+            Pattern.compile("[+-]?0\\d+(\\.\\d*)?([eE].*)?");
+    private static final Pattern NON_DIGIT_RE = Pattern.compile("[^0-9]");
+    private static final Pattern LEADING_ZEROS_RE = Pattern.compile("^0+");
+    private static final Pattern TAG_RE = Pattern.compile("<[^>]+>");
+    private static final Pattern NUMBERED_MARKER_RE =
+            Pattern.compile("\\d+\\.");
+    private static final Pattern FORMULA_ROW_RANGE_RE =
+            Pattern.compile("\\$?(\\d+)\\s*:\\s*\\$?(\\d+)");
+    private static final Pattern FORMULA_NUMBER_RE =
+            Pattern.compile("(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?");
+    private static final Pattern FORMULA_CELL_RE = Pattern.compile(
+            "\\$?([A-Za-z]{1,3})\\$?(\\d+)"
+                    + "(?:\\s*:\\s*\\$?([A-Za-z]{1,3})\\$?(\\d+))?");
+    private static final Pattern FORMULA_COLUMNS_RE = Pattern.compile(
+            "\\$?([A-Za-z]{1,3})\\s*:\\s*\\$?([A-Za-z]{1,3})");
+    private static final Pattern FORMULA_NAME_RE =
+            Pattern.compile("[A-Za-z][A-Za-z0-9_.]*");
+
+    /** Total cells across every sheet (M6): per-sheet caps alone
+     *  still allowed 64 sheets x 20000 rows x 64 columns of work. */
+    static final int MAX_TOTAL_CELLS = 120000;
 
     // ---- shared ------------------------------------------------------
 
@@ -141,7 +180,12 @@ final class OfficeExportCore {
      */
     static List<Sheet> sheetsOf(String markdown, String titleHint) {
         List<PdfExportCore.Block> blocks = PdfExportCore.parse(markdown);
-        String title = PdfExportCore.titleOf(blocks, titleHint);
+        return sheetsOf(blocks,
+                PdfExportCore.titleOf(blocks, titleHint));
+    }
+
+    private static List<Sheet> sheetsOf(
+            List<PdfExportCore.Block> blocks, String title) {
         List<Sheet> sheets = new ArrayList<Sheet>();
         String heading = null;
         for (PdfExportCore.Block b : blocks) {
@@ -185,67 +229,94 @@ final class OfficeExportCore {
             }
         }
         if (sheets.size() > 64) sheets.subList(64, sheets.size()).clear();
+        /* Total-work cap (M6): the per-sheet caps multiplied out to
+           tens of millions of cells of XML building. Trim from the
+           end, keeping the earliest sheets whole where possible. */
+        int cellsLeft = MAX_TOTAL_CELLS;
+        for (int si = 0; si < sheets.size(); si++) {
+            Sheet sheet = sheets.get(si);
+            int keptRows = 0;
+            for (List<String> row : sheet.rows) {
+                if (cellsLeft <= 0) break;
+                if (row.size() > cellsLeft) {
+                    row.subList(cellsLeft, row.size()).clear();
+                }
+                cellsLeft -= row.size();
+                keptRows++;
+            }
+            if (keptRows < sheet.rows.size()) {
+                sheet.rows.subList(keptRows, sheet.rows.size()).clear();
+            }
+            if (cellsLeft <= 0 && si + 1 < sheets.size()) {
+                sheets.subList(si + 1, sheets.size()).clear();
+                break;
+            }
+        }
         nameSheets(sheets, title);
         return sheets;
     }
 
-    /** No table in the reply: list items (or prose) become the rows. */
+    /**
+     * No table in the reply: every block becomes rows, in the order
+     * it was written (M7). A code-only reply used to export as
+     * "(empty)" and headings vanished; prose around a list used to
+     * be moved after it. The title heading is the sheet name /
+     * header, so it is not repeated as a row; other headings are.
+     */
     private static Sheet fallbackSheet(List<PdfExportCore.Block> blocks,
                                        String title) {
         Sheet sheet = new Sheet();
         sheet.name = title;
-        List<List<String>> items = new ArrayList<List<String>>();
+        boolean hasItems = false;
         boolean split = false;
         for (PdfExportCore.Block b : blocks) {
             if (b.type != PdfExportCore.LIST_ITEM) continue;
             String text = b.plainText().trim();
             if (text.length() == 0) continue;
-            String[] pair = splitPair(text);
-            if (pair != null) split = true;
-            List<String> row = new ArrayList<String>();
-            if (pair != null) {
-                row.add(pair[0]);
-                row.add(pair[1]);
-            } else {
-                row.add(text);
-            }
-            items.add(row);
-        }
-        if (!items.isEmpty()) {
-            List<String> header = new ArrayList<String>();
-            header.add("Item");
-            if (split) header.add("Amount");
-            sheet.rows.add(header);
-            for (List<String> row : items) {
-                while (split && row.size() < 2) row.add("");
-                sheet.rows.add(row);
-            }
-            /* Prose/code around the list is content too; dropping
-               it silently lost half the reply. */
-            for (PdfExportCore.Block b : blocks) {
-                String text = b.type == PdfExportCore.CODE
-                        ? b.code.trim()
-                        : (b.type == PdfExportCore.PARAGRAPH
-                           || b.type == PdfExportCore.QUOTE)
-                          ? b.plainText().trim() : "";
-                if (text.length() == 0) continue;
-                List<String> row = new ArrayList<String>();
-                row.add(text);
-                if (split) row.add("");
-                sheet.rows.add(row);
-            }
-            return sheet;
+            hasItems = true;
+            if (splitPair(text) != null) split = true;
         }
         List<String> header = new ArrayList<String>();
-        header.add(title);
+        if (hasItems) {
+            header.add("Item");
+            if (split) header.add("Amount");
+        } else {
+            header.add(title);
+        }
         sheet.rows.add(header);
-        for (PdfExportCore.Block b : blocks) {
-            if (b.type == PdfExportCore.PARAGRAPH
+        int titleIndex = PdfExportCore.titleBlockIndex(blocks);
+        for (int i = 0; i < blocks.size(); i++) {
+            if (i == titleIndex) continue;
+            PdfExportCore.Block b = blocks.get(i);
+            if (b.type == PdfExportCore.LIST_ITEM) {
+                String text = b.plainText().trim();
+                if (text.length() == 0) continue;
+                String[] pair = splitPair(text);
+                List<String> row = new ArrayList<String>();
+                if (pair != null) {
+                    row.add(pair[0]);
+                    row.add(pair[1]);
+                } else {
+                    row.add(text);
+                    if (split) row.add("");
+                }
+                sheet.rows.add(row);
+            } else if (b.type == PdfExportCore.CODE) {
+                for (String line : b.code.split("\n", -1)) {
+                    if (line.trim().length() == 0) continue;
+                    List<String> row = new ArrayList<String>();
+                    row.add(line);
+                    if (split) row.add("");
+                    sheet.rows.add(row);
+                }
+            } else if (b.type == PdfExportCore.HEADING
+                    || b.type == PdfExportCore.PARAGRAPH
                     || b.type == PdfExportCore.QUOTE) {
                 String text = b.plainText().trim();
                 if (text.length() == 0) continue;
                 List<String> row = new ArrayList<String>();
                 row.add(text);
+                if (split) row.add("");
                 sheet.rows.add(row);
             }
         }
@@ -280,8 +351,9 @@ final class OfficeExportCore {
         List<String> row = new ArrayList<String>();
         StringBuilder cell = new StringBuilder();
         boolean quoted = false;
+        int cells = 0;
         String s = csv == null ? "" : csv;
-        for (int i = 0; i < s.length(); i++) {
+        for (int i = 0; i < s.length() && cells <= MAX_TOTAL_CELLS; i++) {
             char c = s.charAt(i);
             if (quoted) {
                 if (c == '"') {
@@ -297,12 +369,14 @@ final class OfficeExportCore {
             } else if (c == '"' && cell.length() == 0) {
                 quoted = true;
             } else if (c == ',') {
-                row.add(cell.toString().trim());
+                cells++;
+                if (row.size() < 64) row.add(cell.toString().trim());
                 cell.setLength(0);
             } else if (c == '\n' || c == '\r') {
                 if (c == '\r' && i + 1 < s.length()
                         && s.charAt(i + 1) == '\n') i++;
-                row.add(cell.toString().trim());
+                cells++;
+                if (row.size() < 64) row.add(cell.toString().trim());
                 cell.setLength(0);
                 rows.add(row);
                 row = new ArrayList<String>();
@@ -310,8 +384,9 @@ final class OfficeExportCore {
                 cell.append(c);
             }
         }
-        if (cell.length() > 0 || !row.isEmpty()) {
-            row.add(cell.toString().trim());
+        if ((cell.length() > 0 || !row.isEmpty())
+                && cells <= MAX_TOTAL_CELLS) {
+            if (row.size() < 64) row.add(cell.toString().trim());
             rows.add(row);
         }
         // Drop trailing blank rows a final newline leaves behind.
@@ -331,22 +406,24 @@ final class OfficeExportCore {
         for (int i = 0; i < sheets.size(); i++) {
             Sheet sheet = sheets.get(i);
             String name = sheet.name == null ? "" : sheet.name;
-            name = name.replaceAll("[\\[\\]:*?/\\\\]", " ")
-                    .replaceAll("\\s+", " ").trim();
+            name = WHITESPACE_RE.matcher(
+                    SHEET_NAME_BAD_RE.matcher(name).replaceAll(" "))
+                    .replaceAll(" ").trim();
             if (name.length() == 0) {
                 name = sheets.size() == 1 ? title : "Sheet " + (i + 1);
-                name = name.replaceAll("[\\[\\]:*?/\\\\]", " ")
-                        .replaceAll("\\s+", " ").trim();
+                name = WHITESPACE_RE.matcher(
+                        SHEET_NAME_BAD_RE.matcher(name).replaceAll(" "))
+                        .replaceAll(" ").trim();
             }
             name = clipCp(name, 31).trim();
             /* Excel also forbids a leading/trailing apostrophe, the
                reserved name History, and anything that looks like a
                cell reference (Q1, AB12) -- each makes a workbook
                Excel refuses or demands to repair (audit 0.99.4). */
-            name = name.replaceAll("^'+|'+$", "").trim();
+            name = APOSTROPHES_RE.matcher(name).replaceAll("").trim();
             if (name.equalsIgnoreCase("History")
-                    || name.matches("(?i)[A-Za-z]{1,3}[0-9]+")
-                    || name.matches("(?i)R[0-9]*C[0-9]*")
+                    || CELL_REF_NAME_RE.matcher(name).matches()
+                    || RC_NAME_RE.matcher(name).matches()
                     || name.equalsIgnoreCase("C")
                     || name.equalsIgnoreCase("R")) {
                 name = clipCp(name, 25).trim() + " sheet";
@@ -436,20 +513,20 @@ final class OfficeExportCore {
         /* Thousands commas only where thousands go: a 1-3 digit
            head, then groups of exactly three, before any decimal
            point or exponent. */
-        if (!s.matches("[+-]?(\\d{1,3}(,\\d{3})+|\\d+)(\\.\\d*)?"
-                + "([eE][+-]?\\d+)?")
-                && !s.matches("[+-]?\\.\\d+([eE][+-]?\\d+)?")) {
+        if (!NUMBER_RE.matcher(s).matches()
+                && !FRACTION_RE.matcher(s).matches()) {
             return null;
         }
         String digits = s.replace(",", "");
         /* Leading-zero codes (01234) are identifiers, not amounts:
            keep them text so the zeros survive. */
-        if (digits.matches("[+-]?0\\d+(\\.\\d*)?([eE].*)?")
+        if (LEADING_ZERO_RE.matcher(digits).matches()
                 && !money && !percent) return null;
         /* Past 15 significant digits a double silently rounds the
            user's number; keep the exact text instead. */
-        String sig = digits.replaceAll("[^0-9]", "")
-                .replaceAll("^0+", "");
+        String sig = LEADING_ZEROS_RE.matcher(
+                NON_DIGIT_RE.matcher(digits).replaceAll(""))
+                .replaceAll("");
         if (sig.length() > 15) return null;
         try {
             out.value = Double.parseDouble(digits);
@@ -643,19 +720,14 @@ final class OfficeExportCore {
            number 1. and then has .2 left over, which parseAll
            rejects: juxtaposition is not an operator. */
         private boolean numberOrRowRange() {
-            java.util.regex.Matcher rowRange = java.util.regex.Pattern
-                    .compile("\\$?(\\d+)\\s*:\\s*\\$?(\\d+)")
-                    .matcher(s).region(at, s.length());
+            java.util.regex.Matcher rowRange = FORMULA_ROW_RANGE_RE.matcher(s).region(at, s.length());
             if (rowRange.lookingAt()
                     && rowInBounds(rowRange.group(1))
                     && rowInBounds(rowRange.group(2))) {
                 at = rowRange.end();
                 return true;
             }
-            java.util.regex.Matcher number = java.util.regex.Pattern
-                    .compile("(\\d+(\\.\\d*)?|\\.\\d+)"
-                            + "([eE][+-]?\\d+)?")
-                    .matcher(s).region(at, s.length());
+            java.util.regex.Matcher number = FORMULA_NUMBER_RE.matcher(s).region(at, s.length());
             if (!number.lookingAt()) return false;
             at = number.end();
             return true;
@@ -682,11 +754,7 @@ final class OfficeExportCore {
         /* A cell ref or range ($A$1, A1:B2), a whole-column range
            (A:B), TRUE/FALSE, or an allowlisted function call. */
         private boolean referenceOrCall() {
-            java.util.regex.Matcher cell = java.util.regex.Pattern
-                    .compile("\\$?([A-Za-z]{1,3})\\$?(\\d+)"
-                            + "(?:\\s*:\\s*\\$?([A-Za-z]{1,3})"
-                            + "\\$?(\\d+))?")
-                    .matcher(s).region(at, s.length());
+            java.util.regex.Matcher cell = FORMULA_CELL_RE.matcher(s).region(at, s.length());
             if (cell.lookingAt()) {
                 /* A ref immediately followed by a letter, digit or
                    underscore is a longer name, not a ref: A1B,
@@ -711,10 +779,7 @@ final class OfficeExportCore {
                 at = end;
                 return true;
             }
-            java.util.regex.Matcher columns = java.util.regex.Pattern
-                    .compile("\\$?([A-Za-z]{1,3})\\s*:\\s*"
-                            + "\\$?([A-Za-z]{1,3})")
-                    .matcher(s).region(at, s.length());
+            java.util.regex.Matcher columns = FORMULA_COLUMNS_RE.matcher(s).region(at, s.length());
             if (columns.lookingAt()) {
                 int end = columns.end();
                 if (end < s.length()
@@ -729,9 +794,7 @@ final class OfficeExportCore {
                 at = end;
                 return true;
             }
-            java.util.regex.Matcher name = java.util.regex.Pattern
-                    .compile("[A-Za-z][A-Za-z0-9_.]*")
-                    .matcher(s).region(at, s.length());
+            java.util.regex.Matcher name = FORMULA_NAME_RE.matcher(s).region(at, s.length());
             if (!name.lookingAt()) return false;
             String word = name.group().toUpperCase(Locale.US);
             int afterName = name.end();
@@ -953,9 +1016,9 @@ final class OfficeExportCore {
 
     static byte[] xlsx(String markdown, String titleHint)
             throws IOException {
-        List<Sheet> sheets = sheetsOf(markdown, titleHint);
-        String title = PdfExportCore.titleOf(
-                PdfExportCore.parse(markdown), titleHint);
+        List<PdfExportCore.Block> blocks = PdfExportCore.parse(markdown);
+        String title = PdfExportCore.titleOf(blocks, titleHint);
+        List<Sheet> sheets = sheetsOf(blocks, title);
         StringBuilder types = new StringBuilder(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<Types xmlns=\"http://schemas.openxmlformats.org/"
@@ -1031,9 +1094,15 @@ final class OfficeExportCore {
     // ---- Word document -----------------------------------------------
 
     private static String runXml(PdfExportCore.Run run, boolean boldAll) {
+        return runXml(run, boldAll, 0);
+    }
+
+    /** halfPt > 0 sets an explicit size (wide tables, M8). */
+    private static String runXml(PdfExportCore.Run run, boolean boldAll,
+                                 int halfPt) {
         StringBuilder xml = new StringBuilder("<w:r>");
         boolean styled = run.bold || boldAll || run.italic || run.code
-                || majorityRtl(run.text);
+                || majorityRtl(run.text) || halfPt > 0;
         if (styled) {
             xml.append("<w:rPr>");
             if (run.code) {
@@ -1045,6 +1114,9 @@ final class OfficeExportCore {
             if (run.bold || boldAll) xml.append("<w:b/>");
             if (run.italic) xml.append("<w:i/>");
             if (majorityRtl(run.text)) xml.append("<w:rtl/>");
+            if (halfPt > 0) {
+                xml.append("<w:sz w:val=\"").append(halfPt).append("\"/>");
+            }
             xml.append("</w:rPr>");
         }
         String[] parts = run.text.split("\t", -1);
@@ -1061,14 +1133,21 @@ final class OfficeExportCore {
 
     private static String runsXml(List<PdfExportCore.Run> runs,
                                   boolean boldAll) {
+        return runsXml(runs, boldAll, 0);
+    }
+
+    private static String runsXml(List<PdfExportCore.Run> runs,
+                                  boolean boldAll, int halfPt) {
         StringBuilder xml = new StringBuilder();
-        for (PdfExportCore.Run run : runs) xml.append(runXml(run, boldAll));
+        for (PdfExportCore.Run run : runs) {
+            xml.append(runXml(run, boldAll, halfPt));
+        }
         return xml.toString();
     }
 
     private static boolean majorityRtl(String text) {
         if (text == null) return false;
-        text = text.replaceAll("<[^>]+>", "");
+        text = TAG_RE.matcher(text).replaceAll("");
         int rtl = 0;
         int ltr = 0;
         for (int i = 0; i < text.length();) {
@@ -1098,7 +1177,12 @@ final class OfficeExportCore {
         int cols = Math.max(1, table.columns);
         int rows = table.rows.size() / cols;
         StringBuilder xml = new StringBuilder();
-        xml.append("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/>")
+        /* Wide tables (M8): the grid must sum to the page width
+           (9638 twips between the margins), not 360 twips a column
+           however many columns there are, and the type shrinks so
+           cells wrap instead of running off the page. */
+        int halfPt = cols > 16 ? 14 : cols > 10 ? 16 : cols > 6 ? 18 : 0;
+        xml.append("<w:tbl><w:tblPr><w:tblW w:w=\"9638\" w:type=\"dxa\"/>")
                 .append("<w:tblBorders>");
         for (String edge : new String[]{"top", "left", "bottom", "right",
                 "insideH", "insideV"}) {
@@ -1108,9 +1192,11 @@ final class OfficeExportCore {
         }
         xml.append("</w:tblBorders><w:tblLayout w:type=\"fixed\"/>"
                 + "</w:tblPr><w:tblGrid>");
-        int colWidth = Math.max(360, 9638 / cols);
+        int colWidth = Math.max(1, 9638 / cols);
         for (int c = 0; c < cols; c++) {
-            xml.append("<w:gridCol w:w=\"").append(colWidth)
+            int width = c == cols - 1
+                    ? 9638 - colWidth * (cols - 1) : colWidth;
+            xml.append("<w:gridCol w:w=\"").append(width)
                     .append("\"/>");
         }
         xml.append("</w:tblGrid>");
@@ -1120,7 +1206,10 @@ final class OfficeExportCore {
                 xml.append("<w:trPr><w:tblHeader w:val=\"true\"/></w:trPr>");
             }
             for (int c = 0; c < cols; c++) {
-                xml.append("<w:tc><w:tcPr>");
+                int width = c == cols - 1
+                        ? 9638 - colWidth * (cols - 1) : colWidth;
+                xml.append("<w:tc><w:tcPr><w:tcW w:w=\"").append(width)
+                        .append("\" w:type=\"dxa\"/>");
                 if (r == 0) {
                     xml.append("<w:shd w:val=\"clear\" w:color=\"auto\""
                             + " w:fill=\"E4DEFc\"/>");
@@ -1128,7 +1217,7 @@ final class OfficeExportCore {
                 xml.append("</w:tcPr>")
                         .append(paragraph(null,
                                 runsXml(table.rows.get(r * cols + c),
-                                        r == 0), null))
+                                        r == 0, halfPt), null))
                         .append("</w:tc>");
             }
             xml.append("</w:tr>");
@@ -1274,7 +1363,7 @@ final class OfficeExportCore {
                             runsXml(b.runs, true), null));
                     break;
                 case PdfExportCore.LIST_ITEM: {
-                    boolean numbered = b.marker.matches("\\d+\\.");
+                    boolean numbered = NUMBERED_MARKER_RE.matcher(b.marker).matches();
                     int kind = numbered ? 1 : 0;
                     int number = numbered
                             ? Integer.parseInt(b.marker.replace(".", ""))

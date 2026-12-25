@@ -88,6 +88,14 @@ public class PdfPreviewActivity extends Activity {
     private int pageCount;
     private int pageIndex;
     private int renderGeneration;
+    /* Render queue (M10): one worker, and only the latest page
+       asked for is ever rendered -- rapid paging coalesces instead
+       of queueing a thread per tap, each rendering a stale page
+       while holding the lock onDestroy waited on. */
+    private final Object renderLock = new Object();
+    private int pendingPage = -1;
+    private boolean renderActive;
+    private boolean renderDestroyed;
 
     private ImageView pageView;
     private TextView pageLabel;
@@ -147,27 +155,43 @@ public class PdfPreviewActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        renderGeneration++;
-        synchronized (this) {
-            if (renderer != null) {
-                try { renderer.close(); } catch (Exception ignored) { }
-                renderer = null;
-            }
+        boolean closeHere;
+        synchronized (renderLock) {
+            renderDestroyed = true;
+            pendingPage = -1;
+            renderGeneration++;
+            // If a render is in flight the worker owns the renderer
+            // and closes it when the page finishes; the UI thread
+            // never waits on a render here (M10).
+            closeHere = !renderActive;
         }
-        if (descriptor != null) {
-            try { descriptor.close(); } catch (Exception ignored) { }
-            descriptor = null;
+        if (closeHere) {
+            closeRendererAndFile();
         }
         if (pageBitmap != null) {
             pageBitmap.recycle();
             pageBitmap = null;
+        }
+        super.onDestroy();
+    }
+
+    /** Renderer, descriptor and cache file, closed by whichever
+     *  thread owns them: the UI thread when idle, the render
+     *  worker after its last page when destroyed mid-render. */
+    private void closeRendererAndFile() {
+        if (renderer != null) {
+            try { renderer.close(); } catch (Exception ignored) { }
+            renderer = null;
+        }
+        if (descriptor != null) {
+            try { descriptor.close(); } catch (Exception ignored) { }
+            descriptor = null;
         }
         // Preview only: the cache copy never outlives this screen.
         if (pdfFile != null) {
             try { pdfFile.delete(); } catch (Exception ignored) { }
             pdfFile = null;
         }
-        super.onDestroy();
     }
 
     private View buildLayout(String title) {
@@ -336,7 +360,12 @@ public class PdfPreviewActivity extends Activity {
         }
     }
 
-    /** Render one page off the UI thread; stale renders are dropped. */
+    /**
+     * Render one page off the UI thread. Requests coalesce: while
+     * a page renders, only the newest request is kept, so swiping
+     * through ten pages renders the current one and the last one,
+     * not all ten (M10).
+     */
     private void showPage(final int index) {
         if (renderer == null || index < 0 || index >= pageCount) {
             return;
@@ -353,63 +382,92 @@ public class PdfPreviewActivity extends Activity {
         statusView.setText("Making the preview\u2026");
         statusView.setVisibility(View.VISIBLE);
 
-        final int generation = ++renderGeneration;
-        final int targetWidth = renderWidth();
-        new Thread(new Runnable() {
-            @Override public void run() {
-                Bitmap bitmap = null;
-                try {
-                    synchronized (PdfPreviewActivity.this) {
-                        if (renderer == null) return;
-                        PdfRenderer.Page page = renderer.openPage(index);
-                        try {
-                            int width = Math.max(1, targetWidth);
-                            int height = Math.max(1, Math.round(
-                                    width * (float) page.getHeight()
-                                            / Math.max(1, page.getWidth())));
-                            bitmap = Bitmap.createBitmap(
-                                    width, height, Bitmap.Config.ARGB_8888);
-                            new Canvas(bitmap).drawColor(Color.WHITE);
-                            page.render(bitmap, null, null,
-                                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                        } finally {
-                            page.close();
-                        }
-                    }
-                } catch (Throwable e) {
-                    if (bitmap != null) bitmap.recycle();
-                    bitmap = null;
-                }
-                final Bitmap done = bitmap;
-                mainHandler.post(new Runnable() {
-                    @Override public void run() {
-                        if (generation != renderGeneration
-                                || isFinishing() || isDestroyed()) {
-                            if (done != null) done.recycle();
-                            return;
-                        }
-                        if (done == null) {
-                            statusView.setText(
-                                    "That page could not be previewed.");
-                            statusView.setVisibility(View.VISIBLE);
-                            prevButton.setEnabled(pageIndex > 0);
-                            nextButton.setEnabled(
-                                    pageIndex < pageCount - 1);
-                            prevButton.setAlpha(pageIndex > 0 ? 1f : 0.35f);
-                            nextButton.setAlpha(
-                                    pageIndex < pageCount - 1 ? 1f : 0.35f);
-                            return;
-                        }
-                        Bitmap old = pageBitmap;
-                        pageBitmap = done;
-                        pageView.setImageBitmap(done);
-                        if (old != null) old.recycle();
-                        statusView.setVisibility(View.GONE);
-                        applyMatrix();
-                    }
-                });
+        synchronized (renderLock) {
+            pendingPage = index;
+            renderGeneration++;
+            if (renderActive) {
+                return;     // the worker picks up the latest request
             }
+            renderActive = true;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() { renderLoop(); }
         }, "prizora-pdf-preview").start();
+    }
+
+    private void renderLoop() {
+        while (true) {
+            final int index;
+            final int generation;
+            synchronized (renderLock) {
+                if (renderDestroyed) {
+                    renderActive = false;
+                    closeRendererAndFile();
+                    return;
+                }
+                if (pendingPage < 0) {
+                    renderActive = false;
+                    return;
+                }
+                index = pendingPage;
+                pendingPage = -1;
+                generation = renderGeneration;
+            }
+            final int targetWidth = renderWidth();
+            Bitmap bitmap = null;
+            try {
+                if (renderer == null) {
+                    // Destroyed between queue and render; loop top
+                    // does the closing.
+                    continue;
+                }
+                PdfRenderer.Page page = renderer.openPage(index);
+                try {
+                    int width = Math.max(1, targetWidth);
+                    int height = Math.max(1, Math.round(
+                            width * (float) page.getHeight()
+                                    / Math.max(1, page.getWidth())));
+                    bitmap = Bitmap.createBitmap(
+                            width, height, Bitmap.Config.ARGB_8888);
+                    new Canvas(bitmap).drawColor(Color.WHITE);
+                    page.render(bitmap, null, null,
+                            PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                } finally {
+                    page.close();
+                }
+            } catch (Throwable e) {
+                if (bitmap != null) bitmap.recycle();
+                bitmap = null;
+            }
+            final Bitmap done = bitmap;
+            mainHandler.post(new Runnable() {
+                @Override public void run() {
+                    if (generation != renderGeneration
+                            || isFinishing() || isDestroyed()) {
+                        if (done != null) done.recycle();
+                        return;
+                    }
+                    if (done == null) {
+                        statusView.setText(
+                                "That page could not be previewed.");
+                        statusView.setVisibility(View.VISIBLE);
+                        prevButton.setEnabled(pageIndex > 0);
+                        nextButton.setEnabled(
+                                pageIndex < pageCount - 1);
+                        prevButton.setAlpha(pageIndex > 0 ? 1f : 0.35f);
+                        nextButton.setAlpha(
+                                pageIndex < pageCount - 1 ? 1f : 0.35f);
+                        return;
+                    }
+                    Bitmap old = pageBitmap;
+                    pageBitmap = done;
+                    pageView.setImageBitmap(done);
+                    if (old != null) old.recycle();
+                    statusView.setVisibility(View.GONE);
+                    applyMatrix();
+                }
+            });
+        }
     }
 
     /** Wide enough to stay sharp pinched in, capped for memory. */

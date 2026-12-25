@@ -1,5 +1,34 @@
 # Prizora changelog
 
+## 0.99.15 (versionCode 74)
+Deep-audit batch 2, exports and imports. Word, PowerPoint and
+Excel text now spends the stored-text budget once, so long
+documents no longer shrink as they grow; an XML part over the
+decode cap is reported truncated and decoded consistently.
+Invisible text stays out: PDF render mode 3/7 (the OCR layer)
+and Word w:vanish runs are not extracted. Spreadsheet cells read
+as their number format shows them -- date and time serials,
+percents and currency -- instead of bare serials. Zip entry
+names and sheet relationship targets are normalised (case,
+backslashes, dot segments), a missing sheet target falls back
+to workbook order, and an all-hidden presentation says so.
+Export parsing is bounded: link/tag floods stay linear, nested
+links are depth-capped, and markdown past the export cap is cut
+with a note in the document. Spreadsheet export has a total
+cell cap, a code-only reply exports its code and headings in
+order, and wide tables fit the Word/PDF page with smaller type;
+the PDF header repeat cannot loop and the document closes on
+every path. The picker and shares read content:// only, never
+file:// with the app's privileges. The sealed preview parses
+IPv6 hosts properly (expanded loopback, mapped, NAT64 and 6to4
+forms of private addresses are blocked) and survives its
+renderer dying. PDF preview renders coalesce to the latest page
+and closing it never blocks on a render. Saves write a temp
+file and replace where the provider allows, orphaned pending
+Downloads rows are swept, and share-backup writes off the UI
+thread. Transparent photos flatten onto white instead of black,
+and a HEIC photo the phone cannot decode says exactly that.
+
 ## 0.99.14 (versionCode 73)
 Deep-audit fixes: locked keys are bound to their address, so
 editing a connection or plugin URL while its key will not open --
