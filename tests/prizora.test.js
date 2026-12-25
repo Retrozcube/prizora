@@ -164,7 +164,7 @@ ok(/no search server/.test(P.routeSearch({mode:"auto",provider:"ollama",service:
 eq(P.routeSearch({mode:"provider",provider:"anthropic",service:{kind:"tavily",apiKey:"k"}}).kind,"unavailable","Provider's own doesn't pretend");
 eq(P.routeSearch({mode:"service",provider:"unsloth",service:{kind:"searxng",url:"https://s.example"}}).label,"Searched with SearXNG","service mode wins over native");
 eq(P.buildSearchRequest({kind:"searxng",url:"https://s.example/"},"a b").url,
-   "https://s.example/search?format=json&safesearch=0&q=a%20b","SearXNG JSON endpoint");
+   "https://s.example/search?format=json&safesearch=1&q=a%20b","SearXNG JSON endpoint");
 eq(P.buildSearchRequest({kind:"brave",apiKey:"k"},"x").headers["X-Subscription-Token"],"k","Brave key header");
 eq(P.parseSearchResults("tavily",{results:[{title:"T",url:"https://a.b",content:"c"},{title:"dup",url:"https://a.b"}]}).length,1,"results deduped");
 eq(P.parseSearchResults("brave",{web:{results:[{title:"T",url:"https://a.b",description:"<b>d</b>"}]}})[0].snippet,"d","Brave shape + html stripped");
@@ -288,7 +288,7 @@ ok(!P.searchRewriteNeeded("what is the price of a GTX 1080 today?",4),
   ok(se.headers["X-API-KEY"]==="se" && JSON.parse(se.body).num===20,
      "Serper request shape");
   eq(P.buildSearchRequest({kind:"searxng",url:"https://s.example/search/"},"x").url,
-     "https://s.example/search?format=json&safesearch=0&q=x",
+     "https://s.example/search?format=json&safesearch=1&q=x",
      "SearXNG /search not doubled");
   /* Parse shapes: malformed, non-http, dates, scores */
   eq(P.parseSearchResults("tavily",null).length,0,"parse null safe");
@@ -4819,8 +4819,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="69"/.test(manifest) && /versionName="0\.99\.10"/.test(manifest),
-     "0.99.10, versionCode 69");
+  ok(/versionCode="70"/.test(manifest) && /versionName="0\.99\.11"/.test(manifest),
+     "0.99.11, versionCode 70");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent, false\)/.test(main) && /allowFile/.test(main),
      "shares are content-only and extraction is one bounded queue");
@@ -7023,6 +7023,60 @@ console.log("Deep audit round 2 settings regressions");
   const main2=require("fs").readFileSync("src/com/retrozcube/prizora/MainActivity.java","utf8");
   ok(/emitNative queues until JS is ready/.test(main2),
      "resume events queue until JS ready instead of dropping");
+}
+
+
+console.log("Deep audit round 2 search regressions");
+{
+  for(const secret of ["tvly-abcdef123456","BSA1234567890abcdefghij",
+      "api_key=hunter2secret","token: abcdef123456","password is hunter2",
+      "123-45-6789","555-010-2030"])
+    ok(!P.searchQueryFrom("latest news "+secret).includes(secret.split(" ").pop()),
+       "search query strips: "+secret.split("=")[0]);
+  ok(!P.searchQueryFrom("see https://x.example/p?token=sekret123&v=2 latest")
+       .includes("sekret123"),"URL query token stripped from search query");
+  ok(P.needsWebVerification("search the web for this photo's price")===true,
+     "explicit search ask recognized");
+  ok(P.needsWebVerification("what is the capital of France")===false,
+     "timeless capital question skips paid search");
+  ok(P.needsWebVerification("convert 5 km to miles")===false,
+     "unit conversion skips paid search");
+  const junk=Array.from({length:8},(_,i)=>({title:"junk "+i,
+    url:"https://spam.example/"+i,content:"unrelated filler",score:0.01}));
+  const good={title:"Alex Rivers return update",
+    url:"https://news.example/rivers",content:"Alex Rivers return timeline",score:0.9};
+  const parsed=P.parseSearchResults("tavily",{results:junk.concat([good])},
+    "Alex Rivers return");
+  ok(parsed.some(r=>r.url.includes("rivers")),
+     "relevance filter runs before domain cap");
+  const cred=P.parseSearchResults("brave",{web:{results:[
+    {title:"A",url:"https://user:pass@a.example/p?token=sekret&v=1",description:"alpha beta"}]}},
+    "alpha beta");
+  ok(cred.length===1 && !cred[0].url.includes("pass") && !cred[0].url.includes("sekret"),
+     "source URLs carry no credentials or tokens");
+  const sub=P.parseSearchResults("serper",{organic:
+    Array.from({length:10},(_,i)=>({title:"alpha beta "+i,
+      link:"https://s"+i+".spam.example/"+i,snippet:"alpha beta"}))},"alpha beta");
+  ok(sub.length<=6,"subdomains cannot evade the per-domain cap");
+  ok(P.cleanSearchRewrite("<think>secret plan</think>\nAlex Rivers return 2027","fallback")
+       .includes("Alex"),"rewrite think tags stripped");
+  ok(P.cleanSearchRewrite("Here is the query: Alex Rivers return","fallback")
+       .includes("Alex"),"rewrite preamble stripped");
+  eq(P.cleanSearchRewrite("I cannot rewrite that because reasons and more words here now please","fallback"),
+     "fallback","rewrite refusal falls back");
+  const longUrls=Array.from({length:20},(_,i)=>({title:"T"+i,
+    url:"https://example.com/"+("x".repeat(900))+i,snippet:"s".repeat(600),date:""}));
+  ok(P.searchContextText("q",longUrls,"Searched with Tavily").length<=10000,
+     "search context budget holds even with long URLs");
+  ok(/mergePendingTavily/.test(html) && /tavily-pending/.test(html),
+     "pill Tavily searches merge into the app count");
+  const searchJava=require("fs").readFileSync("src/com/retrozcube/prizora/AssistantSearch.java","utf8");
+  ok(/tvly/.test(searchJava) && /registrableDomain/.test(searchJava) &&
+     /localhost.*equals|equals\("localhost"\)/.test(searchJava),
+     "pill search sanitizer/domain/local-host parity");
+  const storeJava=require("fs").readFileSync("src/com/retrozcube/prizora/AssistantStore.java","utf8");
+  ok(/noteTavilyPending/.test(storeJava),"pill counts Tavily pending");
+  ok(/explicitSearch/.test(html),"explicit search overrides attachment skip in app");
 }
 
 console.log(`\n${n} checks passed`);

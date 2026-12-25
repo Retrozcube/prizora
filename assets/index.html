@@ -2598,9 +2598,16 @@ function searchQueryFrom(text){
   var s = String(text==null?"":text).replace(/\r\n?/g,"\n");
   s = s.replace(/```[\s\S]*?(```|$)/g," ").replace(/~~~[\s\S]*?(~~~|$)/g," ");
   /* Secrets and addresses never belong in a search query. */
-  s = s.replace(/\b(?:sk|ghp|github_pat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g," ")
+  s = s.replace(/\b(?:sk|ghp|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx|hf|glpat)[-_A-Za-z0-9]{6,}\b/g," ")
+       .replace(/\bBSA[A-Za-z0-9_-]{16,}\b/g," ")
        .replace(/\bBearer\s+\S+/gi," ")
+       .replace(/\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret)\s*[:=]\s*\S+/gi," ")
+       .replace(/\b(?:password|passwd|secret)\s+is\s+\S+/gi," ")
        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g," ")
+       .replace(/\b\d{3}-\d{2}-\d{4}\b/g," ")
+       .replace(/(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g," ")
+       .replace(/([?&](?:api[_-]?key|access[_-]?token|token|key|auth|password|secret)=)[^&\s]+/gi,"$1")
+       .replace(/"[^"]{41,}"/g," ").replace(/'[^']{41,}'/g," ")
        .replace(/\b[0-9a-f]{32,}\b/gi," ")
        .replace(/\b[A-Za-z0-9+/=_-]{40,}\b/g," ");
   function tidy(x){
@@ -2709,25 +2716,27 @@ function waitingHint(elapsedMs, local){
 }
 function buildSearchRequest(service, query){
   var q = searchQueryFrom(query), s = service||{};   /* capped here too, whoever called */
+  var fresh = /\b(latest|today|tonight|yesterday|news|score|price|current|update|weather|forecast)\b/i.test(q);
   if(s.kind==="brave")
     return {method:"GET", stream:false,
-      url:"https://api.search.brave.com/res/v1/web/search?count="+SEARCH_MAX_SOURCES+"&q="+encodeURIComponent(q),
+      url:"https://api.search.brave.com/res/v1/web/search?count="+SEARCH_MAX_SOURCES+(fresh?"&freshness=pw":"")+"&q="+encodeURIComponent(q),
       headers:{"Accept":"application/json","X-Subscription-Token":searchKey(s)}, body:""};
   if(s.kind==="serper")
     return {method:"POST", stream:false, url:"https://google.serper.dev/search",
       headers:{"Content-Type":"application/json","X-API-KEY":searchKey(s)},
-      body:JSON.stringify({q:q, num:SEARCH_MAX_SOURCES})};
+      body:JSON.stringify(fresh?{q:q, num:SEARCH_MAX_SOURCES, tbs:"qdr:w"}:{q:q, num:SEARCH_MAX_SOURCES})};
   if(s.kind==="searxng"){
-    var base = withGuessedScheme(String(s.url||"").trim().split(/[?#]/)[0]).replace(/\/+$/,"");
+    var base = withGuessedScheme(String(s.url||"").trim().split(/[?#]/)[0]
+      .replace(/^(https?:\/\/)[^/@\s]+@/i,"$1").replace(/\s+/g,"")).replace(/\/+$/,"");
     if(!/\/search$/i.test(base)) base += "/search";
     return {method:"GET", stream:false,
-      url:base+"?format=json&safesearch=0&q="+encodeURIComponent(q),
+      url:base+"?format=json&safesearch=1"+(fresh?"&time_range=week":"")+"&q="+encodeURIComponent(q),
       headers:{"Accept":"application/json"}, body:""};
   }
   return {method:"POST", stream:false, url:"https://api.tavily.com/search",
     headers:{"Content-Type":"application/json",
              "Authorization":"Bearer "+searchKey(s)},
-    body:JSON.stringify({query:q, max_results:SEARCH_MAX_SOURCES, search_depth:"basic", include_answer:false})};
+    body:JSON.stringify(fresh?{query:q, max_results:SEARCH_MAX_SOURCES, search_depth:"basic", include_answer:false, time_range:"week"}:{query:q, max_results:SEARCH_MAX_SOURCES, search_depth:"basic", include_answer:false})};
 }
 /* Result hygiene (0.99.2 audit): providers return the same page
    under http/https, www, trailing slashes and tracking parameters,
@@ -2762,32 +2771,68 @@ function cleanSourceText(x, max){
     .replace(/\[\s*Prizora\s*:/gi,"[web page:")
     .replace(/\s+/g," ").trim().slice(0,max||600);
 }
+function registrableDomain(host){
+  var parts=String(host||"").toLowerCase().split(".").filter(Boolean);
+  if(parts.length<=2) return parts.join(".");
+  var twoLevel=/^(co|com|org|net|ac|gov|edu)\.[a-z]{2}$/.test(parts.slice(-2).join("."));
+  return parts.slice(twoLevel?-3:-2).join(".");
+}
+function cleanSourceUrl(url){
+  var u=String(url||"").trim().slice(0,1000);
+  u=u.replace(/^(https?:\/\/)[^/@\s]+@/i,"$1");
+  u=u.replace(/([?&](?:api[_-]?key|access[_-]?token|token|key|auth|password|secret|signature|sig)=)[^&\s]*/gi,"$1");
+  return u;
+}
 function parseSearchResults(kind, json, query){
   var rows=[];
   if(!json || typeof json!=="object") return rows;
-  if(kind==="brave") rows = (json.web && json.web.results) || [];
-  else if(kind==="serper") rows = json.organic || [];
+  if(kind==="brave"){
+    rows = ((json.web && json.web.results) || []).concat(
+      (json.news && json.news.results) || []);
+  }
+  else if(kind==="serper"){
+    rows = (json.organic || []).slice();
+    if(Array.isArray(json.topStories)) rows=json.topStories.concat(rows);
+    if(json.answerBox && (json.answerBox.link||json.answerBox.title))
+      rows.unshift({title:json.answerBox.title||"Answer", link:json.answerBox.link||"",
+        snippet:json.answerBox.snippet||json.answerBox.answer||""});
+    if(json.knowledgeGraph && json.knowledgeGraph.title)
+      rows.unshift({title:json.knowledgeGraph.title,
+        link:json.knowledgeGraph.website||json.knowledgeGraph.descriptionLink||"",
+        snippet:json.knowledgeGraph.description||""});
+  }
   else rows = json.results || [];                       /* tavily + searxng */
-  if(!Array.isArray(rows)) return [];   /* a malformed answer is no results, not a crash */
-  var seen={}, domains={}, out=[];
+  if(kind==="searxng" && Array.isArray(json.answers))
+    rows=json.answers.map(function(a){ return {title:"Answer", url:a.url||"", content:a.answer||a.content||""}; }).concat(rows);
+  if(!Array.isArray(rows)) return [];
+  var seen={}, candidates=[];
   rows.forEach(function(r){
-    if(!r || out.length>=SEARCH_MAX_SOURCES*2) return;   /* filter first, cap after */
-    var url = r.url || r.link || "";
+    if(!r || candidates.length>=200) return;
+    var url = cleanSourceUrl(r.url || r.link || "");
     if(!/^https?:\/\//i.test(url)) return;
     var key = normalizeSourceUrl(url);
     if(seen[key]) return;
-    var host = key.split("/")[0];
-    if((domains[host]||0)>=SEARCH_MAX_PER_DOMAIN) return;
-    seen[key]=1; domains[host]=(domains[host]||0)+1;
-    var date = cleanSourceText(r.published_date||r.publishedDate||r.date||r.age||"",40);
+    seen[key]=1;
+    var date = cleanSourceText(r.published_date||r.publishedDate||r.date||r.age||r.page_age||"",40);
     var score = +r.score;
-    out.push({title:cleanSourceText(r.title||url,200)||url, url:url,
+    candidates.push({title:cleanSourceText(r.title||url,200)||url, url:url,
               snippet:cleanSourceText(r.content||r.snippet||r.description||"",600),
               date:date,
               score:(r.score!==undefined && r.score!==null &&
                      isFinite(score)) ? score : null});
   });
-  return filterRelevantSources(out, query, kind).slice(0, SEARCH_MAX_SOURCES);
+  /* Relevance first, then the per-domain cap: junk from one site
+     must not spend the slots a good later source needed. */
+  var relevant=filterRelevantSources(candidates, query, kind);
+  var domains={}, out=[];
+  relevant.forEach(function(r){
+    if(out.length>=SEARCH_MAX_SOURCES) return;
+    var host=registrableDomain(normalizeSourceUrl(r.url).split("/")[0]);
+    if((domains[host]||0)>=SEARCH_MAX_PER_DOMAIN) return;
+    domains[host]=(domains[host]||0)+1;
+    out.push(r);
+  });
+  return out;
 }
 /* Relevance filter (0.99.3): a follow-up searched literally once
    returned 20 confident-looking pages about video games and manga
@@ -2812,9 +2857,12 @@ var SEARCH_GENERIC_WORDS = {};
  .forEach(function(w){ SEARCH_GENERIC_WORDS[w]=1; });
 function searchDistinctiveTerms(query){
   var seen={}, out=[];
-  String(query||"").toLowerCase().replace(/[^a-z0-9 ]+/g," ")
+  String(query||"").toLowerCase().normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g,"")
+    .replace(/[^\p{L}\p{N}.]+/gu," ")
     .split(/\s+/).forEach(function(w){
-      if(w.length<3 || SEARCH_GENERIC_WORDS[w] || seen[w]) return;
+      w=w.replace(/^\.+|\.+$/g,"");
+      if((w.length<3 && !/\d/.test(w)) || SEARCH_GENERIC_WORDS[w] || seen[w]) return;
       if(/^(19|20)\d\d$/.test(w)) return;      /* a year matches anything */
       seen[w]=1; out.push(w);
     });
@@ -2840,11 +2888,13 @@ function filterRelevantSources(results, query, kind){
     if(score!==null && topScore>=0.6 && score<0.4 &&
        score<topScore*0.4) return false;
     if(terms.length<2) return !(score!==null && score<SEARCH_MIN_SCORE);
-    var hay = ((r.title||"")+" "+(r.snippet||"")+" "+(r.url||""))
-      .toLowerCase();
-    var overlap = terms.some(function(t){
-      return hay.indexOf(t)>=0 || hay.indexOf(t.replace(/s$/,""))>=0; });
-    if(overlap) return true;
+    var hay = " "+((r.title||"")+" "+(r.snippet||"")+" "+(r.url||""))
+      .toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g,"")
+      .replace(/[^\p{L}\p{N}.]+/gu," ")+" ";
+    var hits = terms.filter(function(t){
+      return hay.indexOf(" "+t+" ")>=0 || hay.indexOf(" "+t.replace(/s$/,"")+" ")>=0 ||
+             hay.indexOf(" "+t)>=0; }).length;
+    if(score!==null ? hits>=1 : hits>=(terms.length>=4?2:1)) return true;
     /* No distinctive word in common: only a confident Tavily
        score (a synonym-heavy good source) keeps it. Unscored
        providers get the benefit of the doubt on short queries --
@@ -2876,7 +2926,8 @@ function searchRewriteNeeded(text, priorCount){
      probably about whatever the chat is about. A name, a model
      number or a year makes it standalone enough to search as-is. */
   var words = t.split(/\s+/);
-  if(words.length<=8 && !/\d/.test(t) &&
+  var distinctive = searchDistinctiveTerms(t);
+  if(words.length<=8 && !/\d/.test(t) && distinctive.length<2 &&
      !/\s[A-Z][a-z]/.test(t.replace(/^\S+/,"")))
     return true;
   return false;
@@ -2899,11 +2950,16 @@ function buildSearchRewriteMessages(prior, latest, dateText){
       "\n\nSearch query:"}];
 }
 function cleanSearchRewrite(raw, fallback){
-  var line = String(raw==null?"":raw).split("\n")
-    .map(function(l){ return l.trim(); }).filter(Boolean)[0] || "";
-  line = line.replace(/^(search query|query)\s*:\s*/i,"")
+  var text = String(raw==null?"":raw)
+    .replace(/<think>[\s\S]*?(<\/think>|$)/gi," ");
+  var lines = text.split("\n").map(function(l){ return l.trim(); }).filter(Boolean);
+  if(lines.length>3) return fallback;
+  var line = lines[0] || "";
+  line = line.replace(/^(search query|query|here(?:'s| is)(?: the)?(?: search)? query)\s*:\s*/i,"")
+    .replace(/^[-*\d.)\s]+/,"")
     .replace(/^["'`]+|["'`]+$/g,"").replace(/\?+$/,"").trim();
-  if(/^(i can'?t|i cannot|sorry|as an ai)\b/i.test(line)) return fallback;
+  if(/^(i can'?t|i cannot|sorry|as an ai|i don'?t|the user|based on)\b/i.test(line)) return fallback;
+  if(line.split(/\s+/).length>16) return fallback;
   var q = searchQueryFrom(line);
   if(q.length<3 || q.split(/\s+/).length<2) return fallback;
   return q;
@@ -2975,6 +3031,21 @@ function noteTavilySearch(settings, key, now){
   c.local+=1;   /* Prizora always asks Tavily for basic depth: 1 credit */
   return c;
 }
+function mergePendingTavily(){
+  try{
+    var raw = storage.read("assistant/tavily-pending.json");
+    if(!raw) return;
+    var pend = JSON.parse(raw);
+    var svc = DB.settings.searchService;
+    if(!pend || svc.kind!=="tavily") return;
+    var c = tavilyCountFor(DB.settings, searchKey(svc));
+    if(pend.keyTag===c.keyTag && pend.month===c.month && +pend.count>0){
+      c.local += Math.min(10000, Math.floor(+pend.count));
+      save();
+    }
+    storage.del("assistant/tavily-pending.json");
+  }catch(e){}
+}
 function syncTavilyCount(settings, key, dashboardUsed, now){
   var c=tavilyCountFor(settings, key, now);
   var v=Math.floor(+dashboardUsed);
@@ -2990,10 +3061,10 @@ function syncTavilyCount(settings, key, dashboardUsed, now){
 function displayTavilyUsage(api, settings, key, now){
   if(!api) return null;
   var c=tavilyCountFor(settings, key, now);
-  var syncedTotal = c.synced>0 ? c.synced+Math.max(0,c.local-c.syncedLocal) : 0;
+  var syncedTotal = c.synced>=0 && c.keyTag ? c.synced+Math.max(0,c.local-c.syncedLocal) : 0;
   return {plan:api.plan, limit:api.limit, paygo:api.paygo,
     used:Math.max(api.used, syncedTotal),
-    apiUsed:api.used, local:c.local, synced:c.synced>0};
+    apiUsed:api.used, local:c.local, synced:c.synced>0 || c.syncedLocal>0};
 }
 /* One search's context block. Numbers are the reply-wide source
    numbers (startAt = sources already listed from earlier rounds),
@@ -3026,6 +3097,16 @@ function searchContextText(query, results, label, startAt){
   var caps=[600,420,300,200,120,60,0], text=block(600);
   for(var i=1;i<caps.length && text.length>SEARCH_CONTEXT_MAX;i++)
     text=block(caps[i]);
+  if(text.length>SEARCH_CONTEXT_MAX){
+    /* Long URLs/titles alone can bust the budget: drop whole
+       sources from the tail, never slice mid-URL. */
+    var kept=results.slice();
+    while(kept.length>1 && text.length>SEARCH_CONTEXT_MAX){
+      kept.pop();
+      var save=results; results=kept; text=block(0); results=save;
+    }
+    if(text.length>SEARCH_CONTEXT_MAX) text=text.slice(0,SEARCH_CONTEXT_MAX);
+  }
   return text;
 }
 /* ---- search first, memory second (0.10.9) ---------------------------
@@ -3107,6 +3188,9 @@ function needsWebVerification(text){
      /^how does .+ work\??$/.test(ask) ||
      /^(should i|what do you think|do you think|in your opinion|which is better|is it worth)\b/.test(ask))
     return false;
+  if(/^(what is|what'?s) the capital of\b/.test(ask)) return false;
+  if(/\b(convert|conversion)\b/.test(low) && /\d/.test(low) &&
+     /\b(km|miles?|kg|lbs?|pounds?|celsius|fahrenheit|liters?|gallons?|meters?|feet|inches|cm|mm|oz|grams?)\b/.test(low)) return false;
   if(/\b(poem|story|joke|song|rap|essay|haiku|limerick)\b/.test(low)) return false;
   if(/^[\d\s+\-*/().,%=x×÷^]+$/.test(t) ||
      /^(what is|what'?s|how much is|calculate|compute)?\s*[\d.,]+\s*(\+|-|\*|\/|x|×|÷|plus|minus|times|divided by|%)\s*[\d.,]+/.test(low))
@@ -6712,7 +6796,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.10";
+var VERSION = "0.99.11";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -8205,10 +8289,14 @@ async function generate(c, opts){
      a poem, code to write, or a question about the photo or file just
      attached answers at once, tools off. Everything factual keeps
      the route -- and the orders below. */
+  var explicitSearch = /\b(search|look up|google|check online|browse)\b/i.test(lastUser && lastUser.content || "") &&
+    /\b(web|online|internet|for|up)\b/i.test(lastUser && lastUser.content || "") &&
+    !/\b(don'?t|do not|without|no)\s+(search|searching|look)/i.test(lastUser && lastUser.content || "");
   var verifyWeb = searchOn && route.kind!=="none" &&
     needsWebVerification(lastUser && lastUser.content) &&
-    !(lastUser && lastUser.images && lastUser.images.length) &&
-    !opts.transientImage && !(lastUser && filesOf(lastUser).length);
+    (explicitSearch ||
+     (!(lastUser && lastUser.images && lastUser.images.length) &&
+      !opts.transientImage && !(lastUser && filesOf(lastUser).length)));
   if(searchOn && !verifyWeb) route = {kind:"none"};
   /* Phone access (0.11.14), fetched before tools are decided:
      only kinds this question is about, switched on, and granted.
@@ -8350,7 +8438,7 @@ async function generate(c, opts){
     try{
       var results = await runSearchService(query, r=>{ currentReq=r; }, ()=>stopRequested);
       searchRounds = 1; msg.searches = 1;
-      searchedQueries[query.toLowerCase().replace(/\s+/g," ").trim()] = 1;
+      searchedQueries[query.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()] = 1;
       if(results.length){
         serviceSources = results.map(r=>({title:r.title, url:r.url}));
         searchContext = searchContextText(query, results, route.label);
@@ -8631,7 +8719,7 @@ async function generate(c, opts){
         } else if(!sq){
           card.state="error";
           modelText="That web_search call did not run: it needs a short query string. Answer with the results you already have, or call again with a query.";
-        } else if(searchedQueries[sq.toLowerCase().replace(/\s+/g," ").trim()]){
+        } else if(searchedQueries[sq.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()]){
           /* The same query again buys the same sources (0.99.2):
              answer plainly, spend nothing. */
           card.state="error";
@@ -8645,7 +8733,7 @@ async function generate(c, opts){
             " searches), so that search did not run and no credit was spent. Answer now with what you have, and say plainly if it was not enough to verify.";
         } else {
           searchRounds++; msg.searches = searchRounds;
-          searchedQueries[sq.toLowerCase().replace(/\s+/g," ").trim()] = 1;
+          searchedQueries[sq.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()] = 1;
           setStatus("Searching the web… ("+searchRounds+" of up to "+
             SEARCH_MAX_ROUNDS+")", "searching");
           save(); refreshLive();
@@ -8667,6 +8755,8 @@ async function generate(c, opts){
               fr.num = at+1;
             });
             msg.searchLabel = route.label;
+            if(found.length)
+              notes = notes.filter(function(n){ return !/model alone/.test(n); });
             card.state="done";
             card.resultText = found.length+" source"+(found.length===1?"":"s")+
               " for \""+sq+"\"";
@@ -14878,8 +14968,10 @@ document.addEventListener("click", function(e){
     case "search-save": readSearchFields(); toast("Web search saved"); refreshSearchUsage(true); renderSettings(); break;
     case "search-usage-sync": {
       readSearchFields();
-      var v=el("svc-usage-sync") ? el("svc-usage-sync").value : "";
-      if(syncTavilyCount(s, searchKey(s.searchService), v)){ save(); toast("Synced to your Tavily dashboard"); }
+      var v=el("svc-usage-sync") ? el("svc-usage-sync").value.trim() : "";
+      if(v==="" || !/^\d+$/.test(v) || +v>1000000)
+        toast("Type the number Tavily's dashboard shows first");
+      else if(syncTavilyCount(s, searchKey(s.searchService), +v)){ save(); toast("Synced to your Tavily dashboard"); }
       else toast("Type the number Tavily's dashboard shows first");
       renderSettings(); break; }
     case "search-test": {

@@ -56,6 +56,8 @@ final class AssistantModelClient {
     private volatile HttpURLConnection live;
     /** Tests substitute simulated servers; the phone never does. */
     HttpRedirects.Opener opener;
+    /** Counts a pill Tavily search toward the app's usage total. */
+    Runnable tavilyCounter;
 
     void cancel() {
         cancelled.set(true);
@@ -110,9 +112,15 @@ final class AssistantModelClient {
                     last == null ? "" : last.content);
             // A hello, a poem, or a question about the circled crop
             // answers at once, tools off (0.10.9).
-            if (!AssistantSearch.needsVerification(
-                    last == null ? "" : last.content)
-                    || (last != null && last.image != null
+            String lastText = last == null ? "" : last.content;
+            boolean explicitSearch = lastText.toLowerCase(java.util.Locale.US)
+                    .matches(".*\\b(search|look up|google|check online|browse)\\b.*")
+                    && lastText.toLowerCase(java.util.Locale.US)
+                    .matches(".*\\b(web|online|internet|for|up)\\b.*")
+                    && !lastText.toLowerCase(java.util.Locale.US)
+                    .matches(".*\\b(don'?t|do not|without|no)\\s+(search|searching|look).*");
+            if (!AssistantSearch.needsVerification(lastText)
+                    || (!explicitSearch && last != null && last.image != null
                             && last.image.length() > 0)) {
                 route = new AssistantSearch.Route();
             }
@@ -160,7 +168,7 @@ final class AssistantModelClient {
                     searchRounds = 1;
                     msg.searches = 1;
                     searchedQueries.add(query.toLowerCase(
-                            java.util.Locale.US).replaceAll("\\s+", " ").trim());
+                            java.util.Locale.US).replaceAll("[^\\p{L}\\p{N}]+", " ").trim());
                     if (!found.isEmpty()) {
                         msg.sources.addAll(found);
                         msg.searchLabel = route.label;
@@ -344,7 +352,7 @@ final class AssistantModelClient {
                                     + "call again with a query.";
                         } else if (searchedQueries.contains(q.toLowerCase(
                                 java.util.Locale.US)
-                                .replaceAll("\\s+", " ").trim())) {
+                                .replaceAll("[^\\p{L}\\p{N}]+", " ").trim())) {
                             // The same query again buys the same
                             // sources (0.99.2): spend nothing.
                             modelText = "That exact search already ran "
@@ -365,7 +373,7 @@ final class AssistantModelClient {
                             msg.searches = searchRounds;
                             searchedQueries.add(q.toLowerCase(
                                     java.util.Locale.US)
-                                    .replaceAll("\\s+", " ").trim());
+                                    .replaceAll("[^\\p{L}\\p{N}]+", " ").trim());
                             msg.searching = true;
                             if (listener != null) {
                                 listener.onDelta();
@@ -400,6 +408,10 @@ final class AssistantModelClient {
                                     src.num = at + 1;
                                 }
                                 msg.searchLabel = serviceLabel;
+                                if (!found.isEmpty() && searchNote != null
+                                        && searchNote.contains("model alone")) {
+                                    searchNote = null;
+                                }
                                 modelText = found.isEmpty()
                                         ? "[Web search for \"" + q + "\" found "
                                         + "nothing. Answer with what you have "
@@ -784,6 +796,9 @@ final class AssistantModelClient {
 
     private java.util.List<AssistantSearch.Source> runSearchService(
             AssistantCore.Config config, String query) throws Exception {
+        if ("tavily".equals(config.searchKind) && tavilyCounter != null) {
+            try { tavilyCounter.run(); } catch (Exception ignored) { }
+        }
         // One retry on a rate-limit or busy answer (0.99.2):
         // transient and uncharged, unlike a timeout.
         for (int attempt = 0; ; attempt++) {

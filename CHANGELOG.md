@@ -1,5 +1,21 @@
 # Prizora changelog
 
+## 0.99.11 (versionCode 70)
+Deep-audit round 2, web search: pill Tavily searches now count toward
+the usage total the app shows (pending count merged on load). Search
+queries strip more secret shapes (Tavily/Brave keys, api_key/token/
+password assignments, SSNs, phone numbers, URL tokens, quoted walls)
+in app and pill. An explicit "search the web for..." works with a
+photo/file/crop attached; timeless capital/unit-conversion questions
+skip paid search. Relevance filtering runs before the per-domain cap
+(registrable domain, so subdomains cannot evade it), source URLs are
+credential/token-stripped and capped, the search context budget holds
+even with long URLs, rewrite output is validated, a later successful
+search clears the stale "model alone" note, duplicate-query guard is
+punctuation-insensitive, Tavily sync rejects empty/huge values, fresh
+queries ask providers for recent results, and SearXNG local-host
+detection is exact (localhost.evil.com is not local).
+
 ## 0.99.10 (versionCode 69)
 Deep-audit round 2, settings and consent: phone-access switches save
 consent only after Android grants and only for the latest tap, all

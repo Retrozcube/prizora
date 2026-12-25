@@ -116,6 +116,36 @@ final class AssistantStore {
         return AssistantCore.configFrom(core, active, opener);
     }
 
+    /** Pill Tavily searches spend the same credits the app counts.
+     * The dialog never writes core.json, so it leaves a pending
+     * count in its own inbox; the app merges it on load/resume. */
+    synchronized void noteTavilyPending(String key) {
+        try {
+            long h = 0;
+            String k = key == null ? "" : key;
+            for (int i = 0; i < k.length(); i++) h = (h * 31 + k.charAt(i)) & 0xffffffffL;
+            String tag = k.length() + ":" + h;
+            java.util.Calendar cal = java.util.Calendar.getInstance();
+            String month = cal.get(java.util.Calendar.YEAR) + "-"
+                    + String.format(java.util.Locale.US, "%02d",
+                            cal.get(java.util.Calendar.MONTH) + 1);
+            File target = new File(new File(root, "assistant"),
+                    "tavily-pending.json");
+            int count = 0;
+            Map<String, Object> old = readJsonWithBak(target);
+            if (old != null && tag.equals(AssistantJson.string(old, "keyTag"))
+                    && month.equals(AssistantJson.string(old, "month"))) {
+                Object c = old.get("count");
+                if (c instanceof Number) count = ((Number) c).intValue();
+            }
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("keyTag", tag);
+            out.put("month", month);
+            out.put("count", Long.valueOf(Math.min(10000, count + 1)));
+            writeAtomic(target, AssistantJson.write(out).getBytes(UTF8));
+        } catch (Exception ignored) { }
+    }
+
     /** core.json as a map, or null. Phone access reads its toggles. */
     Map<String, Object> coreMap() {
         return readJsonWithBak(new File(root, "core.json"));

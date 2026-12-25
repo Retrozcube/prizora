@@ -2034,6 +2034,15 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         final boolean search = webSearch;
         t.speech = new AssistantCore.SpeechStreamer();
         t.client = new AssistantModelClient();
+        final AssistantStore storeForCount = store;
+        final AssistantCore.Config configForCount = config;
+        t.client.tavilyCounter = new Runnable() {
+            @Override public void run() {
+                if (storeForCount != null && configForCount != null) {
+                    storeForCount.noteTavilyPending(configForCount.searchKey);
+                }
+            }
+        };
         chat.messages.add(t.msg);
         turn = t;
         if (mode == MODE_CHAT) {

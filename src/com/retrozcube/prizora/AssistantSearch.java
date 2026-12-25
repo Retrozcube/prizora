@@ -116,9 +116,16 @@ final class AssistantSearch {
         String s = AssistantCore.orEmpty(text).replaceAll("\r\n?", "\n")
                 .replaceAll("(?s)```.*?(```|$)", " ")
                 .replaceAll("(?s)~~~.*?(~~~|$)", " ")
-                .replaceAll("\\b(?:sk|ghp|github_pat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\\b", " ")
+                .replaceAll("\\b(?:sk|ghp|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx|hf|glpat)[-_A-Za-z0-9]{6,}\\b", " ")
+                .replaceAll("\\bBSA[A-Za-z0-9_-]{16,}\\b", " ")
                 .replaceAll("(?i)\\bBearer\\s+\\S+", " ")
+                .replaceAll("(?i)\\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret)\\s*[:=]\\s*\\S+", " ")
+                .replaceAll("(?i)\\b(?:password|passwd|secret)\\s+is\\s+\\S+", " ")
                 .replaceAll("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", " ")
+                .replaceAll("\\b\\d{3}-\\d{2}-\\d{4}\\b", " ")
+                .replaceAll("(?:\\+?1[\\s.-]?)?\\(?\\d{3}\\)?[\\s.-]\\d{3}[\\s.-]\\d{4}\\b", " ")
+                .replaceAll("(?i)([?&](?:api[_-]?key|access[_-]?token|token|key|auth|password|secret)=)[^&\\s]+", "$1")
+                .replaceAll("\"[^\"]{41,}\"", " ")
                 .replaceAll("(?i)\\b[0-9a-f]{32,}\\b", " ")
                 .replaceAll("\\b[A-Za-z0-9+/=_-]{40,}\\b", " ");
         List<String> lines = new ArrayList<String>();
@@ -195,19 +202,35 @@ final class AssistantSearch {
             String base = AssistantCore.orEmpty(c.searchUrl).trim()
                     .split("[?#]")[0].replaceAll("/+$", "");
             if (!base.matches("(?i)^https?://.*")) {
-                String h = base.split("/")[0].toLowerCase(Locale.US);
-                boolean local = h.startsWith("localhost") || h.startsWith("127.")
+                String hostPort = base.split("/")[0].toLowerCase(Locale.US)
+                        .replaceAll("^[^@/]+@", "");
+                String h = hostPort;
+                String port = "";
+                if (h.startsWith("[")) {
+                    int close = h.indexOf(']');
+                    if (close > 0) {
+                        port = h.substring(close + 1).replaceFirst("^:", "");
+                        h = h.substring(0, close + 1);
+                    }
+                } else if (h.contains(":")) {
+                    port = h.substring(h.lastIndexOf(':') + 1);
+                    h = h.substring(0, h.lastIndexOf(':'));
+                }
+                boolean local = h.equals("localhost") || h.equals("[::1]")
+                        || h.equals("0.0.0.0") || h.startsWith("127.")
                         || h.startsWith("192.168.") || h.startsWith("10.")
                         || h.matches("^172\\.(1[6-9]|2\\d|3[01])\\..*")
-                        || h.contains(".local") || !h.contains(".")
-                        || h.contains(".ts.net:");
-                base = (local ? "http://" : "https://") + base;
+                        || h.matches("^100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\..*")
+                        || h.endsWith(".local") || !h.contains(".")
+                        || (h.endsWith(".ts.net") && port.length() > 0
+                            && !"443".equals(port));
+                base = (local ? "http://" : "https://") + base.replaceAll("^[^@/]+@", "");
             }
             if (!base.toLowerCase(Locale.US).endsWith("/search")) {
                 base += "/search";
             }
             r.method = "GET";
-            r.url = base + "?format=json&safesearch=0&q=" + enc(q);
+            r.url = base + "?format=json&safesearch=1&q=" + enc(q);
             r.headers.put("Accept", "application/json");
         } else {
             r.method = "POST";
@@ -279,6 +302,29 @@ final class AssistantSearch {
         return t.length() > max ? t.substring(0, max) : t;
     }
 
+    static String cleanUrl(String url) {
+        if (url == null) return null;
+        String u = url.trim();
+        if (u.length() > 1000) u = u.substring(0, 1000);
+        u = u.replaceFirst("(?i)^(https?://)[^/@\\s]+@", "$1");
+        u = u.replaceAll("(?i)([?&](?:api[_-]?key|access[_-]?token|token|key|auth|password|secret|signature|sig)=)[^&\\s]*", "$1");
+        return u;
+    }
+
+    static String registrableDomain(String host) {
+        String[] parts = AssistantCore.orEmpty(host).toLowerCase(Locale.US)
+                .split("\\.");
+        java.util.List<String> clean = new ArrayList<String>();
+        for (String part : parts) if (part.length() > 0) clean.add(part);
+        if (clean.size() <= 2) return String.join(".", clean);
+        String lastTwo = clean.get(clean.size() - 2) + "."
+                + clean.get(clean.size() - 1);
+        boolean twoLevel = lastTwo.matches(
+                "(co|com|org|net|ac|gov|edu)\\.[a-z]{2}");
+        int from = clean.size() - (twoLevel ? 3 : 2);
+        return String.join(".", clean.subList(from, clean.size()));
+    }
+
     static List<Source> parse(String kind, String json) {
         return parse(kind, json, null);
     }
@@ -303,21 +349,17 @@ final class AssistantSearch {
         }
         if (rows == null) return out;
         java.util.Set<String> seen = new java.util.HashSet<String>();
-        Map<String, Integer> domains = new LinkedHashMap<String, Integer>();
         for (Object item : rows) {
-            if (out.size() >= MAX_SOURCES * 2) break;   // filter first, cap after
+            if (out.size() >= 200) break;   // filter first, cap after
             Map<String, Object> r = AssistantJson.object(item);
             if (r == null) continue;
             String url = AssistantJson.string(r, "url");
             if (url == null) url = AssistantJson.string(r, "link");
+            url = cleanUrl(url);
             if (url == null || !url.matches("(?i)^https?://.*")) continue;
             String key = normalizeUrl(url);
             if (seen.contains(key)) continue;
-            String host = key.split("/")[0];
-            Integer n = domains.get(host);
-            if (n != null && n.intValue() >= MAX_PER_DOMAIN) continue;
             seen.add(key);
-            domains.put(host, Integer.valueOf(n == null ? 1 : n.intValue() + 1));
             String title = cleanText(AssistantJson.stringOr(r, "title", url), 200);
             Source src = new Source(title.length() == 0 ? url : title, url);
             String snippet = AssistantJson.string(r, "content");
@@ -328,6 +370,7 @@ final class AssistantSearch {
             if (date == null) date = AssistantJson.string(r, "publishedDate");
             if (date == null) date = AssistantJson.string(r, "date");
             if (date == null) date = AssistantJson.string(r, "age");
+            if (date == null) date = AssistantJson.string(r, "page_age");
             src.date = cleanText(date, 40);
             Object sc = r.get("score");
             if (sc instanceof Number) {
@@ -336,8 +379,18 @@ final class AssistantSearch {
             out.add(src);
         }
         List<Source> kept = filterRelevant(out, query, kind);
-        return kept.size() > MAX_SOURCES
-                ? new ArrayList<Source>(kept.subList(0, MAX_SOURCES)) : kept;
+        Map<String, Integer> domains = new LinkedHashMap<String, Integer>();
+        List<Source> capped = new ArrayList<Source>();
+        for (Source src : kept) {
+            if (capped.size() >= MAX_SOURCES) break;
+            String host = registrableDomain(
+                    normalizeUrl(src.url).split("/")[0]);
+            Integer n = domains.get(host);
+            if (n != null && n.intValue() >= MAX_PER_DOMAIN) continue;
+            domains.put(host, Integer.valueOf(n == null ? 1 : n.intValue() + 1));
+            capped.add(src);
+        }
+        return capped;
     }
 
     // Relevance filter (0.99.3), the app's backstop: a source the
@@ -361,10 +414,15 @@ final class AssistantSearch {
 
     static List<String> distinctiveTerms(String query) {
         List<String> out = new ArrayList<String>();
-        for (String w : AssistantCore.orEmpty(query)
-                .toLowerCase(Locale.US).replaceAll("[^a-z0-9 ]+", " ")
+        String norm = java.text.Normalizer.normalize(
+                AssistantCore.orEmpty(query).toLowerCase(Locale.US),
+                java.text.Normalizer.Form.NFKD)
+                .replaceAll("\\p{M}+", "");
+        for (String w : norm.replaceAll("[^\\p{L}\\p{N}.]+", " ")
                 .split("\\s+")) {
-            if (w.length() < 3 || GENERIC.contains(w) || out.contains(w)) {
+            w = w.replaceAll("^\\.+|\\.+$", "");
+            if ((w.length() < 3 && !w.matches(".*\\d.*"))
+                    || GENERIC.contains(w) || out.contains(w)) {
                 continue;
             }
             if (w.matches("(19|20)\\d\\d")) continue;
@@ -622,6 +680,11 @@ final class AssistantSearch {
         if (ask.matches("(please\\s+)?(explain|describe|define)\\b.*")
                 || ask.matches("how does .+ work\\??")
                 || ask.matches("(should i|what do you think|do you think|in your opinion|which is better|is it worth)\\b.*"))
+            return false;
+        if (ask.matches("(what is|what'?s) the capital of\\b.*")) return false;
+        if (low.matches(".*\\b(convert|conversion)\\b.*")
+                && low.matches(".*\\d.*")
+                && low.matches(".*\\b(km|miles?|kg|lbs?|pounds?|celsius|fahrenheit|liters?|gallons?|meters?|feet|inches|cm|mm|oz|grams?)\\b.*"))
             return false;
         if (low.matches(".*\\b(poem|story|joke|song|rap|essay|haiku|limerick)\\b.*")) return false;
         if (t.matches("[\\d\\s+\\-*/().,%=x\\u00d7\\u00f7^]+")) return false;
