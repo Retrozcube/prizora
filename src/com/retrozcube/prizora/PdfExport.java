@@ -217,13 +217,23 @@ final class PdfExport {
                 indent + markerW, indent + markerW);
         for (int i = 0; i < lines.size(); i++) {
             ensure(15.5f);
+            Line line = lines.get(i);
             if (i == 0) {
                 String m = clean(b.marker);
-                canvas.drawText(m, MARGIN + indent
-                        + Math.max(0f, markerW - 6f - marker.measureText(m)),
-                        y + 11f, marker);
+                if (line.rtl) {
+                    /* The marker belongs at the right, where an RTL
+                       list starts, not stranded at the left. */
+                    canvas.drawText(m, PAGE_W - MARGIN - indent
+                            - markerW + 6f, y + 11f, marker);
+                } else {
+                    canvas.drawText(m, MARGIN + indent
+                            + Math.max(0f, markerW - 6f
+                                    - marker.measureText(m)),
+                            y + 11f, marker);
+                }
             }
-            drawLine(lines.get(i), MARGIN, y + 11f);
+            drawLine(line, line.rtl ? MARGIN - markerW : MARGIN,
+                    y + 11f);
             y += 15.5f;
         }
         y += 2.5f;
@@ -239,8 +249,14 @@ final class PdfExport {
             ensure(15.5f);
             Paint bar = new Paint();
             bar.setColor(SPECTRUM[5]);
-            canvas.drawRect(MARGIN + 2f, y + 1f, MARGIN + 5f, y + 14f, bar);
-            drawLine(line, MARGIN, y + 11f);
+            if (line.rtl) {
+                canvas.drawRect(PAGE_W - MARGIN - 5f, y + 1f,
+                        PAGE_W - MARGIN - 2f, y + 14f, bar);
+            } else {
+                canvas.drawRect(MARGIN + 2f, y + 1f, MARGIN + 5f,
+                        y + 14f, bar);
+            }
+            drawLine(line, line.rtl ? MARGIN - 16f : MARGIN, y + 11f);
             y += 15.5f;
         }
         y += 7f;
@@ -287,7 +303,7 @@ final class PdfExport {
             canvas.drawRect(rect, bg);
             if (line == null) {
                 Paint label = paint(7.5f, FAINT, true, false);
-                canvas.drawText(b.lang.toUpperCase(Locale.US),
+                canvas.drawText(clean(b.lang).toUpperCase(Locale.US),
                         MARGIN + pad, y + 10.5f, label);
             } else if (line.length() > 0) {
                 canvas.drawText(line, MARGIN + pad, y + 10.5f, mono);
@@ -459,6 +475,11 @@ final class PdfExport {
         final String text;
         final Paint paint;
         final float width;
+        /* A chunk of a word too long for the line, continuing the
+           piece before it: RTL reversal moves whole words, never
+           the chunks of one word past each other (batch 7). */
+        boolean continuation;
+        boolean continuationPending;
         Piece(String text, Paint paint, float width) {
             this.text = text;
             this.paint = paint;
@@ -511,7 +532,13 @@ final class PdfExport {
         float avail = width - firstIndent;
         for (PdfExportCore.Run run : runs) {
             Paint paint = runPaint(run, size, color);
-            String text = clean(run.text);
+            /* Tabs and newlines inside a run are spaces here: the
+               wrapper breaks on spaces, and a raw tab measures and
+               prints as a box. A zero-width space is a break
+               opportunity, which a space also is. */
+            String text = clean(run.text)
+                    .replace('\t', ' ').replace('\n', ' ')
+                    .replace('\r', ' ').replace('\u200B', ' ');
             int at = 0;
             while (at < text.length()) {
                 // Next word plus its trailing spaces.
@@ -536,8 +563,13 @@ final class PdfExport {
                             && Character.isHighSurrogate(
                                     word.charAt(count - 1))) count++;
                     String part = word.substring(0, count);
-                    line.pieces.add(new Piece(part, paint,
-                            paint.measureText(part)));
+                    Piece chunk = new Piece(part, paint,
+                            paint.measureText(part));
+                    chunk.continuation = !line.pieces.isEmpty()
+                            && line.pieces.get(line.pieces.size() - 1)
+                                    .continuationPending;
+                    chunk.continuationPending = true;
+                    line.pieces.add(chunk);
                     lines.add(line);
                     line = new Line();
                     line.indent = restIndent;
@@ -546,7 +578,11 @@ final class PdfExport {
                     wordW = paint.measureText(word);
                 }
                 if (word.length() > 0) {
-                    line.pieces.add(new Piece(word, paint, wordW));
+                    Piece piece = new Piece(word, paint, wordW);
+                    piece.continuation = !line.pieces.isEmpty()
+                            && line.pieces.get(line.pieces.size() - 1)
+                                    .continuationPending;
+                    line.pieces.add(piece);
                     line.width += wordW;
                 }
             }
@@ -564,15 +600,25 @@ final class PdfExport {
     private void drawLine(Line line, float x, float baseline) {
         if (line.rtl) {
             /* Logical order in, visual order out: first word at the
-               right. Canvas shapes each piece; reversing pieces
-               fixes the word order Hebrew/Arabic lines had. */
+               right. Canvas shapes each piece; reversing word
+               groups fixes the word order Hebrew/Arabic lines had,
+               without reversing the chunks of one long word. */
             float at = x + line.indent
                     + Math.max(0f, line.avail - line.width);
-            for (int i = line.pieces.size() - 1; i >= 0; i--) {
-                Piece piece = line.pieces.get(i);
-                canvas.drawText(piece.text.trim(), at, baseline,
-                        piece.paint);
-                at += piece.width;
+            int i = line.pieces.size() - 1;
+            while (i >= 0) {
+                int groupStart = i;
+                while (groupStart > 0
+                        && line.pieces.get(groupStart).continuation) {
+                    groupStart--;
+                }
+                for (int k = groupStart; k <= i; k++) {
+                    Piece piece = line.pieces.get(k);
+                    canvas.drawText(piece.text.trim(), at, baseline,
+                            piece.paint);
+                    at += piece.width;
+                }
+                i = groupStart - 1;
             }
             return;
         }
@@ -591,7 +637,7 @@ final class PdfExport {
             i += Character.charCount(cp);
             if ((cp >= 0x0590 && cp <= 0x08FF)
                     || (cp >= 0xFB1D && cp <= 0xFDFF)
-                    || (cp >= 0xFE70 && cp <= 0xFEFF)) rtl++;
+                    || (cp >= 0xFE70 && cp <= 0xFEFC)) rtl++;
             else if (Character.isLetter(cp)) ltr++;
         }
         return rtl > 0 && rtl >= ltr;
@@ -635,10 +681,19 @@ final class PdfExport {
             i += Character.charCount(cp);
             /* Only pictographs/emoji lack glyphs. Astral letters
                (CJK ext, math alphanumerics, historic scripts) and
-               ZWJ (Indic shaping) are real text and stay. */
+               ZWJ (Indic shaping) are real text and stay. Control
+               characters and bidi overrides are not text at all:
+               they print as boxes or reorder the line around
+               them, so they go too (batch 7). Tab and newline
+               stay -- code blocks are laid out by them. */
             if ((cp >= 0x1F000 && cp <= 0x1FAFF)
                     || (cp >= 0x2600 && cp <= 0x27BF)
                     || cp == 0xFE0F || cp == 0xFFFE || cp == 0xFFFF
+                    || cp == 0xFEFF || cp == 0x061C
+                    || (cp >= 0x202A && cp <= 0x202E)
+                    || (cp >= 0x2066 && cp <= 0x2069)
+                    || (cp < 0x20 && cp != '\t' && cp != '\n')
+                    || (cp >= 0x7F && cp <= 0x9F)
                     || (cp >= 0xD800 && cp <= 0xDFFF)) {
                 continue;
             }

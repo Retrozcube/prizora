@@ -1426,12 +1426,32 @@ function cleartextPublicVoice(url){
   if(!m) return false;
   return !isPrivateVoiceHost(hostPortOf(m[1]).host);
 }
-function cleartextKeyWarning(url, hasKey){
+function cleartextKeyWarning(url, hasKey, kind){
   if(!hasKey || !cleartextPublicVoice(String(url||"").trim())) return "";
+  /* Only the voice-server key is withheld from a public plain-http
+     address; a model or plugin key entered here is sent, in the
+     clear, if the user goes ahead. The warning says which (batch 7:
+     it used to claim the voice behaviour on every screen). */
+  if(kind==="voice") return "This address is plain http to a public "+
+    "host and has a key: the key and your chats would travel "+
+    "unencrypted, so Prizora does not send a voice-server key to "+
+    "it. Use https, or your own Wi-Fi/Tailscale address.";
   return "This address is plain http to a public host and has a key: "+
-    "the key and your chats would travel unencrypted, so Prizora "+
-    "does not send a voice-server key to it. Use https, or your own "+
-    "Wi-Fi/Tailscale address.";
+    "the key and your chats would travel unencrypted, readable on "+
+    "the way. Use https, or your own Wi-Fi/Tailscale address.";
+}
+/* A reply notification's snippet: readable text, secrets redacted
+   before the cut, and never half a surrogate pair (batch 7). */
+function clipText(text, max){
+  var s=String(text==null?"":text);
+  if(s.length<=max) return s;
+  s=s.slice(0,max);
+  var last=s.charCodeAt(s.length-1);
+  if(last>=0xD800 && last<=0xDBFF) s=s.slice(0,-1);
+  return s;
+}
+function notificationSnippet(content){
+  return clipText(redactSecrets(stripForSpeech(content), 500), 140);
 }
 /* Context overflow, across providers (0.6.0). The same failure wears
    many coats: OpenAI's context_length_exceeded, Anthropic's "prompt
@@ -4399,6 +4419,8 @@ function codeFilename(lang, code){
   var slug = String(name||"prizora-code").toLowerCase()
     .replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,48) || "prizora-code";
   if(ext==="html" && !name) slug="index";
+  if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(slug))
+    slug=slug+"-document";   /* a Windows device name, not a file */
   return slug+"."+ext;
 }
 function codeMime(filename){
@@ -6293,7 +6315,30 @@ function createSecretVault(codec){
       if(!live[id]) delete cache[id]; });
     return copy;
   }
+  /* The keystore came back mid-session (batch 7): locked fields
+     that are still blank and still at their own address open now,
+     instead of waiting for a restart the user may not know to do.
+     A value pasted in meanwhile is never overwritten. */
+  function retryLocked(db){
+    if(!codec || !db) return 0;
+    var recovered = 0;
+    secretFields(db).forEach(function(f){
+      var held = locked[f.id];
+      if(!held || held.bind!==f.bind) return;
+      if(typeof f.obj[f.key]==="string" && f.obj[f.key]) return;
+      var plain = null;
+      try{ plain = codec.decrypt(held.stored); }catch(e){ plain = null; }
+      if(typeof plain==="string" && plain){
+        f.obj[f.key] = plain;
+        cache[f.id] = {plain:plain, stored:held.stored, bind:f.bind};
+        delete locked[f.id];
+        recovered++;
+      }
+    });
+    return recovered;
+  }
   return {get available(){ return !!codec; }, decryptDb:decryptDb, encryptedCopy:encryptedCopy,
+          retryLocked:retryLocked,
           hasLocked:function(){ return Object.keys(locked).length>0; },
           isLocked:function(id){ return !!locked[id]; },
           forgetLocked:function(){ locked = Object.create(null); },
@@ -7158,11 +7203,30 @@ function importPreviewLines(current, backup, mode){
       "were too large to import and were left blank, not trimmed.");
   return lines;
 }
-/* Password encryption: PBKDF2-SHA256 (310k rounds) -> AES-256-GCM,
+/* Password encryption: PBKDF2-SHA256 (600k rounds; older files
+   carry their own count and still open) -> AES-256-GCM,
    random salt and IV per file, via WebCrypto. The envelope keeps
    only the date and app version readable; even the chat count is
    inside. A wrong password fails the GCM tag, never half-decrypts. */
-var BACKUP_KDF_ROUNDS = 310000;
+var BACKUP_KDF_ROUNDS = 600000;
+var BACKUP_KDF_MIN = 10000, BACKUP_KDF_MAX = 2000000;
+/* New-backup password floor (batch 7): length alone let "password"
+   and "12345678" guard every key in the file. Obvious choices are
+   refused with the reason; opening an older backup never checks
+   this -- its password is whatever it is. */
+function backupPasswordProblem(pw){
+  var s=String(pw==null?"":pw);
+  if(s.length<8) return "Use a password of at least 8 characters — "+
+    "it is the only thing protecting your keys in that file.";
+  var lower=s.toLowerCase();
+  if(/^(.)\1+$/.test(s) || "0123456789".indexOf(s)>=0 ||
+     "9876543210".indexOf(s)>=0 || "abcdefghijklmnopqrstuvwxyz".indexOf(lower)>=0 ||
+     /^(password|prizora|letmein|qwerty|123456|admin|welcome)/.test(lower))
+    return "That password is one of the first anyone would guess. "+
+      "Use a few words only you would pick — it is the only thing "+
+      "protecting your keys in that file.";
+  return "";
+}
 function bytesToB64(bytes){
   var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   var out = "";
@@ -7214,12 +7278,27 @@ async function encryptBackup(backup, password){
 async function decryptBackup(envelope, password){
   var c = backupCrypto();
   if(!c) throw new Error("This device's WebView has no WebCrypto, so Prizora can't open an encrypted backup here.");
-  var rounds = Math.min(2000000, Math.max(10000, +envelope.iterations||BACKUP_KDF_ROUNDS));
-  var key = await backupKey(c, password, b64ToBytes(envelope.salt), rounds);
+  /* The envelope's own numbers are checked, never silently
+     clamped (batch 7): a file asking for 1 round or a billion is
+     damaged or hostile, and deriving at some other count only
+     reported "wrong password" after burning the work. */
+  var rounds = envelope && envelope.iterations;
+  var salt = envelope ? b64ToBytes(envelope.salt) : new Uint8Array(0);
+  var iv = envelope ? b64ToBytes(envelope.iv) : new Uint8Array(0);
+  var cipher = envelope ? b64ToBytes(envelope.ciphertext)
+                        : new Uint8Array(0);
+  if(!envelope || envelope.kdf!=="PBKDF2-SHA256" ||
+     typeof rounds!=="number" || rounds%1!==0 ||
+     rounds<BACKUP_KDF_MIN || rounds>BACKUP_KDF_MAX ||
+     salt.length<16 || salt.length>64 ||
+     iv.length<12 || iv.length>16 || !cipher.length)
+    throw new Error("This backup's encryption settings aren't ones "+
+      "Prizora can open, so it may be damaged. Nothing was changed.");
+  var key = await backupKey(c, password, salt, rounds);
   var plain;
   try{
-    plain = await c.subtle.decrypt({name:"AES-GCM", iv:b64ToBytes(envelope.iv)},
-      key, b64ToBytes(envelope.ciphertext));
+    plain = await c.subtle.decrypt({name:"AES-GCM", iv:iv},
+      key, cipher);
   }catch(e){
     throw new Error("That password didn't open the backup. Nothing was changed.");
   }
@@ -7635,6 +7714,9 @@ if(typeof module!=="undefined" && module.exports){
     redactUrlCredentials:redactUrlCredentials,
     backupIncludesKeys:backupIncludesKeys, thinkingSupportNote:thinkingSupportNote,
     cleartextKeyWarning:cleartextKeyWarning,cleartextPublicVoice:cleartextPublicVoice,isPrivateVoiceHost:isPrivateVoiceHost,
+    notificationSnippet:notificationSnippet, clipText:clipText,
+    backupPasswordProblem:backupPasswordProblem,
+    BACKUP_KDF_ROUNDS:BACKUP_KDF_ROUNDS,
     isContextOverflow:isContextOverflow,
     CONTEXT_OVERFLOW_MESSAGE:CONTEXT_OVERFLOW_MESSAGE,
     toolDefinitionTokens:toolDefinitionTokens,
@@ -7675,7 +7757,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.20";
+var VERSION = "0.99.21";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -7813,6 +7895,33 @@ var secretVault = createSecretVault(null);
 var secretStatus = "";   /* strongbox | hardware | keystore | unavailable | browser */
 var secretsFound = null; /* what the load found: decrypted / locked / plaintext */
 var lockedNoted = false;
+/* Draft saving (batch 7): one shared timer, flushed on blur,
+   pagehide, backgrounding and from the shell's onPause, so the
+   debounce window is not a loss window when the app is swiped
+   away right after typing. */
+var draftSaveTimer = null;
+function flushDraft(){
+  if(draftSaveTimer){ clearTimeout(draftSaveTimer); draftSaveTimer=null; }
+  save();
+}
+window.__prizoraFlushDraft = flushDraft;
+/* FLAG_SECURE, scoped (batch 7): the window is screenshot-proof
+   only while a key or password is actually revealed on screen.
+   The whole app is deliberately not secure -- screenshots are how
+   bugs get reported. */
+var secureWindowOn = false;
+function syncSecureWindow(){
+  var ids = ["f-key","svc-key","vs-key","backup-pw","backup-pw2",
+             "import-pw","pl-token"];
+  var revealed = ids.some(function(id){
+    var node = document.getElementById(id);
+    return node && node.type==="text" && node.value;
+  });
+  if(revealed!==secureWindowOn){
+    secureWindowOn = revealed;
+    nativeCall("setSecureWindow", revealed);
+  }
+}
 function initSecrets(){
   if(!nativeHas("secretEncrypt") || !nativeHas("secretDecrypt")){
     secretStatus = "browser"; return;
@@ -7826,9 +7935,21 @@ function initSecrets(){
       decrypt:function(v){ var r=nativeCall("secretDecrypt",v);
         return r===undefined||r===null ? null : String(r); }
     };
-  } else secretStatus = "unavailable";
+  } else { secretStatus = "unavailable"; secretCodec = null; }
   if(secretVault && secretVault.setCodec) secretVault.setCodec(secretCodec);
   else secretVault = createSecretVault(secretCodec);
+  /* Recovery in-session (batch 7): the keystore was unavailable at
+     load and works now, so locked keys open immediately instead of
+     staying blank until a restart. */
+  if(secretCodec && typeof DB!=="undefined" && DB && secretVault.retryLocked){
+    var recovered = secretVault.retryLocked(DB);
+    if(recovered>0){
+      save();
+      if(typeof toast==="function")
+        toast(recovered===1 ? "Your saved key unlocked again"
+                            : "Your saved keys unlocked again");
+    }
+  }
 }
 function noteSecrets(found){
   if(found) secretsFound = found;
@@ -8587,7 +8708,7 @@ function voiceServerSectionHtml(s){
     '<button class="btn" data-act="show-field" data-id="vs-key" style="padding:0 13px">Show</button></div>'+
     '<p class="hint">Encrypted on this phone like every other key, sent only to that server, and left out of backups unless you choose otherwise.</p>'+
     (cleartextKeyWarning(cfg?cfg.baseUrl:"", !!String(v.serverKey||"").trim())
-      ? '<div class="notice err">'+esc(cleartextKeyWarning(cfg.baseUrl, true))+"</div>" : "")+
+      ? '<div class="notice err">'+esc(cleartextKeyWarning(cfg.baseUrl, true, "voice"))+"</div>" : "")+
     (voiceUi.busy ? '<div class="notice info">Asking your voice server what voices it has…</div>'
       : voiceUi.msg ? '<div class="notice '+(voiceUi.ok?"ok":"err")+'">'+esc(voiceUi.msg)+"</div>" : "")+
     (voiceTest ? '<div class="notice '+(voiceTest.busy?"info":voiceTest.ok?"ok":"err")+'">'+
@@ -9161,6 +9282,7 @@ function render(){
   else if(screen==="live"){ /* live DOM is built once, updated in place */ }
   else renderChat();
   renderOverlay();
+  syncSecureWindow();
 }
 function topbar(title, backAction){
   return '<div class="spectrum"></div><div class="topbar">'+
@@ -10123,7 +10245,7 @@ async function generate(c, opts){
     if(notificationsOn() && document.hidden && nativeHas("notify")
        && msg.content && !msg.error && !r.cancelled)
       nativeCall("notify", "Prizora — "+modelDisplayName(connById(c.connId), c.model||"reply"),
-                 stripForSpeech(msg.content).slice(0,140));
+                 notificationSnippet(msg.content), c.id);
     if(screen==="chat" && activeChat()===c){
       /* Patch the finished reply in place (stats, sources, actions
          arrive inside the same node; an open reasoning box stays
@@ -11103,11 +11225,12 @@ function renderChat(keepScroll){
     '<input type="file" id="docfiles" multiple style="display:none">';
   var ta = el("composer");
   ta.value = c.draft||""; autoGrow(ta); syncComposer();
-  var saveTimer=null;
   ta.addEventListener("input", ()=>{
     c.draft = ta.value; autoGrow(ta); syncComposer();
-    clearTimeout(saveTimer); saveTimer=setTimeout(save, 400);   /* draft survives anything */
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer=setTimeout(flushDraft, 250);
   });
+  ta.addEventListener("blur", flushDraft);
   ta.addEventListener("keydown", e=>{
     if(e.key==="Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches){
       e.preventDefault(); sendCurrent();
@@ -12196,7 +12319,8 @@ async function exportBackup(share){
   if(backupUi.keys==="encrypted"){
     var pw = el("backup-pw") ? el("backup-pw").value : "";
     var pw2 = el("backup-pw2") ? el("backup-pw2").value : "";
-    if(pw.length<8){ backupUi.error="Use a password of at least 8 characters — it is the only thing protecting your keys in that file."; return renderSettings(); }
+    var pwProblem = backupPasswordProblem(pw);
+    if(pwProblem){ backupUi.error=pwProblem; return renderSettings(); }
     if(pw!==pw2){ backupUi.error="Those two passwords don't match. Nothing was exported."; return renderSettings(); }
     backupUi.busy="Encrypting…"; renderSettings();
     try{ out = await encryptBackup(backup, pw); }
@@ -15982,6 +16106,7 @@ function endCall(o){
   screen="chat"; render();
   if(c) setTimeout(()=>maybeAutoCompact(c), 500);    /* after the call, never during */
 }
+if(window.addEventListener) window.addEventListener("pagehide", flushDraft);
 document.addEventListener("visibilitychange", ()=>{
   document.body.classList.toggle("hidden", document.hidden);
   /* Backgrounded: mic and camera go off at once. An in-flight reply is
@@ -15989,7 +16114,7 @@ document.addEventListener("visibilitychange", ()=>{
   if(document.hidden && L) endCall({keepStream:true});
   if(document.hidden && dictation) stopDictation(true);
   if(document.hidden) dictationPending=null;
-  if(document.hidden) save();          /* drafts, always */
+  if(document.hidden) flushDraft();    /* drafts, always */
   else {
     if(secretStatus==="unavailable") initSecrets();
     mergePendingTavily(storageBackend, DB, save);
@@ -16082,6 +16207,8 @@ function stopDictation(cancel){
 function exportFilename(c){
   var slug=String(c.title||"prizora-chat").toLowerCase()
     .replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,52)||"prizora-chat";
+  if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(slug))
+    slug=slug+"-document";
   return slug+".md";
 }
 document.addEventListener("click", function(e){
@@ -16171,6 +16298,7 @@ document.addEventListener("click", function(e){
       var sf=el(id);
       if(sf){ sf.type = sf.type==="password" ? "text" : "password";
         t.textContent = sf.type==="password" ? "Show" : "Hide"; }
+      syncSecureWindow();
       break; }
 
     /* settings sections */
@@ -16917,7 +17045,8 @@ document.addEventListener("click", function(e){
       if(draftTool) draftTool.enabled=draftTool.enabled===false;
       renderPluginForm(); break; }
     case "plugin-show-token":
-      readPluginForm(); pluginForm.showToken=!pluginForm.showToken; renderPluginForm(); break;
+      readPluginForm(); pluginForm.showToken=!pluginForm.showToken; renderPluginForm();
+      syncSecureWindow(); break;
     case "plugin-test": testPluginForm(false); break;
     case "plugin-save": savePluginForm(false); break;
     case "plugin-delete": {

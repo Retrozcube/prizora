@@ -233,7 +233,8 @@ public final class FileExtract {
         }
         Result r = new Result();
         r.kind = "text";
-        r.text = cap(text.replace("\r\n", "\n").replace('\r', '\n'), r);
+        r.text = cap(cleanExtracted(
+                text.replace("\r\n", "\n").replace('\r', '\n')), r);
         if (textClipped) r.truncated = true;
         if (r.text.trim().length() == 0) {
             return fail("That file has no text in it.");
@@ -273,15 +274,27 @@ public final class FileExtract {
     // Plain text
 
     static String decodeText(byte[] data) {
+        /* UTF-32 first: its LE mark starts with the UTF-16LE mark,
+           and reading it as UTF-16 gave a null between every
+           letter (batch 7). Only the one leading mark is stripped;
+           a U+FEFF inside the text is the text's own. */
+        if (data.length >= 4 && (data[0] & 0xFF) == 0xFF
+                && (data[1] & 0xFF) == 0xFE && data[2] == 0 && data[3] == 0) {
+            return stripOneBom(decodeWith(data, "UTF-32LE"));
+        }
+        if (data.length >= 4 && data[0] == 0 && data[1] == 0
+                && (data[2] & 0xFF) == 0xFE && (data[3] & 0xFF) == 0xFF) {
+            return stripOneBom(decodeWith(data, "UTF-32BE"));
+        }
         if (data.length >= 3 && (data[0] & 0xFF) == 0xEF
                 && (data[1] & 0xFF) == 0xBB && (data[2] & 0xFF) == 0xBF) {
             return new String(data, 3, data.length - 3, Charset.forName("UTF-8"));
         }
         if (data.length >= 2 && (data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xFE) {
-            return new String(data, Charset.forName("UTF-16LE")).replace("\uFEFF", "");
+            return stripOneBom(new String(data, Charset.forName("UTF-16LE")));
         }
         if (data.length >= 2 && (data[0] & 0xFF) == 0xFE && (data[1] & 0xFF) == 0xFF) {
-            return new String(data, Charset.forName("UTF-16BE")).replace("\uFEFF", "");
+            return stripOneBom(new String(data, Charset.forName("UTF-16BE")));
         }
         // UTF-16 without a mark: every other byte a zero, on one side.
         int probe = Math.min(data.length, 4096);
@@ -328,6 +341,50 @@ public final class FileExtract {
                 return new String(data, Charset.forName("ISO-8859-1"));
             }
         }
+    }
+
+    private static String stripOneBom(String text) {
+        return text != null && text.startsWith("\uFEFF")
+                ? text.substring(1) : text;
+    }
+
+    private static String decodeWith(byte[] data, String charset) {
+        try {
+            return new String(data, Charset.forName(charset));
+        } catch (Exception e) {
+            return new String(data, Charset.forName("UTF-8"));
+        }
+    }
+
+    /** Extracted text hygiene: bidi overrides, BOMs, lone
+     *  surrogates, noncharacters and control characters are not
+     *  words a model should read, and an override in a document
+     *  must not reorder what the user sees of it. ZWJ/ZWNJ and
+     *  real scripts stay. */
+    static String cleanExtracted(String text) {
+        if (text == null) return "";
+        StringBuilder out = null;
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            int width = Character.charCount(cp);
+            boolean bad = (cp >= 0xD800 && cp <= 0xDFFF)
+                    || cp == 0xFEFF || cp == 0x061C
+                    || (cp >= 0x202A && cp <= 0x202E)
+                    || (cp >= 0x2066 && cp <= 0x2069)
+                    || cp == 0xFFFE || cp == 0xFFFF
+                    || (cp < 0x20 && cp != '\n' && cp != '\t')
+                    || (cp >= 0x7F && cp <= 0x9F);
+            if (bad) {
+                if (out == null) {
+                    out = new StringBuilder(text.length());
+                    out.append(text, 0, i);
+                }
+            } else if (out != null) {
+                out.appendCodePoint(cp);
+            }
+            i += width;
+        }
+        return out == null ? text : out.toString();
     }
 
     // ------------------------------------------------------------------
@@ -655,7 +712,8 @@ public final class FileExtract {
             textData = java.util.Arrays.copyOf(data, take);
             part.truncated = true;
         }
-        String text = decodeText(textData);
+        String text = declaredEncodingText(textData);
+        if (text == null) text = decodeText(textData);
         if (text == null && part.truncated) {
             // The cut may have split a UTF-8 sequence at the tail;
             // dropping those few bytes beats re-reading the whole
@@ -668,6 +726,33 @@ public final class FileExtract {
         part.text = text == null
                 ? new String(textData, Charset.forName("UTF-8")) : text;
         return part;
+    }
+
+    /** An XML part that declares its encoding means it: a part
+     *  declared ISO-8859-1 or Shift_JIS decoded as UTF-8-or-1252
+     *  came out as soup (batch 7). UTF-8/16 declarations keep the
+     *  decodeText path, BOMs and all. */
+    private static String declaredEncodingText(byte[] data) {
+        if (data.length < 5 || data[0] != '<' || data[1] != '?') {
+            return null;
+        }
+        String head = new String(data, 0, Math.min(1024, data.length),
+                Charset.forName("ISO-8859-1"));
+        java.util.regex.Matcher m = Pattern.compile(
+                "(?i)<\\?xml[^>]*?encoding\\s*=\\s*[\"']([A-Za-z0-9._-]+)[\"']")
+                .matcher(head);
+        if (!m.find()) return null;
+        String name = m.group(1);
+        String lower = name.toLowerCase(Locale.US);
+        if (lower.startsWith("utf-8") || lower.startsWith("utf-16")
+                || lower.startsWith("utf-32") || lower.equals("us-ascii")) {
+            return null;
+        }
+        try {
+            return stripOneBom(new String(data, Charset.forName(name)));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     static String unescapeXml(String s) {
@@ -684,7 +769,7 @@ public final class FileExtract {
             }
             out.append(s, at, amp);
             int semi = s.indexOf(';', amp);
-            if (semi < 0 || semi - amp > 12) {
+            if (semi < 0 || semi - amp > 34) {
                 out.append('&');
                 at = amp + 1;
                 continue;
@@ -714,10 +799,21 @@ public final class FileExtract {
 
     private static String codePoint(String digits, int radix) {
         try {
-            int v = Integer.parseInt(digits, radix);
-            return v > 0 && v <= 0x10FFFF ? new String(Character.toChars(v)) : "";
+            long v = Long.parseLong(digits, radix);
+            /* A numeric reference to a surrogate, a noncharacter or
+               a control is not a character the document contains;
+               it becomes the replacement character rather than a
+               lone surrogate loose in the extracted text. */
+            if (v <= 0 || v > 0x10FFFF
+                    || (v >= 0xD800 && v <= 0xDFFF)
+                    || v == 0xFFFE || v == 0xFFFF
+                    || (v < 0x20 && v != '\t' && v != '\n' && v != '\r')
+                    || (v >= 0x7F && v <= 0x9F)) {
+                return "\uFFFD";
+            }
+            return new String(Character.toChars((int) v));
         } catch (NumberFormatException e) {
-            return "";
+            return "\uFFFD";
         }
     }
 
@@ -728,6 +824,7 @@ public final class FileExtract {
     private static final class Tag {
         String name = "";
         String attrs = "";
+        String cdata;        // <![CDATA[...]]> content, or null
         boolean closing;
         boolean selfClosing;
         int start;
@@ -739,9 +836,62 @@ public final class FileExtract {
         while (at < xml.length()) {
             int lt = xml.indexOf('<', at);
             if (lt < 0) return null;
-            int gt = xml.indexOf('>', lt + 1);
-            int nextLt = xml.indexOf('<', lt + 1);
-            if (gt < 0 || gt - lt > 16384 || (nextLt >= 0 && nextLt < gt)) {
+            /* CDATA is text, not markup: its content is the words,
+               angle brackets and all (batch 7). */
+            if (xml.startsWith("<![CDATA[", lt)) {
+                int close = xml.indexOf("]]>", lt + 9);
+                Tag tag = new Tag();
+                tag.name = "#cdata";
+                tag.start = lt;
+                if (close < 0) {
+                    tag.cdata = xml.substring(lt + 9);
+                    tag.end = xml.length();
+                } else {
+                    tag.cdata = xml.substring(lt + 9, close);
+                    tag.end = close + 3;
+                }
+                return tag;
+            }
+            /* Comments and processing instructions are skipped
+               whole: a comment holding example markup used to leak
+               it into the document as real text. */
+            if (xml.startsWith("<!--", lt)) {
+                int close = xml.indexOf("-->", lt + 4);
+                if (close < 0) return null;
+                at = close + 3;
+                continue;
+            }
+            if (xml.startsWith("<?", lt)) {
+                int close = xml.indexOf("?>", lt + 2);
+                if (close < 0) return null;
+                at = close + 2;
+                continue;
+            }
+            if (xml.startsWith("<!", lt)) {
+                int end = declarationEnd(xml, lt);
+                if (end < 0) return null;
+                at = end;
+                continue;
+            }
+            /* The '>' that ends the tag, respecting quoted
+               attribute values: name="a>b" is one attribute. */
+            int gt = -1;
+            char quote = 0;
+            int limit = Math.min(xml.length(), lt + 16384);
+            for (int i = lt + 1; i < limit; i++) {
+                char c = xml.charAt(i);
+                if (quote != 0) {
+                    if (c == quote) quote = 0;
+                } else if (c == '"' || c == '\'') {
+                    quote = c;
+                } else if (c == '>') {
+                    gt = i;
+                    break;
+                } else if (c == '<') {
+                    break;
+                }
+            }
+            if (gt < 0) {
                 at = lt + 1;
                 continue;
             }
@@ -750,11 +900,6 @@ public final class FileExtract {
             tag.end = gt + 1;
             int i = lt + 1;
             if (i < gt && xml.charAt(i) == '/') { tag.closing = true; i++; }
-            if (i < gt && (xml.charAt(i) == '!' || xml.charAt(i) == '?')) {
-                tag.name = "!";
-                tag.attrs = xml.substring(i, gt);
-                return tag;
-            }
             int nameStart = i;
             while (i < gt && !Character.isWhitespace(xml.charAt(i))
                     && xml.charAt(i) != '/') i++;
@@ -766,19 +911,72 @@ public final class FileExtract {
         return null;
     }
 
+    /** Past a <!DOCTYPE ...> declaration, internal subset and all. */
+    private static int declarationEnd(String xml, int lt) {
+        int brackets = 0;
+        char quote = 0;
+        int limit = Math.min(xml.length(), lt + 65536);
+        for (int i = lt + 2; i < limit; i++) {
+            char c = xml.charAt(i);
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '[') {
+                brackets++;
+            } else if (c == ']') {
+                brackets = Math.max(0, brackets - 1);
+            } else if (c == '>' && brackets == 0) {
+                return i + 1;
+            }
+        }
+        return -1;
+    }
+
+    /** One attribute's value, parsed as XML writes it: spaces
+     *  around the =, either quote, and literal tab/newline in the
+     *  value normalised to a space while &#9; stays a tab. */
     private static String attr(String attrs, String name) {
         if (attrs == null) return null;
-        String[] needles = {name + "=\"", name + "='"};
-        for (String needle : needles) {
-            int at = 0;
-            while ((at = attrs.indexOf(needle, at)) >= 0) {
-                if (at == 0 || Character.isWhitespace(attrs.charAt(at - 1))) {
-                    int start = at + needle.length();
-                    int end = attrs.indexOf(needle.charAt(needle.length() - 1), start);
-                    return end < 0 ? "" : unescapeXml(attrs.substring(start, end));
+        int i = 0;
+        while (i < attrs.length()) {
+            while (i < attrs.length()
+                    && Character.isWhitespace(attrs.charAt(i))) i++;
+            if (i >= attrs.length()) break;
+            if (attrs.charAt(i) == '/') { i++; continue; }
+            int nameStart = i;
+            while (i < attrs.length()
+                    && !Character.isWhitespace(attrs.charAt(i))
+                    && attrs.charAt(i) != '=') i++;
+            String attrName = attrs.substring(nameStart, i);
+            while (i < attrs.length()
+                    && Character.isWhitespace(attrs.charAt(i))) i++;
+            String value = null;
+            if (i < attrs.length() && attrs.charAt(i) == '=') {
+                i++;
+                while (i < attrs.length()
+                        && Character.isWhitespace(attrs.charAt(i))) i++;
+                if (i < attrs.length()
+                        && (attrs.charAt(i) == '"'
+                            || attrs.charAt(i) == '\'')) {
+                    char q = attrs.charAt(i++);
+                    int valueStart = i;
+                    while (i < attrs.length() && attrs.charAt(i) != q) i++;
+                    value = attrs.substring(valueStart, i);
+                    if (i < attrs.length()) i++;
+                } else {
+                    int valueStart = i;
+                    while (i < attrs.length()
+                            && !Character.isWhitespace(attrs.charAt(i))) i++;
+                    value = attrs.substring(valueStart, i);
                 }
-                at += needle.length();
             }
+            if (attrName.equals(name)) {
+                if (value == null) return "";
+                return unescapeXml(value.replace('\t', ' ')
+                        .replace('\n', ' ').replace('\r', ' '));
+            }
+            if (attrName.length() == 0) i++;
         }
         return null;
     }
@@ -811,6 +1009,12 @@ public final class FileExtract {
             }
             if (tag == null) break;
             pos = tag.end;
+            if (tag.cdata != null) {
+                if (inText && !runHidden && deleted == 0 && fallback == 0) {
+                    if (!budget.append(out, tag.cdata)) break;
+                }
+                continue;
+            }
             String name = tag.name;
             String local = name.startsWith(ns + ":") ? name.substring(ns.length() + 1) : null;
             if ("mc:Fallback".equals(name)) {
@@ -894,6 +1098,17 @@ public final class FileExtract {
             }
             if (tag == null) break;
             pos = tag.end;
+            if (tag.cdata != null) {
+                if (current != null && inText) {
+                    int room = MAX_SHARED_ITEM - current.length();
+                    if (room > 0) {
+                        current.append(tag.cdata, 0,
+                                Math.min(room, tag.cdata.length()));
+                    }
+                    if (tag.cdata.length() > room) out.truncated = true;
+                }
+                continue;
+            }
             if ("si".equals(tag.name) && !tag.closing) {
                 current = new StringBuilder();
                 if (tag.selfClosing) {
@@ -1008,6 +1223,19 @@ public final class FileExtract {
             }
             if (tag == null) break;
             pos = tag.end;
+            if (tag.cdata != null) {
+                if (cellText != null && (inValue || inInline)) {
+                    int room = MAX_SHARED_ITEM - cellText.length();
+                    if (room > 0) {
+                        cellText.append(tag.cdata, 0,
+                                Math.min(room, tag.cdata.length()));
+                    }
+                    if (tag.cdata.length() > room) {
+                        budget.truncated = true;
+                    }
+                }
+                continue;
+            }
             if ("col".equals(tag.name) && !tag.closing && truthyAttr(tag.attrs, "hidden")) {
                 int min = parseInt(attr(tag.attrs, "min"), 1);
                 int max = parseInt(attr(tag.attrs, "max"), min);
@@ -1394,6 +1622,12 @@ public final class FileExtract {
             }
             if (tag == null) break;
             pos = tag.end;
+            if (tag.cdata != null) {
+                if (inBody && tracked == 0) {
+                    if (!budget.append(out, tag.cdata)) break;
+                }
+                continue;
+            }
             if (!inBody) {
                 if ("office:body".equals(tag.name) && !tag.closing) inBody = true;
                 continue;
@@ -1419,70 +1653,116 @@ public final class FileExtract {
 
     /**
      * RTF, the readable subset: words, paragraphs, tabs, unicode and
-     * hex escapes, with font tables, stylesheets, pictures and every
-     * other destination group skipped whole.
+     * hex escapes in the document's own codepage (batch 7:
+     * \ansicpg1251 Cyrillic and \ansicpg932 Japanese used to come
+     * out as windows-1252 soup), font-table charsets, embedded
+     * objects' visible result without their objdata, \bin binary
+     * skipped by count, and every other destination group skipped
+     * whole.
      */
     static String rtfText(String s, Budget budget) {
         StringBuilder out = new StringBuilder();
+        ByteArrayOutputStream pendingBytes = new ByteArrayOutputStream();
+        Charset documentCharset = Charset.forName("windows-1252");
+        Charset currentCharset = documentCharset;
+        java.util.Map<Integer, Charset> fontCharsets =
+                new java.util.HashMap<Integer, Charset>();
         int depth = 0;
         int skipDepth = -1;
+        int fontTblDepth = -1;
+        int pendingFont = -1;
         int unicodeSkip = 1;
+        /* Group state: the unicode-skip count and the current font are scoped to the
+           group that set them. */
+        java.util.List<int[]> groupState = new ArrayList<int[]>();
+        java.util.List<Charset> groupCharsets = new ArrayList<Charset>();
         int i = 0;
         while (i < s.length() && out.length() < MAX_TEXT_CHARS) {
             char c = s.charAt(i);
             if (c == '{') {
+                flushRtfBytes(out, pendingBytes, currentCharset);
+                if (groupState.size() < 10000) {
+                    groupState.add(new int[]{unicodeSkip});
+                    groupCharsets.add(currentCharset);
+                }
                 depth++;
                 i++;
                 continue;
             }
             if (c == '}') {
-                if (skipDepth == depth) {
-                    skipDepth = -1;
-                }
+                flushRtfBytes(out, pendingBytes, currentCharset);
+                if (skipDepth == depth) skipDepth = -1;
+                if (fontTblDepth == depth) fontTblDepth = -1;
                 depth = Math.max(0, depth - 1);
+                if (!groupState.isEmpty()) {
+                    unicodeSkip = groupState.remove(
+                            groupState.size() - 1)[0];
+                    currentCharset = groupCharsets.remove(
+                            groupCharsets.size() - 1);
+                }
                 i++;
                 continue;
             }
             if (c == '\\') {
                 i++;
-                if (i >= s.length()) {
-                    break;
-                }
+                if (i >= s.length()) break;
                 char next = s.charAt(i);
                 if (next == '\'') {
-                    if (i + 2 < s.length() && skipDepth < 0) {
+                    if (i + 2 < s.length() && skipDepth < 0
+                            && fontTblDepth < 0) {
                         try {
-                            int b = Integer.parseInt(s.substring(i + 1, i + 3), 16);
-                            out.append(new String(new byte[]{(byte) b},
-                                    Charset.forName("windows-1252")));
+                            int b = Integer.parseInt(
+                                    s.substring(i + 1, i + 3), 16);
+                            pendingBytes.write(b);
+                            if (pendingBytes.size() > 8192) {
+                                flushRtfBytes(out, pendingBytes,
+                                        currentCharset);
+                            }
                         } catch (Exception ignored) { }
                     }
                     i += 3;
                     continue;
                 }
+                flushRtfBytes(out, pendingBytes, currentCharset);
                 if (next == '\\' || next == '{' || next == '}') {
-                    if (skipDepth < 0) {
-                        out.append(next);
-                    }
+                    if (skipDepth < 0 && fontTblDepth < 0) out.append(next);
                     i++;
                     continue;
                 }
                 if (next == '*') {
-                    if (skipDepth < 0) {
-                        skipDepth = depth;      // an ignorable destination
+                    if (skipDepth < 0 && fontTblDepth < 0 && depth > 0) {
+                        skipDepth = depth;  // an ignorable destination
                     }
                     i++;
                     continue;
                 }
                 if (next == '~') {
-                    if (skipDepth < 0) {
-                        out.append(' ');
-                    }
+                    if (skipDepth < 0 && fontTblDepth < 0) out.append(' ');
                     i++;
                     continue;
                 }
-                if (next == '-' || next == '_') {
+                if (next == '_') {
+                    if (skipDepth < 0 && fontTblDepth < 0) out.append('-');
                     i++;
+                    continue;
+                }
+                if (next == '|') {
+                    if (skipDepth < 0 && fontTblDepth < 0) out.append('|');
+                    i++;
+                    continue;
+                }
+                if (next == '-' || next == ':') {
+                    i++;    // optional hyphen / subentry separator
+                    continue;
+                }
+                if (next == '\n' || next == '\r') {
+                    /* Backslash-newline is \par in RTF. */
+                    if (skipDepth < 0 && fontTblDepth < 0) {
+                        out.append("\n\n");
+                    }
+                    i++;
+                    if (next == '\r' && i < s.length()
+                            && s.charAt(i) == '\n') i++;
                     continue;
                 }
                 int start = i;
@@ -1491,11 +1771,11 @@ public final class FileExtract {
                 }
                 String word = s.substring(start, i);
                 int numStart = i;
-                if (i < s.length() && (s.charAt(i) == '-' || Character.isDigit(s.charAt(i)))) {
+                if (i < s.length() && (s.charAt(i) == '-'
+                        || Character.isDigit(s.charAt(i)))) {
                     i++;
-                    while (i < s.length() && Character.isDigit(s.charAt(i))) {
-                        i++;
-                    }
+                    while (i < s.length()
+                            && Character.isDigit(s.charAt(i))) i++;
                 }
                 int value = 0;
                 boolean hasValue = i > numStart;
@@ -1507,20 +1787,64 @@ public final class FileExtract {
                 if (i < s.length() && s.charAt(i) == ' ') {
                     i++;                        // one delimiter space
                 }
-                if (skipDepth >= 0) {
+                if ("bin".equals(word) && hasValue) {
+                    /* Binary data follows, braces and all: skip it
+                       by count, never parse it (batch 7). */
+                    i = Math.min(s.length(), i + Math.max(0, value));
                     continue;
                 }
-                if (isRtfDestination(word)) {
-                    skipDepth = depth;
+                if (fontTblDepth >= 0) {
+                    /* The font table is read, not skipped: which
+                       charset each \fN speaks decides how its
+                       \'xx bytes decode in the body. */
+                    if ("f".equals(word) && hasValue) {
+                        pendingFont = value;
+                    } else if ("fcharset".equals(word) && hasValue
+                            && pendingFont >= 0) {
+                        Charset cs = charsetForFontCharset(value);
+                        if (cs != null) fontCharsets.put(pendingFont, cs);
+                    } else if ("cpg".equals(word) && hasValue
+                            && pendingFont >= 0) {
+                        fontCharsets.put(pendingFont,
+                                charsetForCodepage(value));
+                    }
+                    continue;
+                }
+                if (skipDepth >= 0) continue;
+                if ("fonttbl".equals(word)) {
+                    fontTblDepth = depth;
+                } else if (isRtfDestination(word)) {
+                    if (depth > 0) skipDepth = depth;
+                } else if ("ansicpg".equals(word) && hasValue) {
+                    documentCharset = charsetForCodepage(value);
+                    currentCharset = documentCharset;
+                } else if ("cpg".equals(word) && hasValue) {
+                    currentCharset = charsetForCodepage(value);
+                } else if ("mac".equals(word)) {
+                    documentCharset = charsetNamed("MacRoman",
+                            "x-MacRoman");
+                    currentCharset = documentCharset;
+                } else if ("pc".equals(word)) {
+                    documentCharset = charsetForCodepage(437);
+                    currentCharset = documentCharset;
+                } else if ("pca".equals(word)) {
+                    documentCharset = charsetForCodepage(850);
+                    currentCharset = documentCharset;
+                } else if ("f".equals(word) && hasValue) {
+                    Charset cs = fontCharsets.get(value);
+                    currentCharset = cs != null ? cs : documentCharset;
                 } else if ("par".equals(word) || "sect".equals(word)
                         || "page".equals(word)) {
                     out.append("\n\n");
-                } else if ("line".equals(word) || "row".equals(word)) {
+                } else if ("line".equals(word) || "row".equals(word)
+                        || "nestrow".equals(word)
+                        || "column".equals(word)) {
                     out.append('\n');
-                } else if ("tab".equals(word) || "cell".equals(word)) {
+                } else if ("tab".equals(word) || "cell".equals(word)
+                        || "nestcell".equals(word)) {
                     out.append('\t');
                 } else if ("uc".equals(word) && hasValue) {
-                    unicodeSkip = Math.max(0, value);
+                    unicodeSkip = Math.max(0, Math.min(16, value));
                 } else if ("u".equals(word) && hasValue) {
                     int code = value < 0 ? value + 65536 : value;
                     if (code > 0 && code <= 0xFFFF) {
@@ -1554,29 +1878,121 @@ public final class FileExtract {
                     out.append('\u201D');
                 } else if ("ellipsis".equals(word)) {
                     out.append('\u2026');
+                } else if ("enspace".equals(word)
+                        || "emspace".equals(word)
+                        || "qmspace".equals(word)) {
+                    out.append(' ');
                 }
                 continue;
             }
-            if (skipDepth < 0 && c != '\r' && c != '\n') {
-                out.append(c);
+            if (skipDepth < 0 && fontTblDepth < 0) {
+                if (c >= 0x80) {
+                    /* A raw byte in the document codepage, decoded
+                       with its neighbours so double-byte characters
+                       stay one character. */
+                    pendingBytes.write(c & 0xFF);
+                    if (pendingBytes.size() > 8192) {
+                        flushRtfBytes(out, pendingBytes, currentCharset);
+                    }
+                } else if (c != '\r' && c != '\n') {
+                    flushRtfBytes(out, pendingBytes, currentCharset);
+                    out.append(c);
+                }
             }
             i++;
         }
+        flushRtfBytes(out, pendingBytes, currentCharset);
         if (out.length() >= MAX_TEXT_CHARS) budget.truncated = true;
         return out.toString();
     }
 
+    private static void flushRtfBytes(StringBuilder out,
+                                      ByteArrayOutputStream pending,
+                                      Charset charset) {
+        if (pending.size() == 0) return;
+        out.append(new String(pending.toByteArray(), charset));
+        pending.reset();
+    }
+
+    private static Charset charsetNamed(String... names) {
+        for (String name : names) {
+            try {
+                return Charset.forName(name);
+            } catch (Exception ignored) { }
+        }
+        return Charset.forName("windows-1252");
+    }
+
+    /** A Windows codepage number as a charset, 1252 when unknown. */
+    private static Charset charsetForCodepage(int codepage) {
+        switch (codepage) {
+            case 932: return charsetNamed("Shift_JIS", "windows-31j");
+            case 936: return charsetNamed("GBK");
+            case 949: return charsetNamed("EUC-KR", "windows-949");
+            case 950: return charsetNamed("Big5");
+            case 10000: return charsetNamed("MacRoman", "x-MacRoman");
+            case 20866: return charsetNamed("KOI8-R");
+            case 21866: return charsetNamed("KOI8-U");
+            case 28591: return charsetNamed("ISO-8859-1");
+            case 28592: return charsetNamed("ISO-8859-2");
+            case 28595: return charsetNamed("ISO-8859-5");
+            case 28597: return charsetNamed("ISO-8859-7");
+            case 28599: return charsetNamed("ISO-8859-9");
+            case 28605: return charsetNamed("ISO-8859-15");
+            case 65001: return Charset.forName("UTF-8");
+            default:
+                if (codepage >= 1250 && codepage <= 1258) {
+                    return charsetNamed("windows-" + codepage);
+                }
+                if (codepage == 874) return charsetNamed("windows-874");
+                if (codepage >= 437 && codepage <= 950) {
+                    return charsetNamed("IBM" + codepage);
+                }
+                return Charset.forName("windows-1252");
+        }
+    }
+
+    /** A font-table \fcharset value as a charset, or null. */
+    private static Charset charsetForFontCharset(int charset) {
+        switch (charset) {
+            case 0: return Charset.forName("windows-1252");
+            case 77: return charsetNamed("MacRoman", "x-MacRoman");
+            case 128: return charsetNamed("Shift_JIS", "windows-31j");
+            case 129: return charsetNamed("EUC-KR", "windows-949");
+            case 134: return charsetNamed("GBK");
+            case 136: return charsetNamed("Big5");
+            case 161: return charsetNamed("windows-1253");
+            case 162: return charsetNamed("windows-1254");
+            case 163: return charsetNamed("windows-1258");
+            case 177: return charsetNamed("windows-1255");
+            case 178: return charsetNamed("windows-1256");
+            case 186: return charsetNamed("windows-1257");
+            case 204: return charsetNamed("windows-1251");
+            case 222: return charsetNamed("windows-874");
+            case 238: return charsetNamed("windows-1250");
+            case 255: return charsetForCodepage(437);
+            default: return null;
+        }
+    }
+
     private static boolean isRtfDestination(String word) {
-        return " fonttbl colortbl stylesheet info pict object header footer "
+        /* "object" is deliberately not here: an embedded object's
+           \result is what the reader sees, and only its objdata
+           (and class/name) are machinery (batch 7). */
+        return " colortbl stylesheet info pict header footer "
                 .concat("headerl headerr headerf footerl footerr footerf footnote ")
                 .concat("annotation fldinst datafield generator thead ")
                 .concat("listtable listoverridetable rsidtbl mmathPr wgrffmtfilter ")
                 .concat("datastore themedata colorschememapping latentstyles ")
+                .concat("objdata objclass objname objtime filetbl revtbl ")
+                .concat("pgptbl xmlnstbl bkmkstart bkmkend formfield ")
+                .concat("shpinst tc xe atnauthor atnid ")
                 .contains(" " + word + " ") && word.length() > 0;
     }
 
     private static String tidy(String text) {
-        return text.replace("\r\n", "\n").replace('\r', '\n')
+        return cleanExtracted(text)
+                .replace("\r\n", "\n").replace('\r', '\n')
                 .replace("\u00A0", " ")
                 .replaceAll("[ \\t]+\\n", "\n")
                 .replaceAll("\\n{3,}", "\n\n")

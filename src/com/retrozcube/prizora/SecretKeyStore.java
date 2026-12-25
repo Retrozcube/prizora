@@ -81,6 +81,15 @@ final class SecretKeyStore {
         if (key == null) {
             return "";
         }
+        /* An existing key object is not a working key (batch 7): if
+           it cannot actually encrypt and decrypt right now, say so,
+           so the app marks secrets unavailable and retries when the
+           user returns, instead of trusting a broken key all
+           session. The key itself is never deleted or replaced. */
+        String proof = SecretBox.encrypt(key, "prizora");
+        if (proof == null || !"prizora".equals(SecretBox.decrypt(key, proof))) {
+            return "";
+        }
         try {
             SecretKeyFactory factory = SecretKeyFactory.getInstance(
                     key.getAlgorithm(), "AndroidKeyStore");
@@ -158,9 +167,13 @@ final class SecretKeyStore {
             while (big.length() < 8192) {
                 big.append("prizora keystore check 0123456789 ");
             }
-            if (key != null
-                    && SecretBox.encrypt(key, "prizora") != null
-                    && SecretBox.encrypt(key, big.toString()) != null) {
+            String small = key == null ? null
+                    : SecretBox.encrypt(key, "prizora");
+            String large = key == null ? null
+                    : SecretBox.encrypt(key, big.toString());
+            if (small != null && large != null
+                    && "prizora".equals(SecretBox.decrypt(key, small))
+                    && big.toString().equals(SecretBox.decrypt(key, large))) {
                 return key;
             }
         } catch (Exception e) {

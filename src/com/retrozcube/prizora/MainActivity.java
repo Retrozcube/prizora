@@ -715,12 +715,25 @@ public class MainActivity extends Activity {
                         "granted", false));
     }
 
-    // Deliberately no onPause() work: the WebView is not paused, so a reply
+    // The WebView is deliberately not paused in onPause(): a reply
     // keeps streaming in the background and JS can fire notify() when it
     // lands; TTS keeps reading aloud; and a live recognizer left alone gets
     // a real terminal event from the speech service instead of a UI that
     // thinks it is still listening. JS owns stopping live talk on
-    // visibilitychange if it wants that.
+    // visibilitychange if it wants that. The one thing onPause does
+    // (batch 7) is flush a debounced draft save, so swiping the app
+    // away right after typing cannot lose the last keystrokes.
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (webView != null) {
+            try {
+                webView.evaluateJavascript(
+                        "window.__prizoraFlushDraft&&window.__prizoraFlushDraft()",
+                        null);
+            } catch (Exception ignored) { }
+        }
+    }
 
     @Override
     protected void onDestroy() {
@@ -1686,6 +1699,61 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * A save-dialog name the provider cannot mangle into something
+     * else (batch 7): no path separators, controls or bidi
+     * overrides, no Windows device name, bounded length with the
+     * extension kept. JS names are already slugs; this is the
+     * shell not trusting that.
+     */
+    static String safeSaveName(String filename, String fallback) {
+        String name = filename == null ? "" : filename.trim();
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '/' || c == '\\'
+                    || c == ':' || c == '*' || c == '?' || c == '"'
+                    || c == '<' || c == '>' || c == '|'
+                    || (c >= 0x202A && c <= 0x202E)
+                    || (c >= 0x2066 && c <= 0x2069)
+                    || c == 0xFEFF || c == 0x061C || c == 0xFFFE
+                    || c == 0xFFFF) {
+                out.append('-');
+            } else {
+                out.append(c);
+            }
+        }
+        name = out.toString().trim();
+        while (name.endsWith(".") || name.endsWith(" ")) {
+            name = name.substring(0, name.length() - 1);
+        }
+        if (name.length() == 0 || name.equals(".") || name.equals("..")) {
+            return fallback;
+        }
+        String stem = name;
+        int dot = name.indexOf('.');
+        if (dot > 0) stem = name.substring(0, dot);
+        String upper = stem.toUpperCase(java.util.Locale.ROOT);
+        if (upper.equals("CON") || upper.equals("PRN") || upper.equals("AUX")
+                || upper.equals("NUL") || upper.equals("CONIN$")
+                || upper.equals("CONOUT$")
+                || upper.matches("(COM|LPT)[1-9]")) {
+            name = stem + " document" + name.substring(stem.length());
+        }
+        if (name.length() > 120) {
+            int ext = name.lastIndexOf('.');
+            String suffix = ext > 0 && name.length() - ext <= 10
+                    ? name.substring(ext) : "";
+            name = name.substring(0, 120 - suffix.length()) + suffix;
+            char last = name.charAt(name.length() - suffix.length() - 1);
+            if (last >= 0xD800 && last <= 0xDBFF) {
+                name = name.substring(0, name.length() - suffix.length() - 1)
+                        + suffix;
+            }
+        }
+        return name;
+    }
+
     /** UI thread. Storage Access Framework: the user picks where it goes. */
     private void saveTextFileNative(String filename, String mime, String text) {
         if (savePending) {
@@ -1693,8 +1761,7 @@ public class MainActivity extends Activity {
                     "Another file save is already open."));
             return;
         }
-        pendingSaveName = filename == null || filename.trim().length() == 0
-                ? "prizora.txt" : filename;
+        pendingSaveName = safeSaveName(filename, "prizora.txt");
         pendingSaveText = orEmpty(text);
         savePending = true;
 
@@ -2007,7 +2074,7 @@ public class MainActivity extends Activity {
                             "message", "Another file save is already open."));
                     return;
                 }
-                pendingSaveName = filename;
+                pendingSaveName = safeSaveName(filename, "prizora.txt");
                 pendingSaveText = null;
                 pendingSaveBytes = bytes;
                 pendingSaveIsExport = true;
@@ -2015,7 +2082,7 @@ public class MainActivity extends Activity {
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType(exportMime(kind));
-                intent.putExtra(Intent.EXTRA_TITLE, filename);
+                intent.putExtra(Intent.EXTRA_TITLE, pendingSaveName);
                 try {
                     startActivityForResult(intent, REQUEST_SAVE_FILE);
                 } catch (Exception e) {
@@ -2245,8 +2312,22 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Silently does nothing without notification permission. */
-    private void notifyNative(String title, String body) {
+    private static String clipNotification(String text, int max) {
+        String s = text == null ? "" : text;
+        if (s.length() <= max) return s;
+        s = s.substring(0, max);
+        char last = s.charAt(s.length() - 1);
+        if (last >= 0xD800 && last <= 0xDBFF) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s;
+    }
+
+    /** Silently does nothing without notification permission. The
+     *  tap opens the chat that replied (batch 7), proved by a
+     *  one-time token bound to that chat; the lock-screen version
+     *  says nothing but that a reply is ready. */
+    private void notifyNative(String title, String body, String chatId) {
         if (isFinishing() || isDestroyed()
                 || !hasNamedPermission("notifications")) {
             return;
@@ -2267,18 +2348,32 @@ public class MainActivity extends Activity {
             open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            PendingIntent tap = PendingIntent.getActivity(this, 0, open,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            int requestCode = 0;
+            String validChat = AssistantHandoff.chatId(chatId);
+            if (validChat != null) {
+                String token =
+                        AssistantHandoff.issueNotificationToken(validChat);
+                if (token != null) {
+                    open.setAction(AssistantHandoff.ACTION);
+                    open.putExtra(AssistantHandoff.EXTRA_KIND, "open-chat");
+                    open.putExtra(AssistantHandoff.EXTRA_CHAT, validChat);
+                    open.putExtra(AssistantHandoff.EXTRA_TOKEN, token);
+                    /* Distinct data per chat: intent equality ignores
+                       extras, so without this every notification
+                       would tap through to the newest chat. */
+                    open.setData(android.net.Uri.parse(
+                            "prizora://chat/" + validChat));
+                    requestCode = validChat.hashCode();
+                }
+            }
+            PendingIntent tap = PendingIntent.getActivity(this, requestCode,
+                    open, PendingIntent.FLAG_UPDATE_CURRENT
+                            | PendingIntent.FLAG_IMMUTABLE);
 
-            String text = orEmpty(body);
-            if (text.length() > 500) {
-                text = text.substring(0, 500);
-            }
-            String heading = title == null || title.length() == 0
-                    ? "Prizora" : title;
-            if (heading.length() > 120) {
-                heading = heading.substring(0, 120);
-            }
+            String text = clipNotification(orEmpty(body), 500);
+            String heading = clipNotification(
+                    title == null || title.length() == 0 ? "Prizora" : title,
+                    120);
             Notification.Builder builder =
                     new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
                             .setSmallIcon(R.drawable.ic_stat_prizora)
@@ -2289,7 +2384,13 @@ public class MainActivity extends Activity {
                             .setAutoCancel(true)
                             .setCategory(Notification.CATEGORY_MESSAGE)
                             // Reply text is private: keep it off a locked screen.
-                            .setVisibility(Notification.VISIBILITY_PRIVATE);
+                            .setVisibility(Notification.VISIBILITY_PRIVATE)
+                            .setPublicVersion(new Notification.Builder(
+                                    this, NOTIFICATION_CHANNEL_ID)
+                                    .setSmallIcon(R.drawable.ic_stat_prizora)
+                                    .setContentTitle("Prizora")
+                                    .setContentText("A reply is ready")
+                                    .build());
             if (text.length() > 0) {
                 builder.setStyle(new Notification.BigTextStyle().bigText(text));
             }
@@ -3166,18 +3267,22 @@ public class MainActivity extends Activity {
             // unsent, and never opens a microphone.
             String text = AssistantHandoff.capText(
                     safeStringExtra(intent, AssistantHandoff.EXTRA_TEXT));
+            String token = safeStringExtra(intent,
+                    AssistantHandoff.EXTRA_TOKEN);
+            String namedChat = AssistantHandoff.chatId(
+                    safeStringExtra(intent, AssistantHandoff.EXTRA_CHAT));
             String decided = AssistantHandoff.decide(
                     safeStringExtra(intent, AssistantHandoff.EXTRA_KIND), text,
-                    AssistantHandoff.spendToken(
-                            safeStringExtra(intent, AssistantHandoff.EXTRA_TOKEN)));
+                    AssistantHandoff.spendToken(token)
+                            || AssistantHandoff.spendNotificationToken(
+                                    token, namedChat));
             if (decided != null) {
                 JSONObject payload = put(put(new JSONObject(),
                         "action", decided), "text", text);
                 // A chat id only ever rides a proven tap: decide()
                 // has already refused every named-chat kind without
                 // the token, and the id itself must look like one.
-                String chatId = AssistantHandoff.chatId(
-                        safeStringExtra(intent, AssistantHandoff.EXTRA_CHAT));
+                String chatId = namedChat;
                 if (chatId != null && !"staged".equals(decided)) {
                     put(payload, "chatId", chatId);
                 }
@@ -4292,9 +4397,30 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void notify(final String title, final String body) {
+        public void notify(final String title, final String body,
+                           final String chatId) {
             runOnUiThread(new Runnable() {
-                @Override public void run() { notifyNative(title, body); }
+                @Override public void run() {
+                    notifyNative(title, body, chatId);
+                }
+            });
+        }
+
+        /** Screenshot-proof only while JS says a key is revealed. */
+        @JavascriptInterface
+        public void setSecureWindow(final boolean secure) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (secure) {
+                            getWindow().addFlags(android.view.WindowManager
+                                    .LayoutParams.FLAG_SECURE);
+                        } else {
+                            getWindow().clearFlags(android.view.WindowManager
+                                    .LayoutParams.FLAG_SECURE);
+                        }
+                    } catch (Exception ignored) { }
+                }
             });
         }
 

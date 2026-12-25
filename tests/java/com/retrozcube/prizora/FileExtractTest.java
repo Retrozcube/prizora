@@ -713,6 +713,64 @@ public class FileExtractTest {
         ok(f.error != null && f.error.contains("hidden"),
                 "M3: all-hidden presentation is an honest error");
 
+        // -- batch 7: BOM, XML hygiene, RTF codepages, ToUnicode ----
+        FileExtract.Result f7 = FileExtract.extract("x.txt", "",
+                new byte[]{(byte) 0xFF, (byte) 0xFE, 0, 0,
+                        'H', 0, 0, 0, 'i', 0, 0, 0});
+        ok(f7.text.equals("Hi"), "B7: UTF-32 BOM is not read as UTF-16");
+        f7 = FileExtract.extract("x.docx", "", zip(
+                "word/document.xml",
+                "<w:document><w:body>"
+                        + "<!-- <w:p><w:r><w:t>FAKE</w:t></w:r></w:p> -->"
+                        + "<w:p><w:r><w:t><![CDATA[real <words> & stuff]]>"
+                        + "</w:t></w:r></w:p>"
+                        + "<w:p><w:r><w:t xml:space=\"a>b\">second</w:t>"
+                        + "</w:r></w:p>"
+                        + "</w:body></w:document>"));
+        ok(f7.text.contains("real <words> & stuff")
+                        && f7.text.contains("second")
+                        && !f7.text.contains("FAKE"),
+                "B7: CDATA kept, comment markup and quoted > handled");
+        f7 = FileExtract.extract("x.rtf", "", bytes(
+                "{\\rtf1\\ansi\\ansicpg1251 "
+                        + "\\'cf\\'f0\\'e8\\'e2\\'e5\\'f2\\par}"));
+        ok(f7.text.contains("\u041F\u0440\u0438\u0432\u0435\u0442"),
+                "B7: RTF ansicpg1251 decodes Cyrillic");
+        f7 = FileExtract.extract("x.rtf", "", bytes(
+                "{\\rtf1\\ansi\\ansicpg932 \\'82\\'a0\\'82\\'a2\\par}"));
+        ok(f7.text.contains("\u3042\u3044"),
+                "B7: RTF ansicpg932 decodes double-byte Japanese");
+        f7 = FileExtract.extract("x.rtf", "", bytes(
+                "{\\rtf1\\ansi before {\\object{\\objdata 0102ff}"
+                        + "{\\result shown}} after \\bin4 a}b\\c end}"));
+        ok(f7.text.contains("shown") && f7.text.contains("c end")
+                        && !f7.text.contains("0102ff"),
+                "B7: object result kept, objdata and binary skipped");
+        // Hostile ToUnicode: thousands of unclosed sections must not
+        // rescan quadratically.
+        StringBuilder hostile = new StringBuilder(
+                "1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+                        + "1 beginbfchar <0001> <0048> endbfchar\n");
+        for (int i = 0; i < 4000; i++) hostile.append("beginbfchar ");
+        byte[] hostilePdf = pdf("",
+                new O(1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                new O(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+                new O(3, "<< /Type /Page /Parent 2 0 R /Resources "
+                        + "<< /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                streamObject(4, "", bytes(
+                        "BT /F1 12 Tf 72 720 Td <000100010001> Tj ET"), true),
+                new O(5, "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+X "
+                        + "/Encoding /Identity-H /DescendantFonts [6 0 R] "
+                        + "/ToUnicode 7 0 R >>"),
+                new O(6, "<< /Type /Font /Subtype /CIDFontType2 "
+                        + "/BaseFont /ABCDEF+X >>"),
+                streamObject(7, "", bytes(hostile.toString()), true));
+        long t7 = System.nanoTime();
+        PdfText.Result hr = PdfText.extract(hostilePdf, 100000);
+        ok(hr.text.contains("HHH")
+                        && (System.nanoTime() - t7) / 1000000 < 5000,
+                "B7: unclosed ToUnicode sections scan linearly");
+
         System.out.println("FileExtract: " + checks + " checks");
     }
 }

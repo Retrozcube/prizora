@@ -126,6 +126,38 @@ final class OfficeExportCore {
         return s.substring(0, s.offsetByCodePoints(0, max));
     }
 
+    /** Clip to max UTF-16 units, never splitting a pair. */
+    private static String clipUnits(String s, int max) {
+        if (s.length() <= max) return s;
+        int end = max;
+        if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) end--;
+        return s.substring(0, end);
+    }
+
+    /** A sheet name with no bidi controls, control characters or
+     *  lone surrogates: the tab must not lie about which sheet it
+     *  is, and XML attribute normalisation must not rename it. */
+    private static String cleanSheetName(String name) {
+        StringBuilder out = new StringBuilder(name.length());
+        for (int i = 0; i < name.length();) {
+            int cp = name.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+            if (cp < 0x20 || cp == 0x7F || cp == 0x061C
+                    || cp == 0x200E || cp == 0x200F
+                    || (cp >= 0x202A && cp <= 0x202E)
+                    || (cp >= 0x2066 && cp <= 0x2069)
+                    || cp == 0xFEFF || cp == 0xFFFE || cp == 0xFFFF) {
+                out.append(' ');
+            } else {
+                out.appendCodePoint(cp);
+            }
+        }
+        return WHITESPACE_RE.matcher(
+                SHEET_NAME_BAD_RE.matcher(out.toString()).replaceAll(" "))
+                .replaceAll(" ").trim();
+    }
+
     private static byte[] zip(String[][] entries) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         ZipOutputStream zip = new ZipOutputStream(bytes);
@@ -171,6 +203,11 @@ final class OfficeExportCore {
 
     static final class Sheet {
         String name;
+        /* The first row came from the reply (a table or CSV), so a
+           formula written there is a formula. The fallback sheet's
+           first row is a title Prizora made up, and a title that
+           happens to start with "=" stays words (batch 7). */
+        boolean headerData;
         final List<List<String>> rows = new ArrayList<List<String>>();
     }
 
@@ -194,6 +231,7 @@ final class OfficeExportCore {
             } else if (b.type == PdfExportCore.TABLE) {
                 Sheet sheet = new Sheet();
                 sheet.name = heading;
+                sheet.headerData = true;
                 int cols = Math.max(1, b.columns);
                 for (int r = 0; r * cols < b.rows.size(); r++) {
                     List<String> row = new ArrayList<String>();
@@ -208,6 +246,7 @@ final class OfficeExportCore {
                     && "csv".equalsIgnoreCase(b.lang.trim())) {
                 Sheet sheet = new Sheet();
                 sheet.name = heading;
+                sheet.headerData = true;
                 sheet.rows.addAll(parseCsv(b.code));
                 if (!sheet.rows.isEmpty()) sheets.add(sheet);
                 heading = null;
@@ -406,16 +445,14 @@ final class OfficeExportCore {
         for (int i = 0; i < sheets.size(); i++) {
             Sheet sheet = sheets.get(i);
             String name = sheet.name == null ? "" : sheet.name;
-            name = WHITESPACE_RE.matcher(
-                    SHEET_NAME_BAD_RE.matcher(name).replaceAll(" "))
-                    .replaceAll(" ").trim();
+            name = cleanSheetName(name);
             if (name.length() == 0) {
                 name = sheets.size() == 1 ? title : "Sheet " + (i + 1);
-                name = WHITESPACE_RE.matcher(
-                        SHEET_NAME_BAD_RE.matcher(name).replaceAll(" "))
-                        .replaceAll(" ").trim();
+                name = cleanSheetName(name);
             }
-            name = clipCp(name, 31).trim();
+            /* 31 UTF-16 units is Excel's limit, not 31 code
+               points: 31 emoji would be 62 and refused. */
+            name = clipUnits(name, 31).trim();
             /* Excel also forbids a leading/trailing apostrophe, the
                reserved name History, and anything that looks like a
                cell reference (Q1, AB12) -- each makes a workbook
@@ -426,14 +463,14 @@ final class OfficeExportCore {
                     || RC_NAME_RE.matcher(name).matches()
                     || name.equalsIgnoreCase("C")
                     || name.equalsIgnoreCase("R")) {
-                name = clipCp(name, 25).trim() + " sheet";
+                name = clipUnits(name, 25).trim() + " sheet";
             }
             if (name.length() == 0) name = "Sheet " + (i + 1);
             String base = name;
             int n = 2;
             while (!used.add(name.toLowerCase(Locale.US))) {
                 String suffix = " (" + n++ + ")";
-                name = clipCp(base, 31 - suffix.length())
+                name = clipUnits(base, 31 - suffix.length())
                         .trim() + suffix;
             }
             sheet.name = name;
@@ -835,6 +872,560 @@ final class OfficeExportCore {
         return number != null ? number : new CellValue();
     }
 
+    /* ---- formula cached values (batch 7) --------------------------
+       A formula cell with no cached <v> shows 0 or blank in every
+       reader that does not recalculate on open (and in Prizora's
+       own extractor when the file is attached back). The grammar
+       safeFormula allows is small enough to evaluate here, over
+       the sheet's own cells, so the file carries the answer Excel
+       would compute as well as the formula that computes it. */
+
+    private static final class FValue {
+        static final int NUM = 0, BOOL = 1, ERR = 2, EMPTY = 3,
+                TEXT = 4, RANGE = 5;
+        final int kind;
+        final double num;
+        final boolean bool;
+        final String text;               // ERR code or TEXT value
+        final List<FValue> range;        // RANGE cells, row-major
+
+        private FValue(int kind, double num, boolean bool, String text,
+                       List<FValue> range) {
+            this.kind = kind;
+            this.num = num;
+            this.bool = bool;
+            this.text = text;
+            this.range = range;
+        }
+
+        static FValue num(double v) {
+            return Double.isNaN(v) || Double.isInfinite(v)
+                    ? err("#NUM!") : new FValue(NUM, v, false, null, null);
+        }
+        static FValue bool(boolean v) {
+            return new FValue(BOOL, v ? 1 : 0, v, null, null);
+        }
+        static FValue err(String code) {
+            return new FValue(ERR, 0, false, code, null);
+        }
+        static FValue empty() {
+            return new FValue(EMPTY, 0, false, null, null);
+        }
+        static FValue text(String v) {
+            return new FValue(TEXT, 0, false, v, null);
+        }
+        static FValue range(List<FValue> cells) {
+            return new FValue(RANGE, 0, false, null, cells);
+        }
+        boolean isErr() { return kind == ERR; }
+    }
+
+    private static final class FormulaEval {
+        private final Sheet sheet;
+        private final int sheetCols;
+        private final java.util.Map<Long, FValue> cache =
+                new java.util.HashMap<Long, FValue>();
+        private final java.util.Set<Long> visiting =
+                new java.util.HashSet<Long>();
+
+        FormulaEval(Sheet sheet) {
+            this.sheet = sheet;
+            int cols = 1;
+            for (List<String> row : sheet.rows) {
+                cols = Math.max(cols, row.size());
+            }
+            this.sheetCols = cols;
+        }
+
+        /** The cached value of one formula cell. */
+        FValue cell(int row, int col) {
+            return cellValueAt(row, col);
+        }
+
+        private FValue cellValueAt(int row, int col) {
+            if (row < 0 || col < 0 || row >= sheet.rows.size()
+                    || col >= sheet.rows.get(row).size()) {
+                return FValue.empty();
+            }
+            long key = ((long) row << 32) | (col & 0xffffffffL);
+            FValue hit = cache.get(key);
+            if (hit != null) return hit;
+            if (!visiting.add(key)) return FValue.err("#VALUE!");
+            FValue out;
+            try {
+                String text = sheet.rows.get(row).get(col);
+                String trimmed = text == null ? "" : text.trim();
+                boolean formula = trimmed.length() > 1
+                        && trimmed.startsWith("=")
+                        && safeFormula(trimmed.substring(1))
+                        && (row > 0 || sheet.headerData);
+                if (formula) {
+                    out = new Parser(trimmed.substring(1)).parseAll();
+                    if (out.kind == FValue.EMPTY) out = FValue.num(0);
+                    if (out.kind == FValue.RANGE) {
+                        out = FValue.err("#VALUE!");
+                    }
+                } else if (row == 0) {
+                    out = trimmed.length() == 0
+                            ? FValue.empty() : FValue.text(text);
+                } else {
+                    CellValue typed = cellValue(text);
+                    if (typed.formula) {
+                        out = FValue.err("#VALUE!"); // unreachable
+                    } else if (typed.numeric) {
+                        out = FValue.num(typed.value);
+                    } else {
+                        out = trimmed.length() == 0
+                                ? FValue.empty() : FValue.text(text);
+                    }
+                }
+            } finally {
+                visiting.remove(key);
+            }
+            cache.put(key, out);
+            return out;
+        }
+
+        private FValue rangeValue(int r1, int c1, int r2, int c2) {
+            int top = Math.min(r1, r2), bottom = Math.max(r1, r2);
+            int left = Math.min(c1, c2), right = Math.max(c1, c2);
+            List<FValue> cells = new ArrayList<FValue>();
+            /* Only the part of the range the sheet actually has can
+               hold a value; the rest is empty by definition, and
+               SUM(A:A) must not walk a million rows to learn it. */
+            int lastRow = Math.min(bottom, sheet.rows.size() - 1);
+            int lastCol = Math.min(right, sheetCols - 1);
+            for (int r = top; r <= lastRow && cells.size() < 200000; r++) {
+                for (int c = left; c <= lastCol; c++) {
+                    cells.add(cellValueAt(r, c));
+                }
+            }
+            return FValue.range(cells);
+        }
+
+        private final class Parser {
+            private final String s;
+            private int at;
+
+            Parser(String s) { this.s = s; }
+
+            FValue parseAll() {
+                FValue v = comparison();
+                skipSpaces();
+                return at == s.length() ? v : FValue.err("#VALUE!");
+            }
+
+            private void skipSpaces() {
+                while (at < s.length() && s.charAt(at) == ' ') at++;
+            }
+
+            private boolean eat(char c) {
+                skipSpaces();
+                if (at < s.length() && s.charAt(at) == c) {
+                    at++;
+                    return true;
+                }
+                return false;
+            }
+
+            private FValue comparison() {
+                FValue left = additive();
+                while (true) {
+                    skipSpaces();
+                    String op = null;
+                    for (String candidate : new String[]{
+                            "<=", ">=", "<>", "<", ">", "="}) {
+                        if (s.startsWith(candidate, at)) {
+                            op = candidate;
+                            break;
+                        }
+                    }
+                    if (op == null) return left;
+                    at += op.length();
+                    FValue right = additive();
+                    left = compare(left, right, op);
+                }
+            }
+
+            private FValue compare(FValue a, FValue b, String op) {
+                if (a.isErr()) return a;
+                if (b.isErr()) return b;
+                if (a.kind == FValue.RANGE || b.kind == FValue.RANGE) {
+                    return FValue.err("#VALUE!");
+                }
+                int cmp;
+                if (a.kind == FValue.TEXT || b.kind == FValue.TEXT) {
+                    String x = a.kind == FValue.TEXT ? a.text
+                            : a.kind == FValue.EMPTY ? "" : null;
+                    String y = b.kind == FValue.TEXT ? b.text
+                            : b.kind == FValue.EMPTY ? "" : null;
+                    if (x == null || y == null) {
+                        /* Excel orders numbers < text < logicals. */
+                        cmp = rank(a) - rank(b);
+                    } else {
+                        cmp = x.compareToIgnoreCase(y);
+                    }
+                } else {
+                    double x = a.kind == FValue.EMPTY ? 0 : a.num;
+                    double y = b.kind == FValue.EMPTY ? 0 : b.num;
+                    cmp = Double.compare(x, y);
+                }
+                boolean result = op.equals("=") ? cmp == 0
+                        : op.equals("<>") ? cmp != 0
+                        : op.equals("<") ? cmp < 0
+                        : op.equals(">") ? cmp > 0
+                        : op.equals("<=") ? cmp <= 0 : cmp >= 0;
+                return FValue.bool(result);
+            }
+
+            private int rank(FValue v) {
+                return v.kind == FValue.TEXT ? 1
+                        : v.kind == FValue.BOOL ? 2 : 0;
+            }
+
+            private FValue additive() {
+                FValue left = term();
+                while (true) {
+                    if (eat('+')) left = arith(left, term(), '+');
+                    else if (eat('-')) left = arith(left, term(), '-');
+                    else return left;
+                }
+            }
+
+            private FValue term() {
+                FValue left = power();
+                while (true) {
+                    if (eat('*')) left = arith(left, power(), '*');
+                    else if (eat('/')) left = arith(left, power(), '/');
+                    else return left;
+                }
+            }
+
+            private FValue power() {
+                FValue left = unary();
+                while (eat('^')) left = arith(left, unary(), '^');
+                return left;
+            }
+
+            private FValue unary() {
+                if (eat('+')) return toNumber(unary());
+                if (eat('-')) {
+                    FValue v = toNumber(unary());
+                    return v.isErr() ? v : FValue.num(-v.num);
+                }
+                return postfix();
+            }
+
+            private FValue postfix() {
+                FValue v = primary();
+                while (eat('%')) {
+                    FValue n = toNumber(v);
+                    v = n.isErr() ? n : FValue.num(n.num / 100.0);
+                }
+                return v;
+            }
+
+            private FValue arith(FValue a, FValue b, char op) {
+                FValue x = toNumber(a);
+                if (x.isErr()) return x;
+                FValue y = toNumber(b);
+                if (y.isErr()) return y;
+                switch (op) {
+                    case '+': return FValue.num(x.num + y.num);
+                    case '-': return FValue.num(x.num - y.num);
+                    case '*': return FValue.num(x.num * y.num);
+                    case '/':
+                        return y.num == 0 ? FValue.err("#DIV/0!")
+                                : FValue.num(x.num / y.num);
+                    default:
+                        if (x.num == 0 && y.num < 0) {
+                            return FValue.err("#DIV/0!");
+                        }
+                        return FValue.num(Math.pow(x.num, y.num));
+                }
+            }
+
+            private FValue toNumber(FValue v) {
+                switch (v.kind) {
+                    case FValue.NUM: return v;
+                    case FValue.BOOL: return FValue.num(v.bool ? 1 : 0);
+                    case FValue.EMPTY: return FValue.num(0);
+                    case FValue.ERR: return v;
+                    default: return FValue.err("#VALUE!");
+                }
+            }
+
+            private FValue primary() {
+                skipSpaces();
+                if (at >= s.length()) return FValue.err("#VALUE!");
+                char c = s.charAt(at);
+                if (c == '(') {
+                    at++;
+                    FValue v = comparison();
+                    if (!eat(')')) return FValue.err("#VALUE!");
+                    return v;
+                }
+                if (Character.isDigit(c) || c == '.') {
+                    return numberOrRowRange();
+                }
+                if (c == '$' || Character.isLetter(c)) {
+                    return referenceOrCall();
+                }
+                at++;
+                return FValue.err("#VALUE!");
+            }
+
+            private FValue numberOrRowRange() {
+                java.util.regex.Matcher rowRange =
+                        FORMULA_ROW_RANGE_RE.matcher(s).region(at, s.length());
+                if (rowRange.lookingAt()) {
+                    int r1 = Integer.parseInt(rowRange.group(1));
+                    int r2 = Integer.parseInt(rowRange.group(2));
+                    at = rowRange.end();
+                    return rangeValue(r1 - 1, 0, r2 - 1, sheetCols - 1);
+                }
+                java.util.regex.Matcher number =
+                        FORMULA_NUMBER_RE.matcher(s).region(at, s.length());
+                if (!number.lookingAt()) return FValue.err("#VALUE!");
+                at = number.end();
+                try {
+                    return FValue.num(Double.parseDouble(number.group(0)));
+                } catch (NumberFormatException e) {
+                    return FValue.err("#VALUE!");
+                }
+            }
+
+            private int columnIndex(String letters) {
+                int col = 0;
+                String upper = letters.toUpperCase(Locale.US);
+                for (int i = 0; i < upper.length(); i++) {
+                    col = col * 26 + (upper.charAt(i) - 'A' + 1);
+                }
+                return col - 1;
+            }
+
+            private FValue referenceOrCall() {
+                java.util.regex.Matcher cell =
+                        FORMULA_CELL_RE.matcher(s).region(at, s.length());
+                if (cell.lookingAt()) {
+                    int end = cell.end();
+                    if (end < s.length()) {
+                        char next = s.charAt(end);
+                        if (Character.isLetterOrDigit(next)
+                                || next == '_' || next == '(') {
+                            at = end;
+                            return FValue.err("#VALUE!");
+                        }
+                    }
+                    at = end;
+                    int c1 = columnIndex(cell.group(1));
+                    int r1 = Integer.parseInt(cell.group(2)) - 1;
+                    if (cell.group(3) != null) {
+                        int c2 = columnIndex(cell.group(3));
+                        int r2 = Integer.parseInt(cell.group(4)) - 1;
+                        return rangeValue(r1, c1, r2, c2);
+                    }
+                    return cellValueAt(r1, c1);
+                }
+                java.util.regex.Matcher columns =
+                        FORMULA_COLUMNS_RE.matcher(s).region(at, s.length());
+                if (columns.lookingAt()) {
+                    at = columns.end();
+                    return rangeValue(0, columnIndex(columns.group(1)),
+                            sheet.rows.size() - 1,
+                            columnIndex(columns.group(2)));
+                }
+                java.util.regex.Matcher name =
+                        FORMULA_NAME_RE.matcher(s).region(at, s.length());
+                if (!name.lookingAt()) {
+                    at++;
+                    return FValue.err("#VALUE!");
+                }
+                String word = name.group(0).toUpperCase(Locale.US);
+                at = name.end();
+                if (word.equals("TRUE")) return FValue.bool(true);
+                if (word.equals("FALSE")) return FValue.bool(false);
+                if (!eat('(')) return FValue.err("#VALUE!");
+                if (word.equals("IF")) return ifCall();
+                List<FValue> args = new ArrayList<FValue>();
+                if (!eat(')')) {
+                    while (true) {
+                        args.add(comparison());
+                        if (eat(',')) continue;
+                        if (eat(')')) break;
+                        return FValue.err("#VALUE!");
+                    }
+                }
+                return call(word, args);
+            }
+
+            /* IF evaluates only the branch it takes: the other may
+               divide by zero on purpose. The argument texts are
+               split at top-level commas and parsed on demand. */
+            private FValue ifCall() {
+                int start = at;
+                int depth = 1;
+                int i = at;
+                while (i < s.length() && depth > 0) {
+                    char c = s.charAt(i);
+                    if (c == '(') depth++;
+                    else if (c == ')') depth--;
+                    i++;
+                }
+                if (depth != 0) return FValue.err("#VALUE!");
+                String inside = s.substring(start, i - 1);
+                at = i;
+                List<String> parts = new ArrayList<String>();
+                int level = 0;
+                int partStart = 0;
+                for (int k = 0; k < inside.length(); k++) {
+                    char c = inside.charAt(k);
+                    if (c == '(') level++;
+                    else if (c == ')') level--;
+                    else if (c == ',' && level == 0) {
+                        parts.add(inside.substring(partStart, k));
+                        partStart = k + 1;
+                    }
+                }
+                parts.add(inside.substring(partStart));
+                if (parts.size() < 2 || parts.size() > 3) {
+                    return FValue.err("#VALUE!");
+                }
+                FValue cond = new Parser(parts.get(0)).parseAll();
+                if (cond.isErr()) return cond;
+                boolean take;
+                if (cond.kind == FValue.BOOL) take = cond.bool;
+                else if (cond.kind == FValue.NUM) take = cond.num != 0;
+                else if (cond.kind == FValue.EMPTY) take = false;
+                else return FValue.err("#VALUE!");
+                if (take) return new Parser(parts.get(1)).parseAll();
+                return parts.size() == 3
+                        ? new Parser(parts.get(2)).parseAll()
+                        : FValue.bool(false);
+            }
+
+            private FValue call(String word, List<FValue> args) {
+                if (word.equals("ABS") || word.equals("SQRT")
+                        || word.equals("INT")) {
+                    FValue v = toNumber(args.get(0));
+                    if (v.isErr()) return v;
+                    if (word.equals("ABS")) return FValue.num(Math.abs(v.num));
+                    if (word.equals("INT")) {
+                        return FValue.num(Math.floor(v.num));
+                    }
+                    return v.num < 0 ? FValue.err("#NUM!")
+                            : FValue.num(Math.sqrt(v.num));
+                }
+                if (word.equals("ROUND") || word.equals("POWER")
+                        || word.equals("MOD")) {
+                    FValue a = toNumber(args.get(0));
+                    if (a.isErr()) return a;
+                    FValue b = toNumber(args.get(1));
+                    if (b.isErr()) return b;
+                    if (word.equals("POWER")) {
+                        return arith(a, b, '^');
+                    }
+                    if (word.equals("MOD")) {
+                        if (b.num == 0) return FValue.err("#DIV/0!");
+                        double r = a.num - b.num * Math.floor(a.num / b.num);
+                        return FValue.num(r);
+                    }
+                    double places = Math.max(-15, Math.min(15,
+                            Math.floor(b.num)));
+                    double factor = Math.pow(10, places);
+                    double scaled = a.num * factor;
+                    double rounded = scaled >= 0
+                            ? Math.floor(scaled + 0.5)
+                            : Math.ceil(scaled - 0.5);
+                    return FValue.num(rounded / factor);
+                }
+                /* Aggregates. Numbers in ranges count; text and
+                   empties in ranges are skipped (COUNT/COUNTA have
+                   their own rules); an error in a range is the
+                   answer, except COUNTA counts it as a filled cell. */
+                List<Double> numbers = new ArrayList<Double>();
+                int counted = 0;
+                int filled = 0;
+                for (FValue arg : args) {
+                    if (arg.kind == FValue.RANGE) {
+                        for (FValue cell : arg.range) {
+                            if (cell.kind == FValue.ERR) {
+                                if (!word.equals("COUNTA")) return cell;
+                                filled++;
+                            } else if (cell.kind == FValue.NUM) {
+                                numbers.add(cell.num);
+                                counted++;
+                                filled++;
+                            } else if (cell.kind == FValue.BOOL
+                                    || cell.kind == FValue.TEXT) {
+                                filled++;
+                            }
+                        }
+                    } else if (arg.isErr()) {
+                        if (!word.equals("COUNTA")) return arg;
+                        filled++;
+                    } else if (arg.kind == FValue.NUM
+                            || arg.kind == FValue.BOOL) {
+                        numbers.add(arg.num);
+                        counted++;
+                        filled++;
+                    } else if (arg.kind == FValue.TEXT) {
+                        filled++;
+                        if (!word.equals("COUNT")
+                                && !word.equals("COUNTA")) {
+                            return FValue.err("#VALUE!");
+                        }
+                    }
+                }
+                if (word.equals("COUNT")) return FValue.num(counted);
+                if (word.equals("COUNTA")) return FValue.num(filled);
+                if (numbers.isEmpty()) {
+                    if (word.equals("AVERAGE") || word.equals("STDEV")) {
+                        return FValue.err("#DIV/0!");
+                    }
+                    if (word.equals("MEDIAN")) return FValue.err("#NUM!");
+                    return FValue.num(0);
+                }
+                double sum = 0;
+                double min = Double.POSITIVE_INFINITY;
+                double max = Double.NEGATIVE_INFINITY;
+                double product = 1;
+                for (double v : numbers) {
+                    sum += v;
+                    min = Math.min(min, v);
+                    max = Math.max(max, v);
+                    product *= v;
+                }
+                if (word.equals("SUM")) return FValue.num(sum);
+                if (word.equals("AVERAGE")) {
+                    return FValue.num(sum / numbers.size());
+                }
+                if (word.equals("MIN")) return FValue.num(min);
+                if (word.equals("MAX")) return FValue.num(max);
+                if (word.equals("PRODUCT")) return FValue.num(product);
+                if (word.equals("MEDIAN")) {
+                    List<Double> sorted = new ArrayList<Double>(numbers);
+                    java.util.Collections.sort(sorted);
+                    int mid = sorted.size() / 2;
+                    return FValue.num(sorted.size() % 2 == 1
+                            ? sorted.get(mid)
+                            : (sorted.get(mid - 1) + sorted.get(mid)) / 2);
+                }
+                if (word.equals("STDEV")) {
+                    if (numbers.size() < 2) return FValue.err("#DIV/0!");
+                    double mean = sum / numbers.size();
+                    double squares = 0;
+                    for (double v : numbers) {
+                        squares += (v - mean) * (v - mean);
+                    }
+                    return FValue.num(Math.sqrt(
+                            squares / (numbers.size() - 1)));
+                }
+                return FValue.err("#VALUE!");
+            }
+        }
+    }
+
     private static String columnName(int index) {
         StringBuilder name = new StringBuilder();
         int n = index;
@@ -882,6 +1473,7 @@ final class OfficeExportCore {
                     .append("\" customWidth=\"1\"/>");
         }
         xml.append("</cols><sheetData>");
+        FormulaEval eval = new FormulaEval(sheet);
         for (int r = 0; r < sheet.rows.size(); r++) {
             List<String> row = sheet.rows.get(r);
             xml.append("<row r=\"").append(r + 1).append("\"");
@@ -889,12 +1481,14 @@ final class OfficeExportCore {
             xml.append(">");
             for (int c = 0; c < row.size(); c++) {
                 String text = row.get(c);
-                /* Excel's per-cell limit; past it the file is corrupt. */
-                if (text.codePointCount(0, text.length()) > 32767) {
-                    text = clipCp(text, 32766) + "\u2026";
+                /* Excel's per-cell limit is 32767 UTF-16 units;
+                   past it the file is corrupt. */
+                if (text.length() > 32767) {
+                    text = clipUnits(text, 32766) + "\u2026";
                 }
                 String ref = columnName(c) + (r + 1);
-                if (r == 0) {
+                CellValue value = cellValue(text);
+                if (r == 0 && !(sheet.headerData && value.formula)) {
                     xml.append("<c r=\"").append(ref)
                             .append("\" s=\"").append(STYLE_HEADER)
                             .append("\" t=\"inlineStr\"><is><t")
@@ -902,13 +1496,37 @@ final class OfficeExportCore {
                             .append(esc(text)).append("</t></is></c>");
                     continue;
                 }
-                CellValue value = cellValue(text);
                 if (value.formula) {
+                    /* The cached value rides along: a reader that
+                       does not recalculate on open (or Prizora
+                       reading its own file back) sees the answer,
+                       not 0 (batch 7). */
+                    FValue cached = eval.cell(r, c);
                     xml.append("<c r=\"").append(ref)
-                            .append("\" s=\"").append(value.style)
-                            .append("\"><f>")
+                            .append("\" s=\"")
+                            .append(r == 0 ? STYLE_HEADER : value.style)
+                            .append("\"");
+                    if (cached.kind == FValue.BOOL) {
+                        xml.append(" t=\"b\"");
+                    } else if (cached.kind == FValue.ERR) {
+                        xml.append(" t=\"e\"");
+                    } else if (cached.kind == FValue.TEXT) {
+                        xml.append(" t=\"str\"");
+                    }
+                    xml.append("><f>")
                             .append(esc(text.trim().substring(1)))
-                            .append("</f></c>");
+                            .append("</f><v>");
+                    if (cached.kind == FValue.BOOL) {
+                        xml.append(cached.bool ? "1" : "0");
+                    } else if (cached.kind == FValue.ERR
+                            || cached.kind == FValue.TEXT) {
+                        xml.append(esc(clipUnits(
+                                cached.text == null ? "" : cached.text,
+                                32767)));
+                    } else {
+                        xml.append(numberText(cached.num));
+                    }
+                    xml.append("</v></c>");
                 } else if (value.numeric) {
                     xml.append("<c r=\"").append(ref)
                             .append("\" s=\"").append(value.style)
@@ -1119,12 +1737,16 @@ final class OfficeExportCore {
             }
             xml.append("</w:rPr>");
         }
-        String[] parts = run.text.split("\t", -1);
-        for (int i = 0; i < parts.length; i++) {
-            if (i > 0) xml.append("<w:tab/>");
-            if (parts[i].length() > 0) {
-                xml.append("<w:t xml:space=\"preserve\">")
-                        .append(esc(parts[i])).append("</w:t>");
+        String[] lines = run.text.split("\n", -1);
+        for (int li = 0; li < lines.length; li++) {
+            if (li > 0) xml.append("<w:br/>");
+            String[] parts = lines[li].split("\t", -1);
+            for (int i = 0; i < parts.length; i++) {
+                if (i > 0) xml.append("<w:tab/>");
+                if (parts[i].length() > 0) {
+                    xml.append("<w:t xml:space=\"preserve\">")
+                            .append(esc(parts[i])).append("</w:t>");
+                }
             }
         }
         xml.append("</w:r>");
@@ -1155,7 +1777,7 @@ final class OfficeExportCore {
             i += Character.charCount(cp);
             if ((cp >= 0x0590 && cp <= 0x08FF)
                     || (cp >= 0xFB1D && cp <= 0xFDFF)
-                    || (cp >= 0xFE70 && cp <= 0xFEFF)) rtl++;
+                    || (cp >= 0xFE70 && cp <= 0xFEFC)) rtl++;
             else if (Character.isLetter(cp)) ltr++;
         }
         return rtl > 0 && rtl >= ltr;
@@ -1289,7 +1911,7 @@ final class OfficeExportCore {
 
     /** Bullet + decimal abstract numbering; one num per list group. */
     private static String numberingXml(List<Integer> groupKinds,
-            List<Integer> groupStarts) {
+            List<Integer> groupStarts, List<Integer> groupLevels) {
         StringBuilder xml = new StringBuilder(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<w:numbering xmlns:w=\"http://schemas.openxmlformats"
@@ -1316,7 +1938,13 @@ final class OfficeExportCore {
                     .append(groupKinds.get(i)).append("\"/>");
             int start = i < groupStarts.size() ? groupStarts.get(i) : 1;
             if (start > 1) {
-                xml.append("<w:lvlOverride w:ilvl=\"0\">")
+                /* The override belongs to the level the group
+                   starts at: a nested list starting at 3. was
+                   restarting at 1 because the override named
+                   level 0 (batch 7). */
+                int level = i < groupLevels.size() ? groupLevels.get(i) : 0;
+                xml.append("<w:lvlOverride w:ilvl=\"").append(level)
+                        .append("\">")
                         .append("<w:startOverride w:val=\"")
                         .append(start).append("\"/></w:lvlOverride>");
             }
@@ -1340,20 +1968,28 @@ final class OfficeExportCore {
                 runXml(new PdfExportCore.Run(date, false, false, false),
                         false), null));
 
-        // Each run of same-kind list items is one numbering group, so
-        // a second numbered list restarts at 1 like it should.
+        /* Numbering groups are tracked per level (batch 7). One
+           flat "current list" made a nested numbered list steal
+           its parent's sequence: 1. / 1. sub / 2. came out as two
+           lists both restarting, and the item after the sub-list
+           joined the sub-list's group. A stack per level keeps
+           the parent alive under its children, restarts a level
+           when its numbers go backwards, and starts a fresh group
+           when the kind at a level changes. */
         List<Integer> groupKinds = new ArrayList<Integer>();
         List<Integer> groupStarts = new ArrayList<Integer>();
-        int listNumId = 0;
-        int listKind = -1;
-        int listPrevNumber = 0;
+        List<Integer> groupLevels = new ArrayList<Integer>();
+        int[] levelKind = {-1, -1, -1, -1};
+        int[] levelNumId = {0, 0, 0, 0};
+        int[] levelLast = {0, 0, 0, 0};
+        int prevLevel = -1;
         int titleIndex = PdfExportCore.titleBlockIndex(blocks);
         int blockIndex = -1;
         for (PdfExportCore.Block b : blocks) {
             blockIndex++;
             if (b.type != PdfExportCore.LIST_ITEM) {
-                listKind = -1;
-                listPrevNumber = 0;
+                levelKind = new int[]{-1, -1, -1, -1};
+                prevLevel = -1;
             }
             switch (b.type) {
                 case PdfExportCore.HEADING:
@@ -1368,30 +2004,42 @@ final class OfficeExportCore {
                     int number = numbered
                             ? Integer.parseInt(b.marker.replace(".", ""))
                             : 0;
-                    // A numbered list that starts again at 1 (or
-                    // goes backwards) is a new list, blank line or
-                    // not -- the parser leaves no block for the gap.
-                    if (kind != listKind
-                            || (numbered && number <= listPrevNumber)) {
-                        listKind = kind;
+                    /* A level jump with no parent (first item
+                       indented twice) clamps to one deeper than
+                       the item before it, so Word never shows a
+                       level-2 number with no level 1 above it. */
+                    int level = Math.min(3, Math.max(0, b.level));
+                    if (prevLevel < 0) level = 0;
+                    else if (level > prevLevel + 1) level = prevLevel + 1;
+                    for (int deeper = level + 1; deeper < 4; deeper++) {
+                        levelKind[deeper] = -1;
+                        levelLast[deeper] = 0;
+                    }
+                    boolean task = b.marker.startsWith("[");
+                    if (levelKind[level] != kind
+                            || (numbered && number <= levelLast[level])) {
                         groupKinds.add(kind);
                         groupStarts.add(numbered ? Math.max(1, number) : 1);
-                        listNumId = groupKinds.size();
+                        groupLevels.add(level);
+                        levelKind[level] = kind;
+                        levelNumId[level] = groupKinds.size();
                     }
-                    listPrevNumber = number;
+                    levelLast[level] = number;
+                    prevLevel = level;
                     List<PdfExportCore.Run> runs = b.runs;
-                    if (b.marker.startsWith("[")) {
+                    if (task) {
                         runs = new ArrayList<PdfExportCore.Run>();
                         runs.add(new PdfExportCore.Run(
                                 b.marker + " ", false, false, false));
                         runs.addAll(b.runs);
                     }
-                    boolean task = b.marker.startsWith("[");
-                    String props = task ? null
-                            : "<w:numPr><w:ilvl w:val=\""
-                            + Math.min(3, b.level)
-                            + "\"/><w:numId w:val=\"" + listNumId
-                            + "\"/></w:numPr>";
+                    String props = task
+                            ? "<w:ind w:left=\"" + (720 + level * 360)
+                                    + "\" w:hanging=\"360\"/>"
+                            : "<w:numPr><w:ilvl w:val=\"" + level
+                                    + "\"/><w:numId w:val=\""
+                                    + levelNumId[level]
+                                    + "\"/></w:numPr>";
                     body.append(paragraph(
                             task ? null
                                     : numbered ? "ListNumber" : "ListBullet",
@@ -1431,7 +2079,11 @@ final class OfficeExportCore {
                             runsXml(b.runs, false), null));
             }
         }
-        if (groupKinds.isEmpty()) groupKinds.add(0);
+        if (groupKinds.isEmpty()) {
+            groupKinds.add(0);
+            groupStarts.add(1);
+            groupLevels.add(0);
+        }
         String document = "<?xml version=\"1.0\" encoding=\"UTF-8\""
                 + " standalone=\"yes\"?>"
                 + "<w:document xmlns:w=\"http://schemas.openxmlformats"
@@ -1482,7 +2134,7 @@ final class OfficeExportCore {
                 {"docProps/core.xml", coreProps(title)},
                 {"word/document.xml", document},
                 {"word/styles.xml", DOCX_STYLES},
-                {"word/numbering.xml", numberingXml(groupKinds, groupStarts)},
+                {"word/numbering.xml", numberingXml(groupKinds, groupStarts, groupLevels)},
                 {"word/_rels/document.xml.rels",
                         "<?xml version=\"1.0\" encoding=\"UTF-8\""
                         + " standalone=\"yes\"?>"

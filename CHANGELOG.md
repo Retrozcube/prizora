@@ -1,5 +1,30 @@
 # Prizora changelog
 
+## 0.99.21 (versionCode 80)
+Deep-audit batch 7: document export and extraction, notifications,
+key handling and drafts. Nested numbered lists in Word export keep
+the parent sequence instead of restarting it, spreadsheet formulas
+carry their cached values (and a formula in a table or CSV header
+is live), and markdown headings, setext headings, escaped
+punctuation and HTML entities survive export as written. RTF
+attachments decode in their own codepage (Cyrillic, Japanese and
+font-table charsets), an embedded object's visible result is kept
+without its binary data, and XML attachments keep CDATA while
+comments can no longer smuggle fake text. A hostile PDF ToUnicode
+map scans in linear time, mixed-width codes decode by width, and
+form XObjects merge the page's resources and keep their graphics
+state to themselves. Reply notifications redact secret-shaped
+text, say only "A reply is ready" on the lock screen, and tapping
+one opens the chat that replied, proved by a one-time token. The
+window is screenshot-proof only while a key or password is
+revealed. Drafts flush on blur, backgrounding and page hide, not
+just on a timer. New encrypted backups use 600k PBKDF2 rounds,
+obvious passwords are refused, and a backup whose encryption
+settings are out of bounds is refused plainly instead of being
+silently clamped. If the phone keystore recovers mid-session,
+locked keys unlock without a restart. Filenames refuse Windows
+device names and bidi overrides. 2567 checks.
+
 ## 0.99.20 (versionCode 79)
 Deep-audit batch 6: plugins/MCP, custom assistants, condense and
 the context meter, memory, live camera, dictation, notifications,

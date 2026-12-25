@@ -99,6 +99,11 @@ public final class PdfText {
 
     private final Map<Integer, Obj> objects = new LinkedHashMap<Integer, Obj>();
     private final Map<Integer, Font> fonts = new HashMap<Integer, Font>();
+    /* Inline dictionaries parsed once per identity: a form invoked
+       ten thousand times re-parsed its resources (and the page's
+       font dictionary) on every invocation (batch 7). */
+    private final Map<String, Map<String, String>> dictCache =
+            new java.util.IdentityHashMap<String, Map<String, String>>();
     private long shownChars;      // characters fonts were asked to show
     private long unmappedChars;   // of those, ones no map could name
     private int maxChars;
@@ -603,6 +608,14 @@ public final class PdfText {
     }
 
     private static final Pattern REF = Pattern.compile("^(\\d+)\\s+(\\d+)\\s+R$");
+    private static final Pattern REF_IN =
+            Pattern.compile("(\\d+)\\s+(\\d+)\\s+R(?![A-Za-z])");
+    private static final Pattern FILTER_NAME =
+            Pattern.compile("/([^\\s\\[\\]<>()/%]+)");
+    private static final Pattern CONTENT_NUMBER =
+            Pattern.compile("[+-]?(\\d+\\.?\\d*|\\.\\d+)");
+    private static final Pattern DIFFERENCE_TOKEN =
+            Pattern.compile("(\\d+)|/([^\\s\\[\\]<>()/%]+)");
 
     private Obj refOf(String raw) {
         if (raw == null) {
@@ -644,7 +657,7 @@ public final class PdfText {
         if (raw == null) {
             return out;
         }
-        Matcher m = Pattern.compile("(\\d+)\\s+(\\d+)\\s+R(?![A-Za-z])").matcher(raw);
+        Matcher m = REF_IN.matcher(raw);
         while (m.find() && out.size() < MAX_PAGES + 100) {
             try {
                 Obj o = objects.get(Integer.parseInt(m.group(1)));
@@ -662,7 +675,13 @@ public final class PdfText {
             return new LinkedHashMap<String, String>();
         }
         Obj o = refOf(raw);
-        return o != null ? dict(o) : parseDict(raw);
+        if (o != null) return dict(o);
+        Map<String, String> hit = dictCache.get(raw);
+        if (hit != null) return hit;
+        Map<String, String> parsed = parseDict(raw);
+        if (dictCache.size() > 512) dictCache.clear();
+        dictCache.put(raw, parsed);
+        return parsed;
     }
 
     // ------------------------------------------------------------------
@@ -679,7 +698,7 @@ public final class PdfText {
         String filter = dict(o).get("Filter");
         List<String> filters = new ArrayList<String>();
         if (filter != null) {
-            Matcher m = Pattern.compile("/([^\\s\\[\\]<>()/%]+)").matcher(filter);
+            Matcher m = FILTER_NAME.matcher(filter);
             while (m.find()) {
                 filters.add(m.group(1));
             }
@@ -929,7 +948,10 @@ public final class PdfText {
         boolean cid;
         boolean codesAreUnicode;          // UCS2/UTF16 CID encoding
         int codeBytes = 1;
-        Map<Integer, String> toUnicode;   // code -> text
+        /* (width << 32) | code -> text: a 1-byte code 0x01 and a
+           2-byte code 0x0001 are different glyphs (batch 7). */
+        Map<Long, String> toUnicode;
+        int[] codeWidths;                 // widths to try, longest first
         String[] differences;             // 256 entries, or null
     }
 
@@ -976,58 +998,218 @@ public final class PdfText {
         return font;
     }
 
+    /**
+     * A ToUnicode CMap, scanned linearly (batch 7). The old section
+     * regex -- begin(bfchar|bfrange)([\s\S]*?)end\1 -- rescanned
+     * the rest of the map from every unclosed "begin", so a hostile
+     * or damaged CMap with thousands of them took seconds. Codes
+     * keep their width: mixed 1- and 2-byte codespaces are real,
+     * and <01> is not <0001>. Destinations may be hex or literal
+     * strings, as the spec allows both.
+     */
     private static void parseToUnicode(String cmap, Font font) {
-        font.toUnicode = new HashMap<Integer, String>();
-        // The codespace says how wide a code is; trust it over guesses.
-        Matcher space = Pattern.compile(
-                "begincodespacerange\\s*<([0-9A-Fa-f]+)>").matcher(cmap);
-        if (space.find()) {
-            int bytes = Math.max(1, space.group(1).length() / 2);
-            font.codeBytes = Math.min(4, bytes);
-        }
-        Matcher sections = Pattern.compile(
-                "begin(bfchar|bfrange)([\\s\\S]*?)end\\1").matcher(cmap);
-        while (sections.find() && font.toUnicode.size() < MAX_MAP_ENTRIES) {
-            String body = sections.group(2);
-            if ("bfchar".equals(sections.group(1))) {
-                Matcher m = Pattern.compile(
-                        "<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>").matcher(body);
-                while (m.find() && font.toUnicode.size() < MAX_MAP_ENTRIES) {
-                    font.toUnicode.put(hexInt(m.group(1)), utf16Hex(m.group(2)));
+        font.toUnicode = new HashMap<Long, String>();
+        java.util.Set<Integer> widths = new java.util.TreeSet<Integer>();
+        int at = 0;
+        while (at < cmap.length()) {
+            int space = cmap.indexOf("begincodespacerange", at);
+            int bfchar = cmap.indexOf("beginbfchar", at);
+            int bfrange = cmap.indexOf("beginbfrange", at);
+            int next = -1;
+            String kind = null;
+            if (space >= 0) { next = space; kind = "space"; }
+            if (bfchar >= 0 && (next < 0 || bfchar < next)) {
+                next = bfchar; kind = "bfchar";
+            }
+            if (bfrange >= 0 && (next < 0 || bfrange < next)) {
+                next = bfrange; kind = "bfrange";
+            }
+            if (next < 0) break;
+            String endMark = kind.equals("space")
+                    ? "endcodespacerange"
+                    : kind.equals("bfchar") ? "endbfchar" : "endbfrange";
+            int bodyStart = next + (kind.equals("space")
+                    ? "begincodespacerange".length()
+                    : kind.equals("bfchar") ? "beginbfchar".length()
+                    : "beginbfrange".length());
+            int bodyEnd = cmap.indexOf(endMark, bodyStart);
+            if (bodyEnd < 0) bodyEnd = cmap.length();
+            List<Object> tokens = cmapTokens(
+                    cmap.substring(bodyStart, bodyEnd));
+            if (kind.equals("space")) {
+                for (Object token : tokens) {
+                    if (token instanceof CmapCode) {
+                        widths.add(((CmapCode) token).width);
+                    }
+                }
+            } else if (kind.equals("bfchar")) {
+                for (int i = 0; i + 1 < tokens.size()
+                        && font.toUnicode.size() < MAX_MAP_ENTRIES; i += 2) {
+                    if (tokens.get(i) instanceof CmapCode) {
+                        CmapCode src = (CmapCode) tokens.get(i);
+                        widths.add(src.width);
+                        font.toUnicode.put(src.key(),
+                                dstText(tokens.get(i + 1)));
+                    }
                 }
             } else {
-                // <lo> <hi> <dst>  or  <lo> <hi> [<a> <b> ...]
-                Matcher m = Pattern.compile(
-                        "<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*(?:<([0-9A-Fa-f]+)>|\\[([^\\]]*)\\])")
-                        .matcher(body);
-                while (m.find() && font.toUnicode.size() < MAX_MAP_ENTRIES) {
-                    int lo = hexInt(m.group(1));
-                    int hi = Math.min(hexInt(m.group(2)), lo + 65535);
-                    if (m.group(3) != null) {
-                        String base = utf16Hex(m.group(3));
-                        for (int code = lo; code <= hi
-                                && font.toUnicode.size() < MAX_MAP_ENTRIES; code++) {
-                            font.toUnicode.put(code, bumpLast(base, code - lo));
+                int i = 0;
+                while (i + 2 < tokens.size()
+                        && font.toUnicode.size() < MAX_MAP_ENTRIES) {
+                    if (!(tokens.get(i) instanceof CmapCode)
+                            || !(tokens.get(i + 1) instanceof CmapCode)) {
+                        i++;
+                        continue;
+                    }
+                    CmapCode lo = (CmapCode) tokens.get(i);
+                    CmapCode hi = (CmapCode) tokens.get(i + 1);
+                    widths.add(lo.width);
+                    Object dst = tokens.get(i + 2);
+                    if (dst instanceof String || dst instanceof CmapHex) {
+                        String base = dstText(dst);
+                        long last = Math.min(hi.code, lo.code + 65535);
+                        for (long code = lo.code; code <= last
+                                && font.toUnicode.size()
+                                        < MAX_MAP_ENTRIES; code++) {
+                            font.toUnicode.put(
+                                    ((long) lo.width << 32) | code,
+                                    bumpLast(base,
+                                            (int) (code - lo.code)));
                         }
+                        i += 3;
+                    } else if (dst instanceof List) {
+                        List<?> items = (List<?>) dst;
+                        for (int k = 0; k < items.size()
+                                && lo.code + k <= hi.code
+                                && font.toUnicode.size()
+                                        < MAX_MAP_ENTRIES; k++) {
+                            if (items.get(k) instanceof String) {
+                                font.toUnicode.put(
+                                        ((long) lo.width << 32)
+                                                | (lo.code + k),
+                                        (String) items.get(k));
+                            }
+                        }
+                        i += 3;
                     } else {
-                        Matcher items = Pattern.compile("<([0-9A-Fa-f]+)>")
-                                .matcher(m.group(4) == null ? "" : m.group(4));
-                        int code = lo;
-                        while (items.find() && code <= hi) {
-                            font.toUnicode.put(code++, utf16Hex(items.group(1)));
-                        }
+                        i++;
                     }
                 }
             }
+            if (bodyEnd >= cmap.length()) break;
+            at = bodyEnd + endMark.length();
         }
         if (font.toUnicode.isEmpty()) {
             font.toUnicode = null;
+            return;
         }
+        if (widths.isEmpty()) widths.add(font.codeBytes);
+        List<Integer> sorted = new ArrayList<Integer>(widths);
+        java.util.Collections.sort(sorted,
+                java.util.Collections.reverseOrder());
+        font.codeWidths = new int[sorted.size()];
+        for (int i = 0; i < sorted.size(); i++) {
+            font.codeWidths[i] = Math.max(1, Math.min(4, sorted.get(i)));
+        }
+        font.codeBytes = font.codeWidths[0];
+    }
+
+    private static class CmapCode {
+        final long code;
+        final int width;
+        CmapCode(long code, int width) {
+            this.code = code;
+            this.width = width;
+        }
+        long key() { return ((long) width << 32) | code; }
+    }
+
+    /** CMap body tokens: CmapCode for <hex> sources, String for
+     *  destinations (hex decoded as UTF-16BE, or a literal string),
+     *  List<String> for a bfrange destination array. A token's role
+     *  is positional, so <0048> as a destination is read by the
+     *  caller through dstText when it lands in a String slot --
+     *  here hex tokens carry both readings. */
+    private static List<Object> cmapTokens(String body) {
+        return cmapTokens(body, 0);
+    }
+
+    private static List<Object> cmapTokens(String body, int depth) {
+        List<Object> tokens = new ArrayList<Object>();
+        int i = 0;
+        while (i < body.length() && tokens.size() < MAX_MAP_ENTRIES * 2) {
+            char c = body.charAt(i);
+            if (c == '%') {
+                while (i < body.length() && body.charAt(i) != '\n') i++;
+            } else if (c == '<' && !body.startsWith("<<", i)) {
+                int end = body.indexOf('>', i);
+                if (end < 0) break;
+                String hex = body.substring(i + 1, end).trim();
+                tokens.add(new CmapHex(hex));
+                i = end + 1;
+            } else if (c == '(') {
+                int[] pos = {i};
+                tokens.add(utf16Bytes(readLiteralString(body, pos)));
+                i = pos[0];
+            } else if (c == '[') {
+                int end = body.indexOf(']', i);
+                if (end < 0) break;
+                List<String> items = new ArrayList<String>();
+                if (depth < 4) {
+                    for (Object inner : cmapTokens(
+                            body.substring(i + 1, end), depth + 1)) {
+                        items.add(dstText(inner));
+                    }
+                }
+                tokens.add(items);
+                i = end + 1;
+            } else {
+                i++;
+            }
+        }
+        return tokens;
+    }
+
+    private static final class CmapHex extends CmapCode {
+        final String hex;
+        CmapHex(String hex) {
+            super(hexValue(hex), Math.max(1, (hex.length() + 1) / 2));
+            this.hex = hex;
+        }
+    }
+
+    private static long hexValue(String hex) {
+        String clean = hex.length() > 8
+                ? hex.substring(hex.length() - 8) : hex;
+        try {
+            return Long.parseLong(clean.length() == 0 ? "0" : clean, 16);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static String dstText(Object token) {
+        if (token instanceof CmapHex) {
+            return utf16Hex(((CmapHex) token).hex);
+        }
+        return token instanceof String ? (String) token : "";
+    }
+
+    private static String utf16Bytes(String bytes) {
+        if (bytes.length() <= 1) return bytes;
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i + 2 <= bytes.length() && out.length() < 64;
+                i += 2) {
+            out.append((char) (((bytes.charAt(i) & 0xFF) << 8)
+                    | (bytes.charAt(i + 1) & 0xFF)));
+        }
+        return out.toString();
     }
 
     private static int hexInt(String hex) {
         try {
-            return (int) Long.parseLong(hex.length() > 8 ? hex.substring(0, 8) : hex, 16);
+            return (int) Long.parseLong(
+                    hex.length() > 8 ? hex.substring(0, 8) : hex, 16);
         } catch (NumberFormatException e) {
             return -1;
         }
@@ -1055,7 +1237,7 @@ public final class PdfText {
 
     private static String[] parseDifferences(String raw) {
         String[] out = new String[256];
-        Matcher m = Pattern.compile("(\\d+)|/([^\\s\\[\\]<>()/%]+)").matcher(raw);
+        Matcher m = DIFFERENCE_TOKEN.matcher(raw);
         int at = 0;
         boolean any = false;
         while (m.find()) {
@@ -1183,21 +1365,55 @@ public final class PdfText {
 
     private String decode(Font font, String bytes) {
         StringBuilder out = new StringBuilder();
-        int width = Math.max(1, font.codeBytes);
-        for (int i = 0; i + width <= bytes.length(); i += width) {
+        int i = 0;
+        while (i < bytes.length()) {
+            if (out.length() >= MAX_RUN_CHARS) {
+                budgetTruncated = true;
+                break;
+            }
+            if (font.toUnicode != null && font.codeWidths != null) {
+                /* Longest code that the map actually names wins;
+                   a code it does not name consumes the widest
+                   width and counts unmapped, rather than being
+                   re-read as two narrower glyphs. */
+                String mapped = null;
+                int used = 0;
+                for (int width : font.codeWidths) {
+                    if (i + width > bytes.length()) continue;
+                    long code = 0;
+                    for (int k = 0; k < width; k++) {
+                        code = (code << 8) | (bytes.charAt(i + k) & 0xFF);
+                    }
+                    mapped = font.toUnicode.get(
+                            ((long) width << 32) | code);
+                    if (mapped != null) {
+                        used = width;
+                        break;
+                    }
+                }
+                shownChars++;
+                if (mapped != null) {
+                    out.append(mapped);
+                    i += used;
+                } else {
+                    unmappedChars++;
+                    i += Math.min(font.codeBytes, bytes.length() - i);
+                }
+                continue;
+            }
+            int width = Math.max(1, font.codeBytes);
+            if (i + width > bytes.length()) break;
             int code = 0;
             for (int k = 0; k < width; k++) {
                 code = (code << 8) | (bytes.charAt(i + k) & 0xFF);
             }
+            i += width;
             shownChars++;
-            if (out.length() >= MAX_RUN_CHARS) { budgetTruncated = true; break; }
-            String mapped = font.toUnicode == null ? null : font.toUnicode.get(code);
-            if (mapped != null) {
-                out.append(mapped);
-            } else if (font.cid) {
+            if (font.cid) {
                 if (font.codesAreUnicode && code >= 0x20) {
                     out.append((char) code);
-                } else if (code >= 0x20 && code <= 0x7E && font.toUnicode == null) {
+                } else if (code >= 0x20 && code <= 0x7E
+                        && font.toUnicode == null) {
                     // Some CID fonts really do carry ASCII codes. Keep
                     // those, count the rest unmapped rather than
                     // inventing letters out of glyph numbers.
@@ -1207,7 +1423,8 @@ public final class PdfText {
                     unmappedChars++;
                 }
             } else if (code < 256) {
-                String difference = font.differences == null ? null : font.differences[code];
+                String difference = font.differences == null ? null
+                        : font.differences[code];
                 if (difference != null) {
                     out.append(difference);
                 } else if (code >= 0x80 && code <= 0x9F) {
@@ -1313,7 +1530,7 @@ public final class PdfText {
 
     private static Double numberOf(String word) {
         try {
-            if (word.matches("[+-]?(\\d+\\.?\\d*|\\.\\d+)")) {
+            if (CONTENT_NUMBER.matcher(word).matches()) {
                 return Double.parseDouble(word);
             }
         } catch (NumberFormatException ignored) { }
@@ -1441,11 +1658,46 @@ public final class PdfText {
                     if (form != null && "Form".equals(nameOf(dict(form).get("Subtype")))) {
                         byte[] data = decodedStream(form);
                         if (data != null) {
-                            Map<String, String> own = dictOf(dict(form).get("Resources"));
+                            /* The form's resources win category by
+                               category, the page's fill the gaps: a
+                               form with its own XObjects but no Font
+                               of its own still uses the page's
+                               fonts (batch 7). The graphics state
+                               is the form's to change, not the
+                               page's to inherit back. */
+                            Map<String, String> merged = mergeResources(
+                                    resources,
+                                    dictOf(dict(form).get("Resources")));
+                            double savedX = canvas.x, savedY = canvas.y;
+                            double savedSize = canvas.fontSize;
+                            double savedScale = canvas.scaleY;
+                            double savedLeading = canvas.leading;
+                            Font savedFont = canvas.font;
                             int savedMode = canvas.renderMode;
+                            int savedModes = canvas.modeStack.size();
+                            int textBefore = canvas.text.length();
                             runContent(new String(data, LATIN1),
-                                    own.isEmpty() ? resources : own, canvas, depth + 1);
+                                    merged, canvas, depth + 1);
+                            boolean formShown =
+                                    canvas.text.length() > textBefore;
+                            double shownX = canvas.shownX;
+                            double shownY = canvas.shownY;
+                            canvas.x = savedX;
+                            canvas.y = savedY;
+                            canvas.fontSize = savedSize;
+                            canvas.scaleY = savedScale;
+                            canvas.leading = savedLeading;
+                            canvas.font = savedFont;
                             canvas.renderMode = savedMode;
+                            while (canvas.modeStack.size() > savedModes) {
+                                canvas.modeStack.remove(
+                                        canvas.modeStack.size() - 1);
+                            }
+                            if (formShown) {
+                                canvas.shownX = shownX;
+                                canvas.shownY = shownY;
+                                canvas.haveShown = true;
+                            }
                             canvas.moved = true;
                         }
                     }
@@ -1453,6 +1705,34 @@ public final class PdfText {
             }
         }
         // Everything else draws; drawing is PdfRenderer's job.
+    }
+
+    private Map<String, String> mergeResources(
+            Map<String, String> page, Map<String, String> own) {
+        if (own == null || own.isEmpty()) return page;
+        if (page == null || page.isEmpty()) return own;
+        Map<String, String> merged =
+                new LinkedHashMap<String, String>(page);
+        merged.putAll(own);
+        for (String category : new String[]{"Font", "XObject",
+                "ExtGState", "ColorSpace", "Pattern", "Shading",
+                "Properties"}) {
+            if (!page.containsKey(category)
+                    || !own.containsKey(category)) {
+                continue;
+            }
+            Map<String, String> entries = new LinkedHashMap<String, String>(
+                    dictOf(page.get(category)));
+            entries.putAll(dictOf(own.get(category)));
+            StringBuilder raw = new StringBuilder("<<");
+            for (Map.Entry<String, String> e : entries.entrySet()) {
+                raw.append(" /").append(e.getKey()).append(' ')
+                        .append(e.getValue());
+            }
+            raw.append(" >>");
+            merged.put(category, raw.toString());
+        }
+        return merged;
     }
 
     /** Tr 3 (invisible, the OCR-layer mode) and Tr 7 (clip only)
@@ -1562,7 +1842,12 @@ public final class PdfText {
     }
 
     private static String hexBytes(String hex) {
-        String clean = hex.replaceAll("[^0-9A-Fa-f]", "");
+        StringBuilder filtered = new StringBuilder(hex.length());
+        for (int i = 0; i < hex.length(); i++) {
+            char c = hex.charAt(i);
+            if (Character.digit(c, 16) >= 0) filtered.append(c);
+        }
+        String clean = filtered.toString();
         if (clean.length() % 2 == 1) {
             clean += "0";
         }

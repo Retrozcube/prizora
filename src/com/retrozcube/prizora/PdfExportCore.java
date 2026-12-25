@@ -2,6 +2,7 @@ package com.retrozcube.prizora;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -61,8 +62,12 @@ final class PdfExportCore {
         }
     }
 
+    /* Closing hashes only count after a space: "# C#" is a heading
+       about C#, not a heading "C" with a closing sequence. */
     private static final Pattern HEADING_RE =
-            Pattern.compile("^(#{1,6})\\s+(.*?)\\s*#*\\s*$");
+            Pattern.compile("^(#{1,6})[ \\t]+(.*?)(?:[ \\t]+#+)?[ \\t]*$");
+    private static final Pattern SETEXT_RE =
+            Pattern.compile("^\\s*(=+|-{2,})\\s*$");
     private static final Pattern RULE_RE =
             Pattern.compile("^\\s*([-*_])(\\s*\\1){2,}\\s*$");
     private static final Pattern BULLET_RE =
@@ -74,9 +79,16 @@ final class PdfExportCore {
     private static final Pattern EMAIL_RE =
             Pattern.compile("[^@\\s<>]+@[^@\\s<>]+\\.[^@\\s<>]+");
     private static final Pattern NUM_ENTITY_RE =
-            Pattern.compile("&#(x[0-9a-fA-F]+|\\d+);");
-    private static final Pattern FILENAME_BAD_RE =
-            Pattern.compile("[\\\\/:*?\"<>|\\p{Cntrl}\\p{Cf}]");
+            Pattern.compile("&#([xX][0-9a-fA-F]+|\\d+);");
+    private static final Pattern NAMED_ENTITY_RE =
+            Pattern.compile("&([A-Za-z][A-Za-z0-9]{1,31});");
+    /* Bidi overrides/isolates and marks go (a filename must not
+       lie about its extension), but ZWJ/ZWNJ stay: Persian names
+       and emoji sequences need them (batch 7). */
+    private static final Pattern FILENAME_BAD_RE = Pattern.compile(
+            "[\\\\/:*?\"<>|\\p{Cntrl}\\u061C\\u200E\\u200F"
+                    + "\\u202A-\\u202E\\u2066-\\u2069\\uFEFF"
+                    + "\\uFFFE\\uFFFF]");
     private static final Pattern WHITESPACE_RE = Pattern.compile("\\s+");
     private static final Pattern LEADING_DOTS_RE = Pattern.compile("^[. ]+");
     private static final Pattern TRAILING_DOTS_RE = Pattern.compile("[. ]+$");
@@ -95,27 +107,38 @@ final class PdfExportCore {
             if (Character.isHighSurrogate(markdown.charAt(take - 1))) take--;
             markdown = markdown.substring(0, take);
         }
+        /* A BOM is a file signature, not the first word of the
+           document (it also stopped the first heading matching). */
+        if (markdown.startsWith("\uFEFF")) markdown = markdown.substring(1);
         String[] lines = markdown.replace("\r\n", "\n").replace('\r', '\n')
                 .split("\n", -1);
         StringBuilder para = new StringBuilder();
+        int[] paraLines = {0};
         int i = 0;
         while (i < lines.length) {
             String line = lines[i];
             String trimmed = line.trim();
 
-            // Fenced code: keep every line exactly as written.
-            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-                flushPara(blocks, para);
-                String fence = trimmed.substring(0, 3);
+            // Fenced code: keep every line exactly as written. The
+            // fence is a run: ```` opens a block a ``` line inside
+            // cannot close (models wrap markdown examples that way).
+            int fenceLen = fenceRun(trimmed);
+            if (fenceLen >= 3) {
+                flushPara(blocks, para, paraLines);
+                char fenceChar = trimmed.charAt(0);
                 Block code = new Block(CODE);
-                code.lang = trimmed.substring(3).trim();
-                if (code.lang.length() > 30) {
-                    code.lang = code.lang.substring(0, 30).trim();
+                String info = trimmed.substring(fenceLen).trim();
+                int infoEnd = 0;
+                while (infoEnd < info.length()
+                        && !Character.isWhitespace(info.charAt(infoEnd))) {
+                    infoEnd++;
                 }
+                code.lang = info.substring(0, Math.min(infoEnd, 30));
                 StringBuilder body = new StringBuilder();
                 i++;
                 while (i < lines.length
-                        && !lines[i].trim().startsWith(fence)) {
+                        && !isClosingFence(lines[i].trim(), fenceChar,
+                                fenceLen)) {
                     if (body.length() > 0) body.append('\n');
                     body.append(lines[i]);
                     i++;
@@ -127,14 +150,14 @@ final class PdfExportCore {
             }
 
             if (trimmed.length() == 0) {
-                flushPara(blocks, para);
+                flushPara(blocks, para, paraLines);
                 i++;
                 continue;
             }
 
             Matcher heading = HEADING_RE.matcher(trimmed);
             if (heading.matches()) {
-                flushPara(blocks, para);
+                flushPara(blocks, para, paraLines);
                 Block b = new Block(HEADING);
                 b.level = heading.group(1).length();
                 b.runs.addAll(parseInline(heading.group(2)));
@@ -143,8 +166,26 @@ final class PdfExportCore {
                 continue;
             }
 
+            /* Setext headings: a title underlined with === or ---
+               is a heading, not prose with a rule under it. The
+               --- form only after a single short line, so a rule
+               after a real paragraph stays a rule. */
+            Matcher setext = SETEXT_RE.matcher(trimmed);
+            if (para.length() > 0 && setext.matches()
+                    && (setext.group(1).startsWith("=")
+                        || (paraLines[0] == 1 && para.length() <= 120))) {
+                Block b = new Block(HEADING);
+                b.level = setext.group(1).startsWith("=") ? 1 : 2;
+                b.runs.addAll(parseInline(para.toString().trim()));
+                para.setLength(0);
+                paraLines[0] = 0;
+                if (b.plainText().trim().length() > 0) blocks.add(b);
+                i++;
+                continue;
+            }
+
             if (trimmed.length() <= 80 && RULE_RE.matcher(line).matches()) {
-                flushPara(blocks, para);
+                flushPara(blocks, para, paraLines);
                 blocks.add(new Block(RULE));
                 i++;
                 continue;
@@ -155,7 +196,7 @@ final class PdfExportCore {
                     && lines[i + 1].length() <= 8192
                     && TABLE_SEP_RE.matcher(lines[i + 1]).matches()
                     && lines[i + 1].contains("-")) {
-                flushPara(blocks, para);
+                flushPara(blocks, para, paraLines);
                 Block table = new Block(TABLE);
                 List<List<String>> rawRows =
                         new ArrayList<List<String>>();
@@ -188,7 +229,7 @@ final class PdfExportCore {
             }
 
             if (trimmed.startsWith(">")) {
-                flushPara(blocks, para);
+                flushPara(blocks, para, paraLines);
                 StringBuilder quote = new StringBuilder();
                 while (i < lines.length
                         && lines[i].trim().startsWith(">")) {
@@ -206,7 +247,7 @@ final class PdfExportCore {
             Matcher bullet = BULLET_RE.matcher(line);
             Matcher number = NUMBER_RE.matcher(line);
             if (bullet.matches() || number.matches()) {
-                flushPara(blocks, para);
+                flushPara(blocks, para, paraLines);
                 Block b = new Block(LIST_ITEM);
                 String indent;
                 String text;
@@ -236,9 +277,10 @@ final class PdfExportCore {
 
             if (para.length() > 0) para.append(' ');
             para.append(trimmed);
+            paraLines[0]++;
             i++;
         }
-        flushPara(blocks, para);
+        flushPara(blocks, para, paraLines);
         if (truncated) {
             Block note = new Block(PARAGRAPH);
             note.runs.add(new Run("[Export truncated: only the first "
@@ -249,9 +291,30 @@ final class PdfExportCore {
         return blocks;
     }
 
-    private static void flushPara(List<Block> blocks, StringBuilder para) {
+    private static int fenceRun(String trimmed) {
+        if (trimmed.length() < 3) return 0;
+        char c = trimmed.charAt(0);
+        if (c != '`' && c != '~') return 0;
+        int n = 0;
+        while (n < trimmed.length() && trimmed.charAt(n) == c) n++;
+        /* A backtick fence's info string cannot contain backticks:
+           "```code```" on one line is inline code, not a fence. */
+        if (c == '`' && trimmed.substring(n).indexOf('`') >= 0) return 0;
+        return n;
+    }
+
+    private static boolean isClosingFence(String trimmed, char fenceChar,
+                                          int fenceLen) {
+        int n = 0;
+        while (n < trimmed.length() && trimmed.charAt(n) == fenceChar) n++;
+        return n >= fenceLen && trimmed.substring(n).trim().length() == 0;
+    }
+
+    private static void flushPara(List<Block> blocks, StringBuilder para,
+                                  int[] paraLines) {
         String text = para.toString().trim();
         para.setLength(0);
+        paraLines[0] = 0;
         if (text.length() == 0) return;
         Block b = new Block(PARAGRAPH);
         b.runs.addAll(parseInline(text));
@@ -301,7 +364,10 @@ final class PdfExportCore {
     static List<Run> parseInline(String text) {
         List<Run> runs = new ArrayList<Run>();
         if (text == null) return runs;
-        parseInlineInto(runs, decodeEntities(text), false, false, 0);
+        /* Entities decode in the plain-text path only, as they are
+           met: decoding the whole string first turned `&lt;` inside
+           a code span into a real < and &#42; into emphasis. */
+        parseInlineInto(runs, text, false, false, 0);
         // Merge neighbours with the same style; drop empties.
         List<Run> merged = new ArrayList<Run>();
         for (Run r : runs) {
@@ -328,15 +394,47 @@ final class PdfExportCore {
         StringBuilder plain = new StringBuilder();
         while (i < s.length()) {
             char c = s.charAt(i);
-            // `code` -- verbatim, no styling inside.
-            if (c == '`') {
-                int end = indexOfBounded(s, '`', i + 1, 10000);
-                if (end > i + 1) {
-                    flushPlain(out, plain, bold, italic);
-                    out.add(new Run(s.substring(i + 1, end), false, false, true));
-                    i = end + 1;
+            /* Escaped punctuation is the punctuation itself, never
+               markup: \* is a star, \[ opens no link, \# no
+               heading (batch 7). A backslash before a letter is
+               just a backslash -- Windows paths keep theirs. */
+            if (c == '\\' && i + 1 < s.length()
+                    && isAsciiPunct(s.charAt(i + 1))) {
+                plain.append(s.charAt(i + 1));
+                i += 2;
+                continue;
+            }
+            if (c == '&') {
+                String[] entity = entityAt(s, i);
+                if (entity != null) {
+                    plain.append(entity[0]);
+                    i += Integer.parseInt(entity[1]);
                     continue;
                 }
+            }
+            // `code` -- verbatim, no styling inside. A run of
+            // backticks closes only on a run of the same length,
+            // so ``code `with` ticks`` survives whole.
+            if (c == '`') {
+                int run = 0;
+                while (i + run < s.length() && s.charAt(i + run) == '`') run++;
+                int end = closingTicks(s, i + run, run);
+                if (end > i + run) {
+                    flushPlain(out, plain, bold, italic);
+                    String code = s.substring(i + run, end)
+                            .replace('\n', ' ').replace('\r', ' ');
+                    if (code.length() > 1 && code.startsWith(" ")
+                            && code.endsWith(" ")
+                            && code.trim().length() > 0) {
+                        code = code.substring(1, code.length() - 1);
+                    }
+                    out.add(new Run(code, false, false, true));
+                    i = end + run;
+                    continue;
+                }
+                plain.append(s.substring(i, i + run));
+                i += run;
+                continue;
             }
             // **bold** / __bold__
             if (depth < 16 && (c == '*' || c == '_') && i + 1 < s.length()
@@ -377,7 +475,8 @@ final class PdfExportCore {
             if (depth < 16 && c == '!' && i + 1 < s.length() && s.charAt(i + 1) == '[') {
                 int[] link = linkAt(s, i + 1);
                 if (link != null) {
-                    String alt = s.substring(i + 2, link[0]).trim();
+                    String alt = decodeEntities(
+                            s.substring(i + 2, link[0]).trim());
                     plain.append(alt.length() > 0
                             ? "[Image: " + alt + "]" : "[Image]");
                     i = link[1];
@@ -388,7 +487,8 @@ final class PdfExportCore {
                 int[] link = linkAt(s, i);
                 if (link != null) {
                     String label = s.substring(i + 1, link[0]);
-                    String url = s.substring(link[0] + 2, link[1] - 1).trim();
+                    String url = linkDestination(
+                            s.substring(link[0] + 2, link[1] - 1));
                     flushPlain(out, plain, bold, italic);
                     parseInlineInto(out, label, bold, italic, depth + 1);
                     if (url.length() > 0 && !url.equals(label.trim())
@@ -401,24 +501,40 @@ final class PdfExportCore {
             }
             // Bare HTML tags are markup, not words -- but an
             // autolink <https://...> or <name@example.com> is
-            // content, and dropping it lost the address entirely
-            // (audit 0.99.4).
+            // content, and so is a placeholder like <username> a
+            // model tells the reader to replace: only tags HTML
+            // actually has are dropped (batch 7).
+            if (c == '<' && s.startsWith("<!--", i)) {
+                int end = s.indexOf("-->", i + 4);
+                if (end >= 0 && end - i < 2000) {
+                    i = end + 3;
+                    continue;
+                }
+            }
             if (c == '<' && i + 1 < s.length()
                     && (Character.isLetter(s.charAt(i + 1))
                         || s.charAt(i + 1) == '/')) {
-                int end = indexOfBounded(s, '>', i + 1, 300);
-                if (end > i && end - i < 300) {
+                int end = tagEnd(s, i);
+                if (end > i) {
                     String inside = s.substring(i + 1, end).trim();
-                    String tag = inside.toLowerCase();
+                    String tag = inside.toLowerCase(Locale.US);
                     if (tag.startsWith("http://") || tag.startsWith("https://")
                             || tag.startsWith("mailto:")
                             || EMAIL_RE.matcher(inside).matches()) {
-                        plain.append(inside);
+                        plain.append(decodeEntities(inside));
                         i = end + 1;
                         continue;
                     }
-                    if (end - i < 80) {
-                        if (tag.equals("br") || tag.equals("br/")) plain.append(' ');
+                    String name = tag.startsWith("/")
+                            ? tag.substring(1) : tag;
+                    int nameEnd = 0;
+                    while (nameEnd < name.length()
+                            && Character.isLetterOrDigit(name.charAt(nameEnd))) {
+                        nameEnd++;
+                    }
+                    name = name.substring(0, nameEnd);
+                    if (HTML_TAGS.contains(name)) {
+                        if (name.equals("br")) plain.append(' ');
                         i = end + 1;
                         continue;
                     }
@@ -428,6 +544,87 @@ final class PdfExportCore {
             i++;
         }
         flushPlain(out, plain, bold, italic);
+    }
+
+
+    private static final java.util.Set<String> HTML_TAGS =
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+                    "a", "abbr", "b", "blockquote", "br", "cite", "code",
+                    "dd", "del", "details", "div", "dl", "dt", "em",
+                    "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img",
+                    "ins", "kbd", "li", "mark", "ol", "p", "pre", "q",
+                    "s", "small", "span", "strong", "sub", "summary",
+                    "sup", "table", "tbody", "td", "tfoot", "th",
+                    "thead", "tr", "u", "ul"));
+
+    private static boolean isAsciiPunct(char c) {
+        return c >= '!' && c <= '/' || c >= ':' && c <= '@'
+                || c >= '[' && c <= '`' || c >= '{' && c <= '~';
+    }
+
+    /** The '>' ending a tag, respecting quoted attribute values. */
+    private static int tagEnd(String s, int from) {
+        int limit = Math.min(s.length(), from + 1000);
+        char quote = 0;
+        for (int i = from + 1; i < limit; i++) {
+            char c = s.charAt(i);
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '>') {
+                return i;
+            } else if (c == '<') {
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    private static int closingTicks(String s, int from, int run) {
+        int limit = Math.min(s.length(), from + 10000);
+        for (int i = from; i < limit; i++) {
+            if (s.charAt(i) != '`') continue;
+            int n = 0;
+            while (i + n < s.length() && s.charAt(i + n) == '`') n++;
+            if (n == run) return i;
+            i += n - 1;
+        }
+        return -1;
+    }
+
+    /** A link destination: <url>, url, or url "title" -- the title
+     *  is not part of the address printed beside the label. */
+    private static String linkDestination(String raw) {
+        String dest = raw.trim();
+        if (dest.startsWith("<")) {
+            int end = dest.indexOf('>');
+            if (end > 0) dest = dest.substring(1, end);
+        } else {
+            int split = -1;
+            for (int i = 0; i < dest.length(); i++) {
+                char c = dest.charAt(i);
+                if (Character.isWhitespace(c)) { split = i; break; }
+            }
+            if (split > 0) {
+                String rest = dest.substring(split).trim();
+                if (rest.startsWith("\"") || rest.startsWith("'")
+                        || rest.startsWith("(")) {
+                    dest = dest.substring(0, split);
+                }
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < dest.length(); i++) {
+            char c = dest.charAt(i);
+            if (c == '\\' && i + 1 < dest.length()
+                    && isAsciiPunct(dest.charAt(i + 1))) {
+                out.append(dest.charAt(++i));
+            } else {
+                out.append(c);
+            }
+        }
+        return decodeEntities(out.toString()).trim();
     }
 
     private static void flushPlain(List<Run> out, StringBuilder plain,
@@ -448,6 +645,7 @@ final class PdfExportCore {
     private static int boundedIndexOf(String s, String mark, int from) {
         int limit = Math.min(s.length(), from + INLINE_WINDOW);
         for (int i = from; i + mark.length() <= limit; i++) {
+            if (s.charAt(i) == '\\') { i++; continue; }
             if (s.startsWith(mark, i)) return i;
         }
         return -1;
@@ -468,6 +666,7 @@ final class PdfExportCore {
     private static int findClosing(String s, char mark, int from) {
         int limit = Math.min(s.length(), from + INLINE_WINDOW);
         for (int i = from; i < limit; i++) {
+            if (s.charAt(i) == '\\') { i++; continue; }
             if (s.charAt(i) == mark) {
                 // Not half of a ** pair, and not mid-word for _.
                 if (i + 1 < s.length() && s.charAt(i + 1) == mark) continue;
@@ -481,42 +680,127 @@ final class PdfExportCore {
 
     /** [label](url) starting at s[open]=='[' -> {labelEnd, afterParen}. */
     private static int[] linkAt(String s, int open) {
-        int close = indexOfBounded(s, ']', open + 1, 2000);
+        int close = -1;
+        int limit = Math.min(s.length(), open + 1 + 2000);
+        for (int i = open + 1; i < limit; i++) {
+            char c = s.charAt(i);
+            if (c == '\\') { i++; continue; }
+            if (c == ']') { close = i; break; }
+        }
         if (close < 0 || close + 1 >= s.length()
                 || s.charAt(close + 1) != '(') return null;
-        int paren = indexOfBounded(s, ')', close + 2, 2000);
-        if (paren < 0) return null;
-        return new int[]{close, paren + 1};
+        int depth = 0;
+        int parenLimit = Math.min(s.length(), close + 2 + 2000);
+        for (int i = close + 1; i < parenLimit; i++) {
+            char c = s.charAt(i);
+            if (c == '\\') { i++; continue; }
+            if (c == '(') depth++;
+            else if (c == ')' && --depth == 0) {
+                return new int[]{close, i + 1};
+            }
+        }
+        return null;
+    }
+
+    /* Named entities a model plausibly writes. The full HTML list
+       is thousands; these are the ones that turn up in prose, and
+       an unknown one stays literal rather than vanishing. */
+    private static final java.util.Map<String, String> NAMED_ENTITIES =
+            namedEntities();
+
+    private static java.util.Map<String, String> namedEntities() {
+        String table = "amp=& AMP=& lt=< LT=< gt=> GT=> quot=\" QUOT=\" "
+                + "apos=' nbsp=\u00A0 ensp=\u2002 emsp=\u2003 thinsp=\u2009 "
+                + "copy=\u00A9 COPY=\u00A9 reg=\u00AE trade=\u2122 deg=\u00B0 plusmn=\u00B1 "
+                + "times=\u00D7 divide=\u00F7 minus=\u2212 hellip=\u2026 mdash=\u2014 ndash=\u2013 "
+                + "lsquo=\u2018 rsquo=\u2019 ldquo=\u201C rdquo=\u201D laquo=\u00AB raquo=\u00BB "
+                + "bull=\u2022 middot=\u00B7 dagger=\u2020 Dagger=\u2021 permil=\u2030 "
+                + "prime=\u2032 Prime=\u2033 lsaquo=\u2039 rsaquo=\u203A euro=\u20AC pound=\u00A3 "
+                + "yen=\u00A5 cent=\u00A2 curren=\u00A4 sect=\u00A7 para=\u00B6 micro=\u00B5 "
+                + "iexcl=\u00A1 iquest=\u00BF szlig=\u00DF agrave=\u00E0 aacute=\u00E1 acirc=\u00E2 "
+                + "atilde=\u00E3 auml=\u00E4 aring=\u00E5 aelig=\u00E6 ccedil=\u00E7 egrave=\u00E8 "
+                + "eacute=\u00E9 ecirc=\u00EA euml=\u00EB igrave=\u00EC iacute=\u00ED icirc=\u00EE "
+                + "iuml=\u00EF ntilde=\u00F1 ograve=\u00F2 oacute=\u00F3 ocirc=\u00F4 otilde=\u00F5 "
+                + "ouml=\u00F6 oslash=\u00F8 ugrave=\u00F9 uacute=\u00FA ucirc=\u00FB uuml=\u00FC "
+                + "yacute=\u00FD yuml=\u00FF Agrave=\u00C0 Aacute=\u00C1 Acirc=\u00C2 Atilde=\u00C3 "
+                + "Auml=\u00C4 Aring=\u00C5 AElig=\u00C6 Ccedil=\u00C7 Egrave=\u00C8 Eacute=\u00C9 "
+                + "Ecirc=\u00CA Euml=\u00CB Igrave=\u00CC Iacute=\u00CD Icirc=\u00CE Iuml=\u00CF "
+                + "Ntilde=\u00D1 Ograve=\u00D2 Oacute=\u00D3 Ocirc=\u00D4 Otilde=\u00D5 Ouml=\u00D6 "
+                + "Oslash=\u00D8 Ugrave=\u00D9 Uacute=\u00DA Ucirc=\u00DB Uuml=\u00DC Yacute=\u00DD "
+                + "alpha=\u03B1 beta=\u03B2 gamma=\u03B3 delta=\u03B4 epsilon=\u03B5 theta=\u03B8 "
+                + "lambda=\u03BB mu=\u03BC pi=\u03C0 sigma=\u03C3 tau=\u03C4 phi=\u03C6 omega=\u03C9 "
+                + "Alpha=\u0391 Delta=\u0394 Omega=\u03A9 Sigma=\u03A3 Pi=\u03A0 infin=\u221E "
+                + "ne=\u2260 le=\u2264 ge=\u2265 approx=\u2248 equiv=\u2261 larr=\u2190 uarr=\u2191 "
+                + "rarr=\u2192 darr=\u2193 harr=\u2194 check=\u2713 cross=\u2717 star=\u2605 "
+                + "heart=\u2665 spades=\u2660 clubs=\u2663 diams=\u2666 oline=\u203E frasl=\u2044 "
+                + "sup1=\u00B9 sup2=\u00B2 sup3=\u00B3 frac12=\u00BD frac14=\u00BC frac34=\u00BE "
+                + "ordf=\u00AA ordm=\u00BA shy=\u00AD zwnj=\u200C zwj=\u200D lrm=\u200E rlm=\u200F";
+        java.util.Map<String, String> out =
+                new java.util.HashMap<String, String>();
+        for (String pair : table.split(" ")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0 && eq + 1 < pair.length()) {
+                out.put(pair.substring(0, eq), pair.substring(eq + 1));
+            }
+        }
+        out.put("nbsp", " ");
+        out.put("ensp", " ");
+        out.put("emsp", " ");
+        out.put("thinsp", " ");
+        out.put("shy", "");
+        return out;
+    }
+
+    /** One entity at s[at]=='&' -> {decoded, chars consumed}, or
+     *  null. Decoding is single-pass, so &amp;lt; is the text
+     *  "&lt;", never a <. An impossible code point (&#0;,
+     *  &#xD800;) is the replacement character, as HTML has it,
+     *  not the raw entity printed in the document. */
+    private static String[] entityAt(String s, int at) {
+        int semi = s.indexOf(';', at + 1);
+        if (semi < 0 || semi - at > 34) return null;
+        String body = s.substring(at + 1, semi);
+        if (body.startsWith("#")) {
+            String digits = body.substring(1);
+            int radix = 10;
+            if (digits.startsWith("x") || digits.startsWith("X")) {
+                radix = 16;
+                digits = digits.substring(1);
+            }
+            if (digits.length() == 0 || digits.length() > 10) return null;
+            long cp;
+            try {
+                cp = Long.parseLong(digits, radix);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            String rep = cp > 0 && cp <= 0x10FFFF
+                    && !(cp >= 0xD800 && cp <= 0xDFFF)
+                    && cp != 0xFFFE && cp != 0xFFFF
+                    ? new String(Character.toChars((int) cp)) : "\uFFFD";
+            return new String[]{rep, String.valueOf(semi - at + 1)};
+        }
+        String rep = NAMED_ENTITIES.get(body);
+        return rep == null ? null
+                : new String[]{rep, String.valueOf(semi - at + 1)};
     }
 
     private static String decodeEntities(String s) {
         if (!s.contains("&")) return s;
-        /* &amp; last: decoding it first double-decodes &amp;lt;
-           into a real < that then gets eaten as a tag. */
-        java.util.regex.Matcher num = NUM_ENTITY_RE.matcher(s);
-        StringBuffer decoded = new StringBuffer();
-        while (num.find()) {
-            String body = num.group(1);
-            int cp;
-            try {
-                cp = body.startsWith("x")
-                        ? Integer.parseInt(body.substring(1), 16)
-                        : Integer.parseInt(body, 10);
-            } catch (Exception e) {
-                cp = -1;
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length();) {
+            if (s.charAt(i) == '&') {
+                String[] entity = entityAt(s, i);
+                if (entity != null) {
+                    out.append(entity[0]);
+                    i += Integer.parseInt(entity[1]);
+                    continue;
+                }
             }
-            String rep = cp > 0 && cp <= 0x10FFFF
-                    && !(cp >= 0xD800 && cp <= 0xDFFF)
-                    ? new String(Character.toChars(cp)) : num.group(0);
-            num.appendReplacement(decoded,
-                    java.util.regex.Matcher.quoteReplacement(rep));
+            out.append(s.charAt(i));
+            i++;
         }
-        num.appendTail(decoded);
-        s = decoded.toString();
-        return s.replace("&lt;", "<")
-                .replace("&gt;", ">").replace("&quot;", "\"")
-                .replace("&#39;", "'").replace("&apos;", "'")
-                .replace("&nbsp;", " ").replace("&amp;", "&");
+        return out.toString();
     }
 
     /**
@@ -572,6 +856,17 @@ final class PdfExportCore {
     /** Same, for the other exports (0.11.12): ".docx", ".xlsx". */
     static String filenameFor(String title, String ext) {
         String base = title == null ? "" : title;
+        /* Lone surrogates and noncharacters cannot be a filename
+           anywhere; a valid pair (an emoji) is fine and stays. */
+        StringBuilder clean = new StringBuilder(base.length());
+        for (int i = 0; i < base.length();) {
+            int cp = base.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+            clean.appendCodePoint(cp);
+        }
+        base = java.text.Normalizer.normalize(clean.toString(),
+                java.text.Normalizer.Form.NFC);
         base = WHITESPACE_RE.matcher(
                 FILENAME_BAD_RE.matcher(base).replaceAll(" "))
                 .replaceAll(" ").trim();
@@ -586,8 +881,22 @@ final class PdfExportCore {
                     || Character.isHighSurrogate(base.charAt(base.length() - 1)))) {
             base = base.substring(0, base.length() - 1).trim();
         }
+        base = TRAILING_DOTS_RE.matcher(base).replaceAll("");
         if (base.length() == 0) base = "Prizora document";
-        if (!base.toLowerCase().endsWith(ext)) base += ext;
+        /* Windows device names stay reserved with any extension:
+           CON.pdf cannot be created or copied there, and a file
+           the user shares to a PC must not be named one. */
+        String stem = base;
+        int dot = stem.indexOf('.');
+        if (dot > 0) stem = stem.substring(0, dot);
+        String upper = stem.trim().toUpperCase(Locale.US);
+        if (upper.equals("CON") || upper.equals("PRN")
+                || upper.equals("AUX") || upper.equals("NUL")
+                || upper.equals("CONIN$") || upper.equals("CONOUT$")
+                || upper.matches("(COM|LPT)[1-9]")) {
+            base = base + " document";
+        }
+        if (!base.toLowerCase(Locale.US).endsWith(ext)) base += ext;
         return base;
     }
 }

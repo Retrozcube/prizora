@@ -38,6 +38,14 @@ final class AssistantHandoff {
             new java.util.LinkedHashMap<String, Long>();
     private static final long TOKEN_TTL_MS = 60000;
 
+    /* Reply-notification taps (batch 7): a token bound to one chat,
+       good for the notification's 24-hour life, spent once. Without
+       it any app could craft an open-chat intent naming a chat id;
+       with it the tap proves Prizora posted that notification. */
+    private static final java.util.Map<String, String[]> notificationTokens =
+            new java.util.LinkedHashMap<String, String[]>();
+    private static final long NOTIFICATION_TTL_MS = 24L * 3600 * 1000;
+
     private AssistantHandoff() { }
 
     static synchronized String issueToken() {
@@ -79,6 +87,56 @@ final class AssistantHandoff {
         }
         /* A bogus token burns nothing; only a match is spent. */
         if (match != null) pendingTokens.remove(match);
+        return match != null;
+    }
+
+    static synchronized String issueNotificationToken(String chatId) {
+        if (chatId(chatId) == null) return null;
+        byte[] bytes = new byte[24];
+        new SecureRandom().nextBytes(bytes);
+        StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            out.append(Character.forDigit((b >> 4) & 0xF, 16));
+            out.append(Character.forDigit(b & 0xF, 16));
+        }
+        long now = System.currentTimeMillis();
+        java.util.Iterator<java.util.Map.Entry<String, String[]>> it =
+                notificationTokens.entrySet().iterator();
+        while (it.hasNext()) {
+            if (now - Long.parseLong(it.next().getValue()[1])
+                    > NOTIFICATION_TTL_MS) it.remove();
+        }
+        while (notificationTokens.size() >= 32) {
+            notificationTokens.remove(
+                    notificationTokens.keySet().iterator().next());
+        }
+        String token = out.toString();
+        notificationTokens.put(token,
+                new String[]{chatId, String.valueOf(now)});
+        return token;
+    }
+
+    /** One use, and only for the chat the notification was about. */
+    static synchronized boolean spendNotificationToken(String token,
+                                                       String chatId) {
+        if (token == null || token.length() == 0 || chatId == null) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        String match = null;
+        for (java.util.Map.Entry<String, String[]> e
+                : notificationTokens.entrySet()) {
+            if (now - Long.parseLong(e.getValue()[1])
+                    > NOTIFICATION_TTL_MS) continue;
+            if (e.getValue()[0].equals(chatId)
+                    && java.security.MessageDigest.isEqual(
+                    token.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    e.getKey().getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                match = e.getKey();
+            }
+        }
+        if (match != null) notificationTokens.remove(match);
         return match != null;
     }
 

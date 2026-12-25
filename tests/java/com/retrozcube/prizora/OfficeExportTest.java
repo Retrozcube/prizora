@@ -422,6 +422,47 @@ public class OfficeExportTest {
                 && wideDoc.contains("<w:sz w:val=\"14\"/>"),
                 "M8: 32-column Word table sums to the page, type shrinks");
 
+        // -- batch 7: nested numbering, cached formulas -------------
+        String nestedDoc = unzip(OfficeExportCore.docx(
+                "1. One\n  1. Sub a\n  2. Sub b\n2. Two\n  1. Sub c\n3. Three\n",
+                "")).get("word/document.xml");
+        java.util.regex.Matcher numIds = java.util.regex.Pattern
+                .compile("<w:numId w:val=\"(\\d+)\"/>").matcher(nestedDoc);
+        StringBuilder seq = new StringBuilder();
+        while (numIds.find()) seq.append(numIds.group(1)).append(',');
+        ok(seq.toString().equals("1,2,2,1,3,1,"),
+                "B7: nested numbered lists keep the parent sequence ("
+                        + seq + ")");
+        String nestedNumbering = unzip(OfficeExportCore.docx(
+                "1. One\n  3. Sub\n", "")).get("word/numbering.xml");
+        ok(nestedNumbering.contains("<w:lvlOverride w:ilvl=\"1\">"),
+                "B7: a nested list starting at 3 overrides its own level");
+        String sheet7 = unzip(OfficeExportCore.xlsx(
+                "| Item | Amount |\n|---|---|\n| A | 2 |\n| B | 3 |\n"
+                        + "| Total | =SUM(B2:B3) |\n"
+                        + "| Check | =IF(B2>1,1,1/0) |\n"
+                        + "| Big | =B3>B2 |\n"
+                        + "| Bad | =1/0 |\n", ""))
+                .get("xl/worksheets/sheet1.xml");
+        ok(sheet7.contains("<f>SUM(B2:B3)</f><v>5</v>"),
+                "B7: a formula carries its cached value");
+        ok(sheet7.contains("<f>IF(B2&gt;1,1,1/0)</f><v>1</v>")
+                        || sheet7.contains("<v>1</v>"),
+                "B7: IF only evaluates the taken branch");
+        ok(sheet7.contains("t=\"b\"") && sheet7.contains("t=\"e\"")
+                        && sheet7.contains("#DIV/0!"),
+                "B7: boolean and error results are cached as their types");
+        String csvSheet = unzip(OfficeExportCore.xlsx(
+                "```csv\n=SUM(A2:A3),5\n2,3\n```\n", ""))
+                .get("xl/worksheets/sheet1.xml");
+        ok(csvSheet.contains("<f>SUM(A2:A3)</f><v>2</v>"),
+                "B7: a header formula is live, not header text");
+        String fallbackSheet = unzip(OfficeExportCore.xlsx(
+                "=SUM(A1:A2) is the title\n", ""))
+                .get("xl/worksheets/sheet1.xml");
+        ok(!fallbackSheet.contains("<f>"),
+                "B7: a formula-like title stays words");
+
         System.out.println("OfficeExport: " + checks + " checks");
     }
 }

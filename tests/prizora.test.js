@@ -107,7 +107,8 @@ const PrizoraNative = {
   saveTextFile:(filename,mime,text)=>{ bridge.files.push({filename,mime,text});
     setTimeout(()=>emitNative("file","saved",{}),1); },
   copyText:()=>true,
-  notify:(t,b)=>bridge.notified.push({t,b}),
+  notify:(t,b,c)=>bridge.notified.push({t,b,c}),
+  setSecureWindow:v=>{ (bridge.secureWindow=bridge.secureWindow||[]).push(v); },
   /* Phone access bridge (0.11.14): like the real shell, so the
      Permissions tab renders its switches, not the browser card. */
   phoneStatus:()=>JSON.stringify({calendar:false,contacts:false,
@@ -2743,7 +2744,7 @@ console.log("0.5.0 storage files: migration, failure, recovery");
     const envText=JSON.stringify(envelope);
     ok(envelope.encrypted && !/secret-key|Chat 0|gemma-example/.test(envText),
        "the encrypted envelope leaks no keys, chats or models");
-    eq([envelope.kdf,envelope.iterations],["PBKDF2-SHA256",310000],"PBKDF2, 310k rounds");
+    eq([envelope.kdf,envelope.iterations],["PBKDF2-SHA256",600000],"PBKDF2, 600k rounds");
     const opened=await P.decryptBackup(JSON.parse(envText),"correct horse battery");
     eq([opened.data.chats.length,opened.data.connections[0].apiKey,
         Object.keys(opened.media).length],[59,"secret-key-keep-me",4],
@@ -4825,8 +4826,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="79"/.test(manifest) && /versionName="0\.99\.20"/.test(manifest),
-     "0.99.20, versionCode 79");
+  ok(/versionCode="80"/.test(manifest) && /versionName="0\.99\.21"/.test(manifest),
+     "0.99.21, versionCode 80");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -7718,7 +7719,7 @@ console.log("batch 3 pill/permissions/voice (0.99.16)");
     ok(!lan.keyBlocked && lan.apiKey==="secret"
        && P.cleartextKeyWarning("http://192.168.1.20:8880/v1",true)===""
        && /will not|does not send/.test(
-            P.cleartextKeyWarning("http://voice.example.com/v1",true)),
+            P.cleartextKeyWarning("http://voice.example.com/v1",true,"voice")),
        "M13: LAN key kept, public warning honest");
   }
   ok(/Rejected is not lost/.test(session)
@@ -8100,7 +8101,7 @@ console.log("batch 5 fuzz/perf/a11y (0.99.19)");
   ok(dead.chats[0].messages[1].interrupted===true
      && !dead.chats[0].messages[1].pending,
      "batch5: pending reply restores as interrupted after process death");
-  ok(/if\(document\.hidden\) save\(\);/.test(html),
+  ok(/if\(document\.hidden\) flushDraft\(\);/.test(html),
      "batch5: backgrounding saves drafts before any kill");
 }
 
@@ -8220,6 +8221,79 @@ console.log("batch 6 plugins/assistants/condense/camera/preview (0.99.20)");
   ok(/seenCursors/.test(html) && /truncated:!!cursor/.test(html),
      "batch6: MCP discovery cursor loop stops and truncation is said");
 }
+
+console.log("audit batch 7");
+{
+  /* Notification snippet: secrets out before the cut. */
+  const snip=P.notificationSnippet(
+    "Your key is sk-abcdefghijklmnopqrstuvwxyz0123456789 done");
+  ok(!/sk-abc/.test(snip) && snip.length<=140,
+     "batch7: notification snippet redacts secret-shaped text");
+  eq(P.clipText("a\uD83D\uDE00b",2),"a",
+     "batch7: clipping never halves a surrogate pair");
+  /* Backup password floor + envelope bounds. */
+  ok(P.backupPasswordProblem("password")!=="" &&
+     P.backupPasswordProblem("12345678")!=="" &&
+     P.backupPasswordProblem("aaaaaaaa")!=="" &&
+     P.backupPasswordProblem("correct horse battery")==="",
+     "batch7: obvious backup passwords refused, phrases allowed");
+  eq(P.BACKUP_KDF_ROUNDS,600000,"batch7: new backups use 600k rounds");
+  let envErr="";
+  try{ await P.decryptBackup({kdf:"PBKDF2-SHA256",iterations:1,
+    salt:P.bytesToB64(new Uint8Array(16)),
+    iv:P.bytesToB64(new Uint8Array(12)),
+    ciphertext:P.bytesToB64(new Uint8Array(32))},"whatever-password"); }
+  catch(e){ envErr=e.message; }
+  ok(/encryption settings/.test(envErr),
+     "batch7: out-of-bounds iterations refused, not clamped");
+  envErr="";
+  try{ await P.decryptBackup({kdf:"PBKDF2-SHA256",iterations:600000,
+    salt:P.bytesToB64(new Uint8Array(4)),
+    iv:P.bytesToB64(new Uint8Array(12)),
+    ciphertext:P.bytesToB64(new Uint8Array(32))},"whatever-password"); }
+  catch(e){ envErr=e.message; }
+  ok(/encryption settings/.test(envErr),
+     "batch7: a stub salt is refused before deriving");
+  /* Keystore recovery in-session. */
+  const codec={encrypt:v=>P.SECRET_PREFIX+
+      Buffer.alloc(12).toString("base64")+"."+
+      Buffer.from("0123456789abcdef"+v).toString("base64"),
+    decrypt:v=>Buffer.from(String(v).split(".")[1],"base64")
+      .toString().slice(16)};
+  const db7=P.migrateDB({connections:[{id:"c1",provider:"custom",
+    name:"Home",baseUrl:"https://model.example/v1",apiKey:"key-one"}],
+    plugins:[],chats:[],settings:{}});
+  const stored7=P.createSecretVault(codec).encryptedCopy(db7);
+  const live7=P.migrateDB(JSON.parse(JSON.stringify(stored7)));
+  const vault7=P.createSecretVault(null);
+  eq(vault7.decryptDb(live7).locked,1,
+     "batch7: no codec at load locks the key");
+  eq(live7.connections[0].apiKey,"","batch7: locked key blank in memory");
+  vault7.setCodec(codec);
+  eq(vault7.retryLocked(live7),1,
+     "batch7: recovered keystore opens locked keys in-session");
+  eq(live7.connections[0].apiKey,"key-one",
+     "batch7: recovered key is the original");
+  /* Cleartext warning says which behaviour applies. */
+  ok(/does not send a voice-server key/.test(
+       P.cleartextKeyWarning("http://voice.example.com/v1",true,"voice")) &&
+     !/does not send/.test(
+       P.cleartextKeyWarning("http://api.example.com/v1",true)),
+     "batch7: cleartext warning no longer claims withholding everywhere");
+  /* Source pins: scoped FLAG_SECURE, draft flush, chat tap. */
+  ok(/syncSecureWindow/.test(html) && /setSecureWindow/.test(html),
+     "batch7: FLAG_SECURE scoped to revealed key fields");
+  ok(/__prizoraFlushDraft/.test(html) && /pagehide/.test(html),
+     "batch7: draft flush on pagehide and from the shell");
+  ok(/notificationSnippet\(msg\.content\), c\.id/.test(html),
+     "batch7: notification carries its chat id");
+  const main7=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  ok(/issueNotificationToken/.test(main7) && /setPublicVersion/.test(main7)
+     && /FLAG_SECURE/.test(main7) && /safeSaveName/.test(main7),
+     "batch7: shell posts token-bound, lock-screen-safe notifications");
+}
+
 
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

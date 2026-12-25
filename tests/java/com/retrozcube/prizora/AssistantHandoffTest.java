@@ -104,6 +104,17 @@ public class AssistantHandoffTest {
         ok(!AssistantHandoff.spendToken(t1),
                 "spent token cannot replay");
 
+        String nt = AssistantHandoff.issueNotificationToken("chat42");
+        ok(nt != null
+                        && !AssistantHandoff.spendNotificationToken(nt, "other"),
+                "B7: notification token is bound to its chat");
+        ok(AssistantHandoff.spendNotificationToken(nt, "chat42"),
+                "B7: notification token opens its own chat");
+        ok(!AssistantHandoff.spendNotificationToken(nt, "chat42"),
+                "B7: notification token cannot replay");
+        ok(AssistantHandoff.issueNotificationToken("../etc") == null,
+                "B7: a non-id chat gets no notification token");
+
         System.out.println("AssistantHandoff: " + checks + " checks");
     }
 }

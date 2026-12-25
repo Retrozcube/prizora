@@ -191,6 +191,51 @@ public class PdfExportTest {
         ok(lastText.contains("Export truncated"),
                 "H4: markdown past the export cap is cut and labelled");
 
+        // -- batch 7: headings, escapes, entities, filenames -------
+        ok(PdfExportCore.parse("# C#\n").get(0).plainText().equals("C#"),
+                "B7: a heading ending in a hash keeps it");
+        ok(PdfExportCore.parse("## Title ##\n").get(0).plainText()
+                        .equals("Title"),
+                "B7: closing hashes after a space still close");
+        List<PdfExportCore.Block> setext =
+                PdfExportCore.parse("Big Title\n===\n\nSmall\n---\n");
+        ok(setext.size() == 2 && setext.get(0).type == PdfExportCore.HEADING
+                        && setext.get(0).level == 1
+                        && setext.get(1).level == 2,
+                "B7: setext headings read as headings");
+        ok(PdfExportCore.parse("\\*not italic\\* and \\# not heading")
+                        .get(0).plainText()
+                        .equals("*not italic* and # not heading"),
+                "B7: backslash-escaped punctuation stays literal");
+        ok(PdfExportCore.parse("Fish &copy; &mdash; &#X41; &#0; &amp;lt;")
+                        .get(0).plainText()
+                        .equals("Fish \u00A9 \u2014 A \uFFFD &lt;"),
+                "B7: named, hex and invalid entities decode once");
+        ok(PdfExportCore.parse("Use `&lt;tag&gt;` here").get(0)
+                        .plainText().equals("Use &lt;tag&gt; here"),
+                "B7: entities inside a code span stay verbatim");
+        ok(PdfExportCore.parse("See [docs](https://example.com/a_(b) \"T\").")
+                        .get(0).plainText()
+                        .contains("docs (https://example.com/a_(b))"),
+                "B7: link title dropped, balanced parens kept");
+        String html = PdfExportCore.parse(
+                "Hi <username> <b>bold</b> <!-- <i>gone</i> --> end")
+                .get(0).plainText();
+        ok(html.contains("<username>") && html.contains("bold")
+                        && !html.contains("gone"),
+                "B7: placeholders kept, tags and comments dropped");
+        ok(PdfExportCore.filenameFor("CON").equals("CON document.pdf")
+                        && PdfExportCore.filenameFor("aux", ".txt")
+                                .equals("aux document.txt")
+                        && PdfExportCore.filenameFor("COM1").startsWith("COM1 "),
+                "B7: Windows device names are not filenames");
+        String bidiName = PdfExportCore.filenameFor(
+                "a\u202Eb\uD800c\u200Dd");
+        ok(bidiName.indexOf('\u202E') < 0
+                        && bidiName.indexOf('\uD800') < 0
+                        && bidiName.indexOf('\u200D') >= 0,
+                "B7: bidi overrides and lone surrogates leave, ZWJ stays");
+
         System.out.println("PdfExport: " + checks + " checks");
     }
 }
