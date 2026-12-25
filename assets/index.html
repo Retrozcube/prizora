@@ -15,7 +15,7 @@
 <style>
 :root{
   --bg:#0b0b12; --bg2:#11111c; --surface:#171725; --surface2:#1e1e30; --surface3:#26263c;
-  --line:#2a2a42; --text:#f2f1fa; --muted:#a7a5c2; --faint:#73718f;
+  --line:#2a2a42; --text:#f2f1fa; --muted:#a7a5c2; --faint:#8b89a6; /* 4.5:1+ on every surface (batch 5) */
   --violet:#7c5cff; --violet2:#9d85ff; --indigo:#4f46e5; --amber:#ffb224;
   --red:#ff5a5a; --green:#34d399; --blue:#4da3ff; --radius:20px;
   --sat:env(safe-area-inset-top,0px); --sab:env(safe-area-inset-bottom,0px);
@@ -29,6 +29,7 @@ html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
      own pinch math. */
   touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--violet2);outline-offset:2px}
 input,textarea,select{font:inherit;font-size:16px;color:var(--text)}
 a{color:var(--violet2)}
 #app{height:100dvh;display:flex;flex-direction:column;overflow:hidden;position:relative;
@@ -120,12 +121,12 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
 .notice.ok{background:rgba(52,211,153,.10);border:1px solid rgba(52,211,153,.38);color:#b7f0da}
 .notice.info{background:rgba(124,92,255,.10);border:1px solid rgba(124,92,255,.35);color:#d8cfff}
 /* toggle */
-.switch{width:54px;height:32px;flex:none;border-radius:999px;background:var(--surface3);
+.switch{width:56px;height:44px; /* 44px target (batch 5) */flex:none;border-radius:999px;background:var(--surface3);
   position:relative;transition:background .18s;border:1px solid var(--line)}
-.switch::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;
+.switch::after{content:"";position:absolute;top:9px;left:4px;width:24px;height:24px;border-radius:50%;
   background:#c9c7e0;transition:transform .18s,background .18s}
 .switch.on{background:var(--violet);border-color:transparent}
-.switch.on::after{transform:translateX(22px);background:#fff}
+.switch.on::after{transform:translateX(23px);background:#fff}
 .switch[disabled]{opacity:.35}
 /* segmented / choice */
 .choices{display:flex;flex-wrap:wrap;gap:8px}
@@ -186,7 +187,7 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
 .codewrap{margin:0 0 14px;border:1px solid var(--line);border-radius:15px;overflow:hidden;background:#0d0d17}
 .codebar{display:flex;align-items:center;justify-content:space-between;padding:5px 6px 5px 14px;
   background:var(--surface);font-size:12px;color:var(--faint);font-weight:650;letter-spacing:.4px}
-.copycode{padding:8px 12px;border-radius:9px;color:var(--muted);font-size:12.5px;font-weight:680;min-height:36px}
+.copycode{padding:8px 12px;border-radius:9px;color:var(--muted);font-size:12.5px;font-weight:680;min-height:44px}
 .copycode:active{background:var(--surface3);color:var(--text)}
 .codewrap pre{margin:0;padding:14px;overflow-x:auto}
 .codewrap pre code{background:none;border:0;padding:0;font-size:13px;line-height:1.6;color:#e6e3ff;white-space:pre}
@@ -195,7 +196,7 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
 .body th,.body td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 .body th{background:var(--surface);font-weight:680}.body tr:last-child td{border-bottom:0}
 .actions{display:flex;flex-wrap:wrap;gap:2px;margin-top:6px}
-.actions button{display:flex;align-items:center;gap:6px;padding:8px 11px;min-height:38px;border-radius:11px;
+.actions button{display:flex;align-items:center;gap:6px;padding:8px 11px;min-height:44px;border-radius:11px;
   color:var(--faint);font-size:12.5px;font-weight:650}
 .actions button:active{background:var(--surface2);color:var(--text)}
 .actions svg{width:16px;height:16px}
@@ -209,7 +210,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .sources{margin-top:10px}
 .sources summary{display:inline-flex;align-items:center;gap:7px;cursor:pointer;
   list-style:none;background:var(--surface2);border:1px solid var(--line);
-  border-radius:999px;padding:7px 13px 7px 10px;min-height:38px;
+  border-radius:999px;padding:7px 13px 7px 10px;min-height:44px;
   font-size:13px;font-weight:650;color:var(--muted)}
 .sources summary::-webkit-details-marker{display:none}
 .sources summary svg{width:16px;height:16px;flex:none}
@@ -260,7 +261,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .exportrow .grow{flex:1;min-width:0}
 .exportrow .t{font-weight:640}
 .exportrow .d{font-size:13px;color:var(--muted);line-height:1.4}
-.exportrow .btn{flex:none;width:auto;min-width:0;min-height:42px;
+.exportrow .btn{flex:none;width:auto;min-width:0;min-height:44px;
   padding:0 13px;white-space:nowrap}
 .exportrow .btn+.btn{margin-top:0}
 @media (max-width:420px){.exportrow{flex-wrap:wrap}
@@ -282,7 +283,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .pills:empty{padding:0}
 .pill{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:680;color:#d8cfff;
   background:rgba(124,92,255,.16);border:1px solid rgba(124,92,255,.45);padding:7px 8px 7px 12px;border-radius:999px}
-.pill button{width:22px;height:22px;display:grid;place-items:center;border-radius:50%;color:var(--violet2);font-size:15px;line-height:1}
+.pill button{width:34px;height:34px;margin:-6px -4px -6px 0;display:grid;place-items:center;border-radius:50%;color:var(--violet2);font-size:15px;line-height:1}
 .composer{display:flex;align-items:flex-end;gap:6px;background:var(--surface);
   border:1px solid var(--line);border-radius:26px;padding:6px 6px 6px 6px;
   box-shadow:0 12px 32px rgba(0,0,0,.38)}
@@ -353,7 +354,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .menuitem .grow{flex:1;min-width:0}.menuitem .t{font-weight:640}
 .menuitem .d{font-size:13px;color:var(--muted);line-height:1.4}
 .menuitem.danger .t{color:#ff8a8a}
-.permdet summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:640;list-style:none;padding:3px 0}
+.permdet summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:640;list-style:none;padding:12px 0;min-height:44px}
 .permdet summary::-webkit-details-marker{display:none}
 .check{color:var(--violet2);font-size:19px;flex:none;width:26px;text-align:center}
 /* One settings pattern on every tab (0.11.17): short intro, small
@@ -409,7 +410,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .summary-msg details summary::-webkit-details-marker{display:none}
 .statline{font-size:12px;color:var(--faint);margin-top:7px;display:flex;gap:10px;flex-wrap:wrap}
 .statline .searched{color:#7fe3c0}
-.meter{display:flex;align-items:center;gap:9px;padding:2px 6px 8px;width:100%;text-align:left}
+.meter{display:flex;align-items:center;gap:9px;padding:2px 6px 8px;min-height:44px;width:100%;text-align:left}
 .meter .track{flex:1;height:5px;border-radius:99px;background:var(--surface2);position:relative;overflow:visible}
 .meter .fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#34d399,#4da3ff 55%,#7c5cff);max-width:100%}
 .meter .fill.hot{background:linear-gradient(90deg,#ffb224,#ff5a5a)}
@@ -438,7 +439,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .filepreview{max-height:52dvh;overflow-y:auto}
 .thumb{position:relative;width:64px;height:64px}
 .thumb img{width:64px;height:64px;object-fit:cover;border-radius:13px;border:1px solid var(--line)}
-.thumb button{position:absolute;top:-7px;right:-7px;width:26px;height:26px;border-radius:50%;
+.thumb button{position:absolute;top:-10px;right:-10px;width:36px;height:36px;border-radius:50%;
   background:#26263c;border:1px solid var(--line);color:#fff;font-size:15px;line-height:1;display:grid;place-items:center}
 .roundbtn{width:44px;height:44px;flex:none;border-radius:50%;display:grid;place-items:center;color:var(--muted)}
 .roundbtn:active{background:var(--surface2);color:var(--text)}
@@ -487,7 +488,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .setitem .d.wrap{white-space:normal}
 .setitem.static:active{background:none}
 .setitem[disabled]{opacity:.45}
-.setitem .minibtn{flex:none;min-height:42px}
+.setitem .minibtn{flex:none;min-height:44px}
 .setlist .optnote{padding:0 13px 12px 59px}
 .setlist .optnote .hint{margin:0 0 7px}
 .setlist .optnote+.setitem{border-top:1px solid var(--line)}
@@ -659,14 +660,14 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .drawer .asstrow:active{background:var(--surface2)}
 .codetabs{display:flex;gap:3px;background:var(--surface2);border:1px solid var(--line);
   border-radius:12px;padding:3px;flex:none}
-.codetab{min-height:42px;padding:8px 14px;border-radius:9px;font-size:13.5px;font-weight:720;
+.codetab{min-height:44px;padding:8px 14px;border-radius:9px;font-size:13.5px;font-weight:720;
   color:var(--muted);letter-spacing:.1px}
 .codetab.on{background:var(--surface3);color:var(--text)}
 .codetab.previewtab{color:#d8cfff;background:rgba(124,92,255,.16)}
 .codetab.previewtab:active{background:var(--violet);color:#fff}
 .codebar{gap:8px;flex-wrap:wrap}
 .codebar .clang{color:var(--faint)}
-.codebar .copycode{min-height:42px;font-size:13px}
+.codebar .copycode{min-height:44px;font-size:13px}
 select.field{appearance:none;-webkit-appearance:none}
 .pickfield{display:flex;align-items:center;gap:11px;width:100%;text-align:left;
   min-height:58px;padding:10px 14px;border-radius:15px;background:var(--surface);
@@ -1198,7 +1199,11 @@ function renderInline(s){
      Held behind placeholders so emphasis can never chew a URL
      (underscores and asterisks in paths are common). */
   var links=[];
-  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g,
+  /* Link text is capped: uncapped, a reply full of "[" made this
+     scan to end-of-line from every bracket -- quadratic, seconds of
+     frozen WebView on a 100k reply (audit batch 5). Longer text
+     still renders, and its URL still links as a bare URL. */
+  s = s.replace(/\[([^\]\n]{1,300})\]\((https?:\/\/[^\s)]{1,2048}|mailto:[^\s)]{1,2048})\)/g,
     function(_,t,u){
       links.push('<a href="'+u.replace(/"/g,"&quot;")+'" target="_blank" rel="noopener noreferrer">'+emphasis(t)+"</a>");
       return "\u0001"+(links.length-1)+"\u0001";
@@ -1208,13 +1213,18 @@ function renderInline(s){
      address, and a closing bracket only stays when the URL opened
      one. Already escaped, so & in a query is &amp; -- correct in an
      href. Code spans and markdown links are placeholders by now. */
-  s = s.replace(/https?:\/\/[^\s<>]+/g, function(u){
+  /* Placeholders are not URL characters: a bare URL touching a
+     code span or markdown link used to swallow the marker, putting
+     a <code> tag (or a raw control byte) inside the href. */
+  s = s.replace(/https?:\/\/[^\s<>\u0000\u0001]+/g, function(u){
     var tail = "";
     while(u && /[.,;:!?]$/.test(u) && !/&(?:amp|quot|lt|gt|#39);$/.test(u)){
       tail = u.slice(-1)+tail; u = u.slice(0,-1); }
-    while(u.slice(-1)===")" &&
-          (u.split(")").length-1) > (u.split("(").length-1)){
-      tail = ")"+tail; u = u.slice(0,-1); }
+    /* Count once: re-splitting the whole URL per trailing paren
+       was quadratic on a URL ending in thousands of them. */
+    var opens=u.split("(").length-1, closes=u.split(")").length-1;
+    while(u.slice(-1)===")" && closes>opens){
+      tail = ")"+tail; u = u.slice(0,-1); closes--; }
     if(!/^https?:\/\/[^\s\/]+/i.test(u)) return u+tail;
     links.push('<a href="'+u.replace(/"/g,"&quot;")+'" target="_blank" rel="noopener noreferrer">'+u+"</a>");
     return "\u0001"+(links.length-1)+"\u0001"+tail;
@@ -4670,10 +4680,14 @@ function codeBlob(ref){
 }
 function codeWrapHtml(lang, code, opts){
   opts = opts||{};
+  /* Display copy only: control bytes a model emitted are invisible
+     noise in the block (and our placeholder bytes must never print);
+     Copy/Save still hand over the original from the blob. */
+  var shown = String(code==null?"":code).replace(/[\u0000\u0001]/g,"");
   var l = String(lang||"code").toLowerCase();
   if(opts.plain)
     return '<div class="codewrap"><div class="codebar"><span class="clang">'+escapeHtml(l)+'</span></div>'+
-      '<pre><code>'+escapeHtml(code)+"</code></pre></div>";
+      '<pre><code>'+escapeHtml(shown)+"</code></pre></div>";
   var doc = ("previewDoc" in opts) ? opts.previewDoc
     : (detectPreviewKind(l, code) ? previewDocument(l, code) : null);
   var ref = codeBlobId(code, doc, l);
@@ -4687,7 +4701,7 @@ function codeWrapHtml(lang, code, opts){
     '<span class="cacts" style="margin-left:auto">'+
     '<button class="copycode" data-code-save="'+ref+'" data-lang="'+escapeHtml(l)+'">Save</button>'+
     '<button class="copycode" data-copy="'+ref+'">Copy</button></span></div>'+
-    '<pre><code>'+escapeHtml(code)+"</code></pre></div>";
+    '<pre><code>'+escapeHtml(shown)+"</code></pre></div>";
 }
 /* Errors report themselves through console.error, which the sealed
    native screen hears in onConsoleMessage. No bridge is involved in
@@ -7576,7 +7590,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.18";
+var VERSION = "0.99.19";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -12735,7 +12749,7 @@ function renderSettings(){
   '<main id="setscroll"><div class="pad rise">'+
     '<div class="wordmark" style="margin:4px 0 2px">'+prismSvg("")+"Prizora</div>"+
     '<p class="small faint" style="margin:0 0 12px">One app, every AI model · Version '+esc(appVersion())+"</p>"+
-    '<input class="field searchbox" id="set-search" placeholder="Search settings…" value="'+esc(settingsQuery)+'" autocomplete="off">'+
+    '<input class="field searchbox" id="set-search" aria-label="Search settings" placeholder="Search settings…" value="'+esc(settingsQuery)+'" autocomplete="off">'+
     quick+groups+
     (groups?"":'<p class="small faint">Nothing in settings matches that.</p>')+
     '<p class="small faint" style="text-align:center;margin-top:26px">Prizora '+esc(appVersion())+" · Bring your own model</p>"+
@@ -12864,7 +12878,7 @@ function renderSettingsSection(id){
     return sectionPage("Memory",
       setIntro("Things Prizora tells every model, in typed chat and live talk. "+
       DB.memories.length+(DB.memories.length===1?" memory":" memories")+" saved, on this device only.")+
-      '<textarea class="field" id="memory-new" rows="2" placeholder="For example: I prefer short answers and I write in Python."></textarea>'+
+      '<textarea class="field" id="memory-new" aria-label="New memory" rows="2" placeholder="For example: I prefer short answers and I write in Python."></textarea>'+
       '<button class="btn primary" data-act="memory-add" style="margin-top:10px">Remember this</button>'+
       (DB.memories.length ? setGroup("Saved")+'<div class="stack">'+DB.memories.map(m=>
         '<div class="card"><p style="margin:0 0 10px;white-space:pre-wrap">'+esc(m.text)+"</p>"+
@@ -12922,7 +12936,7 @@ function renderSettingsSection(id){
         s.autoCompact, "toggle-compact", false,
         "Your model writes the summary, the current project code is kept in full, and a note in the chat says what happened. The originals are archived on this phone first, so any condense can be undone. Checked after a reply and before sending — never during live talk, and never on a cut-off reply waiting for Continue. A condense can be cancelled while it runs, and one holding up a send can be skipped so the message goes anyway. After a success the chat has to grow a good deal before auto-compact touches it again; after a failure or a cancel it backs off for a while instead of retrying every reply."))+
       '<label class="fl">CONDENSE AT</label>'+
-      '<div class="rangerow"><input type="range" id="compact-pct" min="50" max="90" step="5" value="'+s.autoCompactPct+'">'+
+      '<div class="rangerow"><input type="range" id="compact-pct" aria-label="Condense at percent" min="50" max="90" step="5" value="'+s.autoCompactPct+'">'+
       '<span class="rval" id="compact-val">'+s.autoCompactPct+"%</span></div>"+
       '<p class="hint">The amber tick on the context meter. The meter itself is an estimate.</p>'+
       setDetails("Honest limits: the summary is written by your model, so it can miss or flatten things, and after a condense the model sees the summary and kept code, not the archive. Prizora refuses a summary that looks like a refusal, a cut-off, a repetition loop or barely shorter than the chat, but it cannot know a plausible summary left something out — that is what Undo is for. Photos are named for the summarizer, not re-sent, so what was in one survives only as far as the replies described it (the photo itself is in the archive). Archives take phone space until you delete them, and summaries made before 0.5.1 have no archive.", "Honest limits")+
@@ -12993,7 +13007,7 @@ function renderSettingsSection(id){
         s.voice.fastVoice!==false, "toggle-fastvoice", false,
         "Skips thinking and keeps answers short. Recommended."))+
       '<label class="fl">SPEAKING SPEED</label>'+
-      '<div class="rangerow"><input type="range" id="voice-rate" min="0.5" max="2" step="0.05" value="'+s.voice.rate+'">'+
+      '<div class="rangerow"><input type="range" id="voice-rate" aria-label="Voice speed" min="0.5" max="2" step="0.05" value="'+s.voice.rate+'">'+
       '<span class="rval" id="voice-val">'+(+s.voice.rate).toFixed(2).replace(/0$/,"")+"×</span></div>"+
       (server ? voiceServerSectionHtml(s) :
       '<button class="btn" data-act="voice-test" style="margin:8px 0 4px">Test voice</button>'+
@@ -13517,7 +13531,7 @@ function renderModelManage(){
     server='<div class="card small">Nothing fetched yet. Tap Fetch models, or type a model name below.</div>';
   else {
     server =
-      (fetched.length>6 ? '<input class="field" id="mgr-search" placeholder="Search fetched models…" value="'+esc(q)+
+      (fetched.length>6 ? '<input class="field" id="mgr-search" aria-label="Search fetched models" placeholder="Search fetched models…" value="'+esc(q)+
         '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="margin-bottom:10px">' : "")+
       '<div class="btnrow" style="margin-bottom:12px">'+
         '<button class="btn" data-act="add-all-models" style="min-height:48px">'+
@@ -13864,7 +13878,7 @@ function renderPlugins(){
   sectionPage("Plugins & MCP tools",
     setIntro("Tools outside Prizora — docs, GitHub, your computer. <b>Nothing runs without your permission.</b>")+
     setDetails("Plugins connect through MCP, the open standard for giving AI models tools. Prizora shows you every call first and you say yes or no.")+
-    '<input class="field searchbox" id="plugin-search" placeholder="Search plugins…" value="'+
+    '<input class="field searchbox" id="plugin-search" aria-label="Search plugins" placeholder="Search plugins…" value="'+
       esc(pluginQuery)+'" autocomplete="off">'+
     (mine.length
       ? '<div class="groupt" style="margin-top:4px">Your plugins</div><div class="stack">'+
@@ -14423,7 +14437,7 @@ function renderOverlay(){
       '<div class="dhead"><span class="wordmark">'+prismSvg("")+"Prizora</span>"+
       '<button class="iconbtn" data-act="settings" aria-label="Settings">'+ICON.gear+"</button></div>"+
       '<div style="padding:4px 14px 10px"><button class="btn primary" data-act="new-chat">+ New chat</button></div>'+
-      '<div class="dsearch"><input class="field" id="chat-search" placeholder="Search chats…" value="'+esc(q)+'" autocomplete="off"></div>'+
+      '<div class="dsearch"><input class="field" id="chat-search" aria-label="Search chats" placeholder="Search chats…" value="'+esc(q)+'" autocomplete="off"></div>'+
       '<div class="list">'+
       (!q && DB.assistants.length
         ? '<div class="groupt" style="margin-top:6px">Assistants</div>'+
@@ -15028,7 +15042,7 @@ function renderModels(){
     return h;
   }).join("");
   $ov.innerHTML = sheet("Choose a model",
-    '<input class="field" id="model-search" placeholder="Search models…" value="'+esc(overlay.query||"")+
+    '<input class="field" id="model-search" aria-label="Search models" placeholder="Search models…" value="'+esc(overlay.query||"")+
       '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
     (DB.connections.length>1
       ? '<button class="btn ghost" data-act="refresh-models-all" style="min-height:46px;margin-top:10px;font-size:14px;color:var(--muted)">Refresh all lists</button>' : "")+

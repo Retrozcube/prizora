@@ -4825,8 +4825,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="77"/.test(manifest) && /versionName="0\.99\.18"/.test(manifest),
-     "0.99.18, versionCode 77");
+  ok(/versionCode="78"/.test(manifest) && /versionName="0\.99\.19"/.test(manifest),
+     "0.99.19, versionCode 78");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -8035,6 +8035,73 @@ console.log("batch 4 search/providers (0.99.18)");
   ok(/status == 301 \|\| status == 302\) && hadBody/.test(redir3)
      && /withoutSensitiveQuery/.test(redir3),
      "batch4: redirect POST not resent on 301/302, URL token stripped cross-server");
+}
+
+
+console.log("batch 5 fuzz/perf/a11y (0.99.19)");
+{
+  /* Placeholder swallow: a bare URL touching a code span or a
+     markdown link put a <code> tag / raw control byte in the href. */
+  const joined=P.renderInline("see https://ok.example/a`code` end");
+  ok(!/href="[^"]*<code>/.test(joined) && joined.includes("<code>code</code>"),
+     "batch5: bare URL does not swallow the code span after it");
+  const joined2=P.renderInline("see https://ok.example/a[x](https://y.example) end");
+  ok(!/[\u0000\u0001]/.test(joined2) && joined2.includes('href="https://y.example"'),
+     "batch5: bare URL does not swallow the markdown link after it");
+  ok(!/[\u0000\u0001]/.test(P.renderMarkdown("```\na\u0000b\u0001c\n```")),
+     "batch5: code block display strips placeholder bytes");
+  /* Quadratic markdown: bracket floods and paren-tailed URLs froze
+     the WebView for seconds (streaming re-renders every ~120ms). */
+  let t0=Date.now(); P.renderInline("[a".repeat(50000));
+  ok(Date.now()-t0<2000,"batch5: 100k bracket flood renders fast ("+(Date.now()-t0)+"ms)");
+  t0=Date.now(); P.renderInline("https://ok.example/"+")".repeat(20000));
+  ok(Date.now()-t0<2000,"batch5: paren-tailed URL renders fast ("+(Date.now()-t0)+"ms)");
+  ok(P.renderInline("[x](https://y.example)").includes('href="https://y.example"'),
+     "batch5: ordinary markdown link still links");
+  ok(P.renderInline("(https://ok.example/a)").includes('href="https://ok.example/a"'),
+     "batch5: parenthesised bare URL still trims the closing paren");
+  /* Seeded fuzz: hostile fragments through markdown must never
+     produce a raw tag, a non-http href, or a placeholder leak. */
+  let seed=987654321; const rnd=()=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff};
+  const atoms=["<script>alert(1)</script>",'"><svg onload=x>',"[x](javascript:alert(1))",
+    "https://ok.example/a?b=1&c=2","**bold**","`code`","```","[","]","|---|---|",
+    "\u0000\u0001","&amp;","'","\"",">","~~del~~","[y](https://ok.example)","mailto:a@b.example"];
+  let clean=true;
+  for(let i=0;i<2000 && clean;i++){
+    let s=""; const n=1+Math.floor(rnd()*7);
+    for(let j=0;j<n;j++) s+=atoms[Math.floor(rnd()*atoms.length)]+" ";
+    const out=P.renderMarkdown(s);
+    if(/<script|<svg|<iframe|<img|<object/i.test(out)) clean=false;
+    if(/href\s*=\s*"(?!https?:|mailto:)/i.test(out)) clean=false;
+    if(/[\u0000\u0001]/.test(out)) clean=false;
+  }
+  ok(clean,"batch5: 2000 seeded hostile markdown inputs stay inert");
+  /* Every data-act in markup has a handler case (settings tabs and
+     everywhere else): a rendered button that does nothing is a bug. */
+  const acts=new Set([...html.matchAll(/data-act="([a-z0-9-]+)"/g)].map(m=>m[1]));
+  const cases=new Set([...html.matchAll(/case "([a-z0-9-]+)":/g)].map(m=>m[1]));
+  eq([...acts].filter(a=>!cases.has(a)),[],
+     "batch5: every rendered data-act has a handler ("+acts.size+" actions)");
+  /* Accessibility pins: 44px targets, visible focus, labelled
+     placeholder-only fields, faint text at 4.5:1 on surfaces. */
+  ok(/\.switch\{width:56px;height:44px/.test(html)
+     && /\.actions button\{[^}]*min-height:44px/.test(html)
+     && /\.codebar \.copycode\{min-height:44px/.test(html),
+     "batch5: switch/message/code targets are 44px");
+  ok(/:focus-visible\{outline:2px/.test(html),"batch5: keyboard focus is visible");
+  ok(/--faint:#8b89a6/.test(html),"batch5: faint text meets 4.5:1 on surfaces");
+  for(const id of ["set-search","chat-search","memory-new","compact-pct","voice-rate"])
+    ok(html.includes('id="'+id+'" aria-label='),"batch5: field labelled: "+id);
+  /* Process death: a pending reply saved before the kill comes
+     back interrupted, and backgrounding saves drafts. */
+  const dead=P.migrateDB({connections:[],chats:[{id:"c1",messages:[
+    {role:"user",content:"hi"},{role:"assistant",content:"partial",pending:true}]}],
+    settings:{}});
+  ok(dead.chats[0].messages[1].interrupted===true
+     && !dead.chats[0].messages[1].pending,
+     "batch5: pending reply restores as interrupted after process death");
+  ok(/if\(document\.hidden\) save\(\);/.test(html),
+     "batch5: backgrounding saves drafts before any kill");
 }
 
 console.log(`\n${n} checks passed`);

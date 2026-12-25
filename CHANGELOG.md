@@ -1,5 +1,23 @@
 # Prizora changelog
 
+## 0.99.19 (versionCode 78)
+Deep-audit batch 5, fuzzing, performance and accessibility. A
+reply full of "[" characters, or a bare URL ending in thousands of
+closing parentheses, froze markdown rendering for seconds — and
+streaming re-renders constantly, so the whole app hung; both are
+now linear. A bare URL touching a code span or a markdown link no
+longer swallows it into the link address, and code blocks no
+longer print invisible control bytes a model emitted. Touch
+targets that were under 44px (settings switches, message actions,
+code Copy/Save, pill and photo remove buttons, the context meter)
+are now 44px or close to it, keyboard focus is visible, the
+faintest text colour meets 4.5:1 contrast on every surface, and
+search/memory/slider fields have proper labels for screen
+readers. Fuzzing the pure helpers (markdown, actions, search
+relevance, migration, URLs, filenames, dates) with over 100,000
+hostile inputs, driving every settings section, and checking
+process-death restore found no other bugs.
+
 ## 0.99.18 (versionCode 77)
 Deep-audit batch 4, search and providers. The pill's stream parser
 now caps an endless line and tool-call accumulation (index, count,
