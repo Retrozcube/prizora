@@ -38,6 +38,8 @@ public class CircleCaptureService extends Service {
     private VirtualDisplay display;
     private ImageReader reader;
     private boolean done;
+    private int generation;
+    private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -46,6 +48,12 @@ public class CircleCaptureService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        /* A second start replaces the first cleanly instead of
+           wedging on stale done/projection state. */
+        generation++;
+        done = false;
+        handler.removeCallbacksAndMessages(null);
+        releaseCapture();
         NotificationManager nm = (NotificationManager)
                 getSystemService(Context.NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26 && nm != null) {
@@ -68,23 +76,54 @@ public class CircleCaptureService extends Service {
                 startForeground(4102, note);
             }
         } catch (Exception e) {
+            notifyFailure();
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (intent == null || !ScreenConsent.circleToAsk(this)) {
+        if (intent == null || !ScreenConsent.circleToAsk(this)
+                || keyguardLocked()) {
+            notifyFailure();
             stopSelf();
             return START_NOT_STICKY;
         }
         final int result = intent.getIntExtra("result", 0);
         final Intent data = intent.getParcelableExtra("data");
-        // Let the dialog and the transparent activity leave first.
-        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-            @Override public void run() { capture(result, data); }
+        final int mine = generation;
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (mine == generation) capture(result, data, mine);
+            }
         }, 700);
         return START_NOT_STICKY;
     }
 
-    private void capture(int result, Intent data) {
+    private boolean keyguardLocked() {
+        android.app.KeyguardManager kg = (android.app.KeyguardManager)
+                getSystemService(Context.KEYGUARD_SERVICE);
+        return kg == null || kg.isKeyguardLocked();
+    }
+
+    private void notifyFailure() {
+        ScreenCapture.wantCircle = false;
+        PrizoraAssistantSession s = ScreenCapture.session == null
+                ? null : ScreenCapture.session.get();
+        if (s != null) s.captureReady();
+    }
+
+    private void releaseCapture() {
+        try { if (display != null) display.release(); } catch (Exception ignored) { }
+        display = null;
+        try { if (reader != null) reader.close(); } catch (Exception ignored) { }
+        reader = null;
+        try { if (projection != null) projection.stop(); } catch (Exception ignored) { }
+        projection = null;
+    }
+
+    private void capture(int result, Intent data, final int mine) {
+        if (!ScreenConsent.circleToAsk(this) || keyguardLocked()) {
+            finish(null);
+            return;
+        }
         try {
             MediaProjectionManager manager = (MediaProjectionManager)
                     getSystemService(MEDIA_PROJECTION_SERVICE);
@@ -105,18 +144,23 @@ public class CircleCaptureService extends Service {
                     w, h, metrics.densityDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     reader.getSurface(), null, null);
-            final Handler handler = new Handler(Looper.getMainLooper());
-            // A few frames in, the latest is the app underneath, clean.
             handler.postDelayed(new Runnable() {
-                @Override public void run() { grab(w, h, 0); }
+                @Override public void run() {
+                    if (mine == generation) grab(w, h, 0, mine);
+                }
             }, 450);
         } catch (Exception e) {
             finish(null);
         }
     }
 
-    private void grab(final int w, final int h, final int tries) {
-        if (done) {
+    private void grab(final int w, final int h, final int tries,
+                      final int mine) {
+        if (done || mine != generation) {
+            return;
+        }
+        if (!ScreenConsent.circleToAsk(this) || keyguardLocked()) {
+            finish(null);
             return;
         }
         Image image = null;
@@ -125,8 +169,10 @@ public class CircleCaptureService extends Service {
         } catch (Exception ignored) { }
         if (image == null) {
             if (tries < 12) {
-                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                    @Override public void run() { grab(w, h, tries + 1); }
+                handler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (mine == generation) grab(w, h, tries + 1, mine);
+                    }
                 }, 180);
             } else {
                 finish(null);
@@ -160,13 +206,12 @@ public class CircleCaptureService extends Service {
             return;
         }
         done = true;
-        try { if (display != null) display.release(); } catch (Exception ignored) { }
-        try { if (reader != null) reader.close(); } catch (Exception ignored) { }
-        try { if (projection != null) projection.stop(); } catch (Exception ignored) { }
+        handler.removeCallbacksAndMessages(null);
+        releaseCapture();
         if (bmp != null) {
             ScreenCapture.deliver(bmp);
         } else {
-            ScreenCapture.wantCircle = false;
+            notifyFailure();
         }
         stopForeground(true);
         stopSelf();
@@ -174,8 +219,10 @@ public class CircleCaptureService extends Service {
 
     @Override
     public void onDestroy() {
-        try { if (display != null) display.release(); } catch (Exception ignored) { }
-        try { if (projection != null) projection.stop(); } catch (Exception ignored) { }
+        generation++;
+        handler.removeCallbacksAndMessages(null);
+        releaseCapture();
+        if (!done) notifyFailure();
         super.onDestroy();
     }
 }

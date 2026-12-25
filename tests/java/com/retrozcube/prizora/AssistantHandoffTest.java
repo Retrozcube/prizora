@@ -30,8 +30,9 @@ public class AssistantHandoffTest {
                 "missing and guessed tokens are refused");
         String first = AssistantHandoff.issueToken();
         String second = AssistantHandoff.issueToken();
-        ok(!first.equals(second) && !AssistantHandoff.spendToken(first),
-                "a newer pill tap retires the older token");
+        ok(!first.equals(second) && AssistantHandoff.spendToken(first)
+                && AssistantHandoff.spendToken(second),
+                "concurrent pill taps each keep their own token");
 
         ok("ask".equals(AssistantHandoff.decide("ask", "why?", true))
                 && "voice".equals(AssistantHandoff.decide("voice", "", true))
@@ -91,6 +92,17 @@ public class AssistantHandoffTest {
                 && !AssistantHandoff.isOwnComponent(null, "com.retrozcube.prizora")
                 && !AssistantHandoff.isOwnComponent("", "com.retrozcube.prizora"),
                 "status reads the system component, lookalike packages included");
+
+        String t1 = AssistantHandoff.issueToken();
+        String t2 = AssistantHandoff.issueToken();
+        ok(!AssistantHandoff.spendToken("bogus-bogus-bogus"),
+                "bogus token refused");
+        ok(AssistantHandoff.spendToken(t1),
+                "bogus token does not burn the real one");
+        ok(AssistantHandoff.spendToken(t2),
+                "second live token still works");
+        ok(!AssistantHandoff.spendToken(t1),
+                "spent token cannot replay");
 
         System.out.println("AssistantHandoff: " + checks + " checks");
     }

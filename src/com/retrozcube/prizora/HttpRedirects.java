@@ -98,7 +98,11 @@ final class HttpRedirects {
             if (listener != null) {
                 listener.opened(conn);
                 if (listener.cancelled()) {
-                    return conn;
+                    /* Never hand back an unconnected connection:
+                       callers calling getResponseCode() on it would
+                       transmit a bare headerless GET (round-2). */
+                    try { conn.disconnect(); } catch (Exception ignored) { }
+                    throw new java.io.InterruptedIOException("cancelled");
                 }
             }
             conn.setRequestMethod(verb);
@@ -145,6 +149,12 @@ final class HttpRedirects {
                 return conn;
             }
 
+            /* https -> http is never followed, even headerless:
+               the reply would be trusted over plaintext. */
+            if (current.getProtocol().equalsIgnoreCase("https")
+                    && scheme.equals("http")) {
+                return conn;
+            }
             String nextVerb = methodAfter(status, verb);
             boolean trusted = trustedRedirect(current, next);
             if (!trusted && !nextVerb.equals("GET") && !nextVerb.equals("HEAD")) {

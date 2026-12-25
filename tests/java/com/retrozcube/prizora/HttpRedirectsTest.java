@@ -70,6 +70,9 @@ public class HttpRedirectsTest {
         if (path.equals("/away-post")) return new Answer(307, BASE_B + "/landed", null);
         if (path.equals("/away-303")) return new Answer(303, BASE_B + "/landed", null);
         if (path.equals("/loop")) return new Answer(307, "/loop", null);
+        if (path.equals("/downgrade")) {
+            return new Answer(302, BASE_B + "/landed", null);
+        }
         if (path.equals("/creds")) {
             return new Answer(302, "http://user:pass@127.0.0.1:9999/landed", null);
         }
@@ -233,6 +236,28 @@ public class HttpRedirectsTest {
         ok(HttpRedirects.sameOrigin(new URL("https://HOST.example/mcp"),
                 new URL("https://host.example:443/other")),
                 "origin ignores host case and the default port");
+
+        /* https -> http never followed, even headerless. */
+        otherBefore = other.size();
+        c = send("GET", "https://127.0.0.1:8080/downgrade", null);
+        ok(c.getResponseCode() == 302 && other.size() == otherBefore,
+                "an https-to-http downgrade redirect is not followed");
+        /* Cancelled before send: throws, transmits nothing. */
+        int seenBefore = first.size() + other.size();
+        boolean threw = false;
+        try {
+            HttpRedirects.execute("POST", BASE_A + "/mcp",
+                    secretHeaders(), rpc.getBytes(UTF8), 5000, 5000,
+                    new HttpRedirects.Listener() {
+                        @Override public boolean cancelled() { return true; }
+                        @Override public void opened(
+                                HttpURLConnection conn) { }
+                    }, SIMULATED);
+        } catch (java.io.InterruptedIOException e) {
+            threw = true;
+        }
+        ok(threw && first.size() + other.size() == seenBefore,
+                "a cancelled request throws and sends nothing");
 
         System.out.println("HttpRedirects: " + checks + " checks");
     }

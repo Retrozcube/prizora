@@ -258,6 +258,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private VoiceServer voiceServer;
     private boolean voiceFallback;
     private String voiceNote = "";
+    private final java.util.Set<String> startedServerClauses =
+            new java.util.HashSet<String>();
     private final LinkedHashMap<String, String> serverClauses =
             new LinkedHashMap<String, String>();
     private AudioFocusRequest focusRequest;
@@ -1333,7 +1335,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         resetCircleLayer();
         KeyguardManager keyguard = (KeyguardManager)
                 getContext().getSystemService(Context.KEYGUARD_SERVICE);
-        locked = keyguard != null && keyguard.isKeyguardLocked();
+        locked = keyguard == null || keyguard.isKeyguardLocked();
         if (locked || (screenShot != null
                 && System.currentTimeMillis() - screenShotAt
                         > (wasShown ? 3000 : 60000))) {
@@ -3278,9 +3280,14 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 voiceServer = new VoiceServer(
                         AudioAttributes.USAGE_ASSISTANT,
                         new VoiceServerCore.Events() {
-                            @Override public void onStart(String id) {
+                            @Override public void onStart(final String id) {
                                 lastTtsProgressAt =
                                         SystemClock.elapsedRealtime();
+                                ui.post(new Runnable() {
+                                    @Override public void run() {
+                                        startedServerClauses.add(id);
+                                    }
+                                });
                             }
 
                             @Override public void onDone(final String id) {
@@ -3326,11 +3333,18 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (voiceServer != null) {
             voiceServer.stop();
         }
-        List<String> waiting =
-                new ArrayList<String>(serverClauses.values());
+        /* A clause already partly heard is not re-spoken whole. */
+        List<String> waiting = new ArrayList<String>();
+        for (java.util.Map.Entry<String, String> e
+                : serverClauses.entrySet()) {
+            if (!startedServerClauses.contains(e.getKey())) {
+                waiting.add(e.getValue());
+            }
+        }
+        utterancesOut = Math.max(0,
+                utterancesOut - serverClauses.size());
         serverClauses.clear();
-        // Those utterances are counted again as the phone takes them.
-        utterancesOut = Math.max(0, utterancesOut - waiting.size());
+        startedServerClauses.clear();
         voiceNote = "Your voice server did not answer, so this call "
                 + "switched to the phone's voice. " + message;
         liveNote = voiceNote;
@@ -3420,6 +3434,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             voiceServer.stop(); // playback and anything still being made
         }
         serverClauses.clear();
+        startedServerClauses.clear();
         pendingClauses.clear();
         utterancesOut = 0;
         if (tts != null) {

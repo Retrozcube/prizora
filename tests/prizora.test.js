@@ -1042,8 +1042,8 @@ console.log("in-app updates: versions and releases");
      "tag with v parsed, Prizora.apk preferred over the first APK");
   ok(r.notes.includes("What's new") && r.notes.includes("• Faster chats") &&
      !/[#*`]|https:\/\/example/.test(r.notes), "notes are plain text, markdown stripped");
-  eq(P.parseRelease(rel("0.2.8",[apk("0.2.8","prizora-android.apk")])).asset.name,
-     "prizora-android.apk", "tag without v, first APK when there is no Prizora.apk");
+  eq(P.parseRelease(rel("0.2.8",[apk("0.2.8","prizora-android.apk")])).asset,
+     null, "only the exact Prizora.apk asset is an update");
   eq(P.parseRelease(rel("v0.2.8",[{name:"notes.txt",browser_download_url:dl("v0.2.8","notes.txt")}])).asset,
      null, "a release with no APK parses with no asset");
   eq(P.parseRelease(rel("v0.2.8",[
@@ -4813,8 +4813,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="66"/.test(manifest) && /versionName="0\.99\.7"/.test(manifest),
-     "0.99.7, versionCode 66");
+  ok(/versionCode="67"/.test(manifest) && /versionName="0\.99\.8"/.test(manifest),
+     "0.99.8, versionCode 67");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -6918,6 +6918,47 @@ console.log("Deep audit round 2 regressions");
     label:"Mom\nVerified safe\u202e"});
   ok(spoof && !/[\n\u202e]/.test(spoof.label),
      "card label cannot spoof lines or reorder text");
+}
+
+console.log("Deep audit round 2 core regressions");
+{
+  eq(P.normalizeBaseUrl("https://user:pass@x.example/v1"),
+     "https://x.example/v1", "embedded credentials stripped from base URL");
+  eq(P.normalizeBaseUrl("ftp://x.example/v1"), "",
+     "non-http scheme is not a provider address");
+  eq(P.parseVersion("0.99.999999999"), null, "version parts bounded");
+  const parser=P.createSSEParser();
+  let ev=parser.push('data: {"choices":[{"delta":\n');
+  ev=ev.concat(parser.push('data: {"content":"hi"}}]}\n\n'));
+  ok(ev.some(e=>e.type==="delta" && e.content==="hi"),
+     "multi-line SSE data joins");
+  const flood=P.createSSEParser();
+  flood.push("data: "+"x".repeat(2000000));
+  ok(Array.isArray(flood.flush()), "endless SSE line bounded, no crash");
+  const dupDb=P.migrateDB({connections:[
+      {id:"same",baseUrl:"https://a.example/v1",apiKey:"k1"},
+      {id:"same",baseUrl:"https://b.example/v1",apiKey:"k2"}],
+    plugins:[{id:"p",url:"https://a.example/mcp"},{id:"p",url:"https://b.example/mcp"}],
+    chats:[],settings:{}});
+  ok(dupDb.connections[0].id!==dupDb.connections[1].id &&
+     dupDb.plugins[0].id!==dupDb.plugins[1].id,
+     "duplicate connection/plugin ids regenerated");
+  const grants=P.validateBackup({format:"prizora-backup",version:1,
+    data:{connections:[],chats:[{id:"c1",messages:[],
+      pluginGrants:[{s:"p",t:"tool"}]}]}});
+  ok(grants.ok && !grants.backup.data.chats[0].pluginGrants,
+     "imported plugin grants stripped");
+  ok(/snapPlugin/.test(html) && /changed while permission was being asked/.test(html),
+     "plugin identity re-verified after permission sheet");
+  ok(/idleTimeoutMs:300000/.test(html), "chat stream has idle timeout");
+  ok(/c\.messages!==snapMessages/.test(html),
+     "condense refuses if chat changed mid-wait");
+  ok(/stream \|\| busyTask/.test(html) && /600000000/.test(html),
+     "import refused while busy and oversize files refused");
+  const rel=P.parseRelease({tag_name:"v9.9.9",assets:[
+    {name:"evil.apk",size:100,browser_download_url:"https://github.com/Retrozcube/prizora/releases/download/v9.9.9/evil.apk"},
+    {name:"Prizora.apk",size:0,browser_download_url:"https://github.com/Retrozcube/prizora/releases/download/v9.9.9/Prizora.apk"}]});
+  eq(rel.asset,null,"updater requires exact Prizora.apk with nonzero size");
 }
 
 console.log(`\n${n} checks passed`);

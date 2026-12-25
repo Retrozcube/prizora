@@ -34,7 +34,9 @@ final class AssistantHandoff {
     /** A question typed in a pill, not a document. */
     static final int MAX_TEXT = 8000;
 
-    private static String pendingToken;
+    private static final java.util.Map<String, Long> pendingTokens =
+            new java.util.LinkedHashMap<String, Long>();
+    private static final long TOKEN_TTL_MS = 60000;
 
     private AssistantHandoff() { }
 
@@ -46,16 +48,38 @@ final class AssistantHandoff {
             out.append(Character.forDigit((b >> 4) & 0xF, 16));
             out.append(Character.forDigit(b & 0xF, 16));
         }
-        pendingToken = out.toString();
-        return pendingToken;
+        long now = System.currentTimeMillis();
+        java.util.Iterator<java.util.Map.Entry<String, Long>> it =
+                pendingTokens.entrySet().iterator();
+        while (it.hasNext()) {
+            if (now - it.next().getValue() > TOKEN_TTL_MS) it.remove();
+        }
+        while (pendingTokens.size() >= 8) {
+            pendingTokens.remove(pendingTokens.keySet().iterator().next());
+        }
+        String token = out.toString();
+        pendingTokens.put(token, now);
+        return token;
     }
 
     /** One use only: a replayed intent is untrusted. */
     static synchronized boolean spendToken(String token) {
-        boolean ok = token != null && token.length() > 0
-                && token.equals(pendingToken);
-        pendingToken = null;
-        return ok;
+        if (token == null || token.length() == 0) return false;
+        long now = System.currentTimeMillis();
+        String match = null;
+        for (java.util.Map.Entry<String, Long> e
+                : pendingTokens.entrySet()) {
+            if (now - e.getValue() > TOKEN_TTL_MS) continue;
+            if (java.security.MessageDigest.isEqual(
+                    token.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    e.getKey().getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                match = e.getKey();
+            }
+        }
+        /* A bogus token burns nothing; only a match is spent. */
+        if (match != null) pendingTokens.remove(match);
+        return match != null;
     }
 
     static boolean isKind(String kind) {

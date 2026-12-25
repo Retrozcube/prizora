@@ -843,6 +843,12 @@ function withGuessedScheme(u){
 function normalizeBaseUrl(raw, provider){
   var u = String(raw||"").trim().replace(/\s+/g,"").split(/[?#]/)[0];
   if(!u) return "";
+  /* Embedded credentials never ride along in a saved address,
+     and a non-http scheme is not a provider address. */
+  u = u.replace(/^(https?:\/\/)[^/@]+@/i, "$1");
+  if(/^[a-z][a-z0-9+.-]*:(\/\/|[^0-9/])/i.test(u)
+      && !/^https?:\/\//i.test(u))
+    return "";
   u = withGuessedScheme(u);
   u = u.replace(/\/+$/,"");
   u = u.replace(/\/(chat\/completions|completions|models)$/i,"").replace(/\/+$/,"");
@@ -973,17 +979,8 @@ function extractUrls(text){
    Unknown/tool frames never throw; URLs are only taken from tool or
    search frames, never invented and never scraped from normal prose. */
 function createSSEParser(){
-  var buf = "";
-  function handleLine(line, events){
-    line = line.replace(/^\uFEFF/,"").replace(/\r$/,"");
-    if(!line || line.charAt(0)===":") return;
-    if(line.indexOf("data:")!==0){
-      /* Some servers emit bare JSON event frames (e.g. tool events). */
-      if(line.charAt(0)==="{") handleData(line, events);
-      return;
-    }
-    handleData(line.slice(5).trim(), events);
-  }
+  var buf = "", dataLines = [];
+  var MAX_LINE = 1000000;
   function handleData(data, events){
     if(!data) return;
     if(data==="[DONE]"){ events.push({type:"done"}); return; }
@@ -1005,9 +1002,6 @@ function createSSEParser(){
       if(typeof reasoning!=="string") reasoning = "";
       if(content || reasoning){ events.push({type:"delta",content:content,reasoning:reasoning}); emitted=true; }
       if(d.tool_calls && d.tool_calls.length){
-        /* calls: the raw fragments, for plugin tool calling.
-           Still type "tool", so a provider's own server-side
-           search is recognised exactly as before. */
         events.push({type:"tool", urls:[], raw:d.tool_calls, calls:d.tool_calls}); emitted=true;
       }
     }
@@ -1022,8 +1016,6 @@ function createSSEParser(){
     var finishReason = (choice && choice.finish_reason) || j.stop_reason || j.finish_reason;
     if(finishReason) events.push({type:"finish", reason:String(finishReason)});
     if(j.usage || j.timings) events.push({type:"usage", usage:j.usage||null, timings:j.timings||null});
-    /* Unsloth / provider tool & search event frames arrive in several
-       shapes; detect defensively by type/event/tool keys. */
     var tag = String(j.type||j.event||j.tool||j.name||"").toLowerCase();
     if(!emitted && /tool|search|web|browse|source|citation/.test(tag)){
       events.push({type:"tool", urls:extractUrls(JSON.stringify(j)), raw:j});
@@ -1031,17 +1023,43 @@ function createSSEParser(){
       events.push({type:"tool", urls:extractUrls(JSON.stringify(j.sources||j.citations)), raw:j});
     }
   }
+  function flushData(events){
+    if(dataLines.length) handleData(dataLines.join("\n"), events);
+    dataLines = [];
+  }
+  function handleLine(line, events){
+    line = line.replace(/^\uFEFF/,"").replace(/\r$/,"");
+    if(line===""){ flushData(events); return; }
+    if(line.charAt(0)===":") return;
+    if(line.indexOf("data:")===0){
+      var part = line.slice(5);
+      if(part.charAt(0)===" ") part = part.slice(1);
+      dataLines.push(part);
+      /* Each data: line is normally one whole JSON object; flush
+         immediately when it parses alone so streaming stays live,
+         keep joining when it does not (multi-line data). */
+      var joined = dataLines.join("\n").trim();
+      if(joined==="[DONE]"){ flushData(events); return; }
+      try{ JSON.parse(joined); flushData(events); }catch(e){
+        if(joined.length>MAX_LINE) dataLines = [];
+      }
+      return;
+    }
+    if(line.charAt(0)==="{") handleData(line, events);
+  }
   return {
     push:function(chunk){
       buf += String(chunk||"");
-      var events=[], idx;
-      while((idx=buf.indexOf("\n"))>=0){
-        handleLine(buf.slice(0,idx), events);
-        buf = buf.slice(idx+1);
+      var events=[], start=0, idx;
+      while((idx=buf.indexOf("\n", start))>=0){
+        handleLine(buf.slice(start, idx), events);
+        start = idx+1;
       }
+      buf = buf.slice(start);
+      if(buf.length>MAX_LINE) buf = "";  /* hostile endless line */
       return events;
     },
-    flush:function(){ var e=[]; if(buf.trim()) handleLine(buf,e); buf=""; return e; }
+    flush:function(){ var e=[]; if(buf.trim()) handleLine(buf,e); buf=""; flushData(e); return e; }
   };
 }
 
@@ -1344,7 +1362,8 @@ function parseVersion(v){
   var m = String(v==null?"":v).trim().match(/^v?(\d+(?:\.\d+){0,3})$/i);
   if(!m) return null;
   var parts = m[1].split(".").map(function(x){ return parseInt(x,10); });
-  return parts.every(function(x){ return isFinite(x) && x>=0; }) ? parts : null;
+  return parts.every(function(x){
+    return isFinite(x) && x>=0 && x<=999999; }) ? parts : null;
 }
 function normalizeVersion(v){
   var p = parseVersion(v);
@@ -1413,14 +1432,10 @@ function parseRelease(data){
   var version = normalizeVersion(r.tag_name);
   if(!version) return null;
   var assets = (Array.isArray(r.assets)?r.assets:[]).filter(function(a){
-    return a && typeof a==="object" && /\.apk$/i.test(String(a.name||"")) &&
-      isTrustedUpdateUrl(a.browser_download_url);
+    return a && typeof a==="object" && String(a.name||"")==="Prizora.apk" &&
+      +a.size>0 && isTrustedUpdateUrl(a.browser_download_url);
   });
-  var chosen = null;
-  assets.forEach(function(a){
-    if(!chosen && String(a.name).toLowerCase()==="prizora.apk") chosen = a;
-  });
-  if(!chosen) chosen = assets[0] || null;
+  var chosen = assets[0] || null;
   return {version:version,
     name:String(r.name||"").trim().slice(0,120),
     notes:releaseNotesSummary(r.body),
@@ -1434,7 +1449,9 @@ function parseRelease(data){
 function normalizeStoredUpdate(r){
   if(!r || typeof r!=="object" || !r.asset || typeof r.asset!=="object") return null;
   var version = normalizeVersion(r.version);
-  if(!version || !isTrustedUpdateUrl(r.asset.url)) return null;
+  if(!version || !isTrustedUpdateUrl(r.asset.url)
+      || String(r.asset.name||"")!=="Prizora.apk"
+      || !(+r.asset.size>0)) return null;
   return {version:version, name:String(r.name||"").slice(0,120),
     notes:releaseNotesSummary(r.notes),
     publishedAt:typeof r.publishedAt==="string" ? r.publishedAt : "",
@@ -1612,6 +1629,16 @@ function migrateDB(d){
   if(!Array.isArray(d.memories)) d.memories=[];
   d.memories = d.memories.filter(function(m){ return m && typeof m.text==="string" && m.text.trim(); });
   d.connections = d.connections.filter(function(c){ return c && typeof c==="object" && c.id && c.baseUrl; });
+  /* Duplicate ids cross-contaminate the secret vault and every
+     by-id lookup; later copies get fresh ids. */
+  [["connections"],["plugins"],["assistants"]].forEach(function(pair){
+    var seenIds = {};
+    (d[pair[0]]||[]).forEach(function(x){
+      if(!x || typeof x!=="object") return;
+      if(!x.id || seenIds[x.id]) x.id = uid();
+      seenIds[x.id] = 1;
+    });
+  });
   d.connections.forEach(function(c){
     /* 0.2.6 additive: tidy a saved list if one exists, never invent
        curation for an older connection. */
@@ -4538,7 +4565,10 @@ function normalizePlugins(list){
   var seen={}, out=[];
   (Array.isArray(list)?list:[]).forEach(function(p){
     var n=normalizePlugin(p);
-    if(n && !seen[n.id]){ seen[n.id]=1; out.push(n); }
+    if(n){
+      if(seen[n.id]) n.id = uid();
+      seen[n.id]=1; out.push(n);
+    }
   });
   return out;
 }
@@ -4824,8 +4854,10 @@ function accumulateToolCalls(state, deltas){
   state = state || {};
   (Array.isArray(deltas)?deltas:[]).forEach(function(d, at){
     if(!d || typeof d!=="object") return;
-    var idx = (typeof d.index==="number") ? d.index
+    var idx = (typeof d.index==="number" && isFinite(d.index))
+      ? Math.max(0, Math.min(63, Math.floor(d.index)))
       : (d.id && state[at] && state[at].id && state[at].id!==d.id) ? Object.keys(state).length : at;
+    if(Object.keys(state).length>=64 && !state[idx]) return;
     var cur = state[idx] || (state[idx]={id:"", name:"", arguments:""});
     if(d.id) cur.id=String(d.id);
     var f=d.function||{};
@@ -4836,10 +4868,14 @@ function accumulateToolCalls(state, deltas){
       cur.name = (!cur.name || nm.indexOf(cur.name)===0) ? nm
         : cur.name.indexOf(nm)===0 ? cur.name : cur.name+nm;
     }
-    if(typeof f.arguments==="string") cur.arguments+=f.arguments;
+    if(typeof f.arguments==="string")
+      cur.arguments=(cur.arguments+f.arguments).slice(0,200000);
     else if(f.arguments && typeof f.arguments==="object")
-      cur.arguments=JSON.stringify(f.arguments);
-    if(typeof d.arguments==="string" && !f.arguments) cur.arguments+=d.arguments;
+      cur.arguments=JSON.stringify(f.arguments).slice(0,200000);
+    if(typeof d.arguments==="string" && !f.arguments)
+      cur.arguments=(cur.arguments+d.arguments).slice(0,200000);
+    cur.name = String(cur.name||"").slice(0,200);
+    cur.id = String(cur.id||"").slice(0,200);
   });
   return state;
 }
@@ -5031,13 +5067,14 @@ function createMcpScanner(id){
     push:function(chunk){
       if(found || id===undefined) return found;
       tail += String(chunk||"");
+      if(tail.length>2000000) tail = tail.slice(-1000000);
       var lines = tail.split(/\r?\n/);
       tail = lines.pop();
       lines.forEach(function(line){
         if(found) return;
         if(line===""){ consider(event.join("\n")); event = []; }
         else{
-          event.push(line);
+          if(event.join("").length<2000000) event.push(line);
           var t = line.trim();
           if(t.charAt(0)==="{") consider(t);
         }
@@ -5453,8 +5490,10 @@ function createSecretVault(codec){
     secretFields(copy).forEach(function(f){ f.obj[f.key] = encryptedValue(f); });
     return copy;
   }
-  return {available:!!codec, decryptDb:decryptDb, encryptedCopy:encryptedCopy,
-          hasLocked:function(){ return Object.keys(locked).length>0; }};
+  return {get available(){ return !!codec; }, decryptDb:decryptDb, encryptedCopy:encryptedCopy,
+          hasLocked:function(){ return Object.keys(locked).length>0; },
+          forgetLocked:function(){ locked = Object.create(null); },
+          setCodec:function(next){ codec = next; }};
 }
 /* The .bak a clean write rotated into being may be the plaintext
    copy from before migration. When the current file is clean and
@@ -5971,9 +6010,14 @@ function validateBackup(obj){
     var names = Object.keys(obj.media);
     if(names.length>50000)
       return {ok:false, error:"That backup claims an impossible number of photos, so Prizora won't trust it."};
+    var mediaBytes = 0;
     names.forEach(function(n){
-      if(/^[A-Za-z0-9._-]{1,120}$/.test(n) && n.indexOf("..")<0 &&
-         parseImageDataUrl(obj.media[n])) media[n]=obj.media[n];
+      var parsed = /^[A-Za-z0-9._-]{1,120}$/.test(n)
+        && n.indexOf("..")<0 ? parseImageDataUrl(obj.media[n]) : null;
+      if(parsed && parsed.bytes<=20000000
+          && mediaBytes+parsed.bytes<=500000000){
+        media[n]=obj.media[n]; mediaBytes += parsed.bytes;
+      }
     });
   }
   var files = {};
@@ -5981,10 +6025,13 @@ function validateBackup(obj){
     var fileNames = Object.keys(obj.files);
     if(fileNames.length>50000)
       return {ok:false, error:"That backup claims an impossible number of attached files, so Prizora won't trust it."};
+    var fileBytes = 0;
     fileNames.forEach(function(n){
       if(/^[A-Za-z0-9._-]{1,120}$/.test(n) && n.indexOf("..")<0 &&
-         typeof obj.files[n]==="string" && obj.files[n].length<=2000000)
-        files[n]=obj.files[n];
+         typeof obj.files[n]==="string" && obj.files[n].length<=2000000
+         && fileBytes+obj.files[n].length<=200000000){
+        files[n]=obj.files[n]; fileBytes += obj.files[n].length;
+      }
     });
   }
   var backup = {format:BACKUP_FORMAT, version:+obj.version||1,
@@ -5996,6 +6043,9 @@ function validateBackup(obj){
   backup.data.chats.forEach(function(c){
     if(seen[c.id]) c.id = uid();
     seen[c.id]=1;
+    /* Imported plugin allowances never ride along: the user
+       re-approves tools on this phone. */
+    delete c.pluginGrants;
   });
   var refs = referencedMedia(backup.data), missing = 0;
   Object.keys(refs).forEach(function(n){ if(!media[n]) missing++; });
@@ -6098,7 +6148,8 @@ function mergeDbs(current, incoming){
   (inc.chats||[]).forEach(function(c){
     var old = chats[c.id];
     if(!old){ db.chats.push(c); chats[c.id]=c; }
-    else if((+c.updated||0) > (+old.updated||0))
+    else if(Math.min(+c.updated||0, Date.now()+86400000)
+            > (+old.updated||0))
       db.chats[db.chats.indexOf(old)] = c;
   });
   /* Blank search/voice keys fill from the backup too, same
@@ -6609,7 +6660,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.7";
+var VERSION = "0.99.8";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -6761,7 +6812,8 @@ function initSecrets(){
         return r===undefined||r===null ? null : String(r); }
     };
   } else secretStatus = "unavailable";
-  secretVault = createSecretVault(secretCodec);
+  if(secretVault && secretVault.setCodec) secretVault.setCodec(secretCodec);
+  else secretVault = createSecretVault(secretCodec);
 }
 function noteSecrets(found){
   if(found) secretsFound = found;
@@ -7464,10 +7516,17 @@ window.__prizoraEvent = function(id, type, payloadBase64){
   }
 };
 function httpRequest(opts){
-  var id = uid(), controller = null, timer=null;
+  var id = uid(), controller = null, timer=null, idleTimer=null;
+  function armIdle(){
+    if(!opts.idleTimeoutMs) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(()=>req.cancel(), opts.idleTimeoutMs);
+  }
   var promise = new Promise(function(resolve, reject){
     if(window.PrizoraNative && window.PrizoraNative.request){
-      pending[id] = {onStatus:opts.onStatus, onData:opts.onData, resolve:resolve,
+      pending[id] = {onStatus:function(s,h){ armIdle(); if(opts.onStatus) opts.onStatus(s,h); },
+                     onData:function(t){ armIdle(); if(opts.onData) opts.onData(t); },
+                     resolve:resolve,
                      reject:reject, status:0, text:"", cancelled:false,
                      maxChars:opts.maxChars||0, tooLarge:false};
       try{
@@ -7485,7 +7544,7 @@ function httpRequest(opts){
         if(controller) controller.abort();
         return false;
       }
-      text += chunk; if(opts.onData) opts.onData(chunk);
+      text += chunk; armIdle(); if(opts.onData) opts.onData(chunk);
       return true;
     }
     fetch(opts.url, {method:opts.method||"GET", headers:opts.headers||{},
@@ -7494,6 +7553,7 @@ function httpRequest(opts){
       status = res.status;
       ["content-type","mcp-session-id","mcp-protocol-version","www-authenticate","location","retry-after"]
         .forEach(function(h){ var v=res.headers && res.headers.get(h); if(v) resHeaders[h]=v; });
+      armIdle();
       if(opts.onStatus) opts.onStatus(status, resHeaders);
       if(opts.stream && res.body && res.body.getReader){
         var reader = res.body.getReader(), dec = new TextDecoder();
@@ -7528,10 +7588,12 @@ function httpRequest(opts){
     if(controller) controller.abort();
   }};
   if(pending[id]) pending[id].onTooLarge = ()=>req.cancel();
+  armIdle();
   if(opts.timeoutMs){
     timer = setTimeout(()=>req.cancel(), opts.timeoutMs);
-    promise.then(()=>clearTimeout(timer), ()=>clearTimeout(timer));
   }
+  promise.then(()=>{ clearTimeout(timer); clearTimeout(idleTimer); },
+               ()=>{ clearTimeout(timer); clearTimeout(idleTimer); });
   return req;
 }
 function authHeaders(conn, extra){
@@ -7547,6 +7609,7 @@ function authHeaders(conn, extra){
 function fetchModels(conn, timeoutMs){
   var req = httpRequest({method:"GET", url:conn.baseUrl+"/models",
                          headers:authHeaders(conn), stream:false,
+                         maxChars:4000000,
                          timeoutMs:timeoutMs||30000});
   return req.promise.then(function(r){
     if(r.cancelled) throw new Error("The server took too long to list its models. If this is your own computer, check it is on and the server is running, then try again.");
@@ -8356,6 +8419,7 @@ async function generate(c, opts){
     startWaiting();
     var req = httpRequest({method:"POST", url:conn.baseUrl+"/chat/completions",
       headers:headers, body:JSON.stringify(body), stream:true, maxChars:12000000,
+      idleTimeoutMs:300000, timeoutMs:3600000,
       onStatus:s=>{ status=s; },
       onData:chunk=>{ if(status>=200 && status<300) apply(parser.push(chunk)); }});
     currentReq = req;
@@ -8380,10 +8444,13 @@ async function generate(c, opts){
               var txt = typeof d.content==="string" ? d.content
                 : Array.isArray(d.content) ? d.content.map(function(x){
                     return (x && (x.text||x.content))||""; }).join("") : "";
-              if(txt && msg.content.length===contentAtStart) msg.content += txt;
+              if(txt && msg.content.length===contentAtStart){
+                msg.content += txt.slice(0, Math.max(0, CONTENT_MAX-msg.content.length));
+                if(txt.length>CONTENT_MAX) streamCapped=true;
+              }
               if(typeof (d.reasoning_content||d.reasoning)==="string" &&
                  (msg.reasoning||"").length===reasoningAtStart)
-                msg.reasoning = (msg.reasoning||"")+(d.reasoning_content||d.reasoning);
+                msg.reasoning = ((msg.reasoning||"")+(d.reasoning_content||d.reasoning)).slice(0, REASONING_MAX);
               if(d.tool_calls && o.tools) accumulateToolCalls(callState, d.tool_calls);
               if(j.usage) usage=j.usage;
             }
@@ -8477,7 +8544,8 @@ async function generate(c, opts){
            and no credit is spent. Sources join the reply's list,
            deduped, and the card shows the query it ran. */
         card.plugin = "Web search";
-        card.tool = SEARCH_SERVICE_NAMES[DB.settings.searchService.kind]||"service";
+        var searchKindAtAsk = DB.settings.searchService.kind;
+        card.tool = SEARCH_SERVICE_NAMES[searchKindAtAsk]||"service";
         var sq = parsed.ok ? searchQueryFrom(parsed.args.query||"") : "";
         card.argsSummary = sq || "unreadable query";
         if(opts.searchOn===undefined && c.search!==true){
@@ -8491,6 +8559,9 @@ async function generate(c, opts){
              answer plainly, spend nothing. */
           card.state="error";
           modelText="That exact search already ran for this reply, so it did not run again and no credit was spent. Search with a different, sharper query, or answer with the results you have.";
+        } else if(DB.settings.searchService.kind!==searchKindAtAsk){
+          card.state="error";
+          modelText="The search service changed mid-reply, so that search did not run. Answer with the results you already have.";
         } else if(searchRounds>=SEARCH_MAX_ROUNDS){
           card.state="error";
           modelText="This reply has reached Prizora's search limit ("+SEARCH_MAX_ROUNDS+
@@ -8590,6 +8661,9 @@ async function generate(c, opts){
             " in this reply, so Prizora did not ask again and nothing ran. Answer with what you have, and say plainly what you could not check.";
         } else {
           var ctx = currentToolContext();
+          var snapPlugin = JSON.stringify([plugin.url, plugin.identityId||"",
+            hashText(String(plugin.token||"")), hashText(String(plugin.headersText||"")),
+            hashText(canonicalJson(toolDef||{})), ctx.connId, ctx.baseUrl, c.model]);
           var grant = pluginGrantState(c.pluginGrants, plugin, toolDef, ctx);
           var decision = grant.granted ? "once" : null;
           if(!decision){
@@ -8607,7 +8681,17 @@ async function generate(c, opts){
             save(); refreshLive();
             break;
           }
-          if(decision==="deny"){
+          var pluginNow = pluginById(target.pluginId);
+          var toolNow = pluginNow && (pluginNow.tools||[])
+            .find(t=>t.name===target.toolName);
+          var snapNow = pluginNow ? JSON.stringify([pluginNow.url,
+            pluginNow.identityId||"", hashText(String(pluginNow.token||"")),
+            hashText(String(pluginNow.headersText||"")),
+            hashText(canonicalJson(toolNow||{})), ctx.connId, ctx.baseUrl, c.model]) : "";
+          if(decision!=="deny" && decision!=="stop" && snapNow!==snapPlugin){
+            card.state="error";
+            modelText="That plugin changed while permission was being asked, so the call did not run. Ask again and Prizora will show the new details.";
+          } else if(decision==="deny"){
             toolLoop.denied[exactKey] = 1;
             toolLoop.deniedTools[toolKey] = (toolLoop.deniedTools[toolKey]||0)+1;
             card.state="denied";
@@ -9014,6 +9098,9 @@ function busyLineHtml(c){
 async function condenseChat(c, o){
   o=o||{};
   var conn = connById(c.connId);
+  var snapConn = conn ? JSON.parse(JSON.stringify(conn)) : null;
+  var snapModel = c.model;
+  var snapMessages = c.messages, snapLength = c.messages.length;
   if(!conn || !c.model || busyTask || stream) return false;
   var plan = condensePlan(c.messages);
   if(!plan){
@@ -9067,14 +9154,14 @@ async function condenseChat(c, o){
         "summary, in short headed sections if useful, at most about 900 words."},
       {role:"user", content:transcript}];
     async function ask(withOptional){
-      var body={model:c.model, messages:messages, stream:false};
+      var body={model:snapModel, messages:messages, stream:false};
       if(withOptional){
-        Object.assign(body, thinkingFields(detectProvider(conn,c.model), c.model, "none", false));
-        if(detectProvider(conn,c.model)!=="openai") body.max_tokens=2200;
+        Object.assign(body, thinkingFields(detectProvider(snapConn,snapModel), snapModel, "none", false));
+        if(detectProvider(snapConn,snapModel)!=="openai") body.max_tokens=2200;
       }
-      currentReq = httpRequest({method:"POST", url:conn.baseUrl+"/chat/completions",
-        headers:authHeaders(conn), body:JSON.stringify(body), stream:false,
-        timeoutMs:180000});
+      currentReq = httpRequest({method:"POST", url:snapConn.baseUrl+"/chat/completions",
+        headers:authHeaders(snapConn), body:JSON.stringify(body), stream:false,
+        maxChars:2000000, timeoutMs:180000});
       var r = await currentReq.promise;
       currentReq = null;
       return r;
@@ -9111,6 +9198,8 @@ async function condenseChat(c, o){
       refusal:!!(d && d.refusal)});
     if(!verdict.ok) throw new Error(verdict.reason);
     summary = verdict.summary;
+    if(c.messages!==snapMessages || c.messages.length!==snapLength)
+      throw new Error("the chat changed while condensing, so nothing was replaced");
     var archiveId = uid();
     var note = {role:"note", condenseId:archiveId, content:""};
     if(code.length){
@@ -9120,7 +9209,7 @@ async function condenseChat(c, o){
       note.codeAttachment = code.slice().sort(function(a,b){
         return b.code.length-a.code.length; })[0];
     }
-    var proposed = [{role:"summary", content:summary, model:c.model,
+    var proposed = [{role:"summary", content:summary, model:snapModel,
                      condenseId:archiveId}, note].concat(kept);
     if(chatTokens(proposed, "") >= chatTokens(c.messages, ""))
       throw new Error("condensing wouldn't free any space — the kept code and last exchange are most of this chat");
@@ -9128,7 +9217,7 @@ async function condenseChat(c, o){
     var messagesBefore = c.messages, archivesBefore = c.condenseArchives;
     c.condenseArchives = (c.condenseArchives||[]).concat([{
       id:archiveId, created:Date.now(), auto:!!o.auto,
-      count:plan.olderCount, tokens:before, model:c.model,
+      count:plan.olderCount, tokens:before, model:snapModel,
       media:archiveMediaNames(older),
       messages:JSON.parse(JSON.stringify(older))}]);
     c.messages = proposed;
@@ -10716,6 +10805,9 @@ function offerImport(obj){
 }
 function readImportFile(file){
   if(!file) return;
+  if(file.size && file.size>600000000){
+    return importError("That backup file is too large for Prizora to open safely. Nothing on this phone was changed.");
+  }
   backupUi.busy="Reading that file…"; backupUi.error=""; backupUi.done="";
   renderSettings();
   function done(text){
@@ -10760,6 +10852,8 @@ function preImportText(){
    nor the phone becomes a plain "had a photo" note instead of a
    broken reference. Returns an error string, or "" on success. */
 function applyImport(backup, mode, skipSnapshot){
+  if(stream || busyTask)
+    return "A reply or condense is still running. Wait for it to finish, then import — importing now could lose it.";
   if(!skipSnapshot && !safetySnapshot())
     return "Prizora couldn't take its safety copy of what's on the phone first, so the import was stopped. Free some space and try again.";
   var incoming = JSON.parse(JSON.stringify(backup.data));
@@ -10775,13 +10869,29 @@ function applyImport(backup, mode, skipSnapshot){
     }
   });
   if(storageBackend && storageMode==="native"){
-    var names = Object.keys(media);
+    var names = Object.keys(media), mediaRename = {};
     for(var i=0;i<names.length;i++){
       var p = parseImageDataUrl(media[names[i]]);
-      if(p && storageBackend.size("media/"+names[i])!==p.bytes &&
-         !storageBackend.writeB64("media/"+names[i], p.b64))
+      if(!p) continue;
+      var target = names[i];
+      var existing = storageBackend.size("media/"+target);
+      if(existing>=0 && existing!==p.bytes){
+        /* Same name, different photo: never overwrite the phone's. */
+        var dot = target.lastIndexOf(".");
+        target = (dot>0 ? target.slice(0,dot) : target)+"-"+uid()
+          +(dot>0 ? target.slice(dot) : "");
+        mediaRename[names[i]] = target;
+      }
+      if(storageBackend.size("media/"+target)!==p.bytes &&
+         !storageBackend.writeB64("media/"+target, p.b64))
         return "A photo from the backup could not be written — the phone's storage may be full. Your chats were not changed.";
     }
+    if(Object.keys(mediaRename).length) eachChatMessage(incoming, function(m){
+      if(Array.isArray(m.images)) m.images = m.images.map(function(u){
+        var n = mediaRefName(u);
+        return n && mediaRename[n] ? MEDIA_REF+mediaRename[n] : u;
+      });
+    });
     eachChatMessage(incoming, function(m){
       if(!Array.isArray(m.images)) return;
       m.images = m.images.filter(function(u){
@@ -10792,12 +10902,23 @@ function applyImport(backup, mode, skipSnapshot){
       });
       if(!m.images.length) delete m.images;
     });
-    var fileNames = Object.keys(backupFiles);
+    var fileNames = Object.keys(backupFiles), fileRename = {};
     for(var j=0;j<fileNames.length;j++){
-      if(storageBackend.size("attachments/"+fileNames[j])<0 &&
-         !storageBackend.write("attachments/"+fileNames[j], backupFiles[fileNames[j]]))
+      var ftarget = fileNames[j];
+      var fexisting = storageBackend.read("attachments/"+ftarget);
+      if(fexisting!=null && fexisting!==backupFiles[fileNames[j]]){
+        ftarget = fileNames[j]+"-"+uid();
+        fileRename[fileNames[j]] = ftarget;
+      }
+      if(storageBackend.size("attachments/"+ftarget)<0 &&
+         !storageBackend.write("attachments/"+ftarget, backupFiles[fileNames[j]]))
         return "An attached document from the backup could not be written — the phone's storage may be full. Your chats were not changed.";
     }
+    if(Object.keys(fileRename).length) eachChatMessage(incoming, function(m){
+      filesOf(m).forEach(function(f){
+        if(f.stored && fileRename[f.stored]) f.stored = fileRename[f.stored];
+      });
+    });
     eachChatMessage(incoming, function(m){
       filesOf(m).forEach(function(f){
         if(f.stored && storageBackend.size("attachments/"+f.stored)<0) f.missing = true;
@@ -11189,7 +11310,8 @@ function secretsPrivacyHtml(){
     h += '<p class="small" style="margin:0 0 10px"><b>A saved key could not '+
       "be unlocked on this phone.</b> It was not deleted or overwritten, and "+
       "it is never sent anywhere — paste that key again where you first "+
-      "saved it, and the new one replaces it.</p>";
+      "saved it, and the new one replaces it.</p>"+
+      '<button class="btn" data-act="forget-locked-keys" style="margin:0 0 10px">Forget the locked key</button>';
   return h;
 }
 function renderSettingsSection(id){
@@ -14163,6 +14285,7 @@ document.addEventListener("visibilitychange", ()=>{
   if(document.hidden && dictation) stopDictation(true);
   if(document.hidden) save();          /* drafts, always */
   else {
+    if(secretStatus==="unavailable") initSecrets();
     syncAssistantChats();   /* chats the dialog had while we were away */
     resumeUpdateAfterSettings();        /* back from Android's install setting */
     /* A process can live for days (0.6.0): checking only at page load
@@ -14352,6 +14475,10 @@ document.addEventListener("click", function(e){
     case "toggle-compact": s.autoCompact=!s.autoCompact; save(); renderSettings(); break;
     case "toggle-fastvoice": s.voice.fastVoice=!(s.voice.fastVoice!==false); save(); renderSettings(); break;
     /* storage & backup (0.5.0) */
+    case "forget-locked-keys":
+      secretVault.forgetLocked(); save();
+      toast("Locked key forgotten. Paste a key again where you saved it.");
+      renderSettings(); break;
     case "storage-retry":
       if(save()) toast("Saved — everything is on the phone again");
       else renderStorageBanner();

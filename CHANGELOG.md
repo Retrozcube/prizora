@@ -1603,3 +1603,23 @@ per-preview token files, share intents carry ClipData grants, MediaStore
 publish checked and actual filename reported, HTML preview Save saves the
 original code. 2019 checks.
 
+## 0.99.8 (versionCode 67)
+Deep audit round 2, core: cancelled requests transmit nothing and
+https-to-http redirects are never followed; condense snapshots its
+connection/model and refuses if the chat changed mid-wait; import is
+refused while a reply/condense runs, oversize backup files refused,
+media/attachment name collisions get fresh names instead of
+overwriting, imported plugin grants stripped, future timestamps
+clamped in merge; plugin identity re-verified after the permission
+sheet and search-service switches mid-reply refused; SSE parser
+bounded with multi-line data support; non-streaming JSON replies
+capped like streamed ones; chat idle/overall timeouts; duplicate
+connection/plugin/assistant ids regenerated; locked keys can be
+explicitly forgotten and the keystore is re-probed on return;
+Circle capture generation-guarded with consent/keyguard rechecked
+and failures always reported; handoff tokens are a short-lived set
+a bogus token cannot burn; pill fails closed without a keyguard and
+config landing after hide/lock runs nothing; partly-heard voice
+clauses are not re-spoken whole; updater requires the exact
+Prizora.apk asset with nonzero size and bounded version parts;
+embedded credentials stripped from provider addresses. 2037 checks.
