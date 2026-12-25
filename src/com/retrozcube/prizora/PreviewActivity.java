@@ -56,6 +56,10 @@ import java.util.Locale;
  * carries a CSP that allows connect-src over http/https only (where
  * this filter judges every address) and removes the WebRTC
  * constructors; sockets in a preview say plainly why they are off.
+ * Since batch 6 the CSP also refuses child frames, workers, plugin
+ * objects, base retargeting and form posts: a srcdoc iframe or blob
+ * worker is a fresh realm the hook never disarmed, with a fresh
+ * WebRTC constructor pointed at the LAN.
  * What it has is exactly the HTML it was given.
  *
  * 0.3.0: reload / copy / save, and a console error strip. Errors are

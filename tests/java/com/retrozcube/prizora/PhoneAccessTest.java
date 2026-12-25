@@ -271,6 +271,17 @@ public class PhoneAccessTest {
                 "Your code is 123456").contains("123456"),
                 "stored OTP digits redacted on read");
 
+        // Batch 6: inbox-style notification lines beat the summary.
+        ok(PhoneAccessCore.notificationText("5 new messages",
+                new String[]{"Sam: hi", "Jo: lunch?"},
+                "big").equals("Sam: hi \u00b7 Jo: lunch?"),
+                "notification text lines win over the summary");
+        ok(PhoneAccessCore.notificationText("plain", null, "big")
+                .equals("plain")
+                && PhoneAccessCore.notificationText("", new String[0],
+                        "big").equals("big"),
+                "notification text falls back text then big text");
+
         System.out.println("PhoneAccess: " + n + " checks");
     }
 }

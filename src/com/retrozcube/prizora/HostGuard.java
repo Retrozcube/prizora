@@ -39,8 +39,18 @@ final class HostGuard {
             return isPrivateIpv6(h);
         }
         int[] v4 = parseIpv4(h);
-        if (v4 != null) {
+        if (v4 != null && !hasLeadingZeroPart(h)) {
             return isPrivateIpv4(v4[0], v4[1], v4[2]);
+        }
+        if (looksNumericHost(h)) {
+            // Batch 6: the other IPv4 spellings browsers and stacks
+            // accept -- 127.1, 0177.0.0.1 (octal), 0x7f.0.0.1,
+            // 2130706433, percent-encoded digits. Chromium usually
+            // canonicalises before the request filter sees a host,
+            // but the guard must not depend on that, and the voice
+            // cleartext check reads user-typed hosts directly. A
+            // public CDN name is never all-numeric labels.
+            return true;
         }
         if (h.indexOf('.') < 0) {
             return true; // a bare name is a LAN / MagicDNS short name, or a
@@ -49,6 +59,42 @@ final class HostGuard {
         return h.equals("localhost") || h.endsWith(".localhost")
                 || h.endsWith(".local") || h.endsWith(".internal")
                 || h.endsWith(".home.arpa") || h.endsWith(".ts.net");
+    }
+
+    /** 0177 is octal 127 to a browser, decimal 177 to parseIpv4. */
+    private static boolean hasLeadingZeroPart(String host) {
+        for (String part : host.split("\\.", -1)) {
+            if (part.length() > 1 && part.charAt(0) == '0'
+                    && Character.isDigit(part.charAt(1))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** All-numeric (or hex/percent) labels: an IP in some spelling. */
+    static boolean looksNumericHost(String host) {
+        if (host.indexOf('%') >= 0) {
+            return true;    // encoded host bytes are never a CDN name
+        }
+        String[] parts = host.split("\\.", -1);
+        for (String part : parts) {
+            if (part.length() == 0) {
+                return false;
+            }
+            String p = part.toLowerCase(Locale.US);
+            if (p.startsWith("0x")) {
+                if (p.length() == 2) return false;
+                for (int i = 2; i < p.length(); i++) {
+                    if (Character.digit(p.charAt(i), 16) < 0) return false;
+                }
+            } else {
+                for (int i = 0; i < p.length(); i++) {
+                    if (!Character.isDigit(p.charAt(i))) return false;
+                }
+            }
+        }
+        return true;
     }
 
     static int[] parseIpv4(String host) {

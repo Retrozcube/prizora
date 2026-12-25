@@ -557,6 +557,29 @@ final class PhoneAccessCore {
     }
 
     /**
+     * One notification's words (batch 6): inbox-style notifications
+     * carry their lines in EXTRA_TEXT_LINES and only a summary in
+     * EXTRA_TEXT ("5 new messages"), so "what did I miss" answered
+     * with the summary and none of the messages. Lines win when
+     * there are any; the caller caps and OTP-checks the result.
+     */
+    static String notificationText(String text, String[] lines,
+                                   String bigText) {
+        if (lines != null) {
+            StringBuilder out = new StringBuilder();
+            for (String line : lines) {
+                if (line == null || line.trim().length() == 0) continue;
+                if (out.length() > 0) out.append(" \u00b7 ");
+                out.append(line.trim());
+                if (out.length() > 600) break;
+            }
+            if (out.length() > 0) return out.toString();
+        }
+        if (text != null && text.trim().length() > 0) return text;
+        return bigText == null ? "" : bigText;
+    }
+
+    /**
      * One-time codes in notifications (audit 0.99.16): a "what did
      * I miss" must never hand a model a live login code that
      * happened to be in the shade. OTP-like notifications are

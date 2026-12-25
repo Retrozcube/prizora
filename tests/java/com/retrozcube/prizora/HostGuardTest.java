@@ -68,8 +68,21 @@ public class HostGuardTest {
         blocked("12345::1");
         blocked("::ffff:999.0.0.1");
 
+        // Batch 6: non-canonical IPv4 spellings.
+        blocked("127.1");
+        blocked("0177.0.0.1");
+        blocked("0x7f.0.0.1");
+        blocked("0x7f000001");
+        blocked("2130706433");
+        blocked("192.168.257");
+        blocked("1.2.3.4.5");
+        blocked("%31%32%37.0.0.1");
+        blocked("010.0.0.1");
+
         // Public hosts and addresses stay reachable for CDNs.
         allowed("cdn.example.com");
+        allowed("123.example.com");
+        allowed("9.9.9.9");
         allowed("8.8.8.8");
         allowed("1.1.1.1");
         allowed("2606:4700:4700::1111");

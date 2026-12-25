@@ -1,5 +1,37 @@
 # Prizora changelog
 
+## 0.99.20 (versionCode 79)
+Deep-audit batch 6: plugins/MCP, custom assistants, condense and
+the context meter, memory, live camera, dictation, notifications,
+shortcuts/share, first-run setup, the model picker, thinking/Fast
+modes and the sealed code preview. The preview seal had a hole:
+model code could open a srcdoc iframe or blob worker — a fresh
+realm the socket/WebRTC hook never disarmed — so child frames,
+workers, plugin objects, base retargeting and form posts are now
+refused by CSP, and the private-host guard also refuses the other
+IPv4 spellings (127.1, octal 0177.0.0.1, hex, percent-encoded).
+A hostile MCP server dribbling tiny SSE lines froze the app for
+seconds (the scanner re-joined its buffer per chunk; now linear,
+~8s to ~30ms on the probe), its session id/protocol version and a
+pasted token could smuggle a second header, duplicate extra
+headers went out in both spellings, contradictory schema bounds
+(minLength above maxLength) could get the whole tool list refused,
+tool arguments were not checked against schema ranges, and a
+looping tools/list cursor was followed without saying the list
+was truncated. Models, tools, assistants and memories literally
+named "constructor"/"toString" were silently dropped by
+prototype-backed seen maps; a hostile /models answer was unbounded
+(and an oversize one said the wrong thing); an imported chat's
+bogus thinking level went to the provider verbatim; the context
+meter counted every stored tool instead of the capped, cleaned
+set actually sent, so plugin chats auto-compacted early; a NaN
+token count auto-compacted; imported tool activity could bloat
+every later request; and inbox-style notifications contributed
+only their "5 new messages" summary to "what did I miss" instead
+of their lines. Live camera transitions, dictation draft
+freezing, share/shortcut staging and first-run setup were driven
+and probed with no other bugs found. 2,525 checks.
+
 ## 0.99.19 (versionCode 78)
 Deep-audit batch 5, fuzzing, performance and accessibility. A
 reply full of "[" characters, or a bare URL ending in thousands of

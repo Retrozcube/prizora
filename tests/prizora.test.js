@@ -4825,8 +4825,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="78"/.test(manifest) && /versionName="0\.99\.19"/.test(manifest),
-     "0.99.19, versionCode 78");
+  ok(/versionCode="79"/.test(manifest) && /versionName="0\.99\.20"/.test(manifest),
+     "0.99.20, versionCode 79");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -8102,6 +8102,123 @@ console.log("batch 5 fuzz/perf/a11y (0.99.19)");
      "batch5: pending reply restores as interrupted after process death");
   ok(/if\(document\.hidden\) save\(\);/.test(html),
      "batch5: backgrounding saves drafts before any kill");
+}
+
+
+console.log("batch 6 plugins/assistants/condense/camera/preview (0.99.20)");
+{
+  /* Prototype-named things are real things: models, tools,
+     assistants and memories called constructor/toString/__proto__
+     were silently dropped by plain-object seen maps. */
+  eq(P.parseModels({data:[{id:"constructor"},{id:"toString"},{id:"__proto__"}]}),
+     ["__proto__","constructor","toString"],
+     "batch6: prototype-named models are listed");
+  eq(P.normalizeSavedModels(["constructor"]).map(m=>m.id),["constructor"],
+     "batch6: prototype-named saved model kept");
+  eq(P.normalizePlugin({id:"p",url:"https://e.example/mcp",
+       tools:[{name:"constructor"},{name:"toString"}]}).tools.map(t=>t.name),
+     ["constructor","toString"],"batch6: prototype-named MCP tools kept");
+  eq(P.normalizeAssistants([{id:"constructor",name:"A"}]).length,1,
+     "batch6: prototype-named assistant id kept");
+  eq(P.migrateDB({connections:[],chats:[],settings:{},
+       memories:[{id:"1",text:"constructor"}]}).memories.length,1,
+     "batch6: a memory that just says constructor is kept");
+  /* Hostile /models answers are bounded and string-only. */
+  eq(P.parseModels({data:[{id:{x:1}},{id:42},{id:" ok "},{id:"a\nb"}]}),["ok"],
+     "batch6: non-string/control model ids refused");
+  ok(P.parseModels({data:Array.from({length:5000},(_,i)=>({id:"m"+i}))}).length===2000,
+     "batch6: model list capped");
+  ok(Object.keys(P.parseModelMeta({data:Array.from({length:5000},
+       (_,i)=>({id:"m"+i,context_length:8192}))})).length===2000,
+     "batch6: model context meta capped");
+  /* Thinking/Fast: imported junk never reaches a provider. */
+  eq(P.thinkingFields("openrouter","m","bogus;evil",false).reasoning_effort,"medium",
+     "batch6: bogus thinking level becomes medium");
+  const junk=P.migrateDB({connections:[],settings:{},chats:[
+    {id:"c1",thinking:"bogus",fast:"yes",search:"yes",messages:[]}]});
+  eq([junk.chats[0].thinking,junk.chats[0].fast,junk.chats[0].search],
+     [null,false,false],"batch6: chat thinking/fast/search types repaired");
+  /* Context meter counts what is sent, not what is stored. */
+  const manyTools=[{id:"p",name:"P",enabled:true,tools:
+    Array.from({length:300},(_,i)=>({name:"t"+i,description:"d".repeat(2000),
+      inputSchema:{type:"object",properties:{a:{type:"string",
+        description:"x".repeat(400)}}}}))}];
+  const sent=P.buildToolset(manyTools);
+  eq(P.toolDefinitionTokens(manyTools),
+     P.estimateTokens(JSON.stringify(sent.tools)),
+     "batch6: tool meter mirrors the capped, cleaned toolset");
+  eq(P.toolDefinitionTokens([{enabled:false,name:"P",
+       tools:[{name:"t",description:"d"}]}]),0,
+     "batch6: disabled plugin costs no context");
+  eq(P.shouldAutoCompact({enabled:true,limit:10000,tokens:NaN,messageCount:10}),
+     false,"batch6: NaN token count never auto-compacts");
+  eq([P.fmtTokens(-5),P.fmtTokens(Infinity)],["0","0"],
+     "batch6: token formatting survives junk");
+  /* MCP schema/args: contradictory bounds and unchecked ranges. */
+  const cleaned=P.cleanInputSchema({type:"object",properties:{
+    a:{type:"string",minLength:10,maxLength:5},
+    b:{type:"number",minimum:10,maximum:5}},required:["a","a"]});
+  ok(cleaned.properties.a.maxLength===undefined
+     && cleaned.properties.b.maximum===undefined
+     && cleaned.required.length===1,
+     "batch6: contradictory schema bounds dropped, required deduped");
+  eq(P.validateToolArgs({n:-1},{type:"object",properties:{
+       n:{type:"integer",minimum:0}}}).ok,false,
+     "batch6: tool args below schema minimum refused before the sheet");
+  eq(P.validateToolArgs({extra:1},{type:"object",properties:{},
+       additionalProperties:false}).ok,false,
+     "batch6: additionalProperties still enforced");
+  eq(P.validateToolArgs({},{type:"object",properties:{
+       toString:{type:"string"}},required:["toString"]}).ok,false,
+     "batch6: required toString is not satisfied by Object.prototype");
+  /* Header injection / ambiguity. */
+  const hdrs=P.mcpRequestHeaders({token:"abc\r\nInjected: x",headersText:""},
+    "sess\r\nBad: 1","2025\r\nBad: 2");
+  ok(!/[\r\n]/.test(hdrs.Authorization+hdrs["Mcp-Session-Id"]+hdrs["MCP-Protocol-Version"]),
+     "batch6: MCP header values cannot smuggle a second header");
+  eq(P.parseExtraHeaders("X-A: 1\nx-a: 2").headers,{"x-a":"2"},
+     "batch6: duplicate extra headers collapse case-insensitively");
+  ok(P.parseExtraHeaders("X-B: a\u0001b").bad.length===1,
+     "batch6: control bytes in an extra header refused");
+  /* Scanner stays linear under a dribbling hostile server. */
+  const scan=P.createMcpScanner(1); let t0=Date.now();
+  for(let i=0;i<20000;i++) scan.push("data: "+"x".repeat(20)+"\n");
+  ok(Date.now()-t0<2000,"batch6: MCP scanner linear on tiny lines ("+(Date.now()-t0)+"ms)");
+  const scan2=P.createMcpScanner(7);
+  eq(scan2.push('data: {"jsonrpc":"2.0","id":7,"result":{"ok":1}}\n\n').result.ok,1,
+     "batch6: MCP scanner still finds the answer");
+  /* Sealed preview: no child realm for model code. */
+  const doc=P.previewDocument("html",
+    '<iframe srcdoc="<script>new RTCPeerConnection()</script>"></iframe>');
+  ok(/frame-src 'none'/.test(doc) && /worker-src 'none'/.test(doc)
+     && /object-src 'none'/.test(doc) && /form-action 'none'/.test(doc)
+     && /base-uri 'none'/.test(doc),
+     "batch6: preview CSP refuses child frames/workers/objects/forms");
+  /* Imported tool activity cannot bloat every later request. */
+  ok(P.flattenToolActivity(Array.from({length:10000},
+       ()=>({tool:"t",plugin:"p",resultText:"x".repeat(8000)})),2500).length<300000,
+     "batch6: flattened tool activity capped");
+  const capped=P.migrateDB({connections:[],settings:{},chats:[{id:"c1",messages:[
+    {role:"assistant",content:"x",toolActivity:
+      Array.from({length:500},()=>({tool:"t",state:"done"}))}]}]});
+  eq(capped.chats[0].messages[0].toolActivity.length,64,
+     "batch6: imported tool activity capped in migrate");
+  /* Assistant bounds. */
+  eq(P.normalizeAssistant({id:"a",name:"A",model:"m".repeat(5000)}).model.length,500,
+     "batch6: assistant model bounded");
+  /* Source pins for the native halves. */
+  const hg=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/HostGuard.java"),"utf8");
+  ok(/looksNumericHost/.test(hg) && /hasLeadingZeroPart/.test(hg),
+     "batch6: HostGuard refuses non-canonical IPv4 spellings");
+  const listener=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PrizoraNotificationListener.java"),"utf8");
+  ok(/EXTRA_TEXT_LINES/.test(listener) && /notificationText/.test(listener),
+     "batch6: notification listener reads inbox lines, not just the summary");
+  ok(/r\.tooLarge/.test(html) && /model list too large/.test(html),
+     "batch6: oversize /models answer says so plainly");
+  ok(/seenCursors/.test(html) && /truncated:!!cursor/.test(html),
+     "batch6: MCP discovery cursor loop stops and truncation is said");
 }
 
 console.log(`\n${n} checks passed`);

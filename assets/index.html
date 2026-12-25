@@ -889,10 +889,18 @@ function parseModels(json){
   if(Array.isArray(json)) arr = json;
   else if(json && Array.isArray(json.data)) arr = json.data;
   else if(json && Array.isArray(json.models)) arr = json.models;
-  var seen = {}, out = [];
+  /* Null-prototype seen (batch 6): a model literally called
+     "constructor" or "toString" was dropped as a duplicate of
+     Object.prototype, and a hostile /models list was unbounded. */
+  var seen = Object.create(null), out = [];
   arr.forEach(function(m){
+    if(out.length>=2000) return;
     var id = typeof m === "string" ? m : (m && (m.id || m.name || m.model));
-    if(id && !seen[id]){ seen[id]=1; out.push(String(id)); }
+    if(typeof id!=="string") return;
+    id = id.trim();
+    if(id && id.length<=500 && !/[\u0000-\u001f\u007f]/.test(id) && !seen[id]){
+      seen[id]=1; out.push(id);
+    }
   });
   return out.sort(function(a,b){return a.toLowerCase().localeCompare(b.toLowerCase());});
 }
@@ -927,11 +935,11 @@ function prettyModel(id){
    sent to the server, and brand detection always uses the real id,
    so renaming Gemma never loses its Google mark. */
 function normalizeSavedModels(list){
-  var seen={}, out=[];
+  var seen=Object.create(null), out=[];
   (Array.isArray(list)?list:[]).forEach(function(m){
     var id = typeof m==="string" ? m : (m && m.id);
     id = String(id||"").trim();
-    if(!id || seen[id]) return;
+    if(!id || id.length>500 || seen[id] || out.length>=2000) return;
     seen[id]=1;
     var e={id:id}, dn=m && typeof m==="object" ? String(m.displayName||"").trim() : "";
     if(dn && dn!==prettyModel(id)) e.displayName=dn.slice(0,80);
@@ -1347,6 +1355,9 @@ function renderMarkdown(src, opts){
    Any 400 with optional fields present triggers one clean retry
    without them (see sendChat). */
 function thinkingFields(provider, model, level, searchOn){
+  /* An imported chat could carry any string here (batch 6); a bogus
+     level went to the provider verbatim and 400ed every reply. */
+  if(["none","low","medium","high","extra"].indexOf(level)<0) level="medium";
   var f = {};
   if(provider==="unsloth"){
     f.enable_thinking = level!=="none";
@@ -1795,7 +1806,7 @@ function migrateDB(d){
   if(!Array.isArray(d.memories)) d.memories=[];
   d.memories = d.memories.filter(function(m){ return m && typeof m.text==="string" && m.text.trim(); });
   (function(){
-    var seen={}, total=0, kept=[];
+    var seen=Object.create(null), total=0, kept=[];
     d.memories.forEach(function(m){
       m.text=m.text.trim().slice(0,2000);
       var key=m.text.toLowerCase();
@@ -1843,10 +1854,14 @@ function migrateDB(d){
     d.settings.phoneAccess[k] = d.settings.phoneAccess[k]===true;
   });
   ["contextLimits","modelContexts"].forEach(function(k){
+    var keptCtx=0;
     Object.keys(d.settings[k]).forEach(function(key){
       var v=+d.settings[k][key];
-      if(!isFinite(v) || v<1024 || v>10000000) delete d.settings[k][key];
-      else d.settings[k][key]=Math.round(v);
+      /* Bounded (batch 6): a hostile /models answer or import could
+         persist tens of thousands of context entries forever. */
+      if(!isFinite(v) || v<1024 || v>10000000 || key.length>600 ||
+         keptCtx>=2000) delete d.settings[k][key];
+      else { d.settings[k][key]=Math.round(v); keptCtx++; }
     });
   });
   d.connections.forEach(function(c){
@@ -1898,11 +1913,16 @@ function migrateDB(d){
       if(Array.isArray(m.images)) m.images = m.images.slice(0,20);
       if(m.pending){ delete m.pending; m.interrupted=true;
         if(!m.note) m.note="This reply was interrupted before it finished."; }
-      if(Array.isArray(m.toolActivity))
+      if(Array.isArray(m.toolActivity)){
+        /* One reply runs at most 16 plugin calls; an imported list
+           of thousands made every later request carry megabytes of
+           flattened tool text (batch 6). */
+        m.toolActivity = m.toolActivity.slice(0,64);
         m.toolActivity.forEach(function(a){
           if(a && a.state==="running"){ a.state="error";
             a.resultText=a.resultText||"This call did not finish — the app was closed while it was running."; }
         });
+      }
       else if(m.toolActivity!==undefined) delete m.toolActivity;
       /* Imported fields are rendered: numbers stay numbers and
          source links stay http(s), whatever a backup claims
@@ -1951,10 +1971,11 @@ function migrateDB(d){
     if(typeof c.lastCompactResultTokens!=="number") c.lastCompactResultTokens=null;
     if(typeof c.compactFailures!=="number" || c.compactFailures<0) c.compactFailures=0;
     if(typeof c.compactNotBefore!=="number") c.compactNotBefore=null;
-    if(c.fast===undefined) c.fast=false;
-    if(c.search===undefined) c.search=false;  /* 0.11.5: off unless switched on */
+    c.fast = c.fast===true;
+    c.search = c.search===true;  /* 0.11.5: off unless switched on */
     if(typeof c.searchUnavailableNoted!=="string") delete c.searchUnavailableNoted;
-    if(c.thinking===undefined) c.thinking=null;
+    if(["none","low","medium","high","extra"].indexOf(c.thinking)<0)
+      c.thinking=null;
     /* 0.3.0 additive: which assistant a chat uses, plus a snapshot so
        the chat keeps working if that assistant is later deleted. */
     if(typeof c.assistantId!=="string" || !c.assistantId) c.assistantId=null;
@@ -2070,6 +2091,8 @@ function migrateDB(d){
   }
   if(typeof d.settings.defaultModel!=="string" || !d.settings.defaultModel)
     d.settings.defaultModel=null;
+  else d.settings.defaultModel=d.settings.defaultModel.slice(0,500);
+  d.skippedSetup = d.skippedSetup===true;
   d.assistants.forEach(function(a){
     if(a.connId && !d.connections.some(function(c){ return c.id===a.connId; })){
       a.connId=null; a.model=null; a.modelTyped=false;
@@ -2124,17 +2147,14 @@ function messageTokens(m, countImages){
    counted. It is still an estimate, and the UI says so. */
 var SEARCH_RESERVE_TOKENS = 1500;
 function toolDefinitionTokens(plugins){
-  var t = 0;
-  (plugins||[]).forEach(function(p){
-    (p.tools||[]).forEach(function(tool){
-      if(!tool || tool.enabled===false) return;
-      t += 12 + estimateTokens(JSON.stringify({
-        name:String(p.name||"")+"__"+String(tool.name||""),
-        description:tool.description||"",
-        parameters:tool.inputSchema||{}}));
-    });
-  });
-  return t;
+  /* Count what buildToolset would actually send (batch 6): the old
+     sum counted every stored tool (300 a plugin, full descriptions,
+     uncleaned schemas, disabled plugins) while the request caps at
+     128 cleaned tools -- the meter cried overflow and auto-compact
+     fired in plugin chats that were nowhere near the limit. */
+  var set = buildToolset(plugins);
+  if(!set) return 0;
+  return estimateTokens(JSON.stringify(set.tools));
 }
 function chatTokens(messages, systemText, extra){
   extra = extra||{};
@@ -2155,7 +2175,8 @@ function chatTokens(messages, systemText, extra){
   return t;
 }
 function fmtTokens(n){
-  n = Math.round(n||0);
+  n = Math.round(+n||0);
+  if(!isFinite(n) || n<0) n = 0;
   if(n<1000) return String(n);
   if(n<10000) return (n/1000).toFixed(1).replace(/\.0$/,"")+"k";
   if(n<1000000) return Math.round(n/1000)+"k";
@@ -2195,11 +2216,13 @@ function parseModelMeta(json){
   if(Array.isArray(json)) arr=json;
   else if(json && Array.isArray(json.data)) arr=json.data;
   else if(json && Array.isArray(json.models)) arr=json.models;
-  var out={};
+  var out={}, keptMeta=0;
   arr.forEach(function(m){
-    if(!m || typeof m!=="object") return;
+    if(!m || typeof m!=="object" || keptMeta>=2000) return;
     var id = m.id || m.name || m.model, lim = contextLimitFromModel(m);
-    if(id && lim) out[String(id)] = lim;
+    if(typeof id==="string" && id.trim() && id.length<=500 && lim){
+      out[id.trim()] = lim; keptMeta++;
+    }
   });
   return out;
 }
@@ -2226,7 +2249,8 @@ function compactBackoffMs(failures){
 }
 function shouldAutoCompact(o){
   o = o||{};
-  if(!o.enabled || !o.limit || o.limit<=0) return false;
+  if(!o.enabled || !o.limit || o.limit<=0 || !isFinite(o.limit)) return false;
+  if(!isFinite(+o.tokens)) return false;   /* NaN compared false everywhere and compacted (batch 6) */
   if(o.cutOff) return false;
   if((o.messageCount||0) < 4) return false;
   var pct = Math.min(90, Math.max(50, +o.pct || 75));
@@ -4041,8 +4065,8 @@ function normalizeAssistant(a){
   if(!snap) return null;
   return {id:String(a.id), name:snap.name, color:snap.color, icon:snap.icon,
     instructions:snap.instructions,
-    connId:(typeof a.connId==="string" && a.connId) ? a.connId : null,
-    model:(typeof a.model==="string" && a.model) ? a.model : null,
+    connId:(typeof a.connId==="string" && a.connId) ? a.connId.slice(0,80) : null,
+    model:(typeof a.model==="string" && a.model) ? a.model.slice(0,500) : null,
     modelTyped:!!a.modelTyped,
     thinking:["none","low","medium","high","extra"].indexOf(a.thinking)>=0 ? a.thinking : null,
     fast:!!a.fast, search:!!a.search, plugins:a.plugins===true,
@@ -4053,7 +4077,7 @@ function normalizeAssistant(a){
     created:+a.created||0, updated:+a.updated||0};
 }
 function normalizeAssistants(list){
-  var seen={}, out=[];
+  var seen=Object.create(null), out=[];
   (Array.isArray(list)?list:[]).forEach(function(a){
     var n=normalizeAssistant(a);
     if(n && !seen[n.id]){ seen[n.id]=1; out.push(n); }
@@ -4262,9 +4286,9 @@ function codeToKeep(messages, maxChars){
   }
   var newestMsg = substantial[substantial.length-1].msg;
   var windowed = substantial.filter(function(b){ return b.msg >= newestMsg-20; });
-  var byKind = {};
+  var byKind = Object.create(null);
   windowed.forEach(function(b){ (byKind[b.kind]=byKind[b.kind]||[]).push(b); });
-  var chosen = {}, chosenMsgOfKind = {};
+  var chosen = Object.create(null), chosenMsgOfKind = Object.create(null);
   Object.keys(byKind).forEach(function(k){
     var list = byKind[k], newest = list[list.length-1];
     var biggest = list.reduce(function(a,b){ return b.code.length>a.code.length ? b : a; });
@@ -4279,7 +4303,7 @@ function codeToKeep(messages, maxChars){
   windowed.forEach(function(b){
     if(chosenMsgOfKind[b.kind]===b.msg) chosen[b.at] = b;
   });
-  var seen = {}, out = Object.keys(chosen).map(function(k){ return chosen[k]; })
+  var seen = Object.create(null), out = Object.keys(chosen).map(function(k){ return chosen[k]; })
     .sort(function(a,b){ return a.at-b.at; })
     .filter(function(b){
       if(seen[b.code]) return false; seen[b.code]=1; return true; });
@@ -4719,8 +4743,17 @@ function codeWrapHtml(lang, code, opts){
    all, so its constructors are removed from the preview page. A
    public CDN, font, image or fetch is unaffected; a chat demo that
    needs a live socket will say why it cannot connect here. */
+/* frame/worker/object/form/base (batch 6): the hook only disarms
+   the TOP window. Model code could open a srcdoc iframe or a blob
+   worker -- a fresh realm with a fresh RTCPeerConnection and no
+   hook -- and reach the LAN over WebRTC, which no request filter
+   ever sees. Child realms and plugin objects are off entirely;
+   public scripts/images/fetch in the page itself still load. */
 var PREVIEW_CSP = "<meta http-equiv=\"Content-Security-Policy\" "+
-  "content=\"connect-src http: https: data: blob:\">";
+  "content=\"connect-src http: https: data: blob:; "+
+  "frame-src 'none'; child-src 'none'; worker-src 'none'; "+
+  "object-src 'none'; base-uri 'none'; form-action 'none'; "+
+  "webrtc 'block'\">";
 var PREVIEW_HOOK = PREVIEW_CSP+"<script>(function(){"+
   "function sealed(what){return function(){var m='Prizora sealed preview: '+what+' are switched off here, so preview code cannot reach your phone, home network or Tailscale. Public scripts, images and fetch still work.';try{console.error(m)}catch(x){}throw new Error(m)}}"+
   "try{Object.defineProperty(window,'WebSocket',{value:sealed('WebSockets'),configurable:false,writable:false})}catch(x){}"+
@@ -5069,7 +5102,7 @@ function normalizePluginTool(t){
 function normalizePlugin(p){
   if(!p || typeof p!=="object" || !p.id || !String(p.url||"").trim()) return null;
   var cat = pluginCatalogEntry(p.catalogId);
-  var seen={}, tools=[];
+  var seen=Object.create(null), tools=[];
   (Array.isArray(p.tools)?p.tools:[]).forEach(function(t){
     var n=normalizePluginTool(t);
     if(n && !seen[n.name] && tools.length<300){ seen[n.name]=1; tools.push(n); }
@@ -5097,7 +5130,7 @@ function normalizePlugin(p){
     created:+p.created||0, updated:+p.updated||0};
 }
 function normalizePlugins(list){
-  var seen={}, out=[];
+  var seen=Object.create(null), out=[];
   (Array.isArray(list)?list:[]).forEach(function(p){
     var n=normalizePlugin(p);
     if(n){
@@ -5126,8 +5159,15 @@ function parseExtraHeaders(text){
     var s=line.trim(); if(!s) return;
     var at=s.indexOf(":");
     var name=at>0 ? s.slice(0,at).trim() : "";
-    if(!name || !/^[A-Za-z0-9-]+$/.test(name) || owned[name.toLowerCase()]){ bad.push(s); return; }
-    headers[name]=s.slice(at+1).trim();
+    var value=s.slice(at+1).trim();
+    if(!name || !/^[A-Za-z0-9_-]+$/.test(name) || owned[name.toLowerCase()] ||
+       /[\u0000-\u001f\u007f]/.test(value)){ bad.push(s); return; }
+    /* One spelling per header (batch 6): X-A and x-a both went out,
+       and which one a server honoured was its guess. Last wins. */
+    Object.keys(headers).forEach(function(k){
+      if(k.toLowerCase()===name.toLowerCase()) delete headers[k];
+    });
+    headers[name]=value;
   });
   return {headers:headers, bad:bad};
 }
@@ -5135,15 +5175,21 @@ function parseExtraHeaders(text){
    and nowhere else — it is read from the plugin record itself, never
    from a shared place a different server could pick it up from. */
 function mcpRequestHeaders(plugin, sessionId, protocolVersion){
+  /* Header values are single-line (batch 6): a token pasted with a
+     newline, or a hostile server's session id / protocol version,
+     must not smuggle a second header into the native request. */
+  function clean(v, max){
+    return String(v==null?"":v).replace(/[\u0000-\u001f\u007f]/g,"").slice(0,max);
+  }
   var h={"Content-Type":"application/json",
          "Accept":"application/json, text/event-stream",
          /* Say who we are: some MCP hosts refuse unnamed clients. */
          "User-Agent":"Prizora (Android; MCP client)"};
   var extra=parseExtraHeaders(plugin && plugin.headersText).headers;
   Object.keys(extra).forEach(function(k){ h[k]=extra[k]; });
-  if(plugin && plugin.token) h["Authorization"]="Bearer "+plugin.token;
-  if(sessionId) h["Mcp-Session-Id"]=sessionId;
-  if(protocolVersion) h["MCP-Protocol-Version"]=protocolVersion;
+  if(plugin && plugin.token) h["Authorization"]="Bearer "+clean(plugin.token,8192);
+  if(sessionId) h["Mcp-Session-Id"]=clean(sessionId,512);
+  if(protocolVersion) h["MCP-Protocol-Version"]=clean(protocolVersion,64);
   return h;
 }
 /* One Streamable HTTP answer: plain JSON, a JSON batch, or an SSE
@@ -5298,8 +5344,12 @@ function cleanInputSchema(schema){
         if(name && name!=="__proto__") out.properties[name] = node(props[k], depth+1);
       });
       if(Array.isArray(v.required)){
-        var req = v.required.filter(function(r){
-          return typeof r==="string" && out.properties[r]; });
+        var reqSeen=Object.create(null), req=[];
+        v.required.forEach(function(r){
+          if(typeof r==="string" &&
+             Object.prototype.hasOwnProperty.call(out.properties,r) &&
+             !reqSeen[r]){ reqSeen[r]=1; req.push(r); }
+        });
         if(req.length) out.required = req;
       }
       if(typeof v.additionalProperties==="boolean")
@@ -5315,6 +5365,15 @@ function cleanInputSchema(schema){
           out[k] = +v[k];
       });
     }
+    /* Contradictory bounds (batch 6): minLength 10 / maxLength 5 and
+       friends make strict providers refuse the WHOLE tool list --
+       the exact failure this cleaner exists to prevent. The upper
+       bound goes; the server still validates the real call. */
+    [["minLength","maxLength"],["minItems","maxItems"],
+     ["minimum","maximum"]].forEach(function(pair){
+      if(out[pair[0]]!==undefined && out[pair[1]]!==undefined &&
+         out[pair[1]] < out[pair[0]]) delete out[pair[1]];
+    });
     return out;
   }
   var s = node(schema, 0);
@@ -5496,7 +5555,8 @@ function validateToolArgs(args, schema){
     if(typeOf(value)==="object" && sch.properties){
       var req=Array.isArray(sch.required)?sch.required:[];
       for(var i=0;i<req.length;i++)
-        if(value[req[i]]===undefined)
+        if(!Object.prototype.hasOwnProperty.call(value,req[i]) ||
+           value[req[i]]===undefined)
           return path+"."+req[i]+" is required by this tool";
       for(var k in sch.properties){
         if(value[k]!==undefined){
@@ -5506,7 +5566,7 @@ function validateToolArgs(args, schema){
       }
       if(sch.additionalProperties===false){
         for(var extra in value)
-          if(!sch.properties[extra])
+          if(!Object.prototype.hasOwnProperty.call(sch.properties,extra))
             return path+"."+extra+" is not an argument this tool takes";
       }
     }
@@ -5519,6 +5579,19 @@ function validateToolArgs(args, schema){
     if(typeof value==="string" && sch.maxLength>0 &&
        value.length>sch.maxLength)
       return path+" is longer than this tool allows ("+sch.maxLength+" characters)";
+    if(typeof value==="string" && sch.minLength>0 &&
+       value.length<sch.minLength)
+      return path+" is shorter than this tool allows ("+sch.minLength+" characters)";
+    if(typeof value==="number" && isFinite(sch.minimum) &&
+       value<sch.minimum)
+      return path+" is below the smallest value this tool allows ("+sch.minimum+")";
+    if(typeof value==="number" && isFinite(sch.maximum) &&
+       value>sch.maximum)
+      return path+" is above the largest value this tool allows ("+sch.maximum+")";
+    if(Array.isArray(value) && sch.minItems>0 && value.length<sch.minItems)
+      return path+" needs at least "+sch.minItems+" items";
+    if(Array.isArray(value) && sch.maxItems>0 && value.length>sch.maxItems)
+      return path+" allows at most "+sch.maxItems+" items";
     return "";
   }
   var bad=check(args, schema, "arguments");
@@ -5697,22 +5770,33 @@ function mcpSessionGone(status, text, rpc, hadSession){
    only the unfinished tail: complete SSE events are judged once, a
    JSON line once, and a plain JSON body once at the end. */
 function createMcpScanner(id){
-  var tail = "", event = [], found = null;
+  /* Linear (batch 6): the old scanner re-joined the whole event and
+     re-split the whole tail on every chunk, so a hostile server
+     dribbling 20k tiny lines cost ~8s of frozen WebView for half a
+     megabyte. Parts are joined once, when a line or event ends. */
+  var tailParts = [], tailChars = 0, event = [], eventChars = 0, found = null;
   function consider(text){
     if(!found && text && String(text).trim()) found = parseMcpResponse(text, id);
   }
   return {
     push:function(chunk){
       if(found || id===undefined) return found;
-      tail += String(chunk||"");
-      if(tail.length>2000000) tail = tail.slice(-1000000);
-      var lines = tail.split(/\r?\n/);
-      tail = lines.pop();
+      var s = String(chunk||"");
+      if(s.indexOf("\n")<0){
+        tailParts.push(s); tailChars += s.length;
+        if(tailChars>2000000){ tailParts=[tailParts.join("").slice(-1000000)];
+          tailChars=tailParts[0].length; }
+        return found;
+      }
+      var lines = (tailParts.join("")+s).split(/\r?\n/);
+      tailParts = [lines.pop()]; tailChars = tailParts[0].length;
+      if(tailChars>2000000){ tailParts=[tailParts[0].slice(-1000000)];
+        tailChars=tailParts[0].length; }
       lines.forEach(function(line){
         if(found) return;
-        if(line===""){ consider(event.join("\n")); event = []; }
+        if(line===""){ consider(event.join("\n")); event = []; eventChars = 0; }
         else{
-          if(event.join("").length<2000000) event.push(line);
+          if(eventChars<2000000){ event.push(line); eventChars += line.length+1; }
           var t = line.trim();
           if(t.charAt(0)==="{") consider(t);
         }
@@ -5748,7 +5832,8 @@ function toolArgsSummary(args){
    what happened and is valid everywhere. Results stay labelled as
    plugin data, never as instructions. */
 function flattenToolActivity(activity, maxEach){
-  var list=(Array.isArray(activity)?activity:[]).filter(function(a){ return a && a.tool; });
+  var list=(Array.isArray(activity)?activity:[]).slice(0,64)
+    .filter(function(a){ return a && a.tool; });
   if(!list.length) return "";
   return list.map(function(a){
     var head="[Plugin "+(a.plugin||"")+" · "+a.tool+" — "+
@@ -7590,7 +7675,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.19";
+var VERSION = "0.99.20";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -8734,6 +8819,7 @@ function fetchModels(conn, timeoutMs){
                          maxChars:4000000,
                          timeoutMs:timeoutMs||30000});
   return req.promise.then(function(r){
+    if(r.tooLarge) throw new Error("That server sent a model list too large for Prizora to read. Check the base URL — it may not be a model server at all.");
     if(r.timedOut) throw new Error("The server took too long to list its models. If this is your own computer, check it is on and the server is running, then try again.");
     if(r.cancelled) throw new Error("Listing models was stopped.");
     if(r.status<200 || r.status>=300) throw new Error(friendlyHttpError(r.status, r.text, "models"));
@@ -8946,7 +9032,7 @@ async function mcpRpc(plugin, state, method, params, o){
    per-tool switches for tools that are still there. */
 async function mcpDiscover(plugin, o){
   var state = {session:null};
-  var tools = [], cursor = null, seen = {};
+  var tools = [], cursor = null, seen = Object.create(null), seenCursors = Object.create(null);
   var wasEnabled = {};
   (plugin.tools||[]).forEach(t=>{ wasEnabled[t.name] = t.enabled!==false; });
   for(var page=0; page<10; page++){
@@ -8962,14 +9048,17 @@ async function mcpDiscover(plugin, o){
         tools.push(n);
       }
     });
-    cursor = result.nextCursor || null;
-    if(!cursor) break;
+    cursor = (typeof result.nextCursor==="string" &&
+              result.nextCursor.length<=4096) ? result.nextCursor : null;
+    if(!cursor || seenCursors[cursor]) break;   /* a server looping its cursor */
+    seenCursors[cursor]=1;
   }
   if(plugin.id && pluginById(plugin.id)){
     var kept = mcpStateFor(plugin); kept.session = state.session;
   }
   return {tools:tools, serverInfo:state.session.serverInfo,
-          protocolVersion:state.session.protocolVersion};
+          protocolVersion:state.session.protocolVersion,
+          truncated:!!cursor || tools.length>=300};
 }
 async function mcpCallTool(plugin, toolName, args, o){
   var result = await mcpRpc(plugin, mcpStateFor(plugin), "tools/call",
@@ -14067,7 +14156,8 @@ async function testPluginForm(thenSave){
     f.protocolVersion=got.protocolVersion; f.lastChecked=Date.now();
     f.result={ok:true, msg:got.tools.length
       ? "It works — "+got.tools.length+(got.tools.length===1?" tool":" tools")+
-        " discovered. Switch off any you do not want the AI offered."
+        " discovered"+(got.truncated?" (that server offers more than Prizora keeps, so the list stops here)":"")+
+        ". Switch off any you do not want the AI offered."
       : "The server connected, but it offers no tools, so there is nothing for the AI to use yet."};
     /* A test is a test (0.4.2): nothing is saved until Save/Add is
        tapped, so backing out really cancels — token included. The

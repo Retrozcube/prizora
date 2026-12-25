@@ -129,12 +129,23 @@ public class PrizoraNotificationListener
                     : extras.getCharSequence(Notification.EXTRA_TITLE);
             CharSequence textCs = extras == null ? null
                     : extras.getCharSequence(Notification.EXTRA_TEXT);
-            if (textCs == null && extras != null) {
-                textCs = extras.getCharSequence(
-                        Notification.EXTRA_BIG_TEXT);
+            CharSequence bigCs = extras == null ? null
+                    : extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+            String[] lines = null;
+            if (extras != null) {
+                CharSequence[] raw = extras.getCharSequenceArray(
+                        Notification.EXTRA_TEXT_LINES);
+                if (raw != null) {
+                    lines = new String[raw.length];
+                    for (int i = 0; i < raw.length; i++) {
+                        lines[i] = raw[i] == null ? "" : raw[i].toString();
+                    }
+                }
             }
             String title = titleCs == null ? "" : titleCs.toString();
-            String text = textCs == null ? "" : textCs.toString();
+            String text = PhoneAccessCore.notificationText(
+                    textCs == null ? "" : textCs.toString(), lines,
+                    bigCs == null ? "" : bigCs.toString());
             if (PhoneAccessCore.looksLikeOtp(title, text)) {
                 /* A live login code is never kept (audit 0.99.16):
                    "what did I miss" must not hand one to a model.
