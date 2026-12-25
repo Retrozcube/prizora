@@ -4825,8 +4825,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="75"/.test(manifest) && /versionName="0\.99\.16"/.test(manifest),
-     "0.99.16, versionCode 75");
+  ok(/versionCode="76"/.test(manifest) && /versionName="0\.99\.17"/.test(manifest),
+     "0.99.17, versionCode 76");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -7417,7 +7417,7 @@ console.log("Deep audit 0.99.14 regressions");
     ok(empty.ok && empty.backup.includesKeys===false,
        "a keyless file claiming keys is corrected too");
     ok(/DB\.settings\.phoneAccess\[k\] = false/.test(html)
-       && /mode!=="merge" && !skipSnapshot/.test(html),
+       && /mode!=="merge" && !ownSafetyCopy/.test(html),
        "replace import forces phone access off; undo keeps its own");
   }
 
@@ -7731,6 +7731,167 @@ console.log("batch 3 pill/permissions/voice (0.99.16)");
      "search: app freshness/news/answers present for parity");
   eq(P.appActionDetail({type:"screen_scroll",direction:"down"},"News"),
      "Scrolls News down","H2: scroll card names its app");
+}
+
+console.log("batch 4 storage/import (0.99.17)");
+{
+  const html2=fs.readFileSync(path.join(__dirname,"../assets/index.html"),"utf8");
+  const main2=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  const store2=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantStore.java"),"utf8");
+  const save2=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/SaveFiles.java"),"utf8");
+  // URL-embedded credentials are secrets everywhere.
+  eq(P.stripUrlCredentials("https://user:pass@host.example/v1?api_key=abc&x=1"),
+     "https://host.example/v1?x=1","batch4: URL credentials stripped");
+  ok(P.urlHasCredentials("https://host.example/mcp?token=abc")
+     && !P.urlHasCredentials("https://host.example/mcp?read_only=true"),
+     "batch4: sensitive query params are credentials, plain ones are not");
+  {
+    const db={connections:[{id:"c1",provider:"custom",name:"x",
+        baseUrl:"https://u:p@host.example/v1",apiKey:""}],
+      plugins:[{id:"p1",name:"p",url:"https://u:p@host.example/mcp?token=t",
+        token:"",headersText:""}],
+      settings:{voice:{serverUrl:"https://u:p@voice.example",serverKey:""},
+        searchService:{kind:"searxng",url:"https://u:p@search.example",
+          apiKey:"",keys:{}}}};
+    ok(P.backupIncludesKeys(db) && P.hasPlaintextSecrets(db),
+       "batch4: URL credentials count as included keys");
+    const stripped=P.stripSecrets(JSON.parse(JSON.stringify(db)));
+    ok(!JSON.stringify(stripped).includes("u:p")
+       && !JSON.stringify(stripped).includes("token=t"),
+       "batch4: keyless backup carries no URL credentials");
+    const lines=P.importPreviewLines({settings:{}},{data:db},"merge").join("\n");
+    ok(!lines.includes("u:p") && lines.includes("•••@"),
+       "batch4: import preview redacts URL credentials");
+    const mig=P.migrateDB(JSON.parse(JSON.stringify(Object.assign(
+      {chats:[],memories:[],assistants:[]},db))));
+    ok(!JSON.stringify(mig.connections).includes("u:p")
+       && !JSON.stringify(mig.plugins).includes("u:p"),
+       "batch4: migrate strips stored URL credentials");
+  }
+  // Same-size media: content compared.
+  {
+    const files=new Map();
+    const backend={size:p=>files.has(p)?Buffer.from(files.get(p),"base64").length:-1,
+      readB64:p=>files.get(p)||null,
+      writeB64:(p,b)=>{files.set(p,b);return true;},
+      read:()=>null,write:()=>true,del:()=>true,list:()=>[]};
+    const img1="data:image/jpeg;base64,"+Buffer.from("AAAA").toString("base64");
+    const img2="data:image/jpeg;base64,"+Buffer.from("BBBB").toString("base64");
+    const db1={chats:[{id:"a",messages:[{role:"user",content:"",images:[img1]}]}]};
+    P.extractMedia(backend,db1);
+    const ref1=db1.chats[0].messages[0].images[0];
+    // Swap the stored file for same-size different bytes.
+    files.set("media/"+ref1.slice(P.MEDIA_REF.length),
+      Buffer.from("ZZZZ").toString("base64"));
+    const db2={chats:[{id:"b",messages:[{role:"user",content:"",images:[img1]}]}]};
+    P.extractMedia(backend,db2);
+    ok(db2.chats[0].messages[0].images[0]!==ref1,
+       "batch4: same-size different photo is not reused");
+    const db3={chats:[{id:"c",messages:[{role:"user",content:"",images:[img2]}]}]};
+    P.extractMedia(backend,db3);
+    ok(db3.chats[0].messages[0].images[0].startsWith(P.MEDIA_REF),
+       "batch4: media extraction still stores");
+  }
+  // Merge caps + future clamp stored.
+  {
+    const future=Date.now()+365*86400000;
+    const cur={connections:[],plugins:[],assistants:[],memories:[],
+      chats:[{id:"a",title:"old",messages:[],updated:1000}],
+      settings:{searchService:{kind:"tavily",keys:{}},voice:{}}};
+    const inc=JSON.parse(JSON.stringify(cur));
+    inc.chats=[{id:"a",title:"new",messages:[],updated:future,created:future}];
+    const merged=P.mergeDbs(cur,inc);
+    ok(merged.chats[0].title==="new"
+       && merged.chats[0].updated<=Date.now()+86400000+5000,
+       "batch4: merge future date clamped where stored");
+    const mig=P.migrateDB({connections:[],chats:[{id:"x",title:"t".repeat(500),
+      messages:[{role:"user",content:"y".repeat(5000000)}],
+      updated:future,created:future}],settings:{}});
+    ok(mig.chats[0].title.length===200
+       && mig.chats[0].messages[0].content.length===4000000
+       && mig.chats[0].updated<=Date.now()+86400000+5000,
+       "batch4: migrate caps title/content and clamps dates");
+    const unk=P.migrateDB({connections:[],chats:[],settings:{},
+      mystery:"z".repeat(100000)});
+    ok(!("mystery" in unk),"batch4: oversize unknown field dropped");
+  }
+  // Validate caps.
+  {
+    const bad=P.validateBackup({format:P.BACKUP_FORMAT,version:1,
+      data:{chats:[{id:"a",messages:new Array(50001).fill({role:"user"})}],
+        connections:[]},media:{},files:{}});
+    ok(!bad.ok,"batch4: validate refuses impossible message count");
+  }
+  // Updater asset identity.
+  {
+    const rel=(tag,url)=>JSON.stringify({tag_name:tag,assets:[
+      {name:"Prizora.apk",size:123,browser_download_url:url}]});
+    const good=P.parseRelease(rel("v9.9.9",
+      "https://github.com/Retrozcube/prizora/releases/download/v9.9.9/Prizora.apk"));
+    ok(good && good.asset,"batch4: exact release asset accepted");
+    const wrongTag=P.parseRelease(rel("v9.9.9",
+      "https://github.com/Retrozcube/prizora/releases/download/v9.9.8/Prizora.apk"));
+    ok(wrongTag && !wrongTag.asset,"batch4: asset from another tag refused");
+    const wrongName=P.parseRelease(rel("v9.9.9",
+      "https://github.com/Retrozcube/prizora/releases/download/v9.9.9/Other.apk"));
+    ok(wrongName && !wrongName.asset,"batch4: non-Prizora.apk asset refused");
+    ok(P.normalizeStoredUpdate({version:"9.9.9",asset:{name:"Prizora.apk",
+      size:1,url:"https://github.com/Retrozcube/prizora/releases/download/v9.9.8/Prizora.apk"}})===null,
+      "batch4: stored update asset identity rechecked");
+  }
+  // Import atomicity / guards / sweep / export honesty (source-level,
+  // the app section is driven above; these pin the mechanisms).
+  ok(/pre-import\.next\.json/.test(html2) && /promoteSafetySnapshot/.test(html2)
+     && /dropStagedSnapshot/.test(html2),
+     "batch4: safety snapshot staged, promoted only on success");
+  ok(/missingArchives\) return false/.test(html2),
+     "batch4: snapshot missing archives refuses import");
+  ok(/created\.forEach/.test(html2) && /orphans/.test(html2)
+     && /rollback\(/.test(html2),
+     "batch4: failed import rolls back created files, no orphan adoption");
+  ok(/importRenameTarget/.test(html2) && /a\.media = a\.media\.map/.test(html2)
+     && /a\.files = a\.files\.map/.test(html2),
+     "batch4: rename length cap + archive remap");
+  ok(/sweepProtectedRefs/.test(html2)
+     && /Delete unused photos\?/.test(html2)
+     && /replace\(\/\\\.bak\$\/,""\)/.test(html2),
+     "batch4: sweep counts snapshot/bak/inbox + bak, confirms first");
+  ok(/Success is claimed only after/.test(html2)
+     && /Nothing was saved — the save was cancelled/.test(html2)
+     && /live call is still running/.test(html2),
+     "batch4: export success only after save, live guard");
+  ok(/backupUi\.gen/.test(html2) && /stale read/.test(html2)
+     && /double-tap applies once/.test(html2)
+     && /assistant pill still has a chat open/.test(html2)
+     && /Never adopt \(and save\) under an import/.test(html2),
+     "batch4: async preview race, double-apply, live/dialog races");
+  ok(/Save the old copy\?/.test(html2)
+     && /Save the unreadable copy\?/.test(html2),
+     "batch4: old/corrupt copy export warns about keys");
+  ok(/maxlength="200"/.test(html2) && /slice\(0,200\)/.test(html2),
+     "batch4: rename length cap");
+  ok(/Byte budget, not a count/.test(html2),
+     "batch4: decoded caches byte-budgeted");
+  // Java: atomic, updater, share prune, import memory.
+  ok(/UUID\.randomUUID/.test(main2) && /syncDir\(dir\)/.test(main2)
+     && /UUID\.randomUUID/.test(store2) && /UUID\.randomUUID/.test(save2),
+     "batch4: unique tmp names + directory fsync");
+  ok(/pruneShareDir\(MainActivity\.this, null\)/.test(main2),
+     "batch4: share prune on startup");
+  ok(/private static final AtomicBoolean updateDownloading/.test(main2)
+     && /boolean downloadUpdateNative/.test(main2)
+     && /ack!==true/.test(html2)
+     && /expected-version\.txt/.test(main2)
+     && /out\.getFD\(\)\.sync\(\)/.test(main2),
+     "batch4: updater static state, download ack, persisted version, fsync");
+  ok(/declaredSize\(uri\)/.test(main2)
+     && /Batch cap BEFORE reading/.test(main2)
+     && /prizora-provider-watchdog/.test(main2)
+     && /sameContent\(existing/.test(main2),
+     "batch4: batch cap before read, provider hang timeout, content compare");
 }
 
 

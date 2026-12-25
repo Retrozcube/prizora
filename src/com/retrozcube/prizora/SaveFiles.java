@@ -138,7 +138,8 @@ final class SaveFiles {
             throw new IllegalStateException("no folder for " + target.getName());
         }
         File temp = new File(dir, target.getName() + ".tmp-"
-                + System.nanoTime());
+                + System.nanoTime() + "-"
+                + java.util.UUID.randomUUID().toString());
         try {
             FileOutputStream out = new FileOutputStream(temp);
             try {
@@ -152,6 +153,11 @@ final class SaveFiles {
                 throw new IllegalStateException(
                         "could not put " + target.getName() + " in place");
             }
+            try {
+                java.io.FileInputStream din =
+                        new java.io.FileInputStream(dir);
+                try { din.getFD().sync(); } finally { din.close(); }
+            } catch (Exception ignored) { }
         } catch (Exception e) {
             try { temp.delete(); } catch (Exception ignored) { }
             throw e;

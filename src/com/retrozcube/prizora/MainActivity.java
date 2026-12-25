@@ -306,13 +306,20 @@ public class MainActivity extends Activity {
     // UI thread only (notifyNative is posted there).
     private int lastNotificationId;
 
-    // One update download at a time, on its own thread.
-    private final AtomicBoolean updateDownloading = new AtomicBoolean(false);
-    private final AtomicBoolean updateCancelRequested = new AtomicBoolean(false);
-    private volatile HttpURLConnection updateConnection;
+    // One update download at a time, on its own thread. Static
+    // (batch 4): an activity recreate must not lose the guard, the
+    // cancel flag, or the expected version while the download
+    // thread from the previous instance is still running.
+    private static final AtomicBoolean updateDownloading =
+            new AtomicBoolean(false);
+    private static final AtomicBoolean updateCancelRequested =
+            new AtomicBoolean(false);
+    private static volatile HttpURLConnection updateConnection;
     // The release version JS asked for, so the APK that arrives can be
-    // cross-checked against the tag that promised it (0.6.0).
-    private volatile String updateExpectedVersion;
+    // cross-checked against the tag that promised it (0.6.0). Also
+    // persisted beside the APK, so install after a process death
+    // still knows which version was offered.
+    private static volatile String updateExpectedVersion;
 
     private static class PendingSpeech {
         final String id;
@@ -388,6 +395,13 @@ public class MainActivity extends Activity {
 
         webView.addJavascriptInterface(bridge, "PrizoraNative");
         clearStaleUpdate();
+        // Share files prune on startup too (batch 4), not only when
+        // the next share happens to be made.
+        new Thread(new Runnable() {
+            @Override public void run() {
+                UpdateProvider.pruneShareDir(MainActivity.this, null);
+            }
+        }, "prizora-share-prune").start();
         sweepPreviewCache();
         sweepPendingDownloads();
 
@@ -2417,12 +2431,18 @@ public class MainActivity extends Activity {
         }
         String path = url.getPath() == null ? "" : url.getPath();
         String lower = path.toLowerCase(Locale.US);
-        return lower.startsWith(UPDATE_PATH_PREFIX)
-                && lower.endsWith(".apk")
-                && lower.length() > UPDATE_PATH_PREFIX.length() + 4
-                && path.indexOf('%') < 0
-                && path.indexOf("..") < 0
-                && path.indexOf('\\') < 0;
+        if (!lower.startsWith(UPDATE_PATH_PREFIX)
+                || path.indexOf('%') >= 0
+                || path.indexOf("..") >= 0
+                || path.indexOf('\\') >= 0) {
+            return false;
+        }
+        // Asset identity (batch 4): exactly <tag>/Prizora.apk.
+        String[] seg = path.substring(UPDATE_PATH_PREFIX.length())
+                .split("/", -1);
+        return seg.length == 2
+                && normalizedVersion(seg[0]).length() > 0
+                && UpdateProvider.FILE_NAME.equals(seg[1]);
     }
 
     /**
@@ -2512,10 +2532,10 @@ public class MainActivity extends Activity {
                 put(put(new JSONObject(), "message", message), "cancelled", cancelled));
     }
 
-    private void downloadUpdateNative(final String url, final String expectedSizeText,
-                                      final String expectedVersion) {
+    private boolean downloadUpdateNative(final String url,
+            final String expectedSizeText, final String expectedVersion) {
         if (!updateDownloading.compareAndSet(false, true)) {
-            return; // one at a time; JS already shows its progress
+            return false; // ack (batch 4): JS must not wait for ever
         }
         updateCancelRequested.set(false);
         updateExpectedVersion = normalizedVersion(expectedVersion);
@@ -2532,6 +2552,7 @@ public class MainActivity extends Activity {
         }, "prizora-update");
         thread.setDaemon(true);
         thread.start();
+        return true;
     }
 
     private void cancelUpdateDownloadNative() {
@@ -2540,6 +2561,40 @@ public class MainActivity extends Activity {
         if (conn != null) {
             try { conn.disconnect(); } catch (Exception ignored) { }
         }
+    }
+
+    /** Fsync a directory so a rename inside it survives power loss. */
+    static void syncDir(File dir) {
+        if (dir == null) return;
+        try {
+            java.io.FileInputStream in = new java.io.FileInputStream(dir);
+            try { in.getFD().sync(); } finally { in.close(); }
+        } catch (Exception ignored) { }
+    }
+
+    private File updateVersionFile() {
+        return new File(UpdateProvider.updateFile(this).getParentFile(),
+                "expected-version.txt");
+    }
+
+    private String persistedExpectedVersion() {
+        if (updateExpectedVersion != null
+                && updateExpectedVersion.length() > 0) {
+            return updateExpectedVersion;
+        }
+        try {
+            File f = updateVersionFile();
+            if (f.isFile() && f.length() < 64) {
+                byte[] bytes = new byte[(int) f.length()];
+                java.io.FileInputStream in = new java.io.FileInputStream(f);
+                try {
+                    int read = in.read(bytes);
+                    return normalizedVersion(new String(bytes, 0,
+                            Math.max(0, read), Charset.forName("UTF-8")));
+                } finally { in.close(); }
+            }
+        } catch (Exception ignored) { }
+        return "";
     }
 
     private void doDownloadUpdate(String urlText, String expectedSizeText) {
@@ -2568,8 +2623,10 @@ public class MainActivity extends Activity {
         String want = updateExpectedVersion;
         if (want != null && want.length() > 0) {
             String path = url.getPath() == null ? "" : url.getPath();
-            if (!path.contains("/download/v" + want + "/")
-                    && !path.contains("/download/" + want + "/")) {
+            String[] seg = path.substring(UPDATE_PATH_PREFIX.length())
+                    .split("/", -1);
+            if (seg.length != 2 || !want.equals(normalizedVersion(seg[0]))
+                    || !UpdateProvider.FILE_NAME.equals(seg[1])) {
                 emitUpdateError("That download address is not the Prizora " + want
                         + " release that was offered, so nothing was downloaded.", false);
                 return;
@@ -2677,6 +2734,7 @@ public class MainActivity extends Activity {
                     }
                 }
                 out.flush();
+                out.getFD().sync();   // whole on disk before rename
             } finally {
                 try { in.close(); } catch (Exception ignored) { }
                 try { out.close(); } catch (Exception ignored) { }
@@ -2715,6 +2773,14 @@ public class MainActivity extends Activity {
                         + "on this phone. Try again.", false);
                 return;
             }
+            syncDir(target.getParentFile());
+            // Persist which version was offered (batch 4).
+            try {
+                SaveFiles.writeFile(updateVersionFile(),
+                        (updateExpectedVersion == null ? ""
+                                : updateExpectedVersion)
+                                .getBytes(Charset.forName("UTF-8")));
+            } catch (Exception ignored) { }
             emitNative("update", "done", put(new JSONObject(), "size", downloaded));
         } catch (Exception e) {
             try { part.delete(); } catch (Exception ignored) { }
@@ -2745,7 +2811,8 @@ public class MainActivity extends Activity {
      */
     private String installUpdateNative() {
         File file = UpdateProvider.updateFile(this);
-        if (!file.isFile() || updateFileProblem(file, updateExpectedVersion) != null) {
+        if (!file.isFile()
+                || updateFileProblem(file, persistedExpectedVersion()) != null) {
             return "missing";
         }
         if (!canInstallUpdatesNative()) {
@@ -2783,8 +2850,11 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     File file = UpdateProvider.updateFile(MainActivity.this);
-                    if (file.isFile() && updateFileProblem(file) != null) {
+                    if (file.isFile() && updateFileProblem(file,
+                            persistedExpectedVersion()) != null) {
                         file.delete();
+                        try { updateVersionFile().delete(); }
+                        catch (Exception ignored) { }
                     }
                     File part = new File(file.getParentFile(),
                             UpdateProvider.FILE_NAME + ".part");
@@ -2843,7 +2913,12 @@ public class MainActivity extends Activity {
         if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) {
             return false;
         }
-        File temp = new File(dir, target.getName() + ".tmp");
+        // Unique temp name (batch 4): two writers (app + pill
+        // inbox paths, a retry racing a save) must never share one
+        // temp file and rename each other's half-written bytes.
+        File temp = new File(dir, target.getName() + ".tmp-"
+                + System.nanoTime() + "-"
+                + java.util.UUID.randomUUID().toString());
         File bak = new File(dir, target.getName() + ".bak");
         try {
             FileOutputStream out = new FileOutputStream(temp);
@@ -2872,6 +2947,7 @@ public class MainActivity extends Activity {
                 temp.delete();
                 return false;
             }
+            syncDir(dir);   // the rename itself survives power loss
             return true;
         } catch (Exception e) {
             // Full disk included: JS gets a plain false and keeps the
@@ -2914,7 +2990,7 @@ public class MainActivity extends Activity {
         String[] list = dir == null ? null : dir.list();
         if (list != null) {
             for (String name : list) {
-                if (!name.endsWith(".tmp")) {
+                if (!name.contains(".tmp")) {
                     names.put(name);
                 }
             }
@@ -2932,7 +3008,7 @@ public class MainActivity extends Activity {
                     : prefix + "/" + child.getName();
             if (child.isDirectory()) {
                 storageWalk(child, path, files);
-            } else if (!child.getName().endsWith(".tmp")) {
+            } else if (!child.getName().contains(".tmp")) {
                 files.put(put(put(new JSONObject(), "path", path),
                         "bytes", child.length()));
             }
@@ -2988,6 +3064,9 @@ public class MainActivity extends Activity {
                             chooser.addFlags(
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             startActivity(chooser);
+                            emitNative("file", "shared",
+                                    put(new JSONObject(),
+                                            "exportId", "not-an-export"));
                         } catch (Exception e) {
                             emitBackupShareError();
                         }
@@ -3320,9 +3399,21 @@ public class MainActivity extends Activity {
             String name = cleanFileName(displayName(uri, "Shared file"));
             try {
                 String mime = getContentResolver().getType(uri);
-                byte[] bytes = readCapped(uri);
+                // Batch cap BEFORE reading (batch 4): the provider's
+                // declared size decides first, and the stream itself
+                // is capped at what the batch has left, so peak
+                // memory never holds a file already known too big.
+                long declared = declaredSize(uri);
+                if (declared > 0 && batchBytes + declared
+                        > 128L * 1024 * 1024) {
+                    errors.put(name + " was not read: those attachments together are over 128 MB. Send some first, then add the rest.");
+                    continue;
+                }
+                long room = 128L * 1024 * 1024 - batchBytes;
+                byte[] bytes = readCapped(uri,
+                        (int) Math.min(MAX_ATTACHMENT_BYTES, room));
                 if (bytes != null) batchBytes += bytes.length;
-                if (batchBytes > 128L * 1024 * 1024) {
+                if (bytes == null && room < MAX_ATTACHMENT_BYTES) {
                     errors.put(name + " was not read: those attachments together are over 128 MB. Send some first, then add the rest.");
                     continue;
                 }
@@ -3406,25 +3497,64 @@ public class MainActivity extends Activity {
         return n.length() > 120 ? n.substring(0, 120) : n;
     }
 
-    /** The whole file, or null when it is over the cap. */
-    private byte[] readCapped(Uri uri) throws Exception {
-        InputStream in = getContentResolver().openInputStream(uri);
+    /** The provider's declared size, or -1 when it will not say. */
+    private long declaredSize(Uri uri) {
+        android.database.Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri,
+                    new String[]{OpenableColumns.SIZE}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()
+                    && !cursor.isNull(0)) {
+                return cursor.getLong(0);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                try { cursor.close(); } catch (Exception ignored) { }
+            }
+        }
+        return -1;
+    }
+
+    /** The whole file, or null when it is over the cap. A provider
+     *  that hangs (batch 4) is cut off: a watchdog closes the
+     *  stream at the deadline, so one stuck provider cannot hold
+     *  the single attachment thread for ever. */
+    private byte[] readCapped(Uri uri, final int cap) throws Exception {
+        final InputStream in = getContentResolver().openInputStream(uri);
         if (in == null) {
             throw new IllegalStateException("not readable");
         }
+        final long deadline = System.currentTimeMillis() + 120000L;
+        Thread watchdog = new Thread(new Runnable() {
+            @Override public void run() {
+                try { Thread.sleep(120000L); } catch (Exception ignored) { }
+                try { in.close(); } catch (Exception ignored) { }
+            }
+        }, "prizora-provider-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
         try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            long declared = declaredSize(uri);
+            int hint = declared > 0
+                    ? (int) Math.min(cap, declared) : 32768;
+            ByteArrayOutputStream out = new ByteArrayOutputStream(
+                    Math.max(8192, hint));
             byte[] buffer = new byte[32768];
             int n;
             while ((n = in.read(buffer)) > 0) {
-                if (out.size() + n > MAX_ATTACHMENT_BYTES) {
+                if (System.currentTimeMillis() > deadline) {
+                    throw new IllegalStateException("provider timed out");
+                }
+                if (out.size() + n > cap) {
                     return null;
                 }
                 out.write(buffer, 0, n);
             }
             return out.toByteArray();
         } finally {
-            in.close();
+            watchdog.interrupt();
+            try { in.close(); } catch (Exception ignored) { }
         }
     }
 
@@ -3438,6 +3568,25 @@ public class MainActivity extends Activity {
             return out.toString();
         } catch (Exception e) {
             return String.valueOf(Math.abs(java.util.Arrays.hashCode(bytes)));
+        }
+    }
+
+    /** Same size is not same content (batch 4). */
+    private static boolean sameContent(File file, byte[] bytes) {
+        try {
+            byte[] have = new byte[bytes.length];
+            java.io.FileInputStream in = new java.io.FileInputStream(file);
+            try {
+                int off = 0, n;
+                while (off < have.length
+                        && (n = in.read(have, off, have.length - off)) > 0) {
+                    off += n;
+                }
+                return off == have.length
+                        && java.util.Arrays.equals(have, bytes);
+            } finally { in.close(); }
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -3464,7 +3613,8 @@ public class MainActivity extends Activity {
         byte[] bytes = text.getBytes(Charset.forName("UTF-8"));
         String name = hashName(bytes) + "-" + text.length() + ".txt";
         File existing = storageFile("attachments/" + name);
-        if (existing != null && existing.isFile() && existing.length() == bytes.length) {
+        if (existing != null && existing.isFile() && existing.length() == bytes.length
+                && sameContent(existing, bytes)) {
             return name;        // the same document, attached again
         }
         if (attachmentStorageFull(bytes.length)) return null;
@@ -3474,7 +3624,8 @@ public class MainActivity extends Activity {
     private String storeJpeg(byte[] jpeg) {
         String name = hashName(jpeg) + "-" + jpeg.length + ".jpg";
         File existing = storageFile("media/" + name);
-        if (existing != null && existing.isFile() && existing.length() == jpeg.length) {
+        if (existing != null && existing.isFile() && existing.length() == jpeg.length
+                && sameContent(existing, jpeg)) {
             return name;
         }
         if (attachmentStorageFull(jpeg.length)) return null;
@@ -4168,8 +4319,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void downloadUpdate(String url, String expectedSize, String expectedVersion) {
-            downloadUpdateNative(url, expectedSize, expectedVersion);
+        public boolean downloadUpdate(String url, String expectedSize, String expectedVersion) {
+            return downloadUpdateNative(url, expectedSize, expectedVersion);
         }
 
         @JavascriptInterface

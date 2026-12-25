@@ -1,5 +1,38 @@
 # Prizora changelog
 
+## 0.99.17 (versionCode 76)
+Deep-audit batch 4, storage and import. A failed import now rolls
+back: files it created are removed so its chats cannot be adopted
+as orphans on the next load, the previous database is restored,
+and the safety copy is staged and only becomes the undo once the
+import succeeds — a failed import never overwrites the last undo,
+and undo itself swaps instead of destroying. A safety copy that
+cannot read a condense archive refuses the import rather than
+losing those originals on undo. Same-size photos and documents
+are compared by content, not length. Import renames stay inside
+the name cap and archive photo/file lists are remapped with them.
+The unused-file sweep counts backup copies and protects anything
+named by the safety copy, a recovery copy or a waiting assistant
+chat, and asks first. Merge caps apply to what is stored and
+future chat dates are clamped where stored. Credentials embedded
+in connection, plugin, voice and search addresses are treated as
+secrets: stripped on migrate and in keyless backups, counted as
+included keys, and redacted in the import preview. Saving the old
+or unreadable recovery copy warns it can contain keys. Share
+files prune on startup. The updater accepts only the exact
+Prizora.apk asset of the offered tag, the shell acknowledges a
+download start, download state survives an activity recreate,
+the offered version persists beside the APK, and the download is
+synced before it is renamed. Unknown oversize fields and absurd
+counts are capped in migrate and backup validation. Atomic
+writes use unique temp names and sync their directory. Export
+claims success only after the save or share lands, and import
+and export wait for live talk, an open pill chat, a stale
+preview read and a double tap. Attachment import checks the
+batch cap from the provider's declared size before reading,
+streams under the remaining cap, times out a hung provider, and
+the decoded photo/document caches are byte-budgeted.
+
 ## 0.99.16 (versionCode 75)
 Deep-audit batch 3, pill, permissions and voice. Phone-access
 consent is never read back from a backup copy, and turning a

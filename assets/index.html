@@ -840,6 +840,30 @@ function withGuessedScheme(u){
     (/\.ts\.net$/.test(h) && hp.port && hp.port!==443);
   return (local ? "http://" : "https://") + u;
 }
+/* Credentials embedded in an address are secrets like any key
+   (audit batch 4): userinfo (https://user:pass@host) and sensitive
+   query parameters (?api_key=...) must never ride along in a
+   keyless backup, an import preview, or plain storage. The key
+   fields exist for exactly this; an address is not a key field. */
+function urlHasCredentials(u){
+  var t=String(u||"");
+  return /^https?:\/\/[^\/@?#]+@/i.test(t) ||
+    /[?&](api[_-]?key|access[_-]?token|auth|token|key|password|secret)=[^&#]/i.test(t);
+}
+function stripUrlCredentials(u){
+  var t=String(u||"");
+  t=t.replace(/^(https?:\/\/)[^\/@?#]+@/i,"$1");
+  t=t.replace(/([?&])(api[_-]?key|access[_-]?token|auth|token|key|password|secret)=[^&#]*/gi,
+    function(m,sep){ return sep; });
+  t=t.replace(/\?&/,"?").replace(/&&+/g,"&").replace(/[?&]$/,"");
+  return t;
+}
+function redactUrlCredentials(u){
+  var t=String(u||"");
+  t=t.replace(/^(https?:\/\/)[^\/@?#]+@/i,"$1•••@");
+  t=t.replace(/([?&](?:api[_-]?key|access[_-]?token|auth|token|key|password|secret)=)[^&#]*/gi,"$1•••");
+  return t;
+}
 function normalizeBaseUrl(raw, provider){
   var u = String(raw||"").trim().replace(/\s+/g,"").split(/[?#]/)[0];
   if(!u) return "";
@@ -1454,10 +1478,22 @@ function parseRelease(data){
   var version = normalizeVersion(r.tag_name);
   if(!version) return null;
   var assets = (Array.isArray(r.assets)?r.assets:[]).filter(function(a){
-    return a && typeof a==="object" && String(a.name||"")==="Prizora.apk" &&
-      +a.size>0 && isTrustedUpdateUrl(a.browser_download_url);
+    if(!a || typeof a!=="object" || String(a.name||"")!=="Prizora.apk" ||
+       !(+a.size>0) || !isTrustedUpdateUrl(a.browser_download_url))
+      return false;
+    /* Asset identity (batch 4): the address must name THIS tag and
+       THIS file, exactly -- an asset from another release, or a
+       second Prizora.apk, is not the update that was offered. */
+    var path = "";
+    try{ path = new URL(String(a.browser_download_url)).pathname; }
+    catch(e){ return false; }
+    var want = "/retrozcube/prizora/releases/download/";
+    var rest = path.slice(want.length);
+    var seg = rest.split("/");
+    return path.toLowerCase().indexOf(want)===0 && seg.length===2 &&
+      normalizeVersion(seg[0])===version && seg[1]==="Prizora.apk";
   });
-  var chosen = assets[0] || null;
+  var chosen = assets.length===1 ? assets[0] : null;
   return {version:version,
     name:String(r.name||"").trim().slice(0,120),
     notes:releaseNotesSummary(r.body),
@@ -1474,6 +1510,13 @@ function normalizeStoredUpdate(r){
   if(!version || !isTrustedUpdateUrl(r.asset.url)
       || String(r.asset.name||"")!=="Prizora.apk"
       || !(+r.asset.size>0)) return null;
+  var storedPath = "";
+  try{ storedPath = new URL(String(r.asset.url)).pathname; }
+  catch(e){ return null; }
+  var storedSeg = storedPath
+    .slice("/retrozcube/prizora/releases/download/".length).split("/");
+  if(storedSeg.length!==2 || normalizeVersion(storedSeg[0])!==version ||
+     storedSeg[1]!=="Prizora.apk") return null;
   return {version:version, name:String(r.name||"").slice(0,120),
     notes:releaseNotesSummary(r.notes),
     publishedAt:typeof r.publishedAt==="string" ? r.publishedAt : "",
@@ -1627,7 +1670,8 @@ function migrateDB(d){
   d.settings.voice.rate = Math.min(2, Math.max(0.5, +d.settings.voice.rate || 1));
   var vce = d.settings.voice;
   if(vce.source!=="server") vce.source="phone";
-  vce.serverUrl = typeof vce.serverUrl==="string" ? vce.serverUrl.slice(0,500) : "";
+  vce.serverUrl = typeof vce.serverUrl==="string"
+    ? stripUrlCredentials(vce.serverUrl).slice(0,500) : "";
   /* The key is never trimmed or bounded here: decryption ran first,
      and a bound must never trim a secret (0.11.0's rule). */
   if(typeof vce.serverKey!=="string") vce.serverKey="";
@@ -1660,7 +1704,11 @@ function migrateDB(d){
     });
     d.memories=kept;
   })();
-  d.connections = d.connections.filter(function(c){ return c && typeof c==="object" && c.id && c.baseUrl; });
+  d.connections = d.connections.filter(function(c){ return c && typeof c==="object" && c.id && c.baseUrl; })
+    .slice(0,1000);
+  d.chats = d.chats.slice(0,20000);
+  if(Array.isArray(d.assistants)) d.assistants = d.assistants.slice(0,500);
+  if(Array.isArray(d.plugins)) d.plugins = d.plugins.slice(0,500);
   /* Duplicate ids cross-contaminate the secret vault and every
      by-id lookup; later copies get fresh ids. */
   [["connections"],["plugins"],["assistants"]].forEach(function(pair){
@@ -1707,6 +1755,10 @@ function migrateDB(d){
         .filter(function(m){ return typeof m==="string" && m; }).slice(0,600);
     else if(c.knownModels!==undefined) delete c.knownModels;
     if(c.apiKey!==undefined && typeof c.apiKey!=="string") c.apiKey="";
+    if(typeof c.baseUrl==="string")
+      c.baseUrl = stripUrlCredentials(c.baseUrl).slice(0,2000);
+    if(typeof c.name==="string") c.name = c.name.slice(0,200);
+    if(typeof c.model==="string") c.model = c.model.slice(0,500);
     if(c.provider!==undefined && typeof c.provider!=="string") c.provider="custom";
     if(c.name!==undefined && typeof c.name!=="string") c.name="";
   });
@@ -1721,13 +1773,29 @@ function migrateDB(d){
   if(svc.apiKey && svc.keys[svc.kind]!==undefined && !svc.keys[svc.kind])
     svc.keys[svc.kind]=String(svc.apiKey);
   svc.apiKey = svc.keys[svc.kind] || "";
+  if(typeof svc.url==="string") svc.url = stripUrlCredentials(svc.url).slice(0,2000);
+  else svc.url = "";
   d.settings.tavilyCount = normalizeTavilyCount(d.settings.tavilyCount);
   d.chats = d.chats.filter(function(c){ return c && typeof c==="object"; });
   d.chats.forEach(function(c){
     if(!c.id) c.id=uid();
+    if(typeof c.title==="string") c.title = c.title.slice(0,200);
+    if(typeof c.model==="string") c.model = c.model.slice(0,500);
+    /* Future dates are clamped where stored, not only where
+       compared (batch 4): a chat dated next year would win every
+       merge for ever. */
+    var dateCap = Date.now()+86400000;
+    if(+c.created>dateCap) c.created = dateCap;
+    if(+c.updated>dateCap) c.updated = dateCap;
     if(!Array.isArray(c.messages)) c.messages=[];
+    if(c.messages.length>50000) c.messages = c.messages.slice(-50000);
     c.messages = c.messages.filter(function(m){ return m && typeof m==="object" && typeof m.role==="string"; });
     c.messages.forEach(function(m){
+      if(typeof m.content==="string" && m.content.length>4000000)
+        m.content = m.content.slice(0,4000000);
+      if(typeof m.reasoning==="string" && m.reasoning.length>1000000)
+        m.reasoning = m.reasoning.slice(0,1000000);
+      if(Array.isArray(m.images)) m.images = m.images.slice(0,20);
       if(m.pending){ delete m.pending; m.interrupted=true;
         if(!m.note) m.note="This reply was interrupted before it finished."; }
       if(Array.isArray(m.toolActivity))
@@ -1764,6 +1832,7 @@ function migrateDB(d){
     });
     if(c.pinned===undefined) c.pinned=false;
     if(typeof c.draft!=="string") c.draft="";
+    if(c.draft.length>200000) c.draft = c.draft.slice(0,200000);
     if(c.lastCompactAttemptTokens===undefined) c.lastCompactAttemptTokens=null;
     /* 0.5.1 additive: condense archives + auto-compact hysteresis.
        Older chats simply have no archives (their summaries were made
@@ -1875,6 +1944,25 @@ function migrateDB(d){
     if(chatMap[d.activeChatId]) d.activeChatId=chatMap[d.activeChatId];
     if(typeof d.activeChatId==="string" && !safe.test(d.activeChatId))
       d.activeChatId=null;
+  })();
+  /* Unknown fields (batch 4): a newer Prizora's additive field may
+     ride along, but an unbounded one may not bloat every save.
+     Oversize unknown values are dropped; known fields are capped
+     above, never here. */
+  (function(){
+    var knownTop={connections:1,chats:1,memories:1,assistants:1,plugins:1,
+      activeChatId:1,skippedSetup:1,settings:1,storageSchema:1,chatOrder:1};
+    Object.keys(d).forEach(function(k){
+      if(knownTop[k]) return;
+      try{ if(JSON.stringify(d[k]).length>65536) delete d[k]; }
+      catch(e){ delete d[k]; }
+    });
+    var knownSet={}; Object.keys(def).forEach(function(k){ knownSet[k]=1; });
+    Object.keys(d.settings).forEach(function(k){
+      if(knownSet[k]) return;
+      try{ if(JSON.stringify(d.settings[k]).length>16384)
+        delete d.settings[k]; }catch(e){ delete d.settings[k]; }
+    });
   })();
   if(!d.connections.some(function(c){ return c.id===d.settings.defaultConnId; })){
     d.settings.defaultConnId = d.connections[0] ? d.connections[0].id : null;
@@ -3614,7 +3702,7 @@ function voiceServerVoiceLabel(id){
    path that is neither empty nor /v1 is kept: someone behind their
    own reverse proxy knows their prefix better than Prizora does. */
 function normalizeVoiceServerUrl(raw){
-  var u = String(raw||"").trim().replace(/\s+/g,"").split(/[?#]/)[0];
+  var u = stripUrlCredentials(String(raw||"").trim().replace(/\s+/g,"")).split(/[?#]/)[0];
   if(!u) return "";
   if(/^[a-z][a-z0-9+.-]*:\/\//i.test(u) && !/^https?:\/\//i.test(u)) return "";
   u = withGuessedScheme(u).replace(/\/+$/,"");
@@ -4797,7 +4885,8 @@ var PLUGIN_MAX_ARGS_CHARS = 262144;    /* arguments a person could review */
    both matter — Supabase read_only, GitHub /mcp/), with only a
    guessed scheme for a bare address and any fragment dropped. */
 function normalizePluginUrl(raw){
-  var u = String(raw==null?"":raw).trim().replace(/\s+/g,"").split("#")[0];
+  var u = stripUrlCredentials(String(raw==null?"":raw).trim()
+    .replace(/\s+/g,"")).split("#")[0];
   return u ? withGuessedScheme(u) : "";
 }
 /* What the server says about a tool's manners (MCP annotations).
@@ -4835,7 +4924,7 @@ function normalizePlugin(p){
   return {id:String(p.id),
     catalogId:cat ? cat.id : null,
     name:String(p.name||(cat&&cat.name)||"MCP server").trim().slice(0,60) || "MCP server",
-    url:String(p.url).trim(),
+    url:stripUrlCredentials(String(p.url).trim()).slice(0,2000),
     /* A random name for this server-and-credentials, regenerated
        when the address, token or extra headers change (0.5.2). Chat
        allowances bind to it, so swapping a read-only token for a
@@ -5736,8 +5825,20 @@ function openImportedSecrets(data, current, codec, ownSafetyCopy){
   vault.decryptDb(data);
   return refused;
 }
+function dbUrlCredentials(db){
+  if(!db || typeof db!=="object") return false;
+  var hit=false;
+  (Array.isArray(db.connections)?db.connections:[]).forEach(function(c){
+    if(c && urlHasCredentials(c.baseUrl)) hit=true; });
+  (Array.isArray(db.plugins)?db.plugins:[]).forEach(function(pl){
+    if(pl && urlHasCredentials(pl.url)) hit=true; });
+  var v=db.settings&&db.settings.voice, svc=db.settings&&db.settings.searchService;
+  if(v && urlHasCredentials(v.serverUrl)) hit=true;
+  if(svc && urlHasCredentials(svc.url)) hit=true;
+  return hit;
+}
 function hasPlaintextSecrets(db){
-  return secretFields(db).some(function(f){
+  return dbUrlCredentials(db) || secretFields(db).some(function(f){
     var v = f.obj[f.key];
     return typeof v==="string" && !!v && !isEncryptedSecret(v);
   });
@@ -5825,6 +5926,19 @@ function createSecretVault(codec){
           copy.settings.searchService.keys = Object.assign({}, svc.keys);
       }
     }
+    (Array.isArray(copy.connections)?copy.connections:[]).forEach(function(c){
+      if(c && typeof c.baseUrl==="string")
+        c.baseUrl = stripUrlCredentials(c.baseUrl); });
+    (Array.isArray(copy.plugins)?copy.plugins:[]).forEach(function(pl){
+      if(pl && typeof pl.url==="string") pl.url = stripUrlCredentials(pl.url); });
+    if(copy.settings && copy.settings.voice &&
+       typeof copy.settings.voice.serverUrl==="string")
+      copy.settings.voice.serverUrl =
+        stripUrlCredentials(copy.settings.voice.serverUrl);
+    if(copy.settings && copy.settings.searchService &&
+       typeof copy.settings.searchService.url==="string")
+      copy.settings.searchService.url =
+        stripUrlCredentials(copy.settings.searchService.url);
     var live = {};
     secretFields(copy).forEach(function(f){
       live[f.id] = 1;
@@ -6125,7 +6239,12 @@ function extractMedia(backend, db){
       if(!p) return u;
       var name = hashText(p.b64)+"-"+p.bytes+"."+p.ext;
       var size = backend.size("media/"+name);
-      if(size===p.bytes) return MEDIA_REF+name;      /* already stored */
+      /* Same size is not same photo (batch 4): a hash collision or
+         a swapped file of equal length must not silently stand in.
+         Compare content when the backend can read it back. */
+      if(size===p.bytes && (!backend.readB64 ||
+          backend.readB64("media/"+name)===p.b64))
+        return MEDIA_REF+name;      /* already stored */
       if(size>=0) name = hashText(p.b64)+"-"+p.bytes+"-"+uid()+"."+p.ext;
       if(backend.writeB64("media/"+name, p.b64)){ written++; return MEDIA_REF+name; }
       failed++; return u;
@@ -6349,13 +6468,24 @@ function verifyDbFiles(backend, db, secrets){
    encryption, or — with a strong warning in the UI — plain. */
 var BACKUP_FORMAT = "prizora-backup", BACKUP_VERSION = 1;
 function stripSecrets(db){
-  ((db && db.connections)||[]).forEach(function(c){ c.apiKey=""; });
-  ((db && db.plugins)||[]).forEach(function(p){ p.token=""; p.headersText=""; });
+  ((db && db.connections)||[]).forEach(function(c){
+    c.apiKey=""; if(typeof c.baseUrl==="string")
+      c.baseUrl = stripUrlCredentials(c.baseUrl); });
+  ((db && db.plugins)||[]).forEach(function(p){
+    p.token=""; p.headersText="";
+    if(typeof p.url==="string") p.url = stripUrlCredentials(p.url); });
   var vce = db && db.settings && db.settings.voice;
-  if(vce) vce.serverKey="";
+  if(vce){ vce.serverKey="";
+    if(typeof vce.serverUrl==="string")
+      vce.serverUrl = stripUrlCredentials(vce.serverUrl); }
   var svc = db && db.settings && db.settings.searchService;
-  if(svc){ svc.apiKey=""; if(svc.keys) Object.keys(svc.keys).forEach(function(k){ svc.keys[k]=""; }); }
+  if(svc){ svc.apiKey=""; if(svc.keys) Object.keys(svc.keys).forEach(function(k){ svc.keys[k]=""; });
+    if(typeof svc.url==="string") svc.url = stripUrlCredentials(svc.url); }
   return db;
+}
+function backupIncludesKeys(db){
+  return dbUrlCredentials(db) || secretFields(db).some(function(f){
+    return typeof f.obj[f.key]==="string" && !!f.obj[f.key]; });
 }
 function makeBackup(db, opts){
   opts = opts||{};
@@ -6378,8 +6508,7 @@ function makeBackup(db, opts){
   });
   return {format:BACKUP_FORMAT, version:BACKUP_VERSION,
     appVersion:String(opts.appVersion||""), createdAt:opts.now||Date.now(),
-    includesKeys:secretFields(copy).some(function(f){
-      return typeof f.obj[f.key]==="string" && !!f.obj[f.key]; }),
+    includesKeys:backupIncludesKeys(copy),
     missingPhotos:missing,
     missingFiles:missingFiles,
     data:copy, media:media, files:files};
@@ -6423,6 +6552,21 @@ function validateBackup(obj){
     return {ok:false, error:"That backup is missing its chats or connections — the file may be cut short."};
   if(d.chats.length>20000 || d.connections.length>1000)
     return {ok:false, error:"That backup claims an impossible number of chats or connections, so Prizora won't trust it."};
+  if((Array.isArray(d.plugins)&&d.plugins.length>500) ||
+     (Array.isArray(d.assistants)&&d.assistants.length>500) ||
+     (Array.isArray(d.memories)&&d.memories.length>10000))
+    return {ok:false, error:"That backup claims an impossible number of plugins, assistants or memories, so Prizora won't trust it."};
+  var totalMessages = 0;
+  for(var ci=0;ci<d.chats.length;ci++){
+    var cm = d.chats[ci] && d.chats[ci].messages;
+    if(Array.isArray(cm)){
+      if(cm.length>50000)
+        return {ok:false, error:"That backup claims a chat with an impossible number of messages, so Prizora won't trust it."};
+      totalMessages += cm.length;
+      if(totalMessages>1000000)
+        return {ok:false, error:"That backup claims an impossible number of messages, so Prizora won't trust it."};
+    }
+  }
   var media = {};
   if(obj.media && typeof obj.media==="object" && !Array.isArray(obj.media)){
     var names = Object.keys(obj.media);
@@ -6464,8 +6608,7 @@ function validateBackup(obj){
     appVersion:String(obj.appVersion||""), createdAt:+obj.createdAt||0,
     /* From the fields themselves, not the file's claim (0.99.14):
        a file saying "no keys" while carrying keys must say so. */
-    includesKeys:secretFields(d).some(function(f){
-      return typeof f.obj[f.key]==="string" && !!f.obj[f.key]; }),
+    includesKeys:backupIncludesKeys(d),
     refusedSecrets:+obj.refusedSecrets||0,
     droppedHeaders:droppedHeaders,
     data:migrateDB(d), media:media, files:files};
@@ -6548,6 +6691,14 @@ function carryOverKeys(current, incoming){
 function mergeDbs(current, incoming){
   var db = JSON.parse(JSON.stringify(current));
   var inc = JSON.parse(JSON.stringify(incoming));
+  /* Caps and the future-date clamp apply to what merge STORES
+     (batch 4), not only to the comparison: a merged chat dated
+     next year used to win every later merge too. */
+  var mergeCap = Date.now()+86400000;
+  (inc.chats||[]).forEach(function(c){
+    if(c && +c.updated>mergeCap) c.updated = mergeCap;
+    if(c && +c.created>mergeCap) c.created = mergeCap;
+  });
   function byId(list){ var m={}; (list||[]).forEach(function(x){ if(x&&x.id) m[x.id]=x; }); return m; }
   var conns = byId(db.connections);
   (inc.connections||[]).forEach(function(c){
@@ -6600,6 +6751,11 @@ function mergeDbs(current, incoming){
         && String(curVoice.serverUrl||"")===String(incVoice.serverUrl||""))
       curVoice.serverKey=incVoice.serverKey;
   }catch(e){}
+  db.chats = (db.chats||[]).slice(0,20000);
+  db.connections = (db.connections||[]).slice(0,1000);
+  db.plugins = (db.plugins||[]).slice(0,500);
+  db.assistants = (db.assistants||[]).slice(0,500);
+  db.memories = (db.memories||[]).slice(0,200);
   return db;
 }
 /* What the import preview must show before anything changes
@@ -6615,10 +6771,10 @@ function importPreviewLines(current, backup, mode){
     if(list.length>20) lines.push("…and "+(list.length-20)+" more");
   }
   cap(d.connections||[], function(c){
-    return "Connection: "+(c.name||"Unnamed")+" — "+(c.baseUrl||"");
+    return "Connection: "+(c.name||"Unnamed")+" — "+redactUrlCredentials(c.baseUrl||"");
   });
   cap(d.plugins||[], function(pl){
-    return "Plugin: "+(pl.name||"Unnamed")+" — "+(pl.url||"")+
+    return "Plugin: "+(pl.name||"Unnamed")+" — "+redactUrlCredentials(pl.url||"")+
       (pl.enabled===false ? " (off)" : " (on)");
   });
   var inc = (d.settings||{}), mine = (cur.settings||{});
@@ -7130,7 +7286,11 @@ if(typeof module!=="undefined" && module.exports){
     mergeDbs:mergeDbs, encryptBackup:encryptBackup,
     decryptBackup:decryptBackup, bytesToB64:bytesToB64,
     b64ToBytes:b64ToBytes, BACKUP_FORMAT:BACKUP_FORMAT,
-    redactSecrets:redactSecrets, thinkingSupportNote:thinkingSupportNote,
+    redactSecrets:redactSecrets,
+    stripUrlCredentials:stripUrlCredentials,
+    urlHasCredentials:urlHasCredentials,
+    redactUrlCredentials:redactUrlCredentials,
+    backupIncludesKeys:backupIncludesKeys, thinkingSupportNote:thinkingSupportNote,
     cleartextKeyWarning:cleartextKeyWarning,cleartextPublicVoice:cleartextPublicVoice,isPrivateVoiceHost:isPrivateVoiceHost,
     isContextOverflow:isContextOverflow,
     CONTEXT_OVERFLOW_MESSAGE:CONTEXT_OVERFLOW_MESSAGE,
@@ -7172,7 +7332,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.16";
+var VERSION = "0.99.17";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -7349,7 +7509,8 @@ function openBackupSecrets(obj, ownSafetyCopy){
 }
 var mediaCache = {};
 var backupUi = {keys:"none", busy:"", error:"", done:"", preview:null,
-                envelope:null, importMode:"merge"};
+                envelope:null, importMode:"merge", gen:0, applying:false,
+                exportGen:0};
 function nativeStorageBackend(){
   if(!nativeHas("storageRead") || !nativeHas("storageWrite")) return null;
   return {
@@ -7598,8 +7759,18 @@ function mediaDataUrl(u){
   if(mediaCache[name]) return mediaCache[name];
   var b64 = storageBackend.readB64("media/"+name);
   if(!b64) return null;
-  if(Object.keys(mediaCache).length>48) mediaCache = {};
-  return mediaCache[name] = "data:"+mimeForMediaName(name)+";base64,"+b64;
+  /* Byte budget, not a count (batch 4): 48 photos at ~2 MB of
+     base64 each was a decoded cache no phone needed. Oldest go
+     first; the file is still there to re-read. */
+  var url = "data:"+mimeForMediaName(name)+";base64,"+b64;
+  var held = 0;
+  Object.keys(mediaCache).forEach(function(k){ held += mediaCache[k].length; });
+  while(held + url.length > 16000000 && Object.keys(mediaCache).length){
+    var oldest = Object.keys(mediaCache)[0];
+    held -= mediaCache[oldest].length; delete mediaCache[oldest];
+  }
+  if(url.length<=16000000) mediaCache[name] = url;
+  return url;
 }
 function connById(id){ return DB.connections.find(c=>c.id===id) || null; }
 /* A connection's nickname plus what it really is, when they differ —
@@ -7972,7 +8143,8 @@ function readVoiceServerFields(){
   var v = DB.settings.voice;
   if(el("vs-url")){
     var raw = el("vs-url").value.trim();
-    v.serverUrl = raw ? (normalizeVoiceServerUrl(raw) || raw) : "";
+    v.serverUrl = raw ? (normalizeVoiceServerUrl(raw) ||
+      stripUrlCredentials(raw)) : "";
   }
   if(el("vs-key")) v.serverKey = el("vs-key").value.trim();
   if(el("vs-model")) v.serverModel = el("vs-model").value.trim() || "kokoro";
@@ -8082,22 +8254,26 @@ function voiceServerSectionHtml(s){
     '<button class="btn primary" data-act="voice-test">Test voice</button></div>'+
     voiceServerGuideHtml();
 }
-function saveTextFileUi(filename, mime, text){
+function saveTextFileUi(filename, mime, text, onDone){
   if(nativeHas("saveTextFile")){
     if(!claimFileWaiter((type,p)=>{
-      if(type==="saved") toast("Saved "+filename);
+      if(onDone) onDone(type, p);
+      else if(type==="saved") toast("Saved "+filename);
       else if(type==="error") toast(p.message || "That file could not be saved.");
     })){
       toast("Still making the last file \u2014 one at a time");
-      return;
+      if(onDone) onDone("busy", {});
+      return false;
     }
     nativeCall("saveTextFile", filename, mime, text);
-    return;
+    return true;
   }
   /* Desktop fallback: a normal download. */
   var a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob([text],{type:mime})); a.download=filename; a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+  if(onDone) onDone("saved", {});
+  return true;
 }
 function shareOrCopy(title, text){
   if(nativeHas("shareText")){ nativeCall("shareText", title, text); return; }
@@ -10737,10 +10913,20 @@ function attachmentTextOf(f){
   if(!f.stored || !/^[A-Za-z0-9._-]{1,120}$/.test(f.stored) ||
      f.stored.indexOf("..")>=0 || !storageBackend) return null;
   if(attachmentTextCache[f.stored]!==undefined) return attachmentTextCache[f.stored];
-  var text = storageBackend.read("attachments/"+f.stored);
-  if(Object.keys(attachmentTextCache).length>12) attachmentTextCache = {};
-  attachmentTextCache[f.stored] = (text===null || text===undefined) ? null : String(text);
-  return attachmentTextCache[f.stored];
+  var text = storageBackend ? storageBackend.read("attachments/"+f.stored) : null;
+  var value = (text===null || text===undefined) ? null : String(text);
+  /* Byte budget like the photo cache (batch 4). */
+  var heldChars = 0;
+  Object.keys(attachmentTextCache).forEach(function(k){
+    heldChars += (attachmentTextCache[k]||"").length; });
+  while(value && heldChars + value.length > 8000000 &&
+        Object.keys(attachmentTextCache).length){
+    var oldestKey = Object.keys(attachmentTextCache)[0];
+    heldChars -= (attachmentTextCache[oldestKey]||"").length;
+    delete attachmentTextCache[oldestKey];
+  }
+  if(!value || value.length<=8000000) attachmentTextCache[f.stored] = value;
+  return value;
 }
 function fileChipHtml(f, act, attrs, removeAct, index){
   return '<div class="filechip"><button class="filemain" data-act="'+act+'" '+attrs+
@@ -10990,6 +11176,9 @@ function assistantChat(){
    full disk leaves it waiting instead of lost. */
 function syncAssistantChats(opts){
   opts = opts||{};
+  /* Never adopt (and save) under an import in flight (batch 4):
+     the inbox keeps its chats until the import settles. */
+  if(backupUi.applying) return [];
   if(storageMode!=="native" || !storageBackend) return [];
   var names = [];
   try{ names = (storageBackend.list("assistant")||[])
@@ -11256,7 +11445,15 @@ function beginUpdateDownload(r){
   updateUi.total = r.asset.size||0;
   updateUi.error = ""; updateUi.note = ""; updateUi.needsPermission = false;
   refreshUpdateUi();
-  nativeCall("downloadUpdate", r.asset.url, String(r.asset.size||0), r.version);
+  /* Download ack (batch 4): if the shell refused (already busy,
+     bridge gone) the UI must not sit at "downloading" for ever. */
+  var ack = nativeCall("downloadUpdate", r.asset.url,
+                       String(r.asset.size||0), r.version);
+  if(ack!==true){
+    updateUi.downloading = false;
+    updateUi.error = "The download could not start. Try again in a moment.";
+    refreshUpdateUi();
+  }
 }
 function installDownloadedUpdate(){
   var result = nativeCall("installUpdate");
@@ -11483,6 +11680,42 @@ function storageUsage(){
   u.plugins = JSON.stringify(DB.plugins||[]).length;
   return u;
 }
+/* Files a sweep must never eat (batch 4): anything named by the
+   pre-import safety copy (undo would break), by a chat's .bak
+   (recovery would break), or by a waiting assistant-inbox chat
+   (adoption would break) counts as used, exactly like a chat. */
+function sweepProtectedRefs(){
+  var media = {}, files = {};
+  function take(db){
+    if(!db || typeof db!=="object") return;
+    Object.keys(referencedMedia(db)).forEach(function(n){ media[n]=1; });
+    Object.keys(referencedAttachments(db)).forEach(function(n){ files[n]=1; });
+  }
+  try{
+    var snap = JSON.parse(preImportText()||"null");
+    if(snap) take(snap.data||snap);
+  }catch(e){}
+  if(storageBackend && storageMode==="native"){
+    (storageBackend.list("chats")||[]).forEach(function(name){
+      if(!/\.json\.bak$/.test(name)) return;
+      try{
+        var chat = JSON.parse(storageBackend.read("chats/"+name)||"null");
+        if(chat) take({chats:[chat]});
+      }catch(e){}
+    });
+    (storageBackend.list("assistant")||[]).forEach(function(name){
+      if(!/\.json(\.bak)?$/.test(name)) return;
+      try{
+        var w = JSON.parse(storageBackend.read("assistant/"+name)||"null");
+        if(w && w.chat) take({chats:[w.chat]});
+      }catch(e){}
+    });
+    /* Archive files on disk name their media in the chat metadata,
+       already counted; an archive whose chat is in the snapshot
+       or a .bak is counted through take() above. */
+  }
+  return {media:media, files:files};
+}
 function unusedAttachments(){
   if(!storageBackend || storageMode!=="native") return [];
   var used = referencedAttachments(DB);
@@ -11496,8 +11729,12 @@ function unusedAttachments(){
   pendingFiles.forEach(function(f){ if(f.stored) used[f.stored]=1; });
   attachmentQueue.forEach(function(item){
     if(item.file && item.file.stored) used[item.file.stored]=1; });
+  var prot = sweepProtectedRefs().files;
+  Object.keys(prot).forEach(function(n){ used[n]=1; });
+  /* .bak copies count too (batch 4): the sweep deletes them with
+     their file, so the number shown must include them. */
   return (storageBackend.list("attachments")||[]).filter(function(n){
-    return !used[n] && !/\.bak$/.test(n);
+    return !used[n.replace(/\.bak$/,"")];
   });
 }
 function unusedPhotos(){
@@ -11512,11 +11749,19 @@ function unusedPhotos(){
       var n=mediaRefName(u); if(n) used[n]=1; });
   });
   pendingPhotos.forEach(function(u){ var n=mediaRefName(u); if(n) used[n]=1; });
+  var protM = sweepProtectedRefs().media;
+  Object.keys(protM).forEach(function(n){ used[n]=1; });
   return (storageBackend.list("media")||[]).filter(function(n){
-    return !used[n] && !/\.bak$/.test(n);
+    return !used[n.replace(/\.bak$/,"")];
   });
 }
 async function exportBackup(share){
+  if(stream || busyTask || L){
+    backupUi.error="A reply, condense or live call is still running. "+
+      "Wait for it to finish, then export — a backup taken mid-reply "+
+      "could miss the end of it.";
+    return renderSettings();
+  }
   backupUi.error=""; backupUi.done="";
   var includeKeys = backupUi.keys!=="none";
   var backup = currentBackup(includeKeys);
@@ -11533,22 +11778,51 @@ async function exportBackup(share){
   }
   var text = JSON.stringify(out, null, backupUi.keys==="encrypted" ? 2 : 0);
   var counts = backupCounts(backup);
-  backupUi.done = counts.chats+" chats, "+counts.photos+" photos, "+
+  var summary = counts.chats+" chats, "+counts.photos+" photos, "+
     (counts.files ? counts.files+" attached file"+(counts.files===1?"":"s")+", " : "")+
     counts.connections+" connections"+(includeKeys ? ", keys included" : ", no keys")+
     " · "+fmtSize(text.length)+
     (backup.missingPhotos ? " · "+backup.missingPhotos+" photo file(s) were already missing and could not be included" : "")+
     (backup.missingFiles ? " · "+backup.missingFiles+" attached file(s) were already missing and could not be included" : "")+
     (backup.missingArchives ? " · "+backup.missingArchives+" condense archive(s) could not be read and are not in this file" : "")+".";
-  if(share && nativeHas("shareBackupFile")) nativeCall("shareBackupFile", text);
-  else saveTextFileUi(backupFilename(), "application/json", text);
+  /* Release the decoded copies before the save (batch 4 peak):
+     only the text and the summary are needed from here. */
+  backup = null; out = null;
+  /* Success is claimed only after the save/share really lands
+     (batch 4): a cancelled picker is not an export. */
+  backupUi.busy = share ? "Preparing to share…" : "Saving…";
+  var exportGen = ++backupUi.exportGen;
   renderSettings();
+  function settled(type, p){
+    if(exportGen!==backupUi.exportGen) return; /* newer export/UI wins */
+    backupUi.busy = "";
+    if(type==="saved" || type==="shared"){
+      backupUi.done = summary; backupUi.error = "";
+    } else if(type==="cancelled"){
+      backupUi.done = "";
+      backupUi.error = "Nothing was saved — the save was cancelled.";
+    } else if(type!=="busy"){
+      backupUi.done = "";
+      backupUi.error = (p && p.message) ||
+        "That backup could not be saved. Nothing was exported.";
+    }
+    renderSettings();
+  }
+  if(share && nativeHas("shareBackupFile")){
+    if(!claimFileWaiter(settled)){
+      backupUi.busy=""; renderSettings(); return;
+    }
+    nativeCall("shareBackupFile", text);
+  } else {
+    saveTextFileUi(backupFilename(), "application/json", text, settled);
+  }
 }
 function importError(msg){
   backupUi.error = msg; backupUi.preview=null; backupUi.envelope=null;
   renderSettings();
 }
-function offerImport(obj){
+function offerImport(obj, gen){
+  if(gen!==undefined && gen!==backupUi.gen) return; /* stale read */
   if(obj && obj.format===BACKUP_FORMAT && obj.encrypted){
     backupUi.envelope = obj; backupUi.preview=null; backupUi.error="";
     return renderSettings();
@@ -11561,19 +11835,24 @@ function offerImport(obj){
 }
 function readImportFile(file){
   if(!file) return;
+  var gen = ++backupUi.gen;
   if(file.size && file.size>600000000){
     return importError("That backup file is too large for Prizora to open safely. Nothing on this phone was changed.");
   }
   backupUi.busy="Reading that file…"; backupUi.error=""; backupUi.done="";
   renderSettings();
   function done(text){
+    if(gen!==backupUi.gen) return;
     backupUi.busy="";
     var obj;
     try{ obj = JSON.parse(text); }
     catch(e){ return importError("That file couldn't be read as a backup — it may be cut short or not JSON at all. Nothing on this phone was changed."); }
-    offerImport(obj);
+    text = null;   /* release the raw copy (batch 4 peak) */
+    offerImport(obj, gen);
+    obj = null;
   }
-  function fail(){ backupUi.busy=""; importError("That file could not be opened. Nothing on this phone was changed."); }
+  function fail(){ if(gen!==backupUi.gen) return;
+    backupUi.busy=""; importError("That file could not be opened. Nothing on this phone was changed."); }
   if(file.text) file.text().then(done, fail);
   else {
     var r = new FileReader();
@@ -11582,41 +11861,127 @@ function readImportFile(file){
     r.readAsText(file);
   }
 }
+/* Safety copy, staged (batch 4): the new snapshot lands in
+   pre-import.next.json and only replaces pre-import.json once the
+   import it guards has fully succeeded. A failed import therefore
+   never overwrites the previous undo, and undoing itself stages a
+   snapshot of the current state, so undo swaps instead of
+   destroying. A snapshot that could not read a condense archive
+   is incomplete -- undo would lose those originals -- so it
+   refuses and the import does not start. */
 function safetySnapshot(){
-  /* Keys included, because undo must put everything back -- and
-     encrypted like everywhere else on the phone (0.11.0), locked
-     ones preserved byte for byte. This copy never leaves the phone;
-     an exported backup is the one with choices. */
   var backup = currentBackup(true);
+  if(backup.missingArchives) return false;
   backup.data = secretVault.encryptedCopy(backup.data);
   var text = JSON.stringify(backup);
+  backup = null;
   if(storageBackend && storageMode==="native"){
-    var ok = storageBackend.write("backups/pre-import.json", text);
-    if(ok) scrubPlaintextBak(storageBackend, "backups/pre-import.json", text, true);
+    var ok = storageBackend.write("backups/pre-import.next.json", text);
+    if(ok) scrubPlaintextBak(storageBackend,
+      "backups/pre-import.next.json", text, true);
     return ok;
   }
-  try{ localStorage.setItem("prizora.preimport", text); return true; }
+  try{ localStorage.setItem("prizora.preimport.next", text); return true; }
   catch(e){ return false; }
+}
+function promoteSafetySnapshot(){
+  if(storageBackend && storageMode==="native"){
+    var text = storageBackend.read("backups/pre-import.next.json");
+    if(text==null) return false;
+    var ok = storageBackend.write("backups/pre-import.json", text);
+    if(ok){
+      scrubPlaintextBak(storageBackend, "backups/pre-import.json", text, true);
+      storageBackend.del("backups/pre-import.next.json");
+      storageBackend.del("backups/pre-import.next.json.bak");
+    }
+    return ok;
+  }
+  try{
+    var next = localStorage.getItem("prizora.preimport.next");
+    if(next==null) return false;
+    localStorage.setItem("prizora.preimport", next);
+    localStorage.removeItem("prizora.preimport.next");
+    return true;
+  }catch(e){ return false; }
+}
+function dropStagedSnapshot(){
+  if(storageBackend && storageMode==="native"){
+    storageBackend.del("backups/pre-import.next.json");
+    storageBackend.del("backups/pre-import.next.json.bak");
+  } else {
+    try{ localStorage.removeItem("prizora.preimport.next"); }catch(e){}
+  }
 }
 function preImportText(){
   if(storageBackend && storageMode==="native")
     return storageBackend.read("backups/pre-import.json");
   try{ return localStorage.getItem("prizora.preimport"); }catch(e){ return null; }
 }
+/* A renamed import file must still be a name the rest of the app
+   accepts (batch 4): base truncated so base + "-" + uid + ext
+   stays inside the 120-char reference cap. */
+function importRenameTarget(name){
+  var dot = name.lastIndexOf(".");
+  var ext = dot>0 ? name.slice(dot) : "";
+  var base = dot>0 ? name.slice(0,dot) : name;
+  var suffix = "-"+uid();
+  var room = 120 - suffix.length - ext.length;
+  if(base.length>room) base = base.slice(0, Math.max(1,room));
+  return base+suffix+ext;
+}
 /* Apply a validated backup. Photos land first, the database changes
    only once they are safe, and a photo that is in neither the backup
    nor the phone becomes a plain "had a photo" note instead of a
-   broken reference. Returns an error string, or "" on success. */
-function applyImport(backup, mode, skipSnapshot){
-  if(stream || busyTask)
-    return "A reply or condense is still running. Wait for it to finish, then import — importing now could lose it.";
-  if(!skipSnapshot && !safetySnapshot())
-    return "Prizora couldn't take its safety copy of what's on the phone first, so the import was stopped. Free some space and try again.";
+   broken reference. Returns an error string, or "" on success.
+   Atomicity (batch 4): every file this import creates is tracked;
+   on any failure the previous database is restored in memory and
+   re-saved, files the import created are deleted (so a later load
+   cannot adopt its chat files as orphans), and the staged safety
+   copy is dropped, leaving the previous undo intact. */
+function applyImport(backup, mode, ownSafetyCopy){
+  if(backupUi.applying)
+    return "An import is already running. Wait for it to finish.";
+  if(stream || busyTask || L)
+    return "A reply, condense or live call is still running. Wait for it to finish, then import — importing now could lose it.";
+  /* A pill chat still open owns its inbox file; importing under it
+     would let its next save resurrect a replaced chat (batch 4). */
+  try{
+    var active = JSON.parse(nativeCall("assistantActiveChats")||"[]")||[];
+    if(Array.isArray(active) && active.length)
+      return "The assistant pill still has a chat open. Close it first, then import — importing now could lose that chat.";
+  }catch(e){}
+  syncAssistantChats({quiet:true});
+  backupUi.applying = true;
+  try{
+    return applyImportInner(backup, mode, ownSafetyCopy);
+  } finally {
+    backupUi.applying = false;
+  }
+}
+function applyImportInner(backup, mode, ownSafetyCopy){
+  if(!safetySnapshot())
+    return "Prizora couldn't take a complete safety copy of what's on the phone first (a condense archive may be unreadable, or storage is full), so the import was stopped. Nothing was changed.";
+  var previousDB = DB;
+  var created = [];   /* paths this import brought into being */
+  function noteCreated(path){
+    if(storageBackend && storageMode==="native" &&
+       storageBackend.size(path)<0) created.push(path);
+  }
+  function rollback(message){
+    DB = previousDB;
+    storageCache = {hashes:{}}; mediaCache = {}; attachmentTextCache = {};
+    created.forEach(function(path){
+      storageBackend.del(path); storageBackend.del(path+".bak");
+    });
+    dropStagedSnapshot();
+    /* Put the old files back where the import overwrote them;
+       best effort -- the safety copy is the backstop, and the
+       banner says so if this save also fails. */
+    save();
+    return message;
+  }
   var incoming = JSON.parse(JSON.stringify(backup.data));
   var media = backup.media||{}, backupFiles = backup.files||{};
-  /* Attachment records from a file are untrusted like everything
-     else in it: names, kinds, counts and stored paths are rebuilt,
-     never believed. */
   eachChatMessage(incoming, function(m){
     if(Array.isArray(m.files)){
       m.files = m.files.map(normalizeAttachment).filter(Boolean)
@@ -11631,23 +11996,34 @@ function applyImport(backup, mode, skipSnapshot){
       if(!p) continue;
       var target = names[i];
       var existing = storageBackend.size("media/"+target);
-      if(existing>=0 && existing!==p.bytes){
-        /* Same name, different photo: never overwrite the phone's. */
-        var dot = target.lastIndexOf(".");
-        target = (dot>0 ? target.slice(0,dot) : target)+"-"+uid()
-          +(dot>0 ? target.slice(dot) : "");
+      /* Same name, same size, different photo is still a different
+         photo (batch 4): compare content, not just length. */
+      if(existing>=0 && (existing!==p.bytes ||
+          storageBackend.readB64("media/"+target)!==p.b64)){
+        target = importRenameTarget(target);
         mediaRename[names[i]] = target;
       }
-      if(storageBackend.size("media/"+target)!==p.bytes &&
-         !storageBackend.writeB64("media/"+target, p.b64))
-        return "A photo from the backup could not be written — the phone's storage may be full. Your chats were not changed.";
+      if(storageBackend.size("media/"+target)!==p.bytes){
+        noteCreated("media/"+target);
+        if(!storageBackend.writeB64("media/"+target, p.b64))
+          return rollback("A photo from the backup could not be written — the phone's storage may be full. Your chats were not changed.");
+      }
     }
-    if(Object.keys(mediaRename).length) eachChatMessage(incoming, function(m){
-      if(Array.isArray(m.images)) m.images = m.images.map(function(u){
-        var n = mediaRefName(u);
-        return n && mediaRename[n] ? MEDIA_REF+mediaRename[n] : u;
+    if(Object.keys(mediaRename).length){
+      eachChatMessage(incoming, function(m){
+        if(Array.isArray(m.images)) m.images = m.images.map(function(u){
+          var n = mediaRefName(u);
+          return n && mediaRename[n] ? MEDIA_REF+mediaRename[n] : u;
+        });
       });
-    });
+      /* Archive metadata names its photos too (batch 4). */
+      (incoming.chats||[]).forEach(function(c){
+        (c.condenseArchives||[]).forEach(function(a){
+          if(Array.isArray(a.media))
+            a.media = a.media.map(function(n){ return mediaRename[n]||n; });
+        });
+      });
+    }
     eachChatMessage(incoming, function(m){
       if(!Array.isArray(m.images)) return;
       m.images = m.images.filter(function(u){
@@ -11663,22 +12039,50 @@ function applyImport(backup, mode, skipSnapshot){
       var ftarget = fileNames[j];
       var fexisting = storageBackend.read("attachments/"+ftarget);
       if(fexisting!=null && fexisting!==backupFiles[fileNames[j]]){
-        ftarget = fileNames[j]+"-"+uid();
+        ftarget = importRenameTarget(fileNames[j]);
         fileRename[fileNames[j]] = ftarget;
       }
-      if(storageBackend.size("attachments/"+ftarget)<0 &&
-         !storageBackend.write("attachments/"+ftarget, backupFiles[fileNames[j]]))
-        return "An attached document from the backup could not be written — the phone's storage may be full. Your chats were not changed.";
+      if(storageBackend.size("attachments/"+ftarget)<0){
+        noteCreated("attachments/"+ftarget);
+        if(!storageBackend.write("attachments/"+ftarget, backupFiles[fileNames[j]]))
+          return rollback("An attached document from the backup could not be written — the phone's storage may be full. Your chats were not changed.");
+      }
     }
-    if(Object.keys(fileRename).length) eachChatMessage(incoming, function(m){
-      filesOf(m).forEach(function(f){
-        if(f.stored && fileRename[f.stored]) f.stored = fileRename[f.stored];
+    if(Object.keys(fileRename).length){
+      eachChatMessage(incoming, function(m){
+        filesOf(m).forEach(function(f){
+          if(f.stored && fileRename[f.stored]) f.stored = fileRename[f.stored];
+        });
       });
-    });
+      (incoming.chats||[]).forEach(function(c){
+        (c.condenseArchives||[]).forEach(function(a){
+          if(Array.isArray(a.files))
+            a.files = a.files.map(function(n){ return fileRename[n]||n; });
+        });
+      });
+    }
     eachChatMessage(incoming, function(m){
       filesOf(m).forEach(function(f){
         if(f.stored && storageBackend.size("attachments/"+f.stored)<0) f.missing = true;
         else if(f.stored) delete f.missing;
+      });
+    });
+    /* Chat/archive files the imported database will create, so a
+       failed save can remove them instead of leaving orphans the
+       next load adopts as if the import had succeeded. */
+    var beforeChats = {};
+    (storageBackend.list("chats")||[]).forEach(function(n){
+      beforeChats[n]=1; });
+    var mergedPreview = mode==="merge"
+      ? mergeDbs(previousDB, incoming) : incoming;
+    (mergedPreview.chats||[]).forEach(function(c){
+      var f = chatFileName(c.id);
+      if(!beforeChats[f]) created.push("chats/"+f);
+      (c.condenseArchives||[]).forEach(function(a){
+        if(Array.isArray(a.messages)){
+          var ap = condenseArchivePath(c.id, a.id);
+          if(storageBackend.size(ap)<0) created.push(ap);
+        }
       });
     });
   } else {
@@ -11699,32 +12103,26 @@ function applyImport(backup, mode, skipSnapshot){
       });
     });
   }
-  DB = migrateDB(mode==="merge" ? mergeDbs(DB, incoming)
-                                : carryOverKeys(DB, incoming));
+  DB = migrateDB(mode==="merge" ? mergeDbs(previousDB, incoming)
+                                : carryOverKeys(previousDB, incoming));
+  incoming = null;
   /* Imported phone-access switches never turn on by themselves
-     (0.99.14): a replace forces every kind off and the user
-     re-enables what they want. Undoing an import (skipSnapshot)
-     restores this phone's own safety copy, switches included. */
-  if(mode!=="merge" && !skipSnapshot && DB.settings.phoneAccess)
+     (0.99.14): a replace forces every kind off; undoing restores
+     this phone's own safety copy, switches included. */
+  if(mode!=="merge" && !ownSafetyCopy && DB.settings.phoneAccess)
     Object.keys(DB.settings.phoneAccess).forEach(function(k){
       DB.settings.phoneAccess[k] = false; });
   if(!chatById(DB.activeChatId))
     DB.activeChatId = DB.chats[0] ? DB.chats[0].id : null;
   storageCache = {hashes:{}}; mediaCache = {}; attachmentTextCache = {};
   if(!save())
-    return "The backup is loaded, but saving it failed — see the banner at the top. Free some space and tap Retry before closing Prizora.";
-  /* The native deny list agrees with the imported switches
-     (audit 0.99.16): a replace denies everything it forced off;
-     an undo re-allows only what this phone's own copy had on. */
+    return rollback("The backup could not be saved, so the import was rolled back — your chats are as they were. Free some space and try again.");
   if(DB.settings.phoneAccess)
     Object.keys(DB.settings.phoneAccess).forEach(function(k){
       if(DB.settings.phoneAccess[k]===true){
         if(nativeHas("phoneOn")) nativeCall("phoneOn", k);
       } else if(nativeHas("phoneOff")) nativeCall("phoneOff", k);
     });
-  /* Only after the imported database is safely saved: archive files
-     no chat names any more (a replace that removed their chat) go,
-     rather than taking space no screen can reach. */
   if(storageBackend && storageMode==="native"){
     var keepPaths = {};
     DB.chats.forEach(function(c){
@@ -11739,6 +12137,8 @@ function applyImport(backup, mode, skipSnapshot){
       });
     });
   }
+  /* Only now does the staged safety copy become the undo. */
+  promoteSafetySnapshot();
   return "";
 }
 function storageSectionHtml(){
@@ -11875,6 +12275,15 @@ function storageSectionHtml(){
         '<button class="btn danger" data-act="storage-delete-corrupt">Delete it</button></div>';
   }
   return h;
+}
+function exportOldCopy(){
+  var oldRaw = legacyRaw();
+  if(oldRaw){
+    try{ var oldDb = JSON.parse(oldRaw);
+         createSecretVault(secretCodec).decryptDb(oldDb);
+         oldRaw = JSON.stringify(oldDb); }catch(e){}
+    saveTextFileUi("prizora-old-storage.json", "application/json", oldRaw);
+  }
 }
 function attachBackupFileInput(){
   var f = el("backup-file");
@@ -12501,7 +12910,7 @@ function readSearchFields(){
     if(svc.keys[svc.kind]!==undefined) svc.keys[svc.kind]=el("svc-key").value.trim();
     svc.apiKey=svc.keys[svc.kind]||"";
   }
-  if(el("svc-url")) svc.url=el("svc-url").value.trim();
+  if(el("svc-url")) svc.url=stripUrlCredentials(el("svc-url").value.trim());
   save();
 }
 
@@ -13987,7 +14396,7 @@ function renderOverlay(){
   if(k==="rename"){
     var ch3=chatById(overlay.id); if(!ch3) return closeOverlay();
     $ov.innerHTML = sheet("Rename chat",
-      '<input class="field" id="rename-field" value="'+esc(ch3.title||"")+'" autocomplete="off">'+
+      '<input class="field" id="rename-field" maxlength="200" value="'+esc(ch3.title||"")+'" autocomplete="off">'+
       '<div class="btnrow" style="margin-top:16px"><button class="btn" data-act="close-overlay">Cancel</button>'+
       '<button class="btn primary" data-act="save-rename" data-id="'+ch3.id+'">Save</button></div>');
     setTimeout(()=>{ var f=el("rename-field"); if(f){f.focus();f.select();} },60);
@@ -15458,6 +15867,7 @@ document.addEventListener("click", function(e){
       } else doRebuild();
       break; }
     case "backup-keys":
+      backupUi.exportGen++;
       backupUi.keys=t.getAttribute("data-v"); backupUi.error=""; renderSettings(); break;
     case "backup-export": case "backup-share": {
       var shareIt = act==="backup-share";
@@ -15473,25 +15883,32 @@ document.addEventListener("click", function(e){
     case "backup-import-mode":
       backupUi.importMode=t.getAttribute("data-v"); renderSettings(); break;
     case "backup-cancel-import":
-      backupUi.preview=null; backupUi.envelope=null; backupUi.error=""; renderSettings(); break;
+      backupUi.gen++;   /* a late read/unlock lands nowhere */
+      backupUi.preview=null; backupUi.envelope=null; backupUi.error=""; backupUi.busy=""; renderSettings(); break;
     case "backup-unlock": {
       var env = backupUi.envelope, pw = el("import-pw") ? el("import-pw").value : "";
       if(!env) break;
       if(!pw){ backupUi.error="Type the password that backup was exported with."; renderSettings(); break; }
+      var unlockGen = ++backupUi.gen;
       backupUi.busy="Unlocking…"; backupUi.error=""; renderSettings();
       decryptBackup(env, pw).then(function(obj){
-        backupUi.busy=""; offerImport(obj);
+        if(unlockGen!==backupUi.gen) return;
+        backupUi.busy=""; offerImport(obj, unlockGen);
       }, function(e){
+        if(unlockGen!==backupUi.gen) return;
         backupUi.busy=""; backupUi.error=e.message; renderSettings();
       });
       break; }
     case "backup-apply": {
-      if(stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
+      if(stream || busyTask || L){ toast("Wait for the current reply, condense or live call to finish first"); break; }
+      if(backupUi.applying) break;   /* double-tap applies once */
       var pv = backupUi.preview;
       if(!pv) break;
       var doApply = function(){
+        if(backupUi.applying) return;
+        backupUi.preview=null;   /* released before apply: peak + no re-apply */
         var err = applyImport(pv, backupUi.importMode, false);
-        backupUi.preview=null;
+        pv = null;
         if(err) backupUi.error=err;
         else { backupUi.error="";
           backupUi.done=(backupUi.importMode==="merge" ? "Merged in. " : "Replaced. ")+
@@ -15507,7 +15924,8 @@ document.addEventListener("click", function(e){
       } else doApply();
       break; }
     case "storage-undo-import": {
-      if(stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
+      if(stream || busyTask || L){ toast("Wait for the current reply, condense or live call to finish first"); break; }
+      if(backupUi.applying) break;
       var snap = preImportText(), parsed = null;
       try{ parsed = JSON.parse(snap||"null"); }catch(e){}
       var valid = parsed && validateBackup(openBackupSecrets(parsed, true));
@@ -15524,21 +15942,55 @@ document.addEventListener("click", function(e){
       renderOverlay(); break; }
     case "storage-clear-photos": {
       var unused = unusedPhotos();
-      unused.forEach(function(n){ storageBackend.del("media/"+n); storageBackend.del("media/"+n+".bak"); });
-      backupUi.done="Deleted "+unused.length+" unused photo"+(unused.length===1?"":"s")+". Photos in chats were not touched.";
-      backupUi.error=""; renderSettings(); break; }
+      if(!unused.length) break;
+      overlay={kind:"confirm", title:"Delete unused photos?", yes:"Delete",
+        msg:unused.length+" photo file"+(unused.length===1?"":"s")+
+          " (backup copies included) that no chat, safety copy, "+
+          "recovery copy or waiting assistant chat names will be "+
+          "deleted for good. Photos in chats are not touched.",
+        run:function(){
+          renderOverlay();
+          var again = unusedPhotos();
+          again.forEach(function(n){ storageBackend.del("media/"+n);
+            storageBackend.del("media/"+n+".bak"); });
+          mediaCache = {};
+          backupUi.done="Deleted "+again.length+" unused photo file"+
+            (again.length===1?"":"s")+". Photos in chats were not touched.";
+          backupUi.error=""; renderSettings();
+        }};
+      renderOverlay(); break; }
     case "storage-clear-files": {
       var unusedF = unusedAttachments();
-      unusedF.forEach(function(n){ storageBackend.del("attachments/"+n); storageBackend.del("attachments/"+n+".bak"); });
-      attachmentTextCache = {};
-      backupUi.done="Deleted "+unusedF.length+" unused attached file"+(unusedF.length===1?"":"s")+". Documents in chats were not touched.";
-      backupUi.error=""; renderSettings(); break; }
+      if(!unusedF.length) break;
+      overlay={kind:"confirm", title:"Delete unused files?", yes:"Delete",
+        msg:unusedF.length+" attached file"+(unusedF.length===1?"":"s")+
+          " (backup copies included) that no chat, safety copy, "+
+          "recovery copy or waiting assistant chat names will be "+
+          "deleted for good. Documents in chats are not touched.",
+        run:function(){
+          renderOverlay();
+          var againF = unusedAttachments();
+          againF.forEach(function(n){ storageBackend.del("attachments/"+n);
+            storageBackend.del("attachments/"+n+".bak"); });
+          attachmentTextCache = {};
+          backupUi.done="Deleted "+againF.length+" unused attached file"+
+            (againF.length===1?"":"s")+". Documents in chats were not touched.";
+          backupUi.error=""; renderSettings();
+        }};
+      renderOverlay(); break; }
     case "storage-clear-models":
       DB.connections.forEach(function(x){ x.knownModels=[]; });
       DB.settings.modelContexts={}; modelCache={};
       if(save()){ backupUi.done="Remembered model lists forgotten. Your curated models, names and context limits you set yourself are untouched."; backupUi.error=""; }
       renderSettings(); break;
     case "storage-export-old": {
+      overlay={kind:"confirm", title:"Save the old copy?", yes:"Save it",
+        msg:"That old copy can contain your chats and keys exactly "+
+          "as they were stored then. Treat the saved file like a "+
+          "backup with keys: keep it somewhere only you can reach.",
+        run:function(){ renderOverlay(); exportOldCopy(); }};
+      renderOverlay(); break; }
+    case "storage-export-old-confirmed": {
       var oldRaw = legacyRaw();
       /* Asked for by name, so it leaves usable: this phone's
          ciphertext would be dead weight in a file, and a key that
@@ -15559,6 +16011,19 @@ document.addEventListener("click", function(e){
         }};
       renderOverlay(); break;
     case "storage-export-corrupt": {
+      overlay={kind:"confirm", title:"Save the unreadable copy?", yes:"Save it",
+        msg:"That unreadable copy can contain chats and keys in "+
+          "whatever form they were stored. Treat the saved file "+
+          "like a backup with keys.",
+        run:function(){
+          renderOverlay();
+          var bad2 = null;
+          try{ bad2 = localStorage.getItem(LS_KEY+".corrupt"); }catch(e){}
+          if(!bad2 && storageBackend) bad2 = storageBackend.read("recovery/core-corrupt.json");
+          if(bad2) saveTextFileUi("prizora-unreadable-copy.json", "application/json", bad2);
+        }};
+      renderOverlay(); break; }
+    case "storage-export-corrupt-confirmed": {
       var bad = null;
       try{ bad = localStorage.getItem(LS_KEY+".corrupt"); }catch(e){}
       if(!bad && storageBackend) bad = storageBackend.read("recovery/core-corrupt.json");
@@ -15729,7 +16194,7 @@ document.addEventListener("click", function(e){
       overlay={kind:"drawer", query:""}; renderOverlay(); break; }
     case "rename-chat": overlay={kind:"rename", id:id}; renderOverlay(); break;
     case "save-rename": {
-      var ch=chatById(id), v3=(el("rename-field").value||"").trim();
+      var ch=chatById(id), v3=(el("rename-field").value||"").trim().slice(0,200);
       if(ch && v3) ch.title=v3; save(); overlay=null; if(screen==="chat"){ renderChat(true); renderOverlay(); } else render(); break; }
     case "export-chat": overlay={kind:"export", id:id}; renderOverlay(); break;
     case "export-share": case "export-save": case "export-copy": {

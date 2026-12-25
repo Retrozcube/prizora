@@ -215,7 +215,9 @@ final class AssistantStore {
         if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) {
             return false;
         }
-        File temp = new File(dir, target.getName() + ".tmp");
+        File temp = new File(dir, target.getName() + ".tmp-"
+                + System.nanoTime() + "-"
+                + java.util.UUID.randomUUID().toString());
         File bak = new File(dir, target.getName() + ".bak");
         try {
             FileOutputStream out = new FileOutputStream(temp);
@@ -243,6 +245,12 @@ final class AssistantStore {
                 temp.delete();
                 return false;
             }
+            // Directory fsync: the rename survives power loss.
+            try {
+                java.io.FileInputStream din =
+                        new java.io.FileInputStream(dir);
+                try { din.getFD().sync(); } finally { din.close(); }
+            } catch (Exception ignored) { }
             return true;
         } catch (Exception e) {
             try {

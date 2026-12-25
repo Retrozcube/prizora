@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.retrozcube.prizora"
-    android:versionCode="75"
-    android:versionName="0.99.16">
+    android:versionCode="76"
+    android:versionName="0.99.17">
 
     <uses-sdk
         android:minSdkVersion="26"
