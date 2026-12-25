@@ -8,6 +8,7 @@ import java.nio.charset.CodingErrorAction;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -61,6 +62,45 @@ public final class FileExtract {
     public static final int MAX_TEXT_CHARS = 2000000;
     private static final int MAX_ZIP_TOTAL = 48 * 1024 * 1024;
     private static final int MAX_ZIP_ENTRY = 24 * 1024 * 1024;
+    private static final long MAX_ZIP_INFLATED = 128L * 1024 * 1024;
+    private static final int MAX_ZIP_ENTRIES = 10000;
+    private static final int MAX_SHARED_CHARS = 8 * 1024 * 1024;
+    private static final int MAX_SHARED_ITEM = 100000;
+
+    /** One extraction's remaining output allowance. Hostile files can
+     *  repeat a small stored string millions of times, so every
+     *  parser appends through a budget instead of building first and
+     *  capping after the memory has already been spent. */
+    static final class Budget {
+        int left;
+        boolean truncated;
+        Budget(int left) { this.left = Math.max(0, left); }
+        boolean append(StringBuilder out, String text) {
+            if (text == null || text.length() == 0) return left > 0;
+            if (text.length() <= left) {
+                out.append(text);
+                left -= text.length();
+                return true;
+            }
+            if (left > 0) {
+                int take = left;
+                if (take > 0 && Character.isHighSurrogate(text.charAt(take - 1))) take--;
+                out.append(text, 0, take);
+                left = 0;
+            }
+            truncated = true;
+            return false;
+        }
+        boolean append(StringBuilder out, char c) {
+            if (left <= 0) { truncated = true; return false; }
+            out.append(c); left--; return true;
+        }
+    }
+
+    private static final class ZipData {
+        final Map<String, byte[]> files = new LinkedHashMap<String, byte[]>();
+        boolean truncated;
+    }
 
     private static Result fail(String error) {
         Result r = new Result();
@@ -79,28 +119,42 @@ public final class FileExtract {
     }
 
     public static boolean looksLikeImage(String name, String mime, byte[] data) {
-        if (mime != null && mime.toLowerCase(Locale.US).startsWith("image/")
-                && !mime.toLowerCase(Locale.US).contains("svg")) {
-            return true;
-        }
-        if (data == null || data.length < 12) {
+        if (data == null || data.length < 12) return false;
+        String head = new String(data, 0, Math.min(1024, data.length),
+                Charset.forName("ISO-8859-1"));
+        // A provider can mislabel a document as a photo. The bytes win:
+        // PDFs, zip documents, old Office and RTF are never photos.
+        if (head.contains("%PDF-") || head.startsWith("{\rtf")
+                || (data[0] == 'P' && data[1] == 'K')
+                || ((data[0] & 0xFF) == 0xD0 && (data[1] & 0xFF) == 0xCF)) {
             return false;
         }
-        // JPEG, PNG, GIF, WebP, BMP, HEIC-ish -- by magic, not by name.
-        if ((data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8) {
+        if ((data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8) return true;
+        if ((data[0] & 0xFF) == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') return true;
+        String magic = head.substring(0, 12);
+        if (magic.startsWith("GIF8")) {
+            int w = (data[6] & 0xFF) | ((data[7] & 0xFF) << 8);
+            int h = (data[8] & 0xFF) | ((data[9] & 0xFF) << 8);
+            return w > 0 && h > 0;
+        }
+        if (magic.startsWith("BM")) {
+            long declared = (data[2] & 0xFFL) | ((data[3] & 0xFFL) << 8)
+                    | ((data[4] & 0xFFL) << 16) | ((data[5] & 0xFFL) << 24);
+            return data[6] == 0 && data[7] == 0 && data[8] == 0 && data[9] == 0
+                    && declared >= 26 && declared <= data.length + 1024L;
+        }
+        if ((magic.startsWith("RIFF") && magic.substring(8).startsWith("WEBP"))
+                || magic.substring(4).startsWith("ftypheic")
+                || magic.substring(4).startsWith("ftypheix")
+                || magic.substring(4).startsWith("ftypmif1")
+                || magic.substring(4).startsWith("ftypavif")) {
             return true;
         }
-        if ((data[0] & 0xFF) == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
-            return true;
-        }
-        String head = new String(data, 0, Math.min(12, data.length),
-                Charset.forName("ISO-8859-1"));
-        return head.startsWith("GIF8") || head.startsWith("BM")
-                || (head.startsWith("RIFF") && head.substring(8).startsWith("WEBP"))
-                || head.substring(4).startsWith("ftypheic")
-                || head.substring(4).startsWith("ftypheix")
-                || head.substring(4).startsWith("ftypmif1")
-                || head.substring(4).startsWith("ftypavif");
+        String type = mime == null ? "" : mime.toLowerCase(Locale.US);
+        // Unknown image formats still get the photo path, but only
+        // when the bytes are not plainly readable text.
+        return type.startsWith("image/") && !type.contains("svg")
+                && decodeText(data) == null;
     }
 
     public static Result extract(String name, String mime, byte[] data) {
@@ -135,7 +189,9 @@ public final class FileExtract {
         if (head.startsWith("{\\rtf") || "rtf".equals(ext)) {
             Result r = new Result();
             r.kind = "rtf";
-            r.text = cap(rtfText(new String(data, Charset.forName("ISO-8859-1"))), r);
+            Budget budget = new Budget(MAX_TEXT_CHARS);
+            r.text = tidy(rtfText(new String(data, Charset.forName("ISO-8859-1")), budget));
+            r.truncated = budget.truncated;
             if (r.text.trim().length() == 0) {
                 return fail("No readable text came out of that RTF file.");
             }
@@ -153,7 +209,17 @@ public final class FileExtract {
                 || ext.matches("mp3|wav|m4a|ogg|flac|mp4|mov|mkv|webm|avi")) {
             return fail("Prizora can't listen to or watch files yet -- text, PDFs, documents and photos are what it can take.");
         }
-        String text = decodeText(data);
+        byte[] textData = data;
+        boolean textClipped = false;
+        if (data.length > 4 * 1024 * 1024) {
+            // Stored text is capped at 2M chars; decoding a whole
+            // 64 MB text file first only spends memory to throw it away.
+            int take = 4 * 1024 * 1024;
+            if ((data[0] & 0xFF) == 0xFF || (data[0] & 0xFF) == 0xFE) take &= ~1;
+            textData = java.util.Arrays.copyOf(data, take);
+            textClipped = true;
+        }
+        String text = decodeText(textData);
         if (text == null) {
             return fail("That file looks like binary -- a program, an archive or something else "
                     + "without readable text. PDFs, Word/PowerPoint/Excel documents, text, code, "
@@ -162,6 +228,7 @@ public final class FileExtract {
         Result r = new Result();
         r.kind = "text";
         r.text = cap(text.replace("\r\n", "\n").replace('\r', '\n'), r);
+        if (textClipped) r.truncated = true;
         if (r.text.trim().length() == 0) {
             return fail("That file has no text in it.");
         }
@@ -171,7 +238,9 @@ public final class FileExtract {
     private static String cap(String text, Result r) {
         if (text.length() > MAX_TEXT_CHARS) {
             r.truncated = true;
-            return text.substring(0, MAX_TEXT_CHARS);
+            int take = MAX_TEXT_CHARS;
+            if (take > 0 && Character.isHighSurrogate(text.charAt(take - 1))) take--;
+            return text.substring(0, take);
         }
         return text;
     }
@@ -258,62 +327,89 @@ public final class FileExtract {
     // ------------------------------------------------------------------
     // Zip documents: docx, pptx, xlsx, odt/ods/odp
 
-    private static Map<String, byte[]> unzip(byte[] data) {
-        Map<String, byte[]> out = new LinkedHashMap<String, byte[]>();
-        long total = 0;
+    private static ZipData unzip(byte[] data) {
+        ZipData out = new ZipData();
+        long retained = 0;
+        long inflated = 0;
+        int entries = 0;
         ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(data));
         try {
             ZipEntry entry;
             byte[] buffer = new byte[16384];
-            while ((entry = zip.getNextEntry()) != null && out.size() < 4000) {
-                String name = entry.getName() == null ? "" : entry.getName();
-                // Only the XML we read; pictures and fonts in a document
-                // are not text, and skipping them is also the zip-bomb cap.
-                boolean wanted = name.endsWith(".xml") || name.endsWith(".rels")
-                        || "mimetype".equals(name);
-                if (!wanted || entry.isDirectory()) {
-                    continue;
-                }
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                int n;
-                while ((n = zip.read(buffer)) > 0) {
-                    bytes.write(buffer, 0, n);
-                    if (bytes.size() > MAX_ZIP_ENTRY) {
-                        break;
-                    }
-                }
-                total += bytes.size();
-                if (total > MAX_ZIP_TOTAL) {
+            while ((entry = zip.getNextEntry()) != null) {
+                if (++entries > MAX_ZIP_ENTRIES) {
+                    out.truncated = true;
                     break;
                 }
-                out.put(name, bytes.toByteArray());
+                String name = entry.getName() == null ? "" : entry.getName();
+                boolean wanted = !entry.isDirectory()
+                        && (name.endsWith(".xml") || name.endsWith(".rels")
+                        || "mimetype".equals(name))
+                        && !out.files.containsKey(name);
+                ByteArrayOutputStream bytes = wanted ? new ByteArrayOutputStream() : null;
+                boolean entryClipped = false;
+                int n;
+                // Every inflated byte counts, wanted or skipped.
+                // getNextEntry() alone would inflate a skipped bomb
+                // without ever showing us its size.
+                while ((n = zip.read(buffer)) > 0) {
+                    inflated += n;
+                    if (inflated > MAX_ZIP_INFLATED) {
+                        out.truncated = true;
+                        break;
+                    }
+                    if (bytes != null) {
+                        int room = MAX_ZIP_ENTRY - bytes.size();
+                        if (room > 0) bytes.write(buffer, 0, Math.min(room, n));
+                        if (n > room) entryClipped = true;
+                    }
+                }
+                if (inflated > MAX_ZIP_INFLATED) break;
+                if (bytes != null) {
+                    if (entryClipped) out.truncated = true;
+                    if (retained + bytes.size() > MAX_ZIP_TOTAL) {
+                        out.truncated = true;
+                        break;
+                    }
+                    retained += bytes.size();
+                    out.files.put(name, bytes.toByteArray());
+                }
             }
         } catch (Exception ignored) {
             // Whatever came out before the damage is still worth trying.
+            out.truncated = true;
         } finally {
             try { zip.close(); } catch (Exception ignored) { }
         }
         return out;
     }
 
+    private static final class SheetInfo {
+        String name = "";
+        String state = "visible";
+        String target = "";
+    }
+
     private static Result fromZip(String ext, byte[] data) {
-        Map<String, byte[]> files = unzip(data);
+        ZipData zip = unzip(data);
+        Map<String, byte[]> files = zip.files;
+        Budget budget = new Budget(MAX_TEXT_CHARS);
         if (files.containsKey("word/document.xml")) {
             Result r = new Result();
             r.kind = "docx";
-            StringBuilder text = new StringBuilder(
-                    officeText(xml(files.get("word/document.xml")), "w"));
-            // Footnotes and endnotes are part of the document; headers
-            // and footers are the same line forty times, so they stay out.
+            StringBuilder text = new StringBuilder();
+            budget.append(text, officeText(xml(files.get("word/document.xml")), "w", budget));
             for (String extra : new String[]{"word/footnotes.xml", "word/endnotes.xml"}) {
-                if (files.containsKey(extra)) {
-                    String notes = officeText(xml(files.get(extra)), "w").trim();
+                if (files.containsKey(extra) && budget.left > 0) {
+                    String notes = officeText(xml(files.get(extra)), "w", budget).trim();
                     if (notes.length() > 0) {
-                        text.append("\n\n[Notes]\n").append(notes);
+                        budget.append(text, "\n\n[Notes]\n");
+                        budget.append(text, notes);
                     }
                 }
             }
-            r.text = cap(tidy(text.toString()), r);
+            r.text = tidy(text.toString());
+            r.truncated = zip.truncated || budget.truncated;
             return r.text.trim().length() == 0
                     ? fail("No readable text came out of that Word document -- it may be pictures of pages. A PDF copy would let Prizora offer page photos instead.")
                     : r;
@@ -331,44 +427,60 @@ public final class FileExtract {
             Collections.sort(slides, BY_NUMBER);
             Result r = new Result();
             r.kind = "pptx";
-            r.pages = slides.size();
             StringBuilder text = new StringBuilder();
-            for (int i = 0; i < slides.size(); i++) {
-                if (text.length() > 0) {
-                    text.append("\n\n");
-                }
-                text.append("[Slide ").append(i + 1).append("]\n");
-                String slide = officeText(xml(files.get(slides.get(i))), "a").trim();
-                text.append(slide.length() == 0 ? "[no text on this slide]" : slide);
+            int shown = 0;
+            for (int i = 0; i < slides.size() && budget.left > 0; i++) {
+                String slideXml = xml(files.get(slides.get(i)));
+                if (isHiddenSlide(slideXml)) continue;
+                shown++;
+                if (text.length() > 0) budget.append(text, "\n\n");
+                budget.append(text, "[Slide " + shown + "]\n");
+                String slide = officeText(slideXml, "a", budget).trim();
+                budget.append(text, slide.length() == 0 ? "[no text on this slide]" : slide);
             }
-            r.text = cap(tidy(text.toString()), r);
+            r.pages = shown;
+            r.text = tidy(text.toString());
+            r.truncated = zip.truncated || budget.truncated;
             return r;
         }
         if (!sheets.isEmpty()) {
-            Collections.sort(sheets, BY_NUMBER);
             Result r = new Result();
             r.kind = "xlsx";
-            r.pages = sheets.size();
-            List<String> shared = sharedStrings(files.get("xl/sharedStrings.xml"));
-            List<String> names = sheetNames(files.get("xl/workbook.xml"));
+            SharedStrings shared = sharedStrings(files.get("xl/sharedStrings.xml"));
+            List<SheetInfo> infos = sheetInfos(files);
             StringBuilder text = new StringBuilder();
-            for (int i = 0; i < sheets.size(); i++) {
-                if (text.length() > 0) {
-                    text.append("\n\n");
+            int shown = 0;
+            if (!infos.isEmpty()) {
+                for (SheetInfo info : infos) {
+                    if (budget.left <= 0) break;
+                    if (!"visible".equals(info.state)) continue;
+                    byte[] sheet = files.get(info.target);
+                    if (sheet == null) continue;
+                    shown++;
+                    if (text.length() > 0) budget.append(text, "\n\n");
+                    budget.append(text, "[Sheet: " + info.name + "]\n");
+                    budget.append(text, sheetText(xml(sheet), shared.values, budget));
                 }
-                text.append("[Sheet: ")
-                        .append(i < names.size() ? names.get(i) : String.valueOf(i + 1))
-                        .append("]\n");
-                text.append(sheetText(xml(files.get(sheets.get(i))), shared));
+            } else {
+                Collections.sort(sheets, BY_NUMBER);
+                for (int i = 0; i < sheets.size() && budget.left > 0; i++) {
+                    shown++;
+                    if (text.length() > 0) budget.append(text, "\n\n");
+                    budget.append(text, "[Sheet: " + (i + 1) + "]\n");
+                    budget.append(text, sheetText(xml(files.get(sheets.get(i))), shared.values, budget));
+                }
             }
-            r.text = cap(tidy(text.toString()), r);
+            r.pages = shown;
+            r.text = tidy(text.toString());
+            r.truncated = zip.truncated || budget.truncated || shared.truncated;
             return r.text.trim().length() == 0
                     ? fail("That spreadsheet came out empty.") : r;
         }
         if (files.containsKey("content.xml")) {
             Result r = new Result();
             r.kind = "odt";
-            r.text = cap(tidy(openDocumentText(xml(files.get("content.xml")))), r);
+            r.text = tidy(openDocumentText(xml(files.get("content.xml")), budget));
+            r.truncated = zip.truncated || budget.truncated;
             return r.text.trim().length() == 0
                     ? fail("No readable text came out of that document.") : r;
         }
@@ -377,6 +489,16 @@ public final class FileExtract {
         }
         return fail("That's an archive, and Prizora doesn't open archives. "
                 + "Unzip it and attach the document inside -- PDFs, Word, PowerPoint, Excel and text all work.");
+    }
+
+    private static boolean isHiddenSlide(String xml) {
+        int at = xml.indexOf("<p:sld");
+        if (at < 0) at = xml.indexOf("<sld");
+        if (at < 0) return false;
+        int end = xml.indexOf('>', at);
+        if (end < 0) return false;
+        String attrs = xml.substring(at, Math.min(end, at + 4096));
+        return attrs.contains("show=\"0\"") || attrs.contains("show='0'");
     }
 
     private static final Comparator<String> BY_NUMBER = new Comparator<String>() {
@@ -401,7 +523,17 @@ public final class FileExtract {
         if (data == null) {
             return "";
         }
-        String text = decodeText(data);
+        byte[] textData = data;
+        boolean textClipped = false;
+        if (data.length > 4 * 1024 * 1024) {
+            // Stored text is capped at 2M chars; decoding a whole
+            // 64 MB text file first only spends memory to throw it away.
+            int take = 4 * 1024 * 1024;
+            if ((data[0] & 0xFF) == 0xFF || (data[0] & 0xFF) == 0xFE) take &= ~1;
+            textData = java.util.Arrays.copyOf(data, take);
+            textClipped = true;
+        }
+        String text = decodeText(textData);
         return text == null ? new String(data, Charset.forName("UTF-8")) : text;
     }
 
@@ -456,51 +588,118 @@ public final class FileExtract {
         }
     }
 
+    /** A linear XML tag scanner. Regexes over hostile XML can be
+     *  made quadratic with repeated unclosed tags; this walks each
+     *  character once, caps one tag, and treats a '<' with no '>'
+     *  before the next '<' as damaged text to skip past. */
+    private static final class Tag {
+        String name = "";
+        String attrs = "";
+        boolean closing;
+        boolean selfClosing;
+        int start;
+        int end;       // just past '>'
+    }
+
+    private static Tag nextTag(String xml, int from) {
+        int at = from;
+        while (at < xml.length()) {
+            int lt = xml.indexOf('<', at);
+            if (lt < 0) return null;
+            int gt = xml.indexOf('>', lt + 1);
+            int nextLt = xml.indexOf('<', lt + 1);
+            if (gt < 0 || gt - lt > 16384 || (nextLt >= 0 && nextLt < gt)) {
+                at = lt + 1;
+                continue;
+            }
+            Tag tag = new Tag();
+            tag.start = lt;
+            tag.end = gt + 1;
+            int i = lt + 1;
+            if (i < gt && xml.charAt(i) == '/') { tag.closing = true; i++; }
+            if (i < gt && (xml.charAt(i) == '!' || xml.charAt(i) == '?')) {
+                tag.name = "!";
+                tag.attrs = xml.substring(i, gt);
+                return tag;
+            }
+            int nameStart = i;
+            while (i < gt && !Character.isWhitespace(xml.charAt(i))
+                    && xml.charAt(i) != '/') i++;
+            tag.name = xml.substring(nameStart, i);
+            tag.attrs = i < gt ? xml.substring(i, gt) : "";
+            tag.selfClosing = gt > lt && xml.charAt(gt - 1) == '/';
+            return tag;
+        }
+        return null;
+    }
+
+    private static String attr(String attrs, String name) {
+        if (attrs == null) return null;
+        String[] needles = {name + "=\"", name + "='"};
+        for (String needle : needles) {
+            int at = 0;
+            while ((at = attrs.indexOf(needle, at)) >= 0) {
+                if (at == 0 || Character.isWhitespace(attrs.charAt(at - 1))) {
+                    int start = at + needle.length();
+                    int end = attrs.indexOf(needle.charAt(needle.length() - 1), start);
+                    return end < 0 ? "" : unescapeXml(attrs.substring(start, end));
+                }
+                at += needle.length();
+            }
+        }
+        return null;
+    }
+
+    private static boolean truthyAttr(String attrs, String name) {
+        String v = attr(attrs, name);
+        return "1".equals(v) || "true".equalsIgnoreCase(v == null ? "" : v);
+    }
+
     /**
      * Word and PowerPoint text: runs inside paragraphs, tabs between
      * table cells, a blank line between paragraphs. Walked by hand --
      * a real XML parser on a file from another app is a way to be told
      * to fetch things, and all we need is tags and the words between.
      */
-    static String officeText(String xml, String ns) {
+    static String officeText(String xml, String ns, Budget budget) {
         StringBuilder out = new StringBuilder();
-        Matcher m = Pattern.compile(
-                "<(/?)" + ns + ":(t|p|tab|br|cr|tc|tr|tbl|tblGrid|del|instrText)"
-                        + "(?:\\s[^>]*)?(/?)>|([^<]+)")
-                .matcher(xml);
         boolean inText = false;
         int deleted = 0;
-        while (m.find()) {
-            if (m.group(4) != null) {
-                if (inText && deleted == 0) {
-                    out.append(unescapeXml(m.group(4)));
-                }
+        int fallback = 0;
+        int pos = 0;
+        while (pos < xml.length() && budget.left > 0) {
+            Tag tag = nextTag(xml, pos);
+            int textEnd = tag == null ? xml.length() : tag.start;
+            if (inText && deleted == 0 && fallback == 0 && textEnd > pos) {
+                if (!budget.append(out, unescapeXml(xml.substring(pos, textEnd)))) break;
+            }
+            if (tag == null) break;
+            pos = tag.end;
+            String name = tag.name;
+            String local = name.startsWith(ns + ":") ? name.substring(ns.length() + 1) : null;
+            if ("mc:Fallback".equals(name)) {
+                if (!tag.selfClosing) fallback = Math.max(0, fallback + (tag.closing ? -1 : 1));
                 continue;
             }
-            boolean closing = "/".equals(m.group(1));
-            boolean selfClosing = "/".equals(m.group(3));
-            String tag = m.group(2);
-            if ("del".equals(tag) || "instrText".equals(tag)) {
-                // Tracked deletions and field codes are not the document.
-                if (!selfClosing) {
-                    deleted = Math.max(0, deleted + (closing ? -1 : 1));
-                }
-            } else if ("t".equals(tag)) {
-                inText = !closing && !selfClosing;
-            } else if ("tab".equals(tag) && !closing) {
-                out.append('\t');
-            } else if (("br".equals(tag) || "cr".equals(tag)) && !closing) {
-                out.append('\n');
-            } else if ("p".equals(tag) && closing) {
-                out.append("\n\n");
-            } else if ("tc".equals(tag) && closing) {
-                trimNewlines(out);
-                out.append('\t');
-            } else if ("tr".equals(tag) && closing) {
-                trimNewlines(out);
-                out.append('\n');
-            } else if ("tbl".equals(tag) && closing) {
-                out.append('\n');
+            if (local == null) continue;
+            if ("del".equals(local) || "instrText".equals(local)) {
+                if (!tag.selfClosing) deleted = Math.max(0, deleted + (tag.closing ? -1 : 1));
+            } else if ("t".equals(local)) {
+                inText = !tag.closing && !tag.selfClosing;
+            } else if (deleted > 0 || fallback > 0) {
+                continue;
+            } else if ("tab".equals(local) && !tag.closing) {
+                budget.append(out, '\t');
+            } else if (("br".equals(local) || "cr".equals(local)) && !tag.closing) {
+                budget.append(out, '\n');
+            } else if ("p".equals(local) && tag.closing) {
+                budget.append(out, "\n\n");
+            } else if ("tc".equals(local) && tag.closing) {
+                trimNewlines(out); budget.append(out, '\t');
+            } else if ("tr".equals(local) && tag.closing) {
+                trimNewlines(out); budget.append(out, '\n');
+            } else if ("tbl".equals(local) && tag.closing) {
+                budget.append(out, '\n');
             }
         }
         return out.toString();
@@ -509,119 +708,225 @@ public final class FileExtract {
     private static void trimNewlines(StringBuilder out) {
         while (out.length() > 0) {
             char c = out.charAt(out.length() - 1);
-            if (c == '\n' || c == '\t' || c == ' ') {
-                out.deleteCharAt(out.length() - 1);
-            } else {
-                return;
-            }
+            if (c == '\n' || c == '\t' || c == ' ') out.deleteCharAt(out.length() - 1);
+            else return;
         }
     }
 
-    private static List<String> sharedStrings(byte[] data) {
-        List<String> out = new ArrayList<String>();
-        if (data == null) {
-            return out;
-        }
-        Matcher items = Pattern.compile("<si(?:\\s[^>]*)?>([\\s\\S]*?)</si>")
-                .matcher(xml(data));
-        while (items.find() && out.size() < 500000) {
-            StringBuilder text = new StringBuilder();
-            Matcher runs = Pattern.compile("<t(?:\\s[^>]*)?>([^<]*)</t>")
-                    .matcher(items.group(1));
-            while (runs.find()) {
-                text.append(unescapeXml(runs.group(1)));
+    private static final class SharedStrings {
+        final List<String> values = new ArrayList<String>();
+        boolean truncated;
+    }
+
+    private static SharedStrings sharedStrings(byte[] data) {
+        SharedStrings out = new SharedStrings();
+        if (data == null) return out;
+        String xml = xml(data);
+        StringBuilder current = null;
+        boolean inText = false;
+        long total = 0;
+        int pos = 0;
+        while (pos < xml.length()) {
+            Tag tag = nextTag(xml, pos);
+            int textEnd = tag == null ? xml.length() : tag.start;
+            if (current != null && inText && textEnd > pos) {
+                String text = unescapeXml(xml.substring(pos, textEnd));
+                int room = MAX_SHARED_ITEM - current.length();
+                if (room > 0) current.append(text, 0, Math.min(room, text.length()));
+                if (text.length() > room) out.truncated = true;
             }
-            out.add(text.toString());
+            if (tag == null) break;
+            pos = tag.end;
+            if ("si".equals(tag.name) && !tag.closing) {
+                current = new StringBuilder();
+                if (tag.selfClosing) {
+                    out.values.add("");
+                    current = null;
+                }
+            } else if ("si".equals(tag.name) && tag.closing && current != null) {
+                total += current.length();
+                if (total > MAX_SHARED_CHARS || out.values.size() >= 500000) {
+                    out.truncated = true;
+                    break;
+                }
+                out.values.add(current.toString());
+                current = null;
+                inText = false;
+            } else if ("t".equals(tag.name)) {
+                inText = !tag.closing && !tag.selfClosing;
+            }
         }
         return out;
     }
 
-    private static List<String> sheetNames(byte[] data) {
-        List<String> out = new ArrayList<String>();
-        if (data == null) {
-            return out;
+    private static List<SheetInfo> sheetInfos(Map<String, byte[]> files) {
+        List<SheetInfo> out = new ArrayList<SheetInfo>();
+        byte[] workbook = files.get("xl/workbook.xml");
+        if (workbook == null) return out;
+        Map<String, String> rels = new LinkedHashMap<String, String>();
+        byte[] relData = files.get("xl/_rels/workbook.xml.rels");
+        if (relData != null) {
+            String relXml = xml(relData);
+            int pos = 0;
+            Tag tag;
+            while ((tag = nextTag(relXml, pos)) != null) {
+                pos = tag.end;
+                if ("Relationship".equals(tag.name)) {
+                    String id = attr(tag.attrs, "Id");
+                    String target = attr(tag.attrs, "Target");
+                    if (id != null && target != null) {
+                        if (target.startsWith("/")) target = target.substring(1);
+                        else if (!target.startsWith("xl/")) target = "xl/" + target;
+                        rels.put(id, target.replace("/./", "/"));
+                    }
+                }
+            }
         }
-        Matcher m = Pattern.compile("<sheet\\s[^>]*name=\"([^\"]*)\"").matcher(xml(data));
-        while (m.find()) {
-            out.add(unescapeXml(m.group(1)));
+        String xml = xml(workbook);
+        int pos = 0;
+        Tag tag;
+        while ((tag = nextTag(xml, pos)) != null && out.size() < 1000) {
+            pos = tag.end;
+            if (!"sheet".equals(tag.name) || tag.closing) continue;
+            SheetInfo info = new SheetInfo();
+            info.name = attr(tag.attrs, "name");
+            if (info.name == null || info.name.length() == 0) info.name = String.valueOf(out.size() + 1);
+            String state = attr(tag.attrs, "state");
+            info.state = state == null ? "visible" : state;
+            String rid = attr(tag.attrs, "r:id");
+            if (rid == null) rid = attr(tag.attrs, "id");
+            info.target = rid == null ? "" : rels.get(rid);
+            if (info.target == null || info.target.length() == 0) {
+                // Older generators omit relationships; fall back to
+                // workbook order, which is all that can be known.
+                info.target = "xl/worksheets/sheet" + (out.size() + 1) + ".xml";
+            }
+            out.add(info);
         }
         return out;
     }
 
     /**
-     * One sheet as tab-separated rows: shared and inline strings, and
-     * the value a formula last calculated (the file keeps it; Prizora
-     * does not pretend to be a spreadsheet). Empty cells between full
-     * ones keep their column, from the cell reference.
+     * One sheet as tab-separated rows, through the shared output
+     * budget: a tiny file repeating one huge shared string stops at
+     * the stored-text cap instead of expanding without bound.
      */
-    static String sheetText(String xml, List<String> shared) {
+    static String sheetText(String xml, List<String> shared, Budget budget) {
         StringBuilder out = new StringBuilder();
-        Matcher rows = Pattern.compile("<row(?:\\s[^>]*)?>([\\s\\S]*?)</row>").matcher(xml);
-        int rowCount = 0;
-        while (rows.find() && rowCount++ < 100000) {
-            List<String> cells = new ArrayList<String>();
-            Matcher m = Pattern.compile(
-                    "<c\\s([^>]*?)(?:/>|>([\\s\\S]*?)</c>)").matcher(rows.group(1));
-            while (m.find()) {
-                String attrs = m.group(1) == null ? "" : m.group(1);
-                String body = m.group(2) == null ? "" : m.group(2);
-                Matcher ref = Pattern.compile("r=\"([A-Z]+)\\d+\"").matcher(attrs);
-                int column = ref.find() ? columnOf(ref.group(1)) : cells.size();
-                while (cells.size() < Math.min(column, 512)) {
-                    cells.add("");
-                }
-                Matcher type = Pattern.compile("t=\"([^\"]+)\"").matcher(attrs);
-                String kind = type.find() ? type.group(1) : "";
-                String value = "";
-                Matcher inline = Pattern.compile("<t(?:\\s[^>]*)?>([^<]*)</t>").matcher(body);
-                Matcher plain = Pattern.compile("<v>([^<]*)</v>").matcher(body);
-                if ("inlineStr".equals(kind) || "str".equals(kind) && body.contains("<is")) {
-                    StringBuilder text = new StringBuilder();
-                    while (inline.find()) {
-                        text.append(unescapeXml(inline.group(1)));
+        java.util.Set<Integer> hiddenCols = new HashSet<Integer>();
+        List<String> cells = null;
+        boolean rowHidden = false;
+        String cellAttrs = null;
+        StringBuilder cellText = null;
+        String valueKind = "";
+        boolean inValue = false;
+        boolean inInline = false;
+        int pos = 0;
+        int rows = 0;
+        while (pos < xml.length() && budget.left > 0) {
+            Tag tag = nextTag(xml, pos);
+            int textEnd = tag == null ? xml.length() : tag.start;
+            if (cellText != null && (inValue || inInline) && textEnd > pos
+                    && cellText.length() < MAX_SHARED_ITEM) {
+                String text = unescapeXml(xml.substring(pos, textEnd));
+                int room = MAX_SHARED_ITEM - cellText.length();
+                cellText.append(text, 0, Math.min(room, text.length()));
+            }
+            if (tag == null) break;
+            pos = tag.end;
+            if ("col".equals(tag.name) && !tag.closing && truthyAttr(tag.attrs, "hidden")) {
+                int min = parseInt(attr(tag.attrs, "min"), 1);
+                int max = parseInt(attr(tag.attrs, "max"), min);
+                for (int c = Math.max(1, min); c <= Math.min(max, 512); c++) hiddenCols.add(c - 1);
+            } else if ("row".equals(tag.name) && !tag.closing) {
+                if (++rows > 100000) { budget.truncated = true; break; }
+                cells = new ArrayList<String>();
+                rowHidden = truthyAttr(tag.attrs, "hidden");
+                if (tag.selfClosing) cells = null;
+            } else if ("row".equals(tag.name) && tag.closing) {
+                if (cells != null && !rowHidden) {
+                    while (!cells.isEmpty() && cells.get(cells.size() - 1).length() == 0) {
+                        cells.remove(cells.size() - 1);
                     }
-                    value = text.toString();
-                } else if (plain.find()) {
-                    value = unescapeXml(plain.group(1));
-                    if ("s".equals(kind)) {
-                        try {
-                            int at = Integer.parseInt(value.trim());
-                            value = at >= 0 && at < shared.size() ? shared.get(at) : "";
-                        } catch (NumberFormatException e) {
-                            value = "";
+                    if (!cells.isEmpty()) {
+                        for (int i = 0; i < cells.size(); i++) {
+                            if (i > 0 && !budget.append(out, '\t')) break;
+                            if (!budget.append(out, cells.get(i))) break;
                         }
-                    } else if ("b".equals(kind)) {
-                        value = "1".equals(value.trim()) ? "TRUE" : "FALSE";
+                        budget.append(out, '\n');
                     }
-                } else if (inline.find()) {
-                    value = unescapeXml(inline.group(1));
                 }
-                if (column < cells.size()) {
-                    cells.set(column, oneLine(value));
-                } else if (cells.size() < 512) {
-                    cells.add(oneLine(value));
+                cells = null;
+                rowHidden = false;
+            } else if ("c".equals(tag.name) && !tag.closing && cells != null) {
+                cellAttrs = tag.attrs;
+                cellText = new StringBuilder();
+                valueKind = "";
+                inValue = false;
+                inInline = false;
+                if (tag.selfClosing) {
+                    finishCell(cells, cellAttrs, "", "", hiddenCols);
+                    cellAttrs = null;
+                    cellText = null;
                 }
-            }
-            while (!cells.isEmpty() && cells.get(cells.size() - 1).length() == 0) {
-                cells.remove(cells.size() - 1);
-            }
-            if (!cells.isEmpty()) {
-                for (int i = 0; i < cells.size(); i++) {
-                    if (i > 0) {
-                        out.append('\t');
-                    }
-                    out.append(cells.get(i));
-                }
-                out.append('\n');
+            } else if ("c".equals(tag.name) && tag.closing && cells != null && cellAttrs != null) {
+                finishCell(cells, cellAttrs, cellText == null ? "" : cellText.toString(),
+                        valueKind, hiddenCols, shared);
+                cellAttrs = null;
+                cellText = null;
+                inValue = false;
+                inInline = false;
+            } else if ("v".equals(tag.name)) {
+                inValue = !tag.closing && !tag.selfClosing;
+                if (inValue) valueKind = "v";
+            } else if ("t".equals(tag.name)) {
+                inInline = !tag.closing && !tag.selfClosing;
+                if (inInline) valueKind = "t";
             }
         }
         return out.toString();
+    }
+
+    private static void finishCell(List<String> cells, String attrs, String raw,
+                                   String valueKind, java.util.Set<Integer> hiddenCols) {
+        finishCell(cells, attrs, raw, valueKind, hiddenCols, null);
+    }
+
+    private static void finishCell(List<String> cells, String attrs, String raw,
+                                   String valueKind, java.util.Set<Integer> hiddenCols,
+                                   List<String> shared) {
+        String ref = attr(attrs, "r");
+        int column = cells.size();
+        if (ref != null) {
+            int i = 0;
+            while (i < ref.length() && Character.isLetter(ref.charAt(i))) i++;
+            if (i > 0) column = columnOf(ref.substring(0, i).toUpperCase(Locale.US));
+        }
+        if (column >= 512 || hiddenCols.contains(column)) return;
+        while (cells.size() < column) cells.add("");
+        String kind = attr(attrs, "t");
+        String value = raw == null ? "" : raw;
+        if ("s".equals(kind) && shared != null) {
+            int at = parseInt(value.trim(), -1);
+            value = at >= 0 && at < shared.size() ? shared.get(at) : "";
+        } else if ("b".equals(kind)) {
+            value = "1".equals(value.trim()) ? "TRUE" : "FALSE";
+        }
+        value = oneLine(value);
+        if (column < cells.size()) cells.set(column, value);
+        else cells.add(value);
+    }
+
+    private static int parseInt(String s, int fallback) {
+        try { return s == null ? fallback : Integer.parseInt(s.trim()); }
+        catch (Exception e) { return fallback; }
     }
 
     private static int columnOf(String letters) {
         int column = 0;
         for (int i = 0; i < letters.length(); i++) {
             column = column * 26 + (letters.charAt(i) - 'A' + 1);
+            if (column > 100000) return 100000;
         }
         return Math.max(0, column - 1);
     }
@@ -630,50 +935,37 @@ public final class FileExtract {
         return s.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ').trim();
     }
 
-    /** OpenDocument: paragraphs, headings, lists and table cells. */
-    static String openDocumentText(String xml) {
+    /** OpenDocument: paragraphs, headings, lists and table cells.
+     *  Tracked deletions are not the document the user sees. */
+    static String openDocumentText(String xml, Budget budget) {
         StringBuilder out = new StringBuilder();
-        Matcher m = Pattern.compile(
-                "<(/?)(text:p|text:h|text:s|text:tab|text:line-break|table:table-cell|table:table-row)"
-                        + "(?:\\s[^>]*)?(/?)>|<[^>]+>|([^<]+)")
-                .matcher(xml);
         boolean inBody = xml.indexOf("<office:body") < 0;
-        int scan = 0;
-        while (m.find()) {
-            String whole = m.group();
+        int tracked = 0;
+        int pos = 0;
+        while (pos < xml.length() && budget.left > 0) {
+            Tag tag = nextTag(xml, pos);
+            int textEnd = tag == null ? xml.length() : tag.start;
+            if (inBody && tracked == 0 && textEnd > pos) {
+                if (!budget.append(out, unescapeXml(xml.substring(pos, textEnd)))) break;
+            }
+            if (tag == null) break;
+            pos = tag.end;
             if (!inBody) {
-                if (whole.startsWith("<office:body")) {
-                    inBody = true;
-                }
+                if ("office:body".equals(tag.name) && !tag.closing) inBody = true;
                 continue;
             }
-            if (m.group(4) != null) {
-                out.append(unescapeXml(m.group(4)));
+            if ("text:tracked-changes".equals(tag.name) && !tag.selfClosing) {
+                tracked = Math.max(0, tracked + (tag.closing ? -1 : 1));
                 continue;
             }
-            String tag = m.group(2);
-            if (tag == null) {
-                continue;
-            }
-            boolean closing = "/".equals(m.group(1));
-            if ("text:s".equals(tag) && !closing) {
-                out.append(' ');
-            } else if ("text:tab".equals(tag) && !closing) {
-                out.append('\t');
-            } else if ("text:line-break".equals(tag) && !closing) {
-                out.append('\n');
-            } else if (("text:p".equals(tag) || "text:h".equals(tag)) && closing) {
-                out.append("\n\n");
-            } else if ("table:table-cell".equals(tag) && closing) {
-                trimNewlines(out);
-                out.append('\t');
-            } else if ("table:table-row".equals(tag) && closing) {
-                trimNewlines(out);
-                out.append('\n');
-            }
-            if (++scan > 2000000) {
-                break;
-            }
+            if (tracked > 0) continue;
+            String name = tag.name;
+            if ("text:s".equals(name) && !tag.closing) budget.append(out, ' ');
+            else if ("text:tab".equals(name) && !tag.closing) budget.append(out, '\t');
+            else if ("text:line-break".equals(name) && !tag.closing) budget.append(out, '\n');
+            else if (("text:p".equals(name) || "text:h".equals(name)) && tag.closing) budget.append(out, "\n\n");
+            else if ("table:table-cell".equals(name) && tag.closing) { trimNewlines(out); budget.append(out, '\t'); }
+            else if ("table:table-row".equals(name) && tag.closing) { trimNewlines(out); budget.append(out, '\n'); }
         }
         return out.toString();
     }
@@ -686,13 +978,13 @@ public final class FileExtract {
      * hex escapes, with font tables, stylesheets, pictures and every
      * other destination group skipped whole.
      */
-    static String rtfText(String s) {
+    static String rtfText(String s, Budget budget) {
         StringBuilder out = new StringBuilder();
         int depth = 0;
         int skipDepth = -1;
         int unicodeSkip = 1;
         int i = 0;
-        while (i < s.length()) {
+        while (i < s.length() && out.length() < MAX_TEXT_CHARS) {
             char c = s.charAt(i);
             if (c == '{') {
                 depth++;
@@ -826,7 +1118,8 @@ public final class FileExtract {
             }
             i++;
         }
-        return tidy(out.toString());
+        if (out.length() >= MAX_TEXT_CHARS) budget.truncated = true;
+        return out.toString();
     }
 
     private static boolean isRtfDestination(String word) {

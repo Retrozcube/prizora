@@ -6660,7 +6660,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.8";
+var VERSION = "0.99.9";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -7233,8 +7233,8 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
       attachmentBusy = Math.max(0, attachmentBusy-1);
       /* The chat the picker was opened from, even if the user moved
          while a cloud photo downloaded -- staged there, kept there. */
-      var pc2 = chatById(attachmentTargetChatId) || ensureChat();
-      attachmentTargetChatId = null;
+      var pc2 = chatById(attachmentTargets.shift()) || ensureChat();
+      attachmentTargetChatId = attachmentTargets[0] || null;
       var perrors = stageAttachments(p, pc2);
       if(screen!=="chat"){ screen="chat"; }
       renderChat(true);
@@ -7243,9 +7243,13 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
       if(!perrors.length) nextAttachmentDecision();
     } else if(type==="cancelled"){
       attachmentBusy = Math.max(0, attachmentBusy-1);
+      attachmentTargets.shift();
+      attachmentTargetChatId = attachmentTargets[0] || null;
       if(screen==="chat"){ var cc2=activeChat(); if(cc2) updateChatChrome(cc2); }
     } else if(type==="error"){
       attachmentBusy = Math.max(0, attachmentBusy-1);
+      attachmentTargets.shift();
+      attachmentTargetChatId = attachmentTargets[0] || null;
       toast(p.message || "That file could not be read.");
       if(screen==="chat"){ var ec2=activeChat(); if(ec2) updateChatChrome(ec2); }
     }
@@ -7866,7 +7870,8 @@ var pendingChatId = null;
 var stagedByChat = {};      /* chat id -> {photos, files}, kept per chat */
 var attachmentQueue = [];   /* files waiting on a scan/size decision */
 var attachmentBusy = 0;     /* the shell is reading something */
-var attachmentTargetChatId = null;  /* the chat the picker was opened from */
+var attachmentTargetChatId = null;  /* legacy name; queue below is the truth */
+var attachmentTargets = []; /* FIFO chat ids, one per picker operation */
 var attachmentTextCache = {};
 var searchTest = null;      /* {busy, ok, msg} */
 var searchUsage = null;     /* {keyTag, busy, data, err, at} Tavily only */
@@ -10081,6 +10086,33 @@ function messageFilesHtml(m, idx){
 /* Stage what arrived. Photos and ordinary documents go straight in;
    a scan and a book queue a question each, in order, and everything
    that failed is said by name once -- not a toast per file. */
+function attachmentStoredReferenced(stored, kind){
+  if(!stored) return true;
+  var found=false;
+  (DB.chats||[]).forEach(function(chat){
+    (chat.messages||[]).forEach(function(m){
+      filesOf(m).forEach(function(f){ if(f.stored===stored) found=true; });
+      (m.photos||[]).forEach(function(ph){ if(String(ph).indexOf(stored)>=0) found=true; });
+    });
+  });
+  Object.keys(stagedByChat||{}).forEach(function(id){
+    var st=stagedByChat[id]||{};
+    (st.files||[]).forEach(function(f){ if(f.stored===stored) found=true; });
+    (st.photos||[]).forEach(function(ph){ if(String(ph).indexOf(stored)>=0) found=true; });
+  });
+  pendingFiles.forEach(function(f){ if(f.stored===stored) found=true; });
+  pendingPhotos.forEach(function(ph){ if(String(ph).indexOf(stored)>=0) found=true; });
+  attachmentQueue.forEach(function(item){
+    if(item.file && item.file.stored===stored) found=true;
+    (item.pagePhotos||[]).forEach(function(ref){ if(ref===stored) found=true; });
+  });
+  return found;
+}
+function discardUnstagedAttachment(stored, kind){
+  if(!stored || !storageBackend || attachmentStoredReferenced(stored, kind)) return;
+  if(!/^[A-Za-z0-9._-]{1,120}$/.test(stored) || stored.indexOf("..")>=0) return;
+  try{ storageBackend.del((kind==="photo"?"media/":"attachments/")+stored); }catch(e){}
+}
 function stageAttachments(payload, c){
   payload = payload||{};
   c = c || ensureChat();
@@ -10094,6 +10126,7 @@ function stageAttachments(payload, c){
     if(pendingPhotos.length>=3){
       errors.push(((photo && photo.name) || "A photo")+
         " did not fit — three photos per message is the limit.");
+      discardUnstagedAttachment(ref.replace(MEDIA_REF,""), "photo");
       return;
     }
     if(pendingPhotos.indexOf(url)<0) pendingPhotos.push(url);
@@ -10105,6 +10138,10 @@ function stageAttachments(payload, c){
     if(pendingFiles.length + attachmentQueue.length >= ATTACHMENT_MAX_FILES){
       errors.push(f.name+" did not fit — "+ATTACHMENT_MAX_FILES+
         " files per message is the limit. Send these first, then add it.");
+      discardUnstagedAttachment(f.stored, "file");
+      (Array.isArray(raw.pagePhotos)?raw.pagePhotos:[]).forEach(function(ref){
+        discardUnstagedAttachment(ref, "photo");
+      });
       return;
     }
     var choice = attachmentChoice(f, limit);
@@ -10157,7 +10194,7 @@ function attachPagePhotos(item){
    reused rather than littered past. */
 function handleShare(p){
   p = p||{};
-  attachmentBusy = 0;
+  if(p.hadFiles) attachmentBusy = Math.max(0, attachmentBusy-1);
   if(L) endCall({keepStream:true});
   if(dictation) stopDictation(true);
   if(!shareDraftText(p.text, p.subject) &&
@@ -10196,11 +10233,18 @@ function handleShare(p){
     }, 80);
   }
 }
-function handleShortcut(action){
+function handleShortcut(action, proven){
   if(action==="live"){
     if(L) return;
-    screen = "chat"; dismissToolPermission(); overlay = null; renderChat(true); renderOverlay();
-    startCall();
+    /* A shortcut intent cannot prove it came from the home screen:
+       any app can send it. It may open Prizora, never the mic --
+       the tap below is the user's. */
+    screen = "chat"; dismissToolPermission();
+    if(proven){ overlay=null; renderChat(true); renderOverlay(); startCall(); return; }
+    overlay = {kind:"confirm", title:"Start live talk?",
+      msg:"Tap Start when you are ready. Prizora will listen only after that tap.",
+      yes:"Start live talk", run:function(){ overlay=null; startCall(); }};
+    renderChat(true); renderOverlay();
     return;
   }
   /* New chat: a blank one is already a new chat. A reply streaming
@@ -10307,7 +10351,7 @@ function handleAssistant(p){
     }
     return;
   }
-  if(action==="live"){ handleShortcut("live"); return; }
+  if(action==="live"){ handleShortcut("live", true); return; }
   if(action==="new-chat"){ handleShortcut("new-chat"); return; }
   if(["ask","staged","voice","attach"].indexOf(action)<0) return;
   if(L) endCall({keepStream:true});
@@ -10403,7 +10447,7 @@ function addBrowserFiles(files){
 }
 function pickFilesUi(){
   attachmentTargetChatId = ensureChat().id;
-  if(nativeHas("pickFiles")){ nativeCall("pickFiles"); return; }
+  if(nativeHas("pickFiles")){ attachmentTargets.push(attachmentTargetChatId); nativeCall("pickFiles"); return; }
   var input = el("docfiles");
   if(input) input.click();
 }
@@ -10415,7 +10459,7 @@ function pickFilesUi(){
    only for a plain browser. */
 function pickPhotosUi(){
   attachmentTargetChatId = ensureChat().id;
-  if(nativeHas("pickPhotos")){ nativeCall("pickPhotos"); return; }
+  if(nativeHas("pickPhotos")){ attachmentTargets.push(attachmentTargetChatId); nativeCall("pickPhotos"); return; }
   var input = el("photofiles");
   if(input) input.click();
 }

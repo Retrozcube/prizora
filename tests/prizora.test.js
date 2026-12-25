@@ -4813,8 +4813,13 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="67"/.test(manifest) && /versionName="0\.99\.8"/.test(manifest),
-     "0.99.8, versionCode 67");
+  ok(/versionCode="68"/.test(manifest) && /versionName="0\.99\.9"/.test(manifest),
+     "0.99.9, versionCode 68");
+  ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
+     /urisFrom\(intent, false\)/.test(main) && /allowFile/.test(main),
+     "shares are content-only and extraction is one bounded queue");
+  ok(/attachmentTargets/.test(script) && !/^\s*attachmentBusy = 0;/m.test(script),
+     "overlapping attachments keep their own chat and busy state");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -5317,9 +5322,14 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
      /home screen/.test(A.app()),"settings explains sharing, scans and shortcuts");
   click({"data-act":"pin-shortcut","data-v":"live"});
   eq(A.pins,["live"],"and asks the launcher to pin Live talk");
+  const speechBeforeShortcut=A.speech.length;
   A.emit("incoming","shortcut",{action:"live"});
-  await A.waitFor(()=>A.speech.length>=1,"live shortcut listening");
-  ok(true,"the Live talk shortcut goes straight to listening");
+  await sleep(60);
+  ok(A.speech.length===speechBeforeShortcut && /Start live talk/.test(A.ov()),
+     "a shortcut intent alone never opens the microphone");
+  click({"data-act":"confirm-yes"});
+  await A.waitFor(()=>A.speech.length>speechBeforeShortcut,"live shortcut listening");
+  ok(true,"the Live talk shortcut listens after the user's tap");
   click({"data-act":"live-end"});
   await sleep(40);
 

@@ -86,6 +86,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -2774,6 +2778,13 @@ public class MainActivity extends Activity {
 
     private final List<Object[]> incomingQueue = new ArrayList<Object[]>();
     private boolean incomingJsReady;
+    // One extraction at a time, a short queue behind it: repeated
+    // shares from another app must not spawn unbounded threads each
+    // holding a 64 MB file, or fill storage faster than the user
+    // can look at what arrived.
+    private final ExecutorService attachmentExecutor = new ThreadPoolExecutor(
+            1, 1, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<Runnable>(3),
+            new ThreadPoolExecutor.AbortPolicy());
 
     private void deliverIncoming(String channel, String type, JSONObject payload) {
         synchronized (incomingQueue) {
@@ -2799,6 +2810,16 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static String safeStringExtra(Intent intent, String name) {
+        try { return intent.getStringExtra(name); }
+        catch (Throwable ignored) { return null; }
+    }
+
+    private static CharSequence safeCharSequenceExtra(Intent intent, String name) {
+        try { return intent.getCharSequenceExtra(name); }
+        catch (Throwable ignored) { return null; }
+    }
+
     /** One intent from outside: a shortcut, a share, or nothing. */
     private void handleIncomingIntent(Intent intent) {
         if (intent == null || intent.getAction() == null) {
@@ -2811,11 +2832,11 @@ public class MainActivity extends Activity {
             // was tapped, anything else can at most stage words
             // unsent, and never opens a microphone.
             String text = AssistantHandoff.capText(
-                    intent.getStringExtra(AssistantHandoff.EXTRA_TEXT));
+                    safeStringExtra(intent, AssistantHandoff.EXTRA_TEXT));
             String decided = AssistantHandoff.decide(
-                    intent.getStringExtra(AssistantHandoff.EXTRA_KIND), text,
+                    safeStringExtra(intent, AssistantHandoff.EXTRA_KIND), text,
                     AssistantHandoff.spendToken(
-                            intent.getStringExtra(AssistantHandoff.EXTRA_TOKEN)));
+                            safeStringExtra(intent, AssistantHandoff.EXTRA_TOKEN)));
             if (decided != null) {
                 JSONObject payload = put(put(new JSONObject(),
                         "action", decided), "text", text);
@@ -2823,7 +2844,7 @@ public class MainActivity extends Activity {
                 // has already refused every named-chat kind without
                 // the token, and the id itself must look like one.
                 String chatId = AssistantHandoff.chatId(
-                        intent.getStringExtra(AssistantHandoff.EXTRA_CHAT));
+                        safeStringExtra(intent, AssistantHandoff.EXTRA_CHAT));
                 if (chatId != null && !"staged".equals(decided)) {
                     put(payload, "chatId", chatId);
                 }
@@ -2842,11 +2863,11 @@ public class MainActivity extends Activity {
             return;
         }
         CharSequence shared = processText
-                ? intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
-                : intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                ? safeCharSequenceExtra(intent, Intent.EXTRA_PROCESS_TEXT)
+                : safeCharSequenceExtra(intent, Intent.EXTRA_TEXT);
         String text = shared == null ? "" : shared.toString();
-        String subject = orEmpty(intent.getStringExtra(Intent.EXTRA_SUBJECT));
-        List<Uri> uris = urisFrom(intent);
+        String subject = orEmpty(safeStringExtra(intent, Intent.EXTRA_SUBJECT));
+        List<Uri> uris = urisFrom(intent, false);
         if (text.trim().length() == 0 && subject.trim().length() == 0 && uris.isEmpty()) {
             return;
         }
@@ -2866,73 +2887,88 @@ public class MainActivity extends Activity {
         // Reading and extracting can take a second or two for a book;
         // never on the UI thread, and the grant on these Uris lasts
         // as long as this Activity does.
-        new Thread(new Runnable() {
+        Runnable work = new Runnable() {
             @Override
             public void run() {
                 JSONObject payload = processFiles(files);
+                put(payload, "hadFiles", !files.isEmpty());
                 put(payload, "text", sharedText);
                 put(payload, "subject", sharedSubject);
                 JSONArray errors = payload.optJSONArray("errors");
                 for (int i = 0; i < notes.length(); i++) {
-                    if (errors != null) {
-                        errors.put(notes.optString(i));
-                    }
+                    if (errors != null) errors.put(notes.optString(i));
                 }
                 deliverIncoming("incoming", "share", payload);
             }
-        }, "prizora-share").start();
+        };
+        try {
+            attachmentExecutor.execute(work);
+        } catch (RejectedExecutionException busy) {
+            JSONObject payload = new JSONObject();
+            put(payload, "files", new JSONArray());
+            put(payload, "photos", new JSONArray());
+            JSONArray errors = new JSONArray();
+            errors.put("Prizora is still reading earlier attachments, so this share was not taken in. Try again in a moment.");
+            put(payload, "errors", errors);
+            put(payload, "hadFiles", !files.isEmpty());
+            put(payload, "text", sharedText);
+            put(payload, "subject", sharedSubject);
+            deliverIncoming("incoming", "share", payload);
+        }
     }
 
-    /** Stream extras and clip data, de-duplicated, capped. */
-    private List<Uri> urisFrom(Intent intent) {
+    /** Stream extras and clip data, de-duplicated, capped. External
+     *  shares may name content:// only -- a file:// Uri is not a
+     *  grant and could point at Prizora's own private files. The
+     *  system picker result is the user's own choice, so file://
+     *  from a file manager still works there. */
+    private List<Uri> urisFrom(Intent intent, boolean allowFile) {
         List<Uri> out = new ArrayList<Uri>();
         Set<String> seen = new HashSet<String>();
-        // One extra, two shapes: a Uri for SEND, a list for
-        // SEND_MULTIPLE, and reading the wrong one can throw. Each
-        // gets its own try, so a multi-share is never lost to the
-        // single-share read that came first.
         try {
             Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-            if (stream instanceof Uri) {
-                addUri(out, seen, (Uri) stream);
-            }
-        } catch (Exception ignored) { }
-        try {
-            ArrayList<Uri> many = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-            if (many != null) {
-                for (Uri uri : many) {
-                    addUri(out, seen, uri);
+            if (stream instanceof Uri) addUri(out, seen, (Uri) stream, allowFile);
+        } catch (Throwable ignored) { }
+        if (out.size() < MAX_INCOMING_FILES) {
+            try {
+                ArrayList<Uri> many = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (many != null) {
+                    int examined = 0;
+                    for (Uri uri : many) {
+                        if (++examined > MAX_INCOMING_FILES * 4
+                                || out.size() >= MAX_INCOMING_FILES) break;
+                        addUri(out, seen, uri, allowFile);
+                    }
                 }
+            } catch (Throwable ignored) { }
+        }
+        if (out.size() < MAX_INCOMING_FILES) {
+            try {
+                ClipData clip = intent.getClipData();
+                if (clip != null) {
+                    int most = Math.min(clip.getItemCount(), MAX_INCOMING_FILES * 4);
+                    for (int i = 0; i < most && out.size() < MAX_INCOMING_FILES; i++) {
+                        try { addUri(out, seen, clip.getItemAt(i).getUri(), allowFile); }
+                        catch (Throwable ignored) { }
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+        try {
+            if (intent.getData() != null && out.isEmpty()) {
+                addUri(out, seen, intent.getData(), allowFile);
             }
-        } catch (Exception ignored) {
-            // Clip data below may still carry the real thing.
-        }
-        ClipData clip = intent.getClipData();
-        if (clip != null) {
-            for (int i = 0; i < clip.getItemCount(); i++) {
-                addUri(out, seen, clip.getItemAt(i).getUri());
-            }
-        }
-        if (intent.getData() != null && out.isEmpty()) {
-            addUri(out, seen, intent.getData());
-        }
-        return out.size() > MAX_INCOMING_FILES
-                ? new ArrayList<Uri>(out.subList(0, MAX_INCOMING_FILES)) : out;
+        } catch (Throwable ignored) { }
+        return out;
     }
 
-    private static void addUri(List<Uri> out, Set<String> seen, Uri uri) {
-        if (uri == null) {
-            return;
-        }
+    private static void addUri(List<Uri> out, Set<String> seen, Uri uri, boolean allowFile) {
+        if (uri == null || out.size() >= MAX_INCOMING_FILES) return;
         String scheme = uri.getScheme();
-        // Content and file only: a shared http link is text, and
-        // Prizora does not fetch addresses other apps hand it.
-        if (!"content".equals(scheme) && !"file".equals(scheme)) {
-            return;
-        }
-        if (seen.add(uri.toString())) {
-            out.add(uri);
-        }
+        if (!"content".equals(scheme) && !(allowFile && "file".equals(scheme))) return;
+        String key = uri.toString();
+        if (key.length() > 4096) return;
+        if (seen.add(key)) out.add(uri);
     }
 
     /** UI thread. The system picker, several files at once. */
@@ -2986,7 +3022,7 @@ public class MainActivity extends Activity {
             emitNative("attachments", "cancelled", new JSONObject());
             return;
         }
-        final List<Uri> uris = urisFrom(data);
+        final List<Uri> uris = urisFrom(data, true);
         if (uris.isEmpty()) {
             // Said yes, handed over nothing: plain, never a silent
             // composer with the attachment missing.
@@ -2995,12 +3031,22 @@ public class MainActivity extends Activity {
             return;
         }
         emitNative("attachments", "working", put(new JSONObject(), "count", uris.size()));
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                emitNative("attachments", "picked", processFiles(uris));
-            }
-        }, "prizora-files").start();
+        try {
+            attachmentExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    emitNative("attachments", "picked", processFiles(uris));
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            JSONObject payload = new JSONObject();
+            put(payload, "files", new JSONArray());
+            put(payload, "photos", new JSONArray());
+            JSONArray errors = new JSONArray();
+            errors.put("Prizora is still reading earlier attachments. Try that pick again in a moment.");
+            put(payload, "errors", errors);
+            emitNative("attachments", "picked", payload);
+        }
     }
 
     /**
@@ -3013,11 +3059,17 @@ public class MainActivity extends Activity {
         JSONArray files = new JSONArray();
         JSONArray photos = new JSONArray();
         JSONArray errors = new JSONArray();
+        long batchBytes = 0;
         for (Uri uri : uris) {
             String name = cleanFileName(displayName(uri, "Shared file"));
             try {
                 String mime = getContentResolver().getType(uri);
                 byte[] bytes = readCapped(uri);
+                if (bytes != null) batchBytes += bytes.length;
+                if (batchBytes > 128L * 1024 * 1024) {
+                    errors.put(name + " was not read: those attachments together are over 128 MB. Send some first, then add the rest.");
+                    continue;
+                }
                 if (bytes == null) {
                     errors.put(name + " is over 64 MB, which is more than Prizora will "
                             + "read in one go. A smaller copy, or the part you need, works.");
@@ -3067,9 +3119,10 @@ public class MainActivity extends Activity {
                     put(file, "pagePhotos", pages);
                 }
                 files.put(file);
-            } catch (Exception e) {
-                errors.put(name + " couldn't be opened. It may have moved, or the app "
-                        + "that shared it may have taken it back.");
+            } catch (Throwable e) {
+                // A hostile file can exhaust memory inside a parser;
+                // that file fails by name, the app does not.
+                errors.put(name + " couldn't be read safely. It may have moved, be damaged, or be too much for this phone to unpack.");
             }
         }
         JSONObject out = new JSONObject();
@@ -3127,6 +3180,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean attachmentStorageFull(long adding) {
+        try {
+            long total = 0;
+            for (String dir : new String[]{"attachments", "media"}) {
+                File folder = storageFile(dir);
+                File[] files = folder == null ? null : folder.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        total += Math.max(0, f.length());
+                        if (total + adding > 512L * 1024 * 1024) return true;
+                    }
+                }
+            }
+            return total + adding > 512L * 1024 * 1024;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private String storeAttachmentText(String text) {
         byte[] bytes = text.getBytes(Charset.forName("UTF-8"));
         String name = hashName(bytes) + "-" + text.length() + ".txt";
@@ -3134,6 +3206,7 @@ public class MainActivity extends Activity {
         if (existing != null && existing.isFile() && existing.length() == bytes.length) {
             return name;        // the same document, attached again
         }
+        if (attachmentStorageFull(bytes.length)) return null;
         return storageWriteBytes("attachments/" + name, bytes) ? name : null;
     }
 
@@ -3143,6 +3216,7 @@ public class MainActivity extends Activity {
         if (existing != null && existing.isFile() && existing.length() == jpeg.length) {
             return name;
         }
+        if (attachmentStorageFull(jpeg.length)) return null;
         return storageWriteBytes("media/" + name, jpeg) ? name : null;
     }
 
@@ -3158,7 +3232,9 @@ public class MainActivity extends Activity {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0
+                    || bounds.outWidth > 30000 || bounds.outHeight > 30000
+                    || (long) bounds.outWidth * bounds.outHeight > 120000000L) {
                 return null;
             }
             int sample = 1;
@@ -3174,11 +3250,13 @@ public class MainActivity extends Activity {
             bitmap = upright(bitmap, bytes);
             bitmap = fitWithin(bitmap, 1280);
             byte[] jpeg = encodeJpeg(bitmap, 85);
-            if (jpeg != null && jpeg.length > 1100000) {
-                bitmap = fitWithin(bitmap, 1024);
-                jpeg = encodeJpeg(bitmap, 78);
+            int side = 1024;
+            while (jpeg != null && jpeg.length > 1100000 && side >= 320) {
+                bitmap = fitWithin(bitmap, side);
+                jpeg = encodeJpeg(bitmap, side > 640 ? 78 : 68);
+                side = side * 3 / 4;
             }
-            return jpeg == null ? null : storeJpeg(jpeg);
+            return jpeg == null || jpeg.length > 1600000 ? null : storeJpeg(jpeg);
         } catch (Exception e) {
             return null;
         } catch (OutOfMemoryError e) {
@@ -3222,6 +3300,12 @@ public class MainActivity extends Activity {
                 matrix.postScale(-1, 1);
             } else if (orientation == ExifInterface.ORIENTATION_FLIP_VERTICAL) {
                 matrix.postScale(1, -1);
+            } else if (orientation == ExifInterface.ORIENTATION_TRANSPOSE) {
+                matrix.postRotate(90);
+                matrix.postScale(-1, 1);
+            } else if (orientation == ExifInterface.ORIENTATION_TRANSVERSE) {
+                matrix.postRotate(270);
+                matrix.postScale(-1, 1);
             } else {
                 return bitmap;
             }
@@ -3269,13 +3353,14 @@ public class MainActivity extends Activity {
                 PdfRenderer.Page page = renderer.openPage(i);
                 Bitmap bitmap = null;
                 try {
-                    double scale = Math.min(1280.0 / Math.max(1, page.getWidth()),
-                            1800.0 / Math.max(1, page.getHeight()));
-                    scale = Math.max(0.5, Math.min(4, scale));
-                    bitmap = Bitmap.createBitmap(
-                            Math.max(1, (int) Math.round(page.getWidth() * scale)),
-                            Math.max(1, (int) Math.round(page.getHeight() * scale)),
-                            Bitmap.Config.ARGB_8888);
+                    int pageW = Math.max(1, page.getWidth());
+                    int pageH = Math.max(1, page.getHeight());
+                    double scale = Math.min(1280.0 / pageW, 1800.0 / pageH);
+                    scale = Math.min(4, scale);
+                    int width = Math.max(1, Math.min(1280, (int) Math.round(pageW * scale)));
+                    int height = Math.max(1, Math.min(1800, (int) Math.round(pageH * scale)));
+                    if ((long) width * height > 1280L * 1800L) continue;
+                    bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                     bitmap.eraseColor(Color.WHITE);
                     page.render(bitmap, null, null,
                             PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
@@ -3294,10 +3379,9 @@ public class MainActivity extends Activity {
                     page.close();
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             // A PDF Android will not draw either: JS says so, and the
             // text choice (if any) is still there.
-        } catch (OutOfMemoryError ignored) {
         } finally {
             if (renderer != null) {
                 try { renderer.close(); } catch (Exception ignored) { }

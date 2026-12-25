@@ -1,5 +1,18 @@
 # Prizora changelog
 
+## 0.99.9 (versionCode 68)
+Deep-audit round 2, hostile files: Office/PDF extraction now spends
+one output budget while parsing (repeated shared strings and form
+XObjects cannot expand without bound), zip bombs count every inflated
+byte including skipped entries, malformed XML is walked linearly,
+hidden sheets/rows/columns/slides and tracked deletions stay out,
+sheet names follow workbook relationships, and partial extraction is
+reported. Shares accept content URIs only, extraction runs on one
+bounded queue with batch/storage caps, hostile intent extras cannot
+crash the shell, scanned-PDF page bitmaps are pixel-capped, and the
+Live talk shortcut asks for one in-app tap before listening.
+
+
 ## V1 (0.1.0)
 First-run setup; multiple connections (OpenAI, Anthropic, Gemini, OpenRouter,
 DeepSeek, Remote Unsloth, llama.cpp, Ollama, custom) with device-only keys;

@@ -443,6 +443,87 @@ public class FileExtractTest {
                 && FileExtract.estimateTokens("") == 0,
                 "the token estimate matches the web app's shape");
 
+
+        // -- hostile files (audit round 2) ----------------------------
+        // One shared string repeated by thousands of cells must stop
+        // at the stored-text cap, not expand in memory first.
+        StringBuilder bigShared = new StringBuilder("<sst><si><t>");
+        for (int i = 0; i < 50000; i++) bigShared.append('x');
+        bigShared.append("</t></si></sst>");
+        StringBuilder manyRows = new StringBuilder("<worksheet><sheetData>");
+        for (int i = 1; i <= 5000; i++) {
+            manyRows.append("<row r=\"").append(i)
+                    .append("\"><c r=\"A").append(i)
+                    .append("\" t=\"s\"><v>0</v></c></row>");
+        }
+        manyRows.append("</sheetData></worksheet>");
+        f = FileExtract.extract("repeat.xlsx", "", zip(
+                "xl/workbook.xml", "<workbook><sheets><sheet name=\"Data\" sheetId=\"1\"/></sheets></workbook>",
+                "xl/sharedStrings.xml", bigShared.toString(),
+                "xl/worksheets/sheet1.xml", manyRows.toString()));
+        ok(f.error == null && f.text.length() <= FileExtract.MAX_TEXT_CHARS && f.truncated,
+                "repeated shared strings stop at the text cap and say so");
+
+        // Repeated unclosed tags: linear scan, no quadratic hang.
+        StringBuilder unclosed = new StringBuilder("<w:document><w:body>");
+        for (int i = 0; i < 100000; i++) unclosed.append("<w:t ");
+        unclosed.append("</w:body></w:document>");
+        long started = System.currentTimeMillis();
+        f = FileExtract.extract("broken.docx", "", zip("word/document.xml", unclosed.toString()));
+        ok(System.currentTimeMillis() - started < 5000,
+                "malformed Office XML finishes instead of hanging");
+
+        // Hidden sheet/row/column content is not what the user sees.
+        f = FileExtract.extract("hidden.xlsx", "", zip(
+                "xl/workbook.xml", "<workbook xmlns:r=\"urn:r\"><sheets>"
+                        + "<sheet name=\"Shown\" sheetId=\"2\" r:id=\"rId2\"/>"
+                        + "<sheet name=\"Secret\" sheetId=\"1\" state=\"veryHidden\" r:id=\"rId1\"/>"
+                        + "</sheets></workbook>",
+                "xl/_rels/workbook.xml.rels", "<Relationships>"
+                        + "<Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/>"
+                        + "<Relationship Id=\"rId2\" Target=\"worksheets/sheet2.xml\"/>"
+                        + "</Relationships>",
+                "xl/worksheets/sheet1.xml", "<worksheet><sheetData><row><c t=\"inlineStr\"><is><t>secret words</t></is></c></row></sheetData></worksheet>",
+                "xl/worksheets/sheet2.xml", "<worksheet><cols><col min=\"2\" max=\"2\" hidden=\"1\"/></cols><sheetData>"
+                        + "<row><c r=\"A1\" t=\"inlineStr\"><is><t>shown</t></is></c>"
+                        + "<c r=\"B1\" t=\"inlineStr\"><is><t>hidden column</t></is></c></row>"
+                        + "<row hidden=\"1\"><c r=\"A2\" t=\"inlineStr\"><is><t>hidden row</t></is></c></row>"
+                        + "</sheetData></worksheet>"));
+        ok(f.text.contains("[Sheet: Shown]") && f.text.contains("shown")
+                && !f.text.contains("secret words")
+                && !f.text.contains("hidden column")
+                && !f.text.contains("hidden row"),
+                "hidden sheets, rows and columns stay out; names follow relationships");
+
+        // A mislabelled document is a document, not a photo.
+        ok("docx".equals(FileExtract.extract("photo.jpg", "image/jpeg", docx).kind),
+                "image MIME cannot disguise a Word document");
+        ok(!"image".equals(FileExtract.extract("notes.txt", "image/png",
+                bytes("BM this is plain text, not a bitmap at all.")).kind),
+                "text starting BM is not a photo");
+
+        // PDF form XObject repeated: output budget stops expansion.
+        StringBuilder formUse = new StringBuilder("BT /F1 12 Tf 72 720 Td (Start) Tj ET ");
+        for (int i = 0; i < 20000; i++) formUse.append("/Fm1 Do ");
+        StringBuilder formText = new StringBuilder("BT /F1 12 Tf 72 700 Td (");
+        for (int i = 0; i < 1000; i++) formText.append('y');
+        formText.append(") Tj ET");
+        byte[] formPdf = pdf("",
+                new O(1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                new O(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+                new O(3, "<< /Type /Page /Parent 2 0 R /Resources "
+                        + "<< /Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R >> >> /Contents 4 0 R >>"),
+                streamObject(4, "", bytes(formUse.toString()), true),
+                new O(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+                streamObject(6, "/Type /XObject /Subtype /Form /BBox [0 0 612 792] "
+                        + "/Resources << /Font << /F1 5 0 R >> >>",
+                        bytes(formText.toString()), true));
+        started = System.currentTimeMillis();
+        r = PdfText.extract(formPdf, 100000);
+        ok(r.text.length() <= 100000 && r.truncated
+                && System.currentTimeMillis() - started < 5000,
+                "repeated PDF forms stop at the text cap");
+
         System.out.println("FileExtract: " + checks + " checks");
     }
 }

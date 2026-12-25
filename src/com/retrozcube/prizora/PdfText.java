@@ -75,6 +75,10 @@ public final class PdfText {
     private static final int MAX_STREAM_BYTES = 32 * 1024 * 1024;
     private static final int MAX_PAGES = 5000;
     private static final int MAX_MAP_ENTRIES = 200000;
+    private static final long MAX_DECODED_TOTAL = 96L * 1024 * 1024;
+    private static final int MAX_FORM_INVOCATIONS = 10000;
+    private static final int MAX_CONTENT_OPS = 2000000;
+    private static final int MAX_RUN_CHARS = 200000;
 
     // ------------------------------------------------------------------
     // Objects
@@ -97,6 +101,11 @@ public final class PdfText {
     private final Map<Integer, Font> fonts = new HashMap<Integer, Font>();
     private long shownChars;      // characters fonts were asked to show
     private long unmappedChars;   // of those, ones no map could name
+    private int maxChars;
+    private boolean budgetTruncated;
+    private long decodedTotal;
+    private int formInvocations;
+    private int contentOps;
 
     // A PdfText instance per document; the public face stays static.
     private PdfText(boolean document) { }
@@ -106,6 +115,7 @@ public final class PdfText {
     }
 
     private Result run(byte[] data, int maxChars) {
+        this.maxChars = maxChars;
         Result result = new Result();
         if (data == null || data.length < 8) {
             result.error = "That PDF is empty or cut short.";
@@ -143,7 +153,7 @@ public final class PdfText {
                 result.truncated = true;
                 break;
             }
-            String pageText = pageText(pages.get(i));
+            String pageText = pageText(pages.get(i), Math.max(0, maxChars - out.length()));
             if (pageText.trim().length() > 0) {
                 result.pagesWithText++;
             }
@@ -157,6 +167,7 @@ public final class PdfText {
                     ? (pages.size() > 1 ? "[no readable text on this page]" : "")
                     : pageText.trim());
         }
+        if (budgetTruncated) result.truncated = true;
         String text = tidy(out.toString());
         if (text.length() > maxChars) {
             text = text.substring(0, maxChars);
@@ -689,6 +700,13 @@ public final class PdfText {
                 data = null;    // LZW, DCT, JPX... not text we can read
             }
         }
+        if (data != null) {
+            decodedTotal += data.length;
+            if (decodedTotal > MAX_DECODED_TOTAL) {
+                budgetTruncated = true;
+                data = null;
+            }
+        }
         o.decoded = data == null ? new byte[0] : data;
         return data;
     }
@@ -875,7 +893,7 @@ public final class PdfText {
         }
     }
 
-    private String pageText(Page page) {
+    private String pageText(Page page, int limit) {
         Map<String, String> d = dict(page.obj);
         String resourcesRaw = d.containsKey("Resources")
                 ? d.get("Resources") : page.inheritedResources;
@@ -889,7 +907,13 @@ public final class PdfText {
             contents.addAll(refsIn(raw));
         }
         Canvas canvas = new Canvas();
+        canvas.limit = Math.max(0, limit);
+        if (contents.size() > 1000) {
+            contents = new ArrayList<Obj>(contents.subList(0, 1000));
+            budgetTruncated = true;
+        }
         for (Obj content : contents) {
+            if (canvas.text.length() >= canvas.limit) { budgetTruncated = true; break; }
             byte[] data = decodedStream(content);
             if (data != null) {
                 runContent(new String(data, LATIN1), resources, canvas, 0);
@@ -1015,7 +1039,7 @@ public final class PdfText {
             return String.valueOf((char) hexInt(s));
         }
         StringBuilder out = new StringBuilder();
-        for (int i = 0; i + 4 <= s.length(); i += 4) {
+        for (int i = 0; i + 4 <= s.length() && out.length() < 64; i += 4) {
             out.append((char) hexInt(s.substring(i, i + 4)));
         }
         return out.toString();
@@ -1166,6 +1190,7 @@ public final class PdfText {
                 code = (code << 8) | (bytes.charAt(i + k) & 0xFF);
             }
             shownChars++;
+            if (out.length() >= MAX_RUN_CHARS) { budgetTruncated = true; break; }
             String mapped = font.toUnicode == null ? null : font.toUnicode.get(code);
             if (mapped != null) {
                 out.append(mapped);
@@ -1206,6 +1231,7 @@ public final class PdfText {
 
     private static class Canvas {
         final StringBuilder text = new StringBuilder();
+        int limit = Integer.MAX_VALUE;
         double x, y;              // where the next glyph goes
         double shownX, shownY;    // where the last run started
         boolean haveShown;
@@ -1223,6 +1249,8 @@ public final class PdfText {
         List<Object> stack = new ArrayList<Object>();
         int[] pos = {0};
         while (pos[0] < s.length()) {
+            if (canvas.text.length() >= canvas.limit) { budgetTruncated = true; return; }
+            if (++contentOps > MAX_CONTENT_OPS) { budgetTruncated = true; return; }
             skipSpaceAndComments(s, pos);
             if (pos[0] >= s.length()) {
                 break;
@@ -1235,10 +1263,12 @@ public final class PdfText {
                 if (end < 0) {
                     break;
                 }
-                stack.add(new Str(hexBytes(s.substring(pos[0] + 1, end))));
+                if (end - pos[0] > 2 * MAX_RUN_CHARS + 2) budgetTruncated = true;
+                stack.add(new Str(hexBytes(s.substring(pos[0] + 1,
+                        Math.min(end, pos[0] + 1 + 2 * MAX_RUN_CHARS)))));
                 pos[0] = end + 1;
             } else if (c == '[') {
-                stack.add(readArray(s, pos));
+                stack.add(readArray(s, pos, 0));
             } else if (s.startsWith("<<", pos[0])) {
                 readRawValue(s, pos);
                 stack.add("");
@@ -1356,6 +1386,7 @@ public final class PdfText {
                 if (o instanceof List) {
                     StringBuilder run = new StringBuilder();
                     for (Object item : (List<?>) o) {
+                        if (run.length() >= MAX_RUN_CHARS) { budgetTruncated = true; break; }
                         if (item instanceof Str) {
                             run.append(decode(canvas.font, ((Str) item).bytes));
                         } else if (item instanceof Double && (Double) item < -110) {
@@ -1370,6 +1401,10 @@ public final class PdfText {
                 }
             }
         } else if ("Do".equals(op) && depth < 3) {
+            if (++formInvocations > MAX_FORM_INVOCATIONS) {
+                budgetTruncated = true;
+                return;
+            }
             // A form XObject: headers, stamps, and in some generators
             // the entire page. Its own resources win; the page's are
             // the fallback. Image XObjects have no text to give.
@@ -1399,7 +1434,7 @@ public final class PdfText {
      * engine -- but words are never glued together just because the
      * generator positioned them separately.
      */
-    private static void show(Canvas canvas, String run) {
+    private void show(Canvas canvas, String run) {
         if (run == null || run.length() == 0) {
             return;
         }
@@ -1423,7 +1458,16 @@ public final class PdfText {
                 canvas.text.append(' ');
             }
         }
-        canvas.text.append(run);
+        int room = canvas.limit - canvas.text.length();
+        if (room <= 0) { budgetTruncated = true; return; }
+        if (run.length() > room) {
+            int take = room;
+            if (take > 0 && Character.isHighSurrogate(run.charAt(take - 1))) take--;
+            canvas.text.append(run, 0, take);
+            budgetTruncated = true;
+        } else {
+            canvas.text.append(run);
+        }
         canvas.shownX = canvas.x;
         canvas.shownY = canvas.y;
         canvas.haveShown = true;
@@ -1433,6 +1477,9 @@ public final class PdfText {
     private static String readLiteralString(String s, int[] pos) {
         StringBuilder out = new StringBuilder();
         int depth = 0;
+        // Appends below are capped by length checks on return; the
+        // builder itself is bounded by the stream cap, and decode()
+        // and show() enforce the run/output budgets.
         while (pos[0] < s.length()) {
             char c = s.charAt(pos[0]++);
             if (c == '\\' && pos[0] < s.length()) {
@@ -1491,7 +1538,7 @@ public final class PdfText {
         return out.toString();
     }
 
-    private List<Object> readArray(String s, int[] pos) {
+    private List<Object> readArray(String s, int[] pos, int depth) {
         List<Object> out = new ArrayList<Object>();
         pos[0]++;                       // '['
         while (pos[0] < s.length()) {
@@ -1510,10 +1557,23 @@ public final class PdfText {
                 if (end < 0) {
                     break;
                 }
-                out.add(new Str(hexBytes(s.substring(pos[0] + 1, end))));
+                if (end - pos[0] > 2 * MAX_RUN_CHARS + 2) budgetTruncated = true;
+                out.add(new Str(hexBytes(s.substring(pos[0] + 1,
+                        Math.min(end, pos[0] + 1 + 2 * MAX_RUN_CHARS)))));
                 pos[0] = end + 1;
             } else if (c == '[') {
-                out.add(readArray(s, pos));
+                if (depth >= 20) {
+                    // Skip a hostile nested array without recursing.
+                    int nest = 0;
+                    while (pos[0] < s.length()) {
+                        char ch = s.charAt(pos[0]++);
+                        if (ch == '[') nest++;
+                        else if (ch == ']' && --nest <= 0) break;
+                    }
+                    budgetTruncated = true;
+                } else {
+                    out.add(readArray(s, pos, depth + 1));
+                }
             } else if (c == '/') {
                 out.add(new Name(readName(s, pos)));
             } else {
