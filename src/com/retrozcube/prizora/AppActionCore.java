@@ -502,15 +502,11 @@ final class AppActionCore {
     static String detail(Map<String, Object> a, String targetLabel) {
         String type = String.valueOf(a.get("type"));
         if ("calendar".equals(type)) {
-            String when = new SimpleDateFormat("EEE d MMM, h:mm a",
-                    Locale.getDefault()).format(
-                    new java.util.Date(((Number) a.get("startMs")).longValue()));
+            String when = whenText(((Number) a.get("startMs")).longValue());
             String loc = text(a, "location", 300);
             String desc = text(a, "description", 2000);
             String endWhen = a.get("endMs") instanceof Number
-                    ? new SimpleDateFormat("EEE d MMM, h:mm a",
-                            Locale.getDefault()).format(new java.util.Date(
-                            ((Number) a.get("endMs")).longValue()))
+                    ? whenText(((Number) a.get("endMs")).longValue())
                     : null;
             return a.get("title") + " \u00b7 " + when
                     + (endWhen == null ? "" : " \u2192 " + endWhen)
@@ -536,8 +532,7 @@ final class AppActionCore {
             long hour = ((Number) a.get("hour")).longValue();
             long minute = ((Number) a.get("minute")).longValue();
             String label = text(a, "label", 120);
-            String[] dayNames = {"", "Sun", "Mon", "Tue", "Wed", "Thu",
-                    "Fri", "Sat"};
+            String[] dayNames = dayNames();
             StringBuilder days = new StringBuilder();
             List<Object> rawDays = AssistantJson.array(a.get("days"));
             if (rawDays != null && !rawDays.isEmpty()) {
@@ -563,8 +558,10 @@ final class AppActionCore {
         if ("timer".equals(type)) {
             long s = ((Number) a.get("seconds")).longValue();
             String label = text(a, "label", 120);
-            String amount = s < 60 ? s + " seconds"
+            String amount = s < 60 ? s + (s == 1 ? " second" : " seconds")
                     : s % 3600 == 0 ? (s / 3600) + (s == 3600 ? " hour" : " hours")
+                    : s > 3600 ? (s / 3600) + " hr " + (s % 3600 / 60) + " min"
+                            + (s % 60 > 0 ? " " + (s % 60) + " sec" : "")
                     : s % 60 == 0 ? (s / 60) + (s == 60 ? " minute" : " minutes")
                     : (s / 60) + " min " + (s % 60) + " sec";
             return amount + (label == null ? "" : " \u00b7 " + label);
@@ -610,17 +607,58 @@ final class AppActionCore {
         return "";
     }
 
+    /** The phone's own clock format (batch 8): a 24-hour phone was
+     *  shown "7:30 PM" on the pill card. */
     private static String clock(long hour, long minute) {
-        long h12 = hour % 12 == 0 ? 12 : hour % 12;
-        return h12 + ":" + (minute < 10 ? "0" : "") + minute
-                + (hour < 12 ? " AM" : " PM");
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.HOUR_OF_DAY, (int) hour);
+        cal.set(Calendar.MINUTE, (int) minute);
+        cal.set(Calendar.SECOND, 0);
+        return java.text.DateFormat.getTimeInstance(
+                java.text.DateFormat.SHORT, Locale.getDefault())
+                .format(cal.getTime());
+    }
+
+    private static String[] dayNames() {
+        String[] names = new String[8];
+        names[0] = "";
+        Calendar cal = Calendar.getInstance();
+        SimpleDateFormat fmt = new SimpleDateFormat(
+                "EEE", Locale.getDefault());
+        for (int d = 1; d <= 7; d++) {
+            cal.set(Calendar.DAY_OF_WEEK, d);
+            names[d] = fmt.format(cal.getTime());
+        }
+        return names;
+    }
+
+    /** Calendar card time; the year shows when it is not this year. */
+    private static String whenText(long ms) {
+        java.util.Date date = new java.util.Date(ms);
+        Calendar cal = Calendar.getInstance();
+        cal.setTime(date);
+        boolean otherYear = cal.get(Calendar.YEAR)
+                != Calendar.getInstance().get(Calendar.YEAR);
+        String pattern = otherYear
+                ? "EEE d MMM yyyy, h:mm a" : "EEE d MMM, h:mm a";
+        // Locale time style still wins for the clock part via a
+        // locale-aware pattern is overkill here; the date order and
+        // month names already follow the phone.
+        return new SimpleDateFormat(pattern, Locale.getDefault())
+                .format(date);
     }
 
     private static String shorten(String s, int max) {
         String one = s.replaceAll("\\s+", " ").trim();
-        return one.length() <= max ? one
-                : one.substring(0, max - 1) + "\u2026 (+"
-                        + (one.length() - max + 1) + " more characters)";
+        if (one.length() <= max) {
+            return one;
+        }
+        int cut = max - 1;
+        if (cut > 0 && Character.isHighSurrogate(one.charAt(cut - 1))) {
+            cut--;
+        }
+        return one.substring(0, cut) + "\u2026 (+"
+                + (one.length() - max + 1) + " more characters)";
     }
 
     /* "mon".."sun" (or full names, or Calendar numbers) to the

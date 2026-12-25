@@ -882,8 +882,11 @@ final class AssistantSearch {
     }
 
     static String todayText() {
-        return new SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US)
-                .format(new Date());
+        String zone = java.util.TimeZone.getDefault().getID();
+        return new SimpleDateFormat("EEEE, MMMM d, yyyy",
+                Locale.getDefault()).format(new Date())
+                + (zone == null || zone.length() == 0
+                        ? "" : " (" + zone + ")");
     }
 
     /** The search-first orders, or "" when search isn't running. */

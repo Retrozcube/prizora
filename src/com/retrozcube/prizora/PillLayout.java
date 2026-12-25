@@ -66,6 +66,22 @@ final class PillLayout {
      * bar: the pill may hover a little high over the keyboard on
      * an old phone, but it is never under the bar or off screen.
      */
+    /**
+     * How tall the scrolling part may be (batch 8). The floor is a
+     * wish, not a promise: in landscape with the keyboard up there
+     * may not be room for the floor plus the chrome around it, and
+     * forcing it pushed the pill's header off the top of the screen.
+     * The input row staying reachable beats a taller transcript.
+     */
+    static int scrollCap(int available, int chrome, int max, int floor) {
+        int room = Math.max(0, available - Math.max(0, chrome));
+        int cap = max > 0 ? Math.min(max, room) : room;
+        if (cap < floor && room >= floor) {
+            cap = floor;
+        }
+        return Math.max(0, cap);
+    }
+
     static int legacySystemBottom(int systemBottom, int navigationBar) {
         if (systemBottom <= 0) {
             // No navigation bar is a real answer -- gesture

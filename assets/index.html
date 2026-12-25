@@ -19,6 +19,7 @@
   --violet:#7c5cff; --violet2:#9d85ff; --indigo:#4f46e5; --amber:#ffb224;
   --red:#ff5a5a; --green:#34d399; --blue:#4da3ff; --radius:20px;
   --sat:env(safe-area-inset-top,0px); --sab:env(safe-area-inset-bottom,0px);
+  --sal:env(safe-area-inset-left,0px); --sar:env(safe-area-inset-right,0px);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
@@ -50,7 +51,7 @@ a{color:var(--violet2)}
 body.hidden .spectrum{animation-play-state:paused}
 @media (prefers-reduced-motion:reduce){.spectrum{animation:none}}
 /* ---------- header ---------- */
-header{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(--sat)) 10px 8px;
+header{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(--sat)) calc(10px + var(--sar)) 8px calc(10px + var(--sal));
   background:rgba(11,11,18,.88);border-bottom:1px solid rgba(42,42,66,.7);z-index:5}
 .iconbtn{width:46px;height:46px;flex:none;display:grid;place-items:center;border-radius:14px;color:var(--muted)}
 .iconbtn:active{background:var(--surface2);color:var(--text)}
@@ -74,7 +75,7 @@ header{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(
    the top) visibly flew down to the bottom on send/finish (a tester's
    phone, 0.2.4). Finger scrolling is naturally smooth without it. */
 main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
-.pad{padding:20px 18px calc(28px + var(--sab));max-width:760px;margin:0 auto;width:100%}
+.pad{padding:20px calc(18px + var(--sar)) calc(28px + var(--sab)) calc(18px + var(--sal));max-width:760px;margin:0 auto;width:100%}
 h1{font-size:28px;line-height:1.15;margin:0 0 8px;letter-spacing:-.4px}
 h2{font-size:19px;margin:26px 0 10px;letter-spacing:-.2px}
 .sub{color:var(--muted);margin:0 0 18px}
@@ -134,7 +135,7 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
   border:1px solid var(--line);font-weight:620;font-size:14.5px;color:var(--muted)}
 .choice.on{background:var(--violet);color:#fff;border-color:transparent}
 /* ---------- welcome / empty ---------- */
-.hero{padding:calc(34px + var(--sat)) 22px calc(24px + var(--sab));max-width:560px;margin:0 auto;width:100%;
+.hero{padding:calc(34px + var(--sat)) calc(22px + var(--sar)) calc(24px + var(--sab)) calc(22px + var(--sal));max-width:560px;margin:0 auto;width:100%;
   display:flex;flex-direction:column;min-height:100%}
 .hero .prism{margin:26px auto 6px;width:min(280px,78vw)}
 .hero h1{text-align:center;font-size:34px}
@@ -161,7 +162,7 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .rise{animation:rise .35s ease both}
 /* ---------- messages ---------- */
-.msgs{padding:18px 14px 14px;max-width:780px;margin:0 auto;width:100%;display:flex;flex-direction:column;gap:20px}
+.msgs{padding:18px calc(14px + var(--sar)) 14px calc(14px + var(--sal));max-width:780px;margin:0 auto;width:100%;display:flex;flex-direction:column;gap:20px}
 /* NO entry animation on messages. rise starts at opacity:0, and the
    streaming reply is repainted every ~120ms while a full renderChat
    (send/finish) rebuilds every message — an animation here restarted
@@ -169,18 +170,20 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
    AI was thinking/generating (a tester's phone, 0.2.3). */
 .msg{display:flex;flex-direction:column}
 .msg.user{align-items:flex-end}
-.bubble{max-width:86%;background:linear-gradient(135deg,#6d4cf5,#5436d8);color:#fff;
+.bubble{unicode-bidi:plaintext;max-width:86%;background:linear-gradient(135deg,#6d4cf5,#5436d8);color:#fff;
   padding:12px 16px;border-radius:21px 21px 6px 21px;white-space:pre-wrap;word-break:break-word;
   box-shadow:0 6px 18px rgba(84,54,216,.28)}
 .msg.assistant .head{display:flex;align-items:center;gap:9px;margin:0 2px 7px}
 .msg.assistant .head .who{font-size:13px;font-weight:680;color:var(--muted);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .body{padding:0 3px;word-break:break-word}
+.body p,.body li,.body td,.body th,.body h1,.body h2,.body h3,.body h4,.captions,.chatrow .t,.chatrow .d{unicode-bidi:plaintext}
+.codewrap pre,.body code{direction:ltr;unicode-bidi:isolate}
 .body>:first-child{margin-top:0}.body>:last-child{margin-bottom:0}
 .body p{margin:0 0 12px}.body h1,.body h2,.body h3,.body h4{margin:20px 0 8px;line-height:1.25}
 .body h1{font-size:22px}.body h2{font-size:19px}.body h3{font-size:17px}.body h4{font-size:16px}
-.body ul,.body ol{margin:0 0 12px;padding-left:24px}.body li{margin:5px 0}
-.body blockquote{margin:0 0 12px;padding:2px 0 2px 14px;border-left:3px solid var(--violet);color:var(--muted)}
+.body ul,.body ol{margin:0 0 12px;padding-inline-start:24px}.body li{margin:5px 0}
+.body blockquote{margin:0 0 12px;padding:2px 0;padding-inline-start:14px;border-inline-start:3px solid var(--violet);color:var(--muted)}
 .body hr{border:0;border-top:1px solid var(--line);margin:18px 0}
 .body code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13.5px;
   background:var(--surface2);border:1px solid var(--line);padding:1.5px 6px;border-radius:7px}
@@ -193,7 +196,7 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
 .codewrap pre code{background:none;border:0;padding:0;font-size:13px;line-height:1.6;color:#e6e3ff;white-space:pre}
 .tablewrap{overflow-x:auto;margin:0 0 14px;border:1px solid var(--line);border-radius:14px}
 .body table{border-collapse:collapse;width:100%;font-size:14px}
-.body th,.body td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.body th,.body td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:start;vertical-align:top}
 .body th{background:var(--surface);font-weight:680}.body tr:last-child td{border-bottom:0}
 .actions{display:flex;flex-wrap:wrap;gap:2px;margin-top:6px}
 .actions button{display:flex;align-items:center;gap:6px;padding:8px 11px;min-height:44px;border-radius:11px;
@@ -277,7 +280,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
   vertical-align:-3px;animation:blink 1s steps(1) infinite;margin-left:2px}
 @keyframes blink{50%{opacity:0}}
 /* ---------- composer ---------- */
-.composerwrap{flex:none;position:relative;padding:6px 12px calc(10px + var(--sab));background:linear-gradient(180deg,transparent,var(--bg) 26%)}
+.composerwrap{flex:none;position:relative;padding:6px calc(12px + var(--sar)) calc(10px + var(--sab)) calc(12px + var(--sal));background:linear-gradient(180deg,transparent,var(--bg) 26%)}
 .composerin{max-width:780px;margin:0 auto}
 .pills{display:flex;gap:7px;flex-wrap:wrap;padding:0 2px 8px}
 .pills:empty{padding:0}
@@ -311,7 +314,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 @keyframes fade{from{opacity:0}}
 .drawer{position:fixed;top:0;left:0;bottom:0;width:min(330px,86vw);z-index:21;background:#10101b;
   border-right:1px solid var(--line);display:flex;flex-direction:column;
-  padding-top:var(--sat);animation:slidein .24s cubic-bezier(.2,.9,.25,1)}
+  padding-top:var(--sat);padding-left:var(--sal);animation:slidein .24s cubic-bezier(.2,.9,.25,1)}
 @keyframes slidein{from{transform:translateX(-102%)}}
 .drawer .dhead{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 10px}
 .drawer .list{flex:1;overflow-y:auto;padding:6px 10px}
@@ -347,7 +350,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .grab{width:42px;height:5px;border-radius:99px;background:var(--surface3);margin:10px auto 2px;flex:none}
 .sheet .shead{display:flex;align-items:center;gap:8px;padding:10px 12px 8px 20px;flex:none}
 .sheet .shead h2{margin:0;flex:1;font-size:18px}
-.sheet .sbody{overflow-y:auto;padding:8px 18px calc(22px + var(--sab))}
+.sheet .sbody{overflow-y:auto;padding:8px calc(18px + var(--sar)) calc(22px + var(--sab)) calc(18px + var(--sal))}
 .menuitem{display:flex;align-items:center;gap:13px;width:100%;text-align:left;padding:13px 10px;
   min-height:60px;border-radius:15px}
 .menuitem:active{background:var(--surface2)}
@@ -383,7 +386,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
   font-size:14px;font-weight:620;opacity:0;pointer-events:none;transition:.22s;max-width:88vw;text-align:center;
   box-shadow:0 12px 34px rgba(0,0,0,.5)}
 #toast.show{opacity:1;transform:translate(-50%,0)}
-#undobar{position:fixed;left:14px;right:14px;bottom:calc(22px + var(--sab));z-index:61;
+#undobar{position:fixed;left:calc(14px + var(--sal));right:calc(14px + var(--sar));bottom:calc(22px + var(--sab));z-index:61;
   max-width:440px;margin:0 auto;display:flex;align-items:center;gap:10px;
   background:#26263c;border:1px solid var(--line);color:var(--text);
   padding:8px 8px 8px 18px;border-radius:18px;box-shadow:0 12px 34px rgba(0,0,0,.55);
@@ -393,10 +396,19 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #undobar button{flex:none;min-height:44px;padding:9px 18px;border-radius:13px;
   background:rgba(124,92,255,.22);color:#c4b5ff;font-size:14.5px;font-weight:740}
-.topbar{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(--sat)) 10px 8px;
+.topbar{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(--sat)) calc(10px + var(--sar)) 8px calc(10px + var(--sal));
   border-bottom:1px solid rgba(42,42,66,.7);background:rgba(11,11,18,.88)}
 .topbar h2{margin:0;flex:1;font-size:18px}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+/* Landscape phones are short, not narrow (batch 8): the empty state,
+   live orb and captions shrink so controls never fall off the bottom. */
+@media(max-height:500px){
+  .empty{padding:4vh 20px 14px}.empty .prism{width:84px}
+  .hero{padding-top:calc(14px + var(--sat))}
+  .orb{width:min(170px,44vw)}.captions{min-height:44px;max-height:24dvh;margin-top:6px}
+  .live.cam-on .orb{width:76px}.lcontrols{padding-top:7px}
+  .sheet{max-height:96dvh}.foot{display:none}
+}
 /* ---------- 0.2.0 ---------- */
 .codebar .cacts{display:flex;gap:2px}
 .msg .photos{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end;margin:0 0 7px}
@@ -528,7 +540,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .live{flex:1;display:flex;flex-direction:column;overflow:hidden;position:relative;
   background:radial-gradient(520px 380px at 50% 18%,rgba(124,92,255,.22),transparent 68%),
              radial-gradient(380px 260px at 90% 88%,rgba(77,163,255,.10),transparent 65%),var(--bg)}
-.live .ltop{display:flex;align-items:center;gap:10px;padding:calc(12px + var(--sat)) 16px 4px;z-index:3}
+.live .ltop{display:flex;align-items:center;gap:10px;padding:calc(12px + var(--sat)) calc(16px + var(--sar)) 4px calc(16px + var(--sal));z-index:3}
 .live .ltop .names{flex:1;min-width:0}
 .live .ltop .mname{font-weight:680;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .live .ltop .cname{font-size:12px;color:var(--faint)}
@@ -592,12 +604,12 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .live.cam-on .orb{width:118px}
 .live.cam-on .captions{text-shadow:0 1px 10px rgba(0,0,0,.8)}
 .live.cam-on .ltop{text-shadow:0 1px 8px rgba(0,0,0,.8)}
-.flipbtn{position:absolute;top:calc(74px + var(--sat));right:16px;z-index:4;width:50px;height:50px;border-radius:50%;
+.flipbtn{position:absolute;top:calc(74px + var(--sat));right:calc(16px + var(--sar));z-index:4;width:50px;height:50px;border-radius:50%;
   background:rgba(16,16,27,.72);border:1px solid var(--line);display:none;place-items:center;color:#fff}
 .live.cam-on .flipbtn{display:grid}
 .flipbtn svg{width:23px;height:23px}
 .lcontrols{display:flex;justify-content:center;align-items:flex-start;gap:13px;
-  padding:14px 10px calc(18px + var(--sab));z-index:3;flex:none}
+  padding:14px calc(10px + var(--sar)) calc(18px + var(--sab)) calc(10px + var(--sal));z-index:3;flex:none}
 .lctl{display:flex;flex-direction:column;align-items:center;gap:6px;width:64px}
 .lctl .circ{width:60px;height:60px;border-radius:50%;display:grid;place-items:center;
   background:rgba(30,30,48,.92);border:1px solid var(--line);color:var(--text)}
@@ -613,7 +625,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 /* The on-open notice lives outside #app on purpose: showing or waving it
    away never rebuilds the chat, so a draft, a stream and the scroll
    position are exactly as they were. */
-#updatebar{position:fixed;left:12px;right:12px;top:calc(10px + var(--sat));z-index:18;
+#updatebar{position:fixed;left:calc(12px + var(--sal));right:calc(12px + var(--sar));top:calc(10px + var(--sat));z-index:18;
   max-width:640px;margin:0 auto}
 #updatebar:empty{display:none}
 .updatebanner{display:flex;align-items:center;gap:11px;padding:12px 8px 12px 15px;
@@ -731,7 +743,7 @@ select.field{appearance:none;-webkit-appearance:none}
 /* ---------- 0.5.0 storage banner + backup ---------- */
 /* Outside #app like the update bar, and above it: a failed save must
    survive every screen change and never be scrolled away. */
-#storagebar{position:fixed;left:12px;right:12px;top:calc(10px + var(--sat));z-index:40;
+#storagebar{position:fixed;left:calc(12px + var(--sal));right:calc(12px + var(--sar));top:calc(10px + var(--sat));z-index:40;
   max-width:640px;margin:0 auto}
 #storagebar:empty{display:none}
 .storagebanner{display:flex;align-items:center;gap:9px;padding:12px 10px 12px 15px;
@@ -996,10 +1008,31 @@ function pickerModelIds(conn, fetched, selected){
   if(selected && ids.indexOf(selected)<0) ids.push(selected);
   return ids;
 }
+/* Search folding (batch 8): case and accents should not hide a chat
+   -- "cafe" finds "café", "istanbul" finds "İstanbul" (whose dotted
+   capital lowercases to i + a combining dot), "strasse" finds
+   "Straße". Multi-word queries match word by word, in any order, so
+   "budget travel" finds a chat that mentions both apart. */
+function searchFold(text){
+  var t=String(text==null?"":text).toLowerCase()
+    .replace(/ß/g,"ss").replace(/æ/g,"ae").replace(/œ/g,"oe")
+    .replace(/ø/g,"o").replace(/đ/g,"d").replace(/ł/g,"l")
+    .replace(/þ/g,"th").replace(/ı/g,"i");
+  try{ t=t.normalize("NFD").replace(/[\u0300-\u036f]/g,""); }catch(e){}
+  return t;
+}
+function searchTerms(query){
+  return searchFold(query).split(/\s+/).filter(Boolean);
+}
+function searchTextMatches(foldedText, query){
+  var terms=searchTerms(query);
+  if(!terms.length) return true;
+  return terms.every(function(t){ return foldedText.indexOf(t)>=0; });
+}
 function modelMatchesQuery(conn, id, q){
-  q=String(q||"").trim().toLowerCase(); if(!q) return true;
-  return String(id||"").toLowerCase().indexOf(q)>=0 ||
-         modelDisplayName(conn,id).toLowerCase().indexOf(q)>=0;
+  if(!searchTerms(q).length) return true;
+  return searchTextMatches(
+    searchFold(String(id||"")+" "+modelDisplayName(conn,id)), q);
 }
 function extractUrls(text){
   var out=[], seen={}, re=/https?:\/\/[^\s"'\)\]\}<>\\]+/g, m;
@@ -1390,7 +1423,7 @@ function redactSecrets(text, max){
                 "$1$2[key hidden]")
        .replace(/\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,"[token hidden]");
   var limit = max>0 ? max : 500;
-  return s.length>limit ? s.slice(0,limit).trim()+"…" : s;
+  return s.length>limit ? clipText(s,limit).trim()+"…" : s;
 }
 /* A thinking level some providers never receive should say so where it
    is chosen, not silently do nothing (0.6.0). Null when the level
@@ -1450,6 +1483,21 @@ function clipText(text, max){
   if(last>=0xD800 && last<=0xDBFF) s=s.slice(0,-1);
   return s;
 }
+/* Numbers in the phone's own format (batch 8): 1,5 in much of the
+   world, 1.5 elsewhere -- voice rate, camera zoom and tokens/sec
+   used to hard-code the dot. Trailing zeros are dropped. */
+function fmtDecimal(n, places, minPlaces){
+  var v=+n;
+  if(!isFinite(v)) return "0";
+  var p=(places==null?1:places);
+  try{
+    return new Intl.NumberFormat(undefined,
+      {minimumFractionDigits:minPlaces||0,
+       maximumFractionDigits:p}).format(v);
+  }catch(e){
+    return String(Math.round(v*Math.pow(10,p))/Math.pow(10,p));
+  }
+}
 function notificationSnippet(content){
   return clipText(redactSecrets(stripForSpeech(content), 500), 140);
 }
@@ -1483,12 +1531,20 @@ function friendlyHttpError(status, bodyText, ctx){
       providerErrorText(j.detail!==undefined?j.detail:j.message) || "";
   }catch(e){ detail = String(bodyText||"").slice(0,300).trim(); }
   detail = redactSecrets(detail, 500);
+  /* An HTML error page or a bare machine code ("invalid_api_key")
+     is not a plain explanation; the lead below already says what
+     to do, so the jargon stays out (batch 8). */
+  if(/<\/?[a-z][\s\S]*>/i.test(detail) ||
+     /^[a-z0-9]+(?:[_.-][a-z0-9]+)+$/i.test(detail.trim()))
+    detail = "";
   var lead;
   if(ctx==="search"){
     if([301,302,303,307,308].indexOf(status)>=0) lead="The search address redirected to a different server, so Prizora sent nothing there. Check the search service address.";
     else if(status===401||status===403) lead="The search service did not accept that API key. Check the key in Settings → Web search.";
     else if(status===404) lead="That search address answered, but no search was found there. Check the search service address.";
     else if(status===429) lead="The search service is rate-limiting or out of credit right now.";
+    else if(status===402) lead="The search service says this account is out of credit. Check its plan, or pick another service.";
+    else if(status===408) lead="The search service took too long to answer. Try again in a moment.";
     else if(status===400||status===422) lead="The search service rejected the query.";
     else if(status>=500) lead="The search service had a problem on its side (error "+status+").";
     else lead="Web search went wrong (error "+status+").";
@@ -1501,6 +1557,12 @@ function friendlyHttpError(status, bodyText, ctx){
       ? "That address answered, but no model list was found there. Check the base URL (it usually ends in /v1)."
       : "That model was not found on this connection. Pick another model, or check the model name.");
   else if(status===429) lead="The provider is rate-limiting or out of credit right now. Wait a little, or check your plan with them.";
+  else if(status===402) lead="That account is out of credit with the provider. Check your plan with them, or pick another connection.";
+  else if(status===408) lead="The provider took too long to answer. Try again in a moment.";
+  else if(status===409) lead="The provider says that request clashed with one already running. Wait a moment, then try again.";
+  else if(status===422) lead="The provider could not accept that request as sent. A shorter message, or another model, may work.";
+  else if(status===451) lead="The provider will not answer that request. Try rewording it, or another model.";
+  else if(!(status>0)) lead="Could not reach the server. Check your internet connection, the address, and that the server is running.";
   else if(status===400) lead="The provider rejected the request.";
   else if(status>=500) lead="The server had a problem on its side (error "+status+"). Try again in a moment.";
   else lead="Something went wrong (error "+status+").";
@@ -1512,8 +1574,18 @@ function friendlyNetworkError(msg){
     return "The server took too long to answer. If this is your own computer, it may be busy loading the model — try again.";
   if(/ssl|certificate|tls/.test(s))
     return "The secure connection failed. Check that the address starts with https:// and the certificate is valid.";
-  if(/unknown host|no address|dns|resolve/.test(s))
+  if(/unknown host|no address|dns|resolve|name_not_resolved/.test(s))
     return "That address could not be found. Check the spelling, and that you are connected to the right network (for example Tailscale).";
+  if(/cleartext|not permitted by network security/.test(s))
+    return "That address is plain http to a public host, which Android blocks. Use https, or your own Wi-Fi/Tailscale address.";
+  if(/refused|econnrefused/.test(s))
+    return "The server refused the connection — it may not be running, or the port may be wrong. Check both, then try again.";
+  if(/unreachable|no route|network is down|offline/.test(s))
+    return "That network could not be reached. Check Wi-Fi or mobile data, and Tailscale if the server is at home.";
+  if(/reset|broken pipe|eof|connection closed/.test(s))
+    return "The connection dropped part-way. Check the network, then try again — nothing was sent twice.";
+  if(/abort|cancel/.test(s))
+    return "That request was stopped before it finished. Try again when you are ready.";
   return "Could not reach the server. Check your internet connection, the address, and that the server is running.";
 }
 
@@ -1594,7 +1666,10 @@ function releaseNotesSummary(text, max){
     .trim();
   if(s.length<=limit) return s;
   var cut = s.slice(0,limit), at = Math.max(cut.lastIndexOf("\n"), cut.lastIndexOf(" "));
-  return (at>limit*0.6 ? cut.slice(0,at) : cut).trim()+"…";
+  var out=(at>limit*0.6 ? cut.slice(0,at) : cut).trim();
+  if(out.length && out.charCodeAt(out.length-1)>=0xD800 &&
+     out.charCodeAt(out.length-1)<=0xDBFF) out=out.slice(0,-1);
+  return out+"…";
 }
 /* One GitHub release, or null when it is not one we can act on: a draft or
    pre-release (the "latest" endpoint should never send either), no tag,
@@ -1663,6 +1738,8 @@ function updateCheckOutcome(status, text, current){
     message:"Updates aren't available yet — there's no Prizora release on GitHub to check against. Try again later."};
   if(status===403 || status===429) return {kind:"error",
     message:"Couldn't check right now — GitHub is limiting update checks for a bit. Try again later."};
+  if(status===408 || status>=500) return {kind:"error",
+    message:"Couldn't check right now — GitHub had a problem answering. Try again later."};
   if(!(status>=200 && status<300)) return {kind:"error",
     message:"Couldn't check right now. Try again later."};
   var release = parseRelease(text);
@@ -1700,11 +1777,30 @@ function shouldShowUpdateNotice(release, current, updates){
 }
 function fmtBytes(n){
   var b = +n;
-  if(!(b>0)) return "";
-  if(b<1024) return b+" B";
-  var units = ["KB","MB","GB"], v = b, i = -1;
+  if(!isFinite(b) || !(b>0)) return "";
+  if(b<1024) return Math.round(b)+" B";
+  var units = ["KB","MB","GB","TB"], v = b, i = -1;
   while(v>=1024 && i<units.length-1){ v/=1024; i++; }
-  return (v>=100 ? Math.round(v) : Math.round(v*10)/10)+" "+units[i];
+  /* Rounding must promote, not print "1024 KB" (batch 8): a file a
+     hair under 1 MB is 1 MB, not four digits of kilobytes. */
+  var shown = v>=100 ? Math.round(v) : Math.round(v*10)/10;
+  if(shown>=1024 && i<units.length-1){ shown = Math.round(shown/1024*10)/10; i++; }
+  return fmtDecimal(shown, shown>=100?0:1)+" "+units[i];
+}
+
+/* Progress the phone can actually show (batch 8): percent clamped
+   to 0-100, derived from bytes when the shell sent none, and no
+   trailing "Downloading… " with nothing after it. */
+function updateProgress(percent, downloaded, total){
+  var pct=isFinite(+percent) ? Math.round(+percent) : -1;
+  var got=isFinite(+downloaded) && +downloaded>0 ? +downloaded : 0;
+  var all=isFinite(+total) && +total>0 ? +total : 0;
+  if(pct<0 && all>0 && got>0) pct=Math.round(got/all*100);
+  if(pct>=0) pct=Math.min(100, Math.max(0, pct));
+  var text="Downloading…";
+  if(pct>=0) text+=" "+pct+"%"+(all>0 ? " of "+fmtBytes(all) : "");
+  else if(got>0) text+=" "+fmtBytes(got);
+  return {percent:pct, text:text};
 }
 
 /* ---- data compatibility --------------------------------------------
@@ -1812,7 +1908,8 @@ function migrateDB(d){
     ? vce.serverVoice.trim().slice(0,120) : "af_heart";
   var upd = d.settings.updates;
   upd.autoCheck = upd.autoCheck!==false;
-  upd.lastCheck = (+upd.lastCheck>0) ? +upd.lastCheck : 0;
+  upd.lastCheck = (isFinite(+upd.lastCheck) && +upd.lastCheck>0 &&
+      +upd.lastCheck<=Date.now()+86400000) ? +upd.lastCheck : 0;
   upd.dismissedVersion = normalizeVersion(upd.dismissedVersion);
   upd.noticedVersion = normalizeVersion(upd.noticedVersion);
   upd.release = normalizeStoredUpdate(upd.release);
@@ -1914,14 +2011,17 @@ function migrateDB(d){
   d.chats = d.chats.filter(function(c){ return c && typeof c==="object"; });
   d.chats.forEach(function(c){
     if(!c.id) c.id=uid();
-    if(typeof c.title==="string") c.title = c.title.slice(0,200);
-    if(typeof c.model==="string") c.model = c.model.slice(0,500);
+    if(typeof c.title==="string") c.title = clipText(c.title,200);
+    else c.title = "New chat";
+    if(typeof c.model==="string") c.model = clipText(c.model,500);
     /* Future dates are clamped where stored, not only where
        compared (batch 4): a chat dated next year would win every
        merge for ever. */
     var dateCap = Date.now()+86400000;
-    if(+c.created>dateCap) c.created = dateCap;
-    if(+c.updated>dateCap) c.updated = dateCap;
+    c.created = isFinite(+c.created) && +c.created>0
+      ? Math.min(+c.created, dateCap) : 0;
+    c.updated = isFinite(+c.updated) && +c.updated>0
+      ? Math.min(+c.updated, dateCap) : c.created;
     if(!Array.isArray(c.messages)) c.messages=[];
     if(c.messages.length>50000) c.messages = c.messages.slice(-50000);
     c.messages = c.messages.filter(function(m){ return m && typeof m==="object" && typeof m.role==="string"; });
@@ -1970,7 +2070,7 @@ function migrateDB(d){
           return typeof x==="string" && x.length<=40; }).slice(0,12);
       else if(m.phoneShared!==undefined) delete m.phoneShared;
     });
-    if(c.pinned===undefined) c.pinned=false;
+    c.pinned = c.pinned===true;   /* a stored "false" string is not a pin */
     if(typeof c.draft!=="string") c.draft="";
     if(c.draft.length>200000) c.draft = c.draft.slice(0,200000);
     if(c.lastCompactAttemptTokens===undefined) c.lastCompactAttemptTokens=null;
@@ -1988,9 +2088,13 @@ function migrateDB(d){
       a.media = a.media.filter(function(n){
         return typeof n==="string" && /^[A-Za-z0-9._-]{1,120}$/.test(n) && n.indexOf("..")<0; });
     });
-    if(typeof c.lastCompactResultTokens!=="number") c.lastCompactResultTokens=null;
-    if(typeof c.compactFailures!=="number" || c.compactFailures<0) c.compactFailures=0;
-    if(typeof c.compactNotBefore!=="number") c.compactNotBefore=null;
+    if(!isFinite(+c.lastCompactAttemptTokens) ||
+       !(+c.lastCompactAttemptTokens>0)) c.lastCompactAttemptTokens=null;
+    if(!isFinite(+c.lastCompactResultTokens) ||
+       !(+c.lastCompactResultTokens>0)) c.lastCompactResultTokens=null;
+    if(!isFinite(+c.compactFailures) || c.compactFailures<0) c.compactFailures=0;
+    if(!isFinite(+c.compactNotBefore) || !(+c.compactNotBefore>0))
+      c.compactNotBefore=null;
     c.fast = c.fast===true;
     c.search = c.search===true;  /* 0.11.5: off unless switched on */
     if(typeof c.searchUnavailableNoted!=="string") delete c.searchUnavailableNoted;
@@ -2133,14 +2237,27 @@ function migrateDB(d){
 function estimateTokens(text){
   var s = String(text==null?"":text);
   if(!s) return 0;
-  var cjk=0, dense=0, i, ch;
+  /* Weighted by script (batch 8): the old count treated every
+     non-CJK letter as English, so Arabic, Cyrillic, Thai or
+     Devanagari chats read about half their real size and the
+     meter/auto-compact trusted it. Those scripts run roughly
+     2.2 characters a token in common tokenizers; emoji and other
+     astral symbols are about a token each, not half of one. */
+  var cjk=0, dense=0, script=0, astral=0, rest=0, i, ch;
   for(i=0;i<s.length;i++){
     ch = s.charCodeAt(i);
-    if(ch>=0x2E80 && ch<=0x9FFF || ch>=0xAC00 && ch<=0xD7AF) cjk++;
+    if(ch>=0xD800 && ch<=0xDBFF && i+1<s.length &&
+       s.charCodeAt(i+1)>=0xDC00 && s.charCodeAt(i+1)<=0xDFFF){
+      astral++; i++; continue;
+    }
+    if(ch>=0x2E80 && ch<=0x9FFF || ch>=0xAC00 && ch<=0xD7AF ||
+       ch>=0xF900 && ch<=0xFAFF || ch>=0xFF00 && ch<=0xFF60) cjk++;
+    else if(ch>=0x0370 && ch<0x2E80 &&
+            !(ch>=0x2000 && ch<=0x2BFF)) script++;
     else if(ch<128 && !/[A-Za-z ]/.test(s[i])) dense++;
+    else rest++;
   }
-  var rest = s.length - cjk - dense;
-  return Math.ceil(rest/4 + dense/3 + cjk/1.5);
+  return Math.ceil(rest/4 + dense/3 + cjk/1.5 + script/2.2 + astral);
 }
 function messageTokens(m, countImages){
   if(!m) return 0;
@@ -2150,7 +2267,9 @@ function messageTokens(m, countImages){
      photos, so they count on every turn that carries them. */
   filesOf(m).forEach(function(f){ t += attachmentTokens(f); });
   if(countImages!==false){
-    if(Array.isArray(m.images)) t += m.images.length*1000;
+    /* Only three photos are ever sent with a turn, however many an
+       imported chat carries (batch 8). */
+    if(Array.isArray(m.images)) t += Math.min(3,m.images.length)*1000;
     else if(m.hadPhoto) t += 1000;
   }
   return t;
@@ -2189,8 +2308,9 @@ function chatTokens(messages, systemText, extra){
       codeAttachmentsOf(m).forEach(function(a){ t += estimateTokens(a.code); });
       return; }
     if(m.error && !m.content && !(m.toolActivity && m.toolActivity.length)) return;
-    /* Only the latest user turn's photos are actually sent. */
-    t += messageTokens(m, i===latestUser);
+    /* Only the latest user turn's photos are actually sent, and a
+       caller counting an older slice can say none of them are. */
+    t += messageTokens(m, extra.images!==false && i===latestUser);
   });
   return t;
 }
@@ -2198,9 +2318,20 @@ function fmtTokens(n){
   n = Math.round(+n||0);
   if(!isFinite(n) || n<0) n = 0;
   if(n<1000) return String(n);
-  if(n<10000) return (n/1000).toFixed(1).replace(/\.0$/,"")+"k";
-  if(n<1000000) return Math.round(n/1000)+"k";
-  return (n/1000000).toFixed(1).replace(/\.0$/,"")+"M";
+  /* Rounding promotes (batch 8): 999,999 is 1M, never "1000k". */
+  if(n<10000){
+    var k1=Math.round(n/100)/10;
+    return k1>=10 ? "10k" : fmtDecimal(k1,1)+"k";
+  }
+  if(n<1000000){
+    var k=Math.round(n/1000);
+    return k>=1000 ? "1M" : k+"k";
+  }
+  if(n<1000000000){
+    var m1=Math.round(n/100000)/10;
+    return m1>=1000 ? "1B" : fmtDecimal(m1,1)+"M";
+  }
+  return fmtDecimal(Math.round(n/100000000)/10,1)+"B";
 }
 
 /* Context limit from a /models entry — providers name it everything.
@@ -2275,16 +2406,19 @@ function shouldAutoCompact(o){
   if((o.messageCount||0) < 4) return false;
   var pct = Math.min(90, Math.max(50, +o.pct || 75));
   if(o.tokens < o.limit*pct/100) return false;
-  if(o.notBefore && (o.now||Date.now()) < o.notBefore) return false;
+  if(isFinite(+o.notBefore) && +o.notBefore>0 &&
+     (o.now||Date.now()) < +o.notBefore) return false;
   if(o.olderCount!==undefined && o.olderCount!==null && o.olderCount < 3) return false;
   if(o.olderTokens!==undefined && o.olderTokens!==null &&
      o.olderTokens < Math.max(800, o.limit*0.08)) return false;
-  if(o.lastAttemptTokens){
+  /* A poisoned guard value must not disable auto-compact for ever
+     (batch 8): Infinity from a bad import blocked every attempt. */
+  if(isFinite(+o.lastAttemptTokens) && +o.lastAttemptTokens>0){
     var grow = Math.max(500, o.limit*0.05);
-    if(o.tokens < o.lastAttemptTokens + grow) return false;
+    if(o.tokens < +o.lastAttemptTokens + grow) return false;
   }
-  if(o.lastResultTokens){
-    var need = o.lastResultTokens + Math.max(1000, o.limit*0.08);
+  if(isFinite(+o.lastResultTokens) && +o.lastResultTokens>0){
+    var need = +o.lastResultTokens + Math.max(1000, o.limit*0.08);
     if(o.tokens < need) return false;
   }
   return true;
@@ -2593,17 +2727,20 @@ function appActionTitle(a){
 function appActionDetail(a, targetLabel){
   function short(t, n){ t=String(t||"").replace(/\s+/g," ").trim();
     n=n||90;
-    return t.length<=n ? t : t.slice(0,n-1)+"\u2026 (+"+(t.length-n+1)+" more characters)"; }
+    return t.length<=n ? t : clipText(t,n-1)+"\u2026 (+"+(t.length-n+1)+" more characters)"; }
   if(a.type==="calendar"){
-    var when;
-    try{ when=new Date(a.startMs).toLocaleString(undefined,
-      {weekday:"short",day:"numeric",month:"short",
-       hour:"numeric",minute:"2-digit"}); }
-    catch(e){ when=new Date(a.startMs).toString(); }
-    var endWhen="";
-    try{ endWhen=new Date(a.endMs).toLocaleString(undefined,
-      {weekday:"short",day:"numeric",month:"short",
-       hour:"numeric",minute:"2-digit"}); }catch(e){}
+    /* The year shows when it is not this year (batch 8): "Fri 25 Dec"
+       a year out read as this Christmas. */
+    function whenText(ms){
+      var d=new Date(ms);
+      if(isNaN(d.getTime())) return "";
+      try{ return d.toLocaleString(undefined,
+        {weekday:"short",day:"numeric",month:"short",
+         year:d.getFullYear()!==new Date().getFullYear() ? "numeric" : undefined,
+         hour:"numeric",minute:"2-digit"}); }
+      catch(e){ return d.toString(); }
+    }
+    var when=whenText(a.startMs), endWhen=whenText(a.endMs);
     return a.title+" \u00b7 "+when+(endWhen?" \u2192 "+endWhen:"")+
       (a.location?" \u00b7 "+a.location:"")+
       (a.description?" \u00b7 "+short(a.description,120):"");
@@ -2618,17 +2755,31 @@ function appActionDetail(a, targetLabel){
     return parts.join(" \u00b7 ")||dest;
   }
   if(a.type==="alarm"){
-    var h12=a.hour%12===0?12:a.hour%12;
-    var dayNames=["","Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+    /* The phone's own clock and weekday names (batch 8): a 24-hour
+       phone was shown "7:30 PM" and English day names. */
+    var clockText, dayNames=[""];
+    try{
+      clockText=new Date(2000,0,2,a.hour,a.minute)
+        .toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"});
+      for(var di=0;di<7;di++)
+        dayNames.push(new Date(2000,0,2+di)
+          .toLocaleDateString(undefined,{weekday:"short"}));
+    }catch(e){
+      var h12=a.hour%12===0?12:a.hour%12;
+      clockText=h12+":"+(a.minute<10?"0":"")+a.minute+(a.hour<12?" AM":" PM");
+      dayNames=["","Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+    }
     var days=(a.days&&a.days.length)
       ? " \u00b7 "+a.days.slice().sort().map(function(d){return dayNames[d];}).join(", ")
       : "";
-    return h12+":"+(a.minute<10?"0":"")+a.minute+
-      (a.hour<12?" AM":" PM")+days+(a.label?" \u00b7 "+a.label:"");
+    return clockText+days+(a.label?" \u00b7 "+a.label:"");
   }
   if(a.type==="timer"){
     var s=a.seconds;
-    var amount=s<60?s+" seconds":s%3600===0?(s/3600)+(s===3600?" hour":" hours")
+    var amount=s<60?s+(s===1?" second":" seconds")
+      :s%3600===0?(s/3600)+(s===3600?" hour":" hours")
+      :s>3600?Math.floor(s/3600)+" hr "+Math.floor(s%3600/60)+" min"+
+              (s%60?" "+(s%60)+" sec":"")
       :s%60===0?(s/60)+(s===60?" minute":" minutes")
       :Math.floor(s/60)+" min "+(s%60)+" sec";
     return amount+(a.label?" \u00b7 "+a.label:"");
@@ -3618,8 +3769,12 @@ function needsWebVerification(text){
 }
 function todayText(d){
   d = d || new Date();
+  if(!(d instanceof Date) || isNaN(d.getTime())) d = new Date();
+  var zone="";
+  try{ zone=Intl.DateTimeFormat().resolvedOptions().timeZone||""; }catch(e){}
   try{ return d.toLocaleDateString(undefined,
-    {weekday:"long", year:"numeric", month:"long", day:"numeric"}); }
+    {weekday:"long", year:"numeric", month:"long", day:"numeric"})+
+    (zone ? " ("+zone+")" : ""); }
   catch(e){ return d.toDateString(); }
 }
 /* kind: unsloth (model holds the tool) | service/openrouter (results
@@ -3952,6 +4107,7 @@ function voiceServerHttpError(status, bodyText){
     if(typeof detail!=="string") detail="";
   }catch(e){}
   detail = redactSecrets(detail, 180);
+  if(/<\/?[a-z][\s\S]*>/i.test(detail)) detail = "";
   var said = detail ? " It said: "+detail : "";
   if(status===401 || status===403)
     return "Your voice server refused the key (or wants one). Check the API key below."+said;
@@ -4543,13 +4699,25 @@ function sourceDisplay(src){
 }
 function exportChatMarkdown(chat, connName){
   var c = chat||{}, lines=[];
-  lines.push("# "+(c.title||"Prizora chat"), "");
+  /* One line each for title and meta (batch 8): a newline in a
+     renamed title or a model name used to forge extra headings and
+     meta lines in the export. The date is the phone's local date --
+     UTC put an evening chat on tomorrow -- and a bogus stored date
+     is left out instead of throwing the whole export away. */
+  function oneLine(v){ return String(v==null?"":v).replace(/\s+/g," ").trim(); }
+  lines.push("# "+(oneLine(c.title)||"Prizora chat"), "");
   var meta=[];
   if(c.assistantSnapshot && c.assistantSnapshot.name)
-    meta.push("Assistant: "+c.assistantSnapshot.name);
-  if(c.model) meta.push("Model: "+c.model);
-  if(connName) meta.push("Connection: "+connName);
-  if(c.updated) meta.push("Last updated: "+new Date(c.updated).toISOString().slice(0,10));
+    meta.push("Assistant: "+oneLine(c.assistantSnapshot.name));
+  if(c.model) meta.push("Model: "+oneLine(c.model));
+  if(connName) meta.push("Connection: "+oneLine(connName));
+  if(c.updated && isFinite(+c.updated)){
+    var upd=new Date(+c.updated);
+    if(!isNaN(upd.getTime()))
+      meta.push("Last updated: "+upd.getFullYear()+"-"+
+        String(upd.getMonth()+1).padStart(2,"0")+"-"+
+        String(upd.getDate()).padStart(2,"0"));
+  }
   if(meta.length) lines.push(meta.join("  \n"), "");
   (c.messages||[]).forEach(function(m){
     if(m.role==="note"){
@@ -4561,18 +4729,18 @@ function exportChatMarkdown(chat, connName){
       return;
     }
     if(m.role==="summary"){ lines.push("## Earlier conversation (condensed)", "", m.content||"", ""); return; }
-    lines.push(m.role==="user" ? "## You" : "## "+(m.model?prettyModel(m.model):"Assistant"), "");
+    lines.push(m.role==="user" ? "## You" : "## "+(m.model?oneLine(prettyModel(m.model)):"Assistant"), "");
     if(m.images && m.images.length)
       lines.push("_["+m.images.length+(m.images.length===1?" photo":" photos")+" attached — not included in this export]_", "");
     else if(m.hadPhoto) lines.push("_[camera photo shown in live talk — not included]_", "");
     filesOf(m).forEach(function(f){
-      lines.push("_[attached file: "+f.name+" — "+attachmentSummary(f)+
+      lines.push("_[attached file: "+oneLine(f.name)+" — "+attachmentSummary(f)+
         "; its contents are not included in this export]_", "");
     });
     if(m.content) lines.push(m.content, "");
     if(m.error) lines.push("_Error: "+m.error+"_", "");
     if(Array.isArray(m.toolActivity)) m.toolActivity.forEach(function(a){
-      lines.push("_Plugin: "+(a.plugin||"")+" · "+(a.tool||"")+" — "+
+      lines.push("_Plugin: "+oneLine(a.plugin)+" · "+oneLine(a.tool)+" — "+
         (a.state==="denied" ? "declined" : a.state==="error" ? "failed" : "done")+
         (a.argsSummary ? " ("+a.argsSummary+")" : "")+"_", "");
     });
@@ -4581,7 +4749,11 @@ function exportChatMarkdown(chat, connName){
       lines.push("Sources:");
       m.sources.forEach(function(s){
         var u=sourceUrl(s), t=sourceLabel(s);
-        lines.push("- "+(t && t!==u ? "["+t+"]("+u+")" : u));
+        /* A bracket in a title or a paren/space in an address used
+           to break the link (or forge a second one). */
+        var safeT=oneLine(t).replace(/([\[\]])/g,"\\$1");
+        var safeU=/[\s()]/.test(u) ? "<"+u.replace(/>/g,"%3E")+">" : u;
+        lines.push("- "+(t && t!==u ? "["+safeT+"]("+safeU+")" : u));
       });
       lines.push("");
     }
@@ -4589,21 +4761,48 @@ function exportChatMarkdown(chat, connName){
   lines.push("---", "Exported from Prizora");
   return lines.join("\n");
 }
-function chatMatches(chat, query){
-  var q = String(query||"").trim().toLowerCase();
-  if(!q) return true;
-  if(String(chat.title||"").toLowerCase().indexOf(q)>=0) return true;
-  if(String(chat.model||"").toLowerCase().indexOf(q)>=0) return true;
-  return (chat.messages||[]).some(function(m){
-    return String(m.content||"").toLowerCase().indexOf(q)>=0 ||
-      filesOf(m).some(function(f){
-        return String(f.name||"").toLowerCase().indexOf(q)>=0; });
+function exportFilename(c){
+  /* Letters in any script survive (batch 8): every Chinese or
+     Arabic chat used to export as the same "prizora-chat.md", and
+     "café" lost its last letter. Accents fold to plain letters
+     where they can; other scripts keep their own. */
+  var raw=String((c&&c.title)||"prizora-chat").toLowerCase();
+  try{ raw=raw.normalize("NFD").replace(/[\u0300-\u036f]/g,""); }catch(e){}
+  var slug=raw.replace(/[^\p{L}\p{N}]+/gu,"-")
+    .replace(/^-+|-+$/g,"");
+  slug=Array.from(slug).slice(0,52).join("").replace(/-+$/,"")||"prizora-chat";
+  if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(slug))
+    slug=slug+"-document";
+  return slug+".md";
+}
+function chatSearchText(chat){
+  var parts=[chat.title||"", chat.model||"",
+    (chat.assistantSnapshot && chat.assistantSnapshot.name)||""];
+  (chat.messages||[]).forEach(function(m){
+    parts.push(m.content||"", m.error||"");
+    filesOf(m).forEach(function(f){ parts.push(f.name||""); });
+    (Array.isArray(m.sources)?m.sources:[]).forEach(function(src){
+      parts.push(sourceLabel(src)||"", sourceUrl(src)||""); });
+    (Array.isArray(m.toolActivity)?m.toolActivity:[]).forEach(function(a){
+      if(a) parts.push(a.plugin||"", a.tool||""); });
   });
+  return searchFold(parts.join("\n"));
+}
+function chatMatches(chat, query){
+  if(!searchTerms(query).length) return true;
+  return searchTextMatches(chatSearchText(chat||{}), query);
 }
 function sortChats(chats){
+  function when(c){ var v=+(c&&c.updated); return isFinite(v)?v:0; }
   return (chats||[]).slice().sort(function(a,b){
-    if(!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-    return (b.updated||0)-(a.updated||0);
+    if((a.pinned===true) !== (b.pinned===true)) return a.pinned===true ? -1 : 1;
+    var d=when(b)-when(a);
+    if(d) return d;
+    var ca=isFinite(+a.created)?+a.created:0,
+        cb=isFinite(+b.created)?+b.created:0;
+    if(cb!==ca) return cb-ca;
+    return String(a.id||"")<String(b.id||"") ? -1 :
+           String(a.id||"")>String(b.id||"") ? 1 : 0;
   });
 }
 /* Swipe-to-delete, either direction (0.10.7). Far enough is a third
@@ -4629,11 +4828,15 @@ function computeTokPerSec(o){
   o=o||{};
   var t=o.timings||{}, u=o.usage||{};
   var server = +(t.predicted_per_second || t.tokens_per_second || 0);
-  if(server>0) return {rate:Math.round(server*10)/10, exact:true,
-                       tokens:+(u.completion_tokens||t.predicted_n||0)||null};
+  if(isFinite(server) && server>0 && server<=20000)
+    return {rate:Math.round(server*10)/10, exact:true,
+            tokens:(+(u.completion_tokens||t.predicted_n||0)>0 &&
+                    isFinite(+(u.completion_tokens||t.predicted_n||0)))
+              ? Math.round(+(u.completion_tokens||t.predicted_n||0)) : null};
   var secs = (o.endAt!=null && o.firstAt!=null) ? (o.endAt-o.firstAt)/1000 : 0;
   if(secs<0.25) return null;
   var tokens = +(u.completion_tokens||0);
+  if(!isFinite(tokens) || tokens<0) tokens = 0;
   if(!tokens) tokens = estimateTokens((o.content||"")+(o.reasoning||""));
   if(tokens<8) return null;
   /* Even with reported tokens the clock is ours (network included). */
@@ -5267,9 +5470,11 @@ function mcpHttpError(status, text, plugin){
   if(rpc && rpc.error) detail=mcpRpcErrorText(rpc.error);
   if(!detail){
     try{ var j=JSON.parse(text||"");
-         detail=String((j.error&&(j.error.message||j.error))||j.message||j.detail||"").slice(0,300);
+         detail=providerErrorText(j.error) ||
+           providerErrorText(j.detail!==undefined?j.detail:j.message);
     }catch(e){ detail=""; }
-    if(detail==="[object Object]") detail="";
+    detail=redactSecrets(detail,300);
+    if(/<\/?[a-z][\s\S]*>/i.test(detail)) detail="";
   }
   var lead;
   if(status===401 || status===403)
@@ -5282,6 +5487,8 @@ function mcpHttpError(status, text, plugin){
     lead="That address answered, but it does not accept MCP requests this way. It may be the older HTTP+SSE transport, which Prizora does not support yet.";
   else if(status===429)
     lead=name+" is rate-limiting right now. Wait a little"+((plugin&&!plugin.token)?", or add an API key if it offers one.":".");
+  else if(status===408)
+    lead=name+" took too long to answer. Try again in a moment.";
   else if(status>=500)
     lead=name+" had a problem on its side (error "+status+"). Try again in a moment.";
   else if(status===400 || status===422)
@@ -5915,13 +6122,40 @@ function cameraZoomRange(cap){
     /* 1x is the normal framing, not an ultra-wide minimum below it. */
     var base=(+cap.min<1 && +cap.max>=1) ? 1 : +cap.min;
     return {track:true, min:base, max:+cap.max,
+            step:(isFinite(+cap.step) && +cap.step>0) ? +cap.step : 0,
             maxMult:Math.min(10, +cap.max/base)};
   }
   return {track:false, min:1, max:CAMERA_DIGITAL_ZOOM_MAX, maxMult:CAMERA_DIGITAL_ZOOM_MAX};
 }
 function trackZoomValue(mult, range){
   if(!range || !range.track) return null;
-  return Math.min(range.max, Math.max(range.min, range.min*clampCameraZoom(mult, range.maxMult)));
+  var v=Math.min(range.max, Math.max(range.min,
+    range.min*clampCameraZoom(mult, range.maxMult)));
+  /* Snap to the track's own step (batch 8): some HALs refuse an
+     off-step zoom outright, which silently dropped to digital. */
+  if(range.step>0){
+    v=range.min+Math.round((v-range.min)/range.step)*range.step;
+    v=Math.min(range.max, Math.max(range.min, Math.round(v*10000)/10000));
+  }
+  return v;
+}
+/* Why the camera would not open, in plain words (batch 8): every
+   failure used to blame another app, even "no camera" and a
+   permission the WebView itself refused. */
+function cameraErrorNote(errName){
+  switch(String(errName||"")){
+    case "NotAllowedError": case "SecurityError":
+      return "Camera permission was refused, so it's voice only. "+
+        "Allow Camera for Prizora in Android Settings, then tap Camera.";
+    case "NotFoundError": case "OverconstrainedError":
+      return "No camera like that was found on this phone, so it's "+
+        "voice only. Tap Camera to try the other one.";
+    case "NotReadableError": case "AbortError":
+      return "The camera couldn't be opened — another app may be "+
+        "using it. Close that app, then tap Camera to try again.";
+    default:
+      return "The camera couldn't be opened. Tap Camera to try again.";
+  }
 }
 /* The part of the camera frame actually on screen. The preview is
    object-fit:cover, so a 4:3 frame in a tall phone box is already
@@ -5931,9 +6165,10 @@ function trackZoomValue(mult, range){
    cover crop applies. Unknown box = whole frame, still zoom-cropped. */
 function visibleCameraCrop(videoW, videoH, boxW, boxH, zoom){
   videoW=+videoW||0; videoH=+videoH||0;
-  if(!videoW || !videoH) return null;
+  if(!isFinite(videoW) || !isFinite(videoH) || videoW<=0 || videoH<=0)
+    return null;
   var w=videoW, h=videoH;
-  if(+boxW>0 && +boxH>0){
+  if(isFinite(+boxW) && isFinite(+boxH) && +boxW>0 && +boxH>0){
     var boxRatio=+boxW/+boxH;
     if(videoW/videoH > boxRatio) w=videoH*boxRatio; else h=videoW/boxRatio;
   }
@@ -5992,11 +6227,12 @@ function cameraDetailsText(info){
     lines.push("Camera: "+(info.label||"(no label)")+"  ["+shortDeviceId(info.deviceId)+"]");
     lines.push("Facing: "+(info.facing||"?")+
       (info.width&&info.height ? " · "+info.width+"×"+info.height : "")+
-      (info.frameRate ? " · "+Math.round(info.frameRate)+" fps" : ""));
+      (isFinite(+info.frameRate) && +info.frameRate>0
+        ? " · "+Math.round(+info.frameRate)+" fps" : ""));
     lines.push("At open: "+cameraCapabilitiesSummary(info.capsOpen));
     lines.push("Streaming: "+cameraCapabilitiesSummary(info.capsLate||info.capabilities));
     var st=info.settings||{};
-    lines.push("Settings now: "+(st.zoom!=null ? "zoom "+st.zoom : "zoom not reported"));
+    lines.push("Settings now: "+(isFinite(+st.zoom) && st.zoom!=null ? "zoom "+fmtDecimal(+st.zoom,2) : "zoom not reported"));
   }
   var devs=Array.isArray(info.devices) ? info.devices : [];
   lines.push("");
@@ -7369,9 +7605,10 @@ function attachmentSendChars(f){
    part scales it, which is close enough for a meter that says ~. */
 function attachmentTokens(f){
   if(!f) return 0;
-  if(f.missing || !(+f.chars)) return 40;
+  if(f.missing || !isFinite(+f.chars) || !(+f.chars>0)) return 40;
   var share = attachmentSendChars(f) / Math.max(1, +f.chars);
-  return 70 + Math.ceil((+f.tokens || +f.chars/4) * share);
+  var base = isFinite(+f.tokens) && +f.tokens>0 ? +f.tokens : +f.chars/4;
+  return 70 + Math.ceil(Math.min(base, 100000000) * share);
 }
 function attachmentKindLabel(f){
   return ATTACHMENT_KINDS[(f||{}).kind] || "Text";
@@ -7612,7 +7849,8 @@ if(typeof module!=="undefined" && module.exports){
     extractCondenseArchives:extractCondenseArchives,
     readCondenseArchive:readCondenseArchive,
     undoCondenseInChat:undoCondenseInChat,
-    chatMatches:chatMatches,sortChats:sortChats,chatSwipeThreshold:chatSwipeThreshold,
+    chatMatches:chatMatches,chatSearchText:chatSearchText,searchFold:searchFold,
+    searchTextMatches:searchTextMatches,sortChats:sortChats,chatSwipeThreshold:chatSwipeThreshold,
     chatSwipeDeletes:chatSwipeDeletes,computeTokPerSec:computeTokPerSec,
     looksVisionCapable:looksVisionCapable,codeWrapHtml:codeWrapHtml,previewDocument:previewDocument,withPreviewHook:withPreviewHook,
     sourceUrl:sourceUrl,sourceLabel:sourceLabel,sourceDisplay:sourceDisplay,searchKey:searchKey,withGuessedScheme:withGuessedScheme,
@@ -7627,7 +7865,8 @@ if(typeof module!=="undefined" && module.exports){
     normalizeStoredUpdate:normalizeStoredUpdate,
     updateCheckOutcome:updateCheckOutcome,
     shouldAutoCheckUpdates:shouldAutoCheckUpdates,
-    shouldShowUpdateNotice:shouldShowUpdateNotice,fmtBytes:fmtBytes,
+    shouldShowUpdateNotice:shouldShowUpdateNotice,fmtBytes:fmtBytes,fmtDecimal:fmtDecimal,
+    updateProgress:updateProgress,exportFilename:exportFilename,
     ASSISTANT_COLORS:ASSISTANT_COLORS,ASSISTANT_ICONS:ASSISTANT_ICONS,
     ASSISTANT_TEMPLATES:ASSISTANT_TEMPLATES,assistantColor:assistantColor,
     normalizeAssistant:normalizeAssistant,normalizeAssistants:normalizeAssistants,
@@ -7676,6 +7915,7 @@ if(typeof module!=="undefined" && module.exports){
     pickCameraCapabilities:pickCameraCapabilities,
     cameraCapabilitiesSummary:cameraCapabilitiesSummary,
     cameraDetailsText:cameraDetailsText, shortDeviceId:shortDeviceId,
+    cameraErrorNote:cameraErrorNote,
     cameraSnapshotSize:cameraSnapshotSize, CAMERA_SNAPSHOT_MAX:CAMERA_SNAPSHOT_MAX,
     MEDIA_REF:MEDIA_REF, hashText:hashText, canonicalJson:canonicalJson,
     parseImageDataUrl:parseImageDataUrl, isMediaRef:isMediaRef,
@@ -10709,7 +10949,7 @@ async function maybeAutoCompact(c, o){
   if(!shouldAutoCompact({enabled:DB.settings.autoCompact, limit:ctx.limit,
         pct:DB.settings.autoCompactPct, tokens:ctx.tokens,
         messageCount:real.length, olderCount:plan.olderCount,
-        olderTokens:chatTokens(plan.older, ""),
+        olderTokens:chatTokens(plan.older, "", {images:false}),
         cutOff:isCutOffReply(real[real.length-1]),
         lastAttemptTokens:c.lastCompactAttemptTokens,
         lastResultTokens:c.lastCompactResultTokens,
@@ -10968,7 +11208,7 @@ function messageHtml(c, m, idx){
   if(m.searchLabel && !(m.sources && m.sources.length))
     stats.push('<span class="searched">'+esc(m.searchLabel)+"</span>");
   if(m.stats && m.stats.rate)
-    stats.push("<span>"+(m.stats.exact?"":"~")+(+m.stats.rate)+" tokens/sec"+
+    stats.push("<span>"+(m.stats.exact?"":"~")+fmtDecimal(+m.stats.rate,1)+" tokens/sec"+
       (m.stats.tokens?" · "+fmtTokens(m.stats.tokens)+" tokens":"")+"</span>");
   if(stats.length && !live) h += '<div class="statline">'+stats.join("")+"</div>";
   if(m.note) h += '<div class="meta-note">'+esc(m.note)+"</div>";
@@ -11381,12 +11621,19 @@ async function doSend(c, text){
 /* ---------------- photos ---------------- */
 function shrinkImage(source, maxSide, quality){
   var w=source.width||source.videoWidth, h=source.height||source.videoHeight;
-  if(!w || !h) return null;
+  if(!w || !h || !isFinite(w) || !isFinite(h)) return null;
   var scale = Math.min(1, maxSide/Math.max(w,h));
   var cv=document.createElement("canvas");
   cv.width=Math.max(1,Math.round(w*scale)); cv.height=Math.max(1,Math.round(h*scale));
-  cv.getContext("2d").drawImage(source,0,0,cv.width,cv.height);
-  return cv.toDataURL("image/jpeg", quality||0.82);
+  var ctx=cv.getContext("2d");
+  if(!ctx) return null;
+  /* White first (batch 8): JPEG has no transparency, so a clear
+     PNG logo used to arrive as a black box in the browser path --
+     the native path already flattened onto white. */
+  ctx.fillStyle="#ffffff"; ctx.fillRect(0,0,cv.width,cv.height);
+  ctx.drawImage(source,0,0,cv.width,cv.height);
+  var data=cv.toDataURL("image/jpeg", quality||0.82);
+  return (data && data.indexOf("data:image/jpeg")===0) ? data : null;
 }
 function addPhotoFiles(files){
   var c=chatById(attachmentTargetChatId) || ensureChat();
@@ -11402,32 +11649,47 @@ function addPhotoFiles(files){
      Send waits, so a slow decode can never be sent around. */
   attachmentBusy++;
   if(screen==="chat") renderChat(true);
-  var left = list.length, failed = 0;
+  var left = list.length, failedNames = [], results = list.map(()=>null);
   function done(){
     if(--left > 0) return;
+    /* Selection order, not decode order (batch 8): a small second
+       photo used to jump ahead of a large first one. */
+    stageFor(c);
+    results.forEach(function(data){
+      if(data && pendingPhotos.length<3) pendingPhotos.push(data); });
     attachmentBusy = Math.max(0, attachmentBusy-1);
     stashStaged();
-    if(failed) toast(failed===1 ? "That photo couldn't be read. Try a JPG or PNG."
-      : failed+" photos couldn't be read. Try JPGs or PNGs.");
+    if(failedNames.length)
+      toast(failedNames.length===1
+        ? "\u201c"+failedNames[0]+"\u201d couldn't be read as a photo. Try a JPG or PNG."
+        : failedNames.length+" photos couldn't be read ("+
+          failedNames.join(", ")+"). Try JPGs or PNGs.");
     if(screen==="chat") renderChat(true);
   }
-  list.forEach(f=>{
+  list.forEach((f,idx)=>{
+    /* A huge or non-image file is refused by name before decode,
+       not after the WebView has tried to swallow it (batch 8). */
+    if((f.type && f.type.indexOf("image/")!==0) || f.size>60*1024*1024){
+      failedNames.push(f.name||"That file"); done(); return;
+    }
     var url=URL.createObjectURL(f), img=new Image();
     img.onload=()=>{
       URL.revokeObjectURL(url);
       /* Typed photos keep readable text (0.6.0): 768px turned a
          screenshot or a document into mush. File storage can hold
          1280px easily; the old small storage keeps the old size. */
-      var big = storageMode==="native";
+      var big = storageMode==="native", cap = big?1100000:420000;
       var data = shrinkImage(img, big?1280:768, big?0.85:0.82);
-      if(data && data.length>(big?1100000:420000))
+      if(data && data.length>cap)
         data = shrinkImage(img, big?1024:512, big?0.8:0.72);
-      stageFor(c);
-      if(data && pendingPhotos.length<3) pendingPhotos.push(data);
-      else if(!data) failed++;
+      if(data && data.length>cap)
+        data = shrinkImage(img, big?768:384, 0.62);
+      if(data) results[idx]=data;
+      else failedNames.push(f.name||"That photo");
       done();
     };
-    img.onerror=()=>{ URL.revokeObjectURL(url); failed++; done(); };
+    img.onerror=()=>{ URL.revokeObjectURL(url);
+      failedNames.push(f.name||"That photo"); done(); };
     img.src=url;
   });
 }
@@ -11566,6 +11828,8 @@ function stageAttachments(payload, c){
       return;
     }
     if(pendingPhotos.indexOf(url)<0) pendingPhotos.push(url);
+    else errors.push(((photo && photo.name) || "That photo")+
+      " is already attached, so it was not added twice.");
   });
   var limit = contextLimitFor(c).limit;
   (Array.isArray(payload.files)?payload.files:[]).forEach(function(raw){
@@ -11614,14 +11878,15 @@ function finishAttachmentDecision(apply){
 }
 function attachPagePhotos(item){
   var room = 3 - pendingPhotos.length;
-  var pages = (item.pagePhotos||[]).slice(0, Math.max(0, room));
+  var pages = (item.pagePhotos||[]).slice(0, Math.max(0, room)), added = 0;
   pages.forEach(function(ref){
     var url = ref.indexOf(MEDIA_REF)===0 ? ref : MEDIA_REF+ref;
-    if(pendingPhotos.indexOf(url)<0) pendingPhotos.push(url);
+    if(pendingPhotos.indexOf(url)<0){ pendingPhotos.push(url); added++; }
   });
-  toast(pages.length
-    ? pages.length+(pages.length===1?" page":" pages")+
+  toast(added
+    ? added+(added===1?" page":" pages")+
       " attached as photos — a vision model can read them"
+    : pages.length ? "Those pages are already attached"
     : "Three photos are already attached, so those pages did not fit");
 }
 /* A share from another app: a new chat, pre-filled, nothing sent.
@@ -12058,19 +12323,21 @@ function resumeUpdateAfterSettings(){
   startUpdateInstall();
 }
 function updateProgressText(){
-  return "Downloading… "+
-    (updateUi.percent>=0 ? updateUi.percent+"%" : fmtBytes(updateUi.downloaded))+
-    (updateUi.total>0 && updateUi.percent>=0
-      ? " of "+fmtBytes(updateUi.total) : "");
+  return updateProgress(updateUi.percent, updateUi.downloaded,
+    updateUi.total).text;
 }
 function handleUpdateEvent(type, p){
   if(type==="progress"){
-    updateUi.percent = (typeof p.percent==="number") ? p.percent : -1;
-    updateUi.downloaded = +p.downloaded||0; updateUi.total = +p.total||updateUi.total;
+    updateUi.percent = updateProgress(p.percent, p.downloaded,
+      +p.total||updateUi.total).percent;
+    updateUi.downloaded = isFinite(+p.downloaded) && +p.downloaded>0
+      ? +p.downloaded : 0;
+    updateUi.total = isFinite(+p.total) && +p.total>0
+      ? +p.total : updateUi.total;
     /* In place, never a re-render: progress can arrive many times a
        second, and the user may be reading the notes above it. */
     var fill = el("update-progress-fill"), label = el("update-progress-text");
-    if(fill) fill.style.width = (updateUi.percent>=0 ? updateUi.percent : 0)+"%";
+    if(fill) fill.style.width = Math.min(100,Math.max(0,updateUi.percent))+"%";
     if(label) label.textContent = updateProgressText();
   } else if(type==="done"){
     updateUi.downloading = false; updateUi.percent = 100;
@@ -12098,8 +12365,10 @@ function handleUpdateEvent(type, p){
 }
 function updatesSectionHtml(){
   var s = DB.settings, r = pendingUpdate(), u = updateUi;
-  var last = s.updates.lastCheck
-    ? "Last checked "+new Date(s.updates.lastCheck).toLocaleString()+"."
+  var lastDate = new Date(+s.updates.lastCheck||0);
+  var last = (s.updates.lastCheck && !isNaN(lastDate.getTime()) &&
+      lastDate.getTime()<=Date.now()+86400000)
+    ? "Last checked "+lastDate.toLocaleString(undefined)+"."
     : "Not checked yet.";
   var html = setIntro("New versions from GitHub, installed in place.")+
     '<div class="card"><p style="margin:0 0 4px"><b>Prizora '+
@@ -12113,7 +12382,8 @@ function updatesSectionHtml(){
     var when = "";
     if(r.publishedAt){
       var d = new Date(r.publishedAt);
-      if(!isNaN(d.getTime())) when = d.toLocaleDateString();
+      if(!isNaN(d.getTime()) && d.getTime()<=Date.now()+86400000)
+        when = d.toLocaleDateString(undefined);
     }
     html += '<div class="card updatecard" style="margin-top:14px">'+
       '<div class="v">Prizora '+esc(r.version)+" is available</div>"+
@@ -12124,7 +12394,7 @@ function updatesSectionHtml(){
                : '<p class="small" style="margin:10px 0 0">No release notes came with this one.</p>');
     if(u.downloading){
       html += '<div class="updatebar-track"><div class="updatebar-fill" '+
-        'id="update-progress-fill" style="width:'+(u.percent>=0?u.percent:0)+'%"></div></div>'+
+        'id="update-progress-fill" style="width:'+Math.min(100,Math.max(0,u.percent))+'%"></div></div>'+
         '<p class="small" id="update-progress-text" style="margin:0 0 12px">'+
         esc(updateProgressText())+"</p>"+
         '<button class="btn ghost" data-act="update-cancel">Cancel download</button>';
@@ -12883,7 +13153,7 @@ function settingsSections(){
     {id:"voice", t:"AI voice", icon:ICON.wave.replace("<svg",'<svg width="20" height="20"'),
      d:"The voice live talk speaks with",
      v:(s.voice.source==="server" ? "My voice server"
-          : s.voice.name ? "Chosen voice" : "Phone default")+" · "+(+s.voice.rate).toFixed(2).replace(/0$/,"")+"×",
+          : s.voice.name ? "Chosen voice" : "Phone default")+" · "+fmtDecimal(+s.voice.rate,2,1)+"×",
      k:"speech tts speak talk speed rate kokoro realistic voice server"},
     {id:"textsize", t:"Text size", icon:setIcon("#e6e3ff",'<path d="M4 7V4.5h16V7M12 4.5V20M9 20h6"/>'),
      d:"Bigger words, without zooming the whole app",
@@ -12930,10 +13200,10 @@ var SETTINGS_GROUPS = [
 var SETTINGS_QUICK = ["connections","assistant","storage","updates"];
 function renderSettings(){
   if(settingsSection) return renderSettingsSection(settingsSection);
-  var q=settingsQuery.trim().toLowerCase();
+  var q=settingsQuery.trim();
   var all=settingsSections(), byId={};
   all.forEach(x=>{ byId[x.id]=x; });
-  var matches=s=>!q || (s.t+" "+s.d+" "+s.k).toLowerCase().includes(q);
+  var matches=s=>searchTextMatches(searchFold(s.t+" "+s.d+" "+s.k), q);
   var item=s=>'<button class="setitem" data-act="open-settings" data-id="'+s.id+
     '" aria-label="'+esc(s.t)+" — "+esc(s.d)+'">'+
     '<span class="brand">'+s.icon+'</span><span class="grow"><div class="t">'+esc(s.t)+
@@ -12964,7 +13234,8 @@ function renderSettings(){
     '<p class="small faint" style="margin:0 0 12px">One app, every AI model · Version '+esc(appVersion())+"</p>"+
     '<input class="field searchbox" id="set-search" aria-label="Search settings" placeholder="Search settings…" value="'+esc(settingsQuery)+'" autocomplete="off">'+
     quick+groups+
-    (groups?"":'<p class="small faint">Nothing in settings matches that.</p>')+
+    (groups?"":'<p class="small faint">Nothing in settings matches that. Try a plainer word — "key", "voice", "backup".</p>'+
+      '<button class="btn ghost" data-act="clear-settings-search" style="min-height:46px">Clear search</button>')+
     '<p class="small faint" style="text-align:center;margin-top:26px">Prizora '+esc(appVersion())+" · Bring your own model</p>"+
   "</div></main>";
   var sc=el("setscroll");
@@ -12973,7 +13244,8 @@ function renderSettings(){
     sc.addEventListener("scroll", ()=>{ settingsScroll = sc.scrollTop; });
   }
   var f=el("set-search");
-  f.addEventListener("input", ()=>{
+  f.addEventListener("input", (e)=>{
+    if(e && e.isComposing) return;
     settingsQuery=f.value; var pos=f.selectionStart; renderSettings();
     var n=el("set-search"); n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){}
   });
@@ -13238,7 +13510,7 @@ function renderSettingsSection(id){
             ? "Your phone reported no extra voices, so the default it is."
             : "Asking your phone what voices it has…")+"</div>")));
     var rr=el("voice-rate");
-    rr.addEventListener("input", ()=>{ el("voice-val").textContent=(+rr.value).toFixed(2).replace(/0$/,"")+"×"; });
+    rr.addEventListener("input", ()=>{ el("voice-val").textContent=fmtDecimal(+rr.value,2,1)+"×"; });
     rr.addEventListener("change", ()=>{ s.voice.rate=+rr.value; save(); });
     /* Server fields save as they are left, so going back never loses
        an address someone just typed. */
@@ -13438,7 +13710,7 @@ function searchUsageHtml(svc){
     return '<p class="hint">Checking Tavily usage…</p>';
   if(!u.data) return '<p class="hint">'+esc(u.err||"Couldn't check usage just now.")+'</p>';
   var d=displayTavilyUsage(u.data, DB.settings, searchKey(svc)) || u.data,
-      fmt=function(n){ return Math.round(n).toLocaleString("en-US"); };
+      fmt=function(n){ return Math.round(n).toLocaleString(undefined); };
   var line=(d.plan?esc(d.plan)+" plan · ":"")+fmt(d.used)+
     (d.limit?" / "+fmt(d.limit):"")+" credits this month"+
     (d.limit?" · "+fmt(Math.max(0,d.limit-d.used))+" left":"")+
@@ -13783,7 +14055,8 @@ function renderModelManage(){
     '<p class="hint">For a model the server does not list. It joins your list right away, and you can rename it above.</p>'+
   "</div></main>";
   var srch=el("mgr-search");
-  if(srch) srch.addEventListener("input", ()=>{
+  if(srch) srch.addEventListener("input", (e)=>{
+    if(e && e.isComposing) return;
     modelMgr.query=srch.value; var pos=srch.selectionStart; renderModelManage();
     var n=el("mgr-search"); if(n){ n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){} }
   });
@@ -14058,8 +14331,8 @@ function addedPluginFor(catalogId){
   return (DB.plugins||[]).find(p=>p.catalogId===catalogId) || null;
 }
 function renderPlugins(){
-  var q = pluginQuery.trim().toLowerCase();
-  function matches(text){ return !q || text.toLowerCase().indexOf(q)>=0; }
+  var q = pluginQuery.trim();
+  function matches(text){ return searchTextMatches(searchFold(text), q); }
   var mine = (DB.plugins||[]).filter(p=>matches(p.name+" "+p.url+" "+
     (p.tools||[]).map(t=>t.name).join(" ")));
   var cats = PLUGIN_CATEGORIES.map(function(cat){
@@ -14102,7 +14375,8 @@ function renderPlugins(){
           "</div></span>"+'<span class="faint">&#8250;</span></button>').join("")+"</div>"
       : "")+
     cats+
-    (!cats && !mine.length ? '<p class="small faint">No plugins match that. A custom MCP server can be anything that speaks Streamable HTTP.</p>' : "")+
+    (!cats && !mine.length ? '<p class="small faint">No plugins match that. A custom MCP server can be anything that speaks Streamable HTTP.</p>'+
+      '<button class="btn ghost" data-act="clear-plugin-search" style="min-height:46px">Clear search</button>' : "")+
     setGroup("Permissions")+
     '<div class="choices" style="padding:2px 2px 4px">'+
       '<button class="choice'+(mode==="ask"?" on":"")+'" data-act="plugin-perm-mode" data-v="ask">Ask every time</button>'+
@@ -14117,7 +14391,8 @@ function renderPlugins(){
     "phone. And the model has to be able to call tools: coding models like Qwen usually do it best, small "+
     "chat models may ignore plugins or fumble them. Tokens stay on this phone and go only to their own server — a redirect to a different server carries no key, session or arguments. One reply gets at most 16 plugin calls and about 96,000 characters of results. Stop asks the server to cancel too, but it cannot take back a call that already finished there, and a server can change what a tool does without changing its description between discoveries: the token you gave it is still the real boundary.", "Honest limits"));
   var f=el("plugin-search");
-  if(f) f.addEventListener("input", ()=>{
+  if(f) f.addEventListener("input", (e)=>{
+    if(e && e.isComposing) return;
     pluginQuery=f.value; var pos=f.selectionStart; renderPlugins();
     var n=el("plugin-search"); if(n){ n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){} }
   });
@@ -14481,21 +14756,20 @@ function sheet(title, body){
    one lowercase text per chat, rebuilt only when its shape changes,
    and the input debounced below. */
 var chatIndexCache = (typeof WeakMap!=="undefined") ? new WeakMap() : null;
-function chatMatchesIndexed(c, query){
-  var q=String(query||"").trim().toLowerCase();
-  if(!q) return true;
+function chatMatchesIndexed(c, query, extraText){
+  if(!searchTerms(query).length) return true;
   var last=c.messages && c.messages[c.messages.length-1];
+  var totalChars=(c.messages||[]).reduce(function(n,m){
+    return n+String(m.content||"").length; },0);
   var sig=[c.updated||0,(c.messages||[]).length,c.title||"",c.model||"",
+           totalChars,extraText||"",
            last?String(last.content||"").length:0].join("|");
   var hit=chatIndexCache && chatIndexCache.get(c);
   if(!hit || hit.sig!==sig){
-    hit={sig:sig, text:([c.title||"",c.model||""].concat(
-      (c.messages||[]).map(function(m){
-        return (m.content||"")+" "+filesOf(m).map(function(f){ return f.name; }).join(" ");
-      }))).join("\n").toLowerCase()};
+    hit={sig:sig, text:chatSearchText(c)+"\n"+searchFold(extraText||"")};
     if(chatIndexCache) chatIndexCache.set(c,hit);
   }
-  return hit.text.indexOf(q)>=0;
+  return searchTextMatches(hit.text, query);
 }
 /* ---- swipe a chat away (0.10.7) --------------------------------------
    Left or right, pinned or not: the row follows the finger over a red
@@ -14645,7 +14919,11 @@ function renderOverlay(){
   var k=overlay.kind;
   if(k==="drawer"){
     var q=overlay.query||"";
-    var chats=sortChats(DB.chats).filter(c=>chatMatchesIndexed(c,q));
+    var chats=sortChats(DB.chats).filter(c=>{
+      var conn0=connById(c.connId);
+      return chatMatchesIndexed(c,q,
+        [((chatAssistant(c)||{}).name||""), conn0?connNickname(conn0):""].join(" "));
+    });
     var noAnim = overlay._shown ? ' style="animation:none"' : ""; overlay._shown=true;
     $ov.innerHTML = '<div class="scrim" data-act="close-overlay"'+noAnim+'></div><div class="drawer"'+noAnim+'>'+
       '<div class="dhead"><span class="wordmark">'+prismSvg("")+"Prizora</span>"+
@@ -14667,17 +14945,24 @@ function renderOverlay(){
           '<span>'+ICON.trash+'Delete</span><span>Delete'+ICON.trash+'</span></div>'+
           '<div class="chatrow'+(c.id===DB.activeChatId?" on":"")+'" data-chat-id="'+c.id+'">'+
           (c.pinned?'<span class="pinmark" title="Pinned">●</span>':"")+
-          '<button class="main" data-act="open-chat" data-id="'+c.id+'">'+
+          '<button class="main" data-act="open-chat" data-id="'+c.id+
+          '" aria-label="'+esc((c.title||"New chat")+(c.pinned?", pinned":""))+'">'+
           '<div class="t">'+esc(c.title||"New chat")+"</div>"+
           '<div class="d">'+esc([(chatAssistant(c)||{}).name||null, c.model?modelDisplayName(conn,c.model):null, conn?connNickname(conn):null].filter(Boolean).join(" · ")||"No model yet")+"</div></button>"+
           '<button class="more" data-act="chat-menu" data-id="'+c.id+'" aria-label="Chat options">&#8943;</button></div></div>';
-      }).join("") : '<p class="small faint" style="padding:14px">'+
-          (q?"No chats match that.":"No chats yet.")+"</p>")+
+      }).join("") : '<div style="padding:14px"><p class="small faint" style="margin:0 0 10px">'+
+          (q?"No chats match \u201c"+esc(q)+"\u201d. Try fewer words, or check the spelling."
+            :"No chats yet. Tap New chat above to start one.")+"</p>"+
+          (q?'<button class="btn ghost" data-act="clear-chat-search" style="min-height:46px">Clear search</button>':"")+
+          "</div>")+
       "</div>"+
       '<div class="dfoot"><button class="btn settingspill" data-act="settings">'+ICON.gear+" Settings &amp; connections</button></div>"+
       "</div>";
     var f=el("chat-search");
-    f.addEventListener("input", ()=>{
+    /* Never re-render mid-composition (batch 8): replacing the input
+       under a CJK/accent IME kills the word being composed. */
+    f.addEventListener("input", (e)=>{
+      if(e && e.isComposing) return;
       var pos=f.selectionStart, mine=overlay;
       clearTimeout(f._pzT);
       f._pzT=setTimeout(function(){
@@ -14686,6 +14971,8 @@ function renderOverlay(){
         var n=el("chat-search"); if(n){ n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){} }
       }, 140);
     });
+    f.addEventListener("compositionend", ()=>{
+      f.dispatchEvent(new Event("input")); });
     wireChatSwipe();
     return;
   }
@@ -14889,7 +15176,10 @@ function renderOverlay(){
   if(k==="export"){
     var ch=chatById(overlay.id); if(!ch) return closeOverlay();
     $ov.innerHTML = sheet("Export chat",
-      '<p class="small" style="margin:2px 4px 14px">Markdown, with sources. Photos are mentioned but not included.</p>'+
+      '<p class="small" style="margin:2px 4px 14px">'+
+      ((ch.messages||[]).length
+        ? "Markdown, with sources. Photos are mentioned but not included."
+        : "This chat has no messages yet, so the export is just its title.")+"</p>"+
       '<div class="btnstack">'+
       '<button class="btn primary" data-act="export-share" data-id="'+ch.id+'">Share…</button>'+
       '<button class="btn" data-act="export-save" data-id="'+ch.id+'">Save as a file</button>'+
@@ -14951,7 +15241,12 @@ function renderOverlay(){
       '<input class="field" id="rename-field" maxlength="200" value="'+esc(ch3.title||"")+'" autocomplete="off">'+
       '<div class="btnrow" style="margin-top:16px"><button class="btn" data-act="close-overlay">Cancel</button>'+
       '<button class="btn primary" data-act="save-rename" data-id="'+ch3.id+'">Save</button></div>');
-    setTimeout(()=>{ var f=el("rename-field"); if(f){f.focus();f.select();} },60);
+    setTimeout(()=>{ var f=el("rename-field"); if(f){f.focus();f.select();
+      f.addEventListener("keydown", e=>{
+        if(e.key==="Enter" && !e.isComposing){
+          e.preventDefault();
+          var b=document.querySelector('[data-act="save-rename"]');
+          if(b) b.click(); } });} },60);
     return;
   }
   if(k==="modelRename"){
@@ -15179,7 +15474,7 @@ function renderModels(){
   var oldScroll = oldBody ? oldBody.scrollTop : 0;
   var hadSearchFocus = !!(document.activeElement && document.activeElement.id==="model-search");
   var searchPos = hadSearchFocus ? document.activeElement.selectionStart : null;
-  var c=ensureChat(), q=(overlay.query||"").toLowerCase();
+  var c=ensureChat(), q=overlay.query||"";
   overlay.manualText = overlay.manualText||{};
   DB.connections.forEach(x=>{ var f=el("manual-"+x.id); if(f) overlay.manualText[x.id]=f.value; });
   var conns = DB.connections.slice();
@@ -15263,7 +15558,8 @@ function renderModels(){
     groups+
     '<button class="btn" data-act="add-conn" data-from="chat" style="margin-top:18px">+ Add another connection</button>');
   var s=el("model-search");
-  s.addEventListener("input", ()=>{
+  s.addEventListener("input", (e)=>{
+    if(e && e.isComposing) return;
     overlay.query=s.value; var pos=s.selectionStart; renderModels();
     var n=el("model-search"); n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){}
   });
@@ -15739,7 +16035,7 @@ function cameraVideoTransform(){
 }
 function showCameraZoom(){
   var pill=el("camzoom"); if(!pill || !L) return;
-  pill.textContent=L.camZoom.toFixed(1)+"×";
+  pill.textContent=fmtDecimal(L.camZoom,1,1)+"×";
   pill.classList.add("on");
   clearTimeout(L._zoomPillTimer);
   /* While zoomed the pill STAYS: double-tap flips the camera now
@@ -15788,7 +16084,7 @@ function applyCameraZoom(show){
        would sit over the new camera claiming the old zoom. */
     var pill=el("camzoom");
     if(pill && L.camZoom<=1.001) pill.classList.remove("on");
-    else if(pill) pill.textContent=L.camZoom.toFixed(1)+"×";
+    else if(pill) pill.textContent=fmtDecimal(L.camZoom,1,1)+"×";
   }
 }
 function resetCameraZoom(show){
@@ -16044,7 +16340,7 @@ async function startCamera(){
       L.camTrans=cameraTransition(L.camTrans, {type:"failed"});
       clearCameraFreeze(); resetCameraZoom(false);
       L.state=callTransition(L.state,{type:"camera", on:false});
-      L.cameraNote="The camera couldn't be opened. Another app may be using it. Tap Camera to try again.";
+      L.cameraNote=cameraErrorNote(lastErr && lastErr.name);
       return;
     }
     L.videoStream=ms;
@@ -16072,8 +16368,9 @@ async function startCamera(){
       return;
     }
     L.state=callTransition(L.state,{type:"camera", on:true});
-    L.cameraNote = (wasOn && L.facing!==wanted)
-      ? "That camera wouldn't open, so you're back on the other one."
+    L.cameraNote = (L.facing!==wanted)
+      ? (wasOn ? "That camera wouldn't open, so you're back on the other one."
+               : "That camera wouldn't open, so this is the other one.")
       : looksVisionCapable(c.model) ? ""
       : modelDisplayName(connById(c.connId),c.model)+" may not be able to see pictures — a vision model is needed. Trying anyway.";
     updateLive();                       /* on, and controls right, at once */
@@ -16204,13 +16501,6 @@ function stopDictation(cancel){
 }
 
 /* ---------------- actions ---------------- */
-function exportFilename(c){
-  var slug=String(c.title||"prizora-chat").toLowerCase()
-    .replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,52)||"prizora-chat";
-  if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(slug))
-    slug=slug+"-document";
-  return slug+".md";
-}
 document.addEventListener("click", function(e){
   /* The click a swipe leaves behind is not a tap: without this,
      letting go of a half-swiped chat would open it. */
@@ -16743,15 +17033,33 @@ document.addEventListener("click", function(e){
       screen="chat"; render();
       setTimeout(()=>{ var ta=el("composer"); if(ta) ta.focus(); },60); break;
     case "open-chat": DB.activeChatId=id; overlay=null; screen="chat"; save(); render(); break;
-    case "chat-menu": overlay={kind:"chatMenu", id:id}; renderOverlay(); break;
+    case "chat-menu": overlay={kind:"chatMenu", id:id,
+        query:(overlay && overlay.query)||""}; renderOverlay(); break;
     case "undo-chat-delete": undoChatDelete(); break;
+    case "clear-settings-search":
+      settingsQuery=""; renderSettings();
+      setTimeout(()=>{ var sf=el("set-search"); if(sf) sf.focus(); },40); break;
+    case "clear-plugin-search":
+      pluginQuery=""; renderPlugins();
+      setTimeout(()=>{ var pf=el("plugin-search"); if(pf) pf.focus(); },40); break;
+    case "clear-chat-search":
+      overlay={kind:"drawer", query:""}; renderOverlay();
+      setTimeout(()=>{ var cf=el("chat-search"); if(cf) cf.focus(); },40); break;
     case "pin-chat": {
-      var pc=chatById(id); if(pc){ pc.pinned=!pc.pinned; save(); }
-      overlay={kind:"drawer", query:""}; renderOverlay(); break; }
+      var pc=chatById(id);
+      if(pc){ pc.pinned=!pc.pinned; save();
+        toast(pc.pinned ? "Pinned to the top" : "Unpinned"); }
+      /* Back to the drawer as it was, search and all (batch 8). */
+      overlay={kind:"drawer", query:(overlay && overlay.query)||""};
+      renderOverlay(); break; }
     case "rename-chat": overlay={kind:"rename", id:id}; renderOverlay(); break;
     case "save-rename": {
-      var ch=chatById(id), v3=(el("rename-field").value||"").trim().slice(0,200);
-      if(ch && v3) ch.title=v3; save(); overlay=null; if(screen==="chat"){ renderChat(true); renderOverlay(); } else render(); break; }
+      var ch=chatById(id),
+          v3=clipText((el("rename-field").value||"").replace(/\s+/g," ").trim(),200);
+      if(!v3){ toast("Type a name first — the old name is kept"); break; }
+      if(ch) ch.title=v3; save(); overlay=null;
+      if(screen==="chat"){ renderChat(true); renderOverlay(); } else render();
+      toast("Chat renamed"); break; }
     case "export-chat": overlay={kind:"export", id:id}; renderOverlay(); break;
     case "export-share": case "export-save": case "export-copy": {
       var ec=chatById(id); if(!ec) break;
@@ -16862,7 +17170,11 @@ document.addEventListener("click", function(e){
       else { overlay={kind:"options"}; renderOverlay(); } break;
     case "add-photos":
       overlay=null; renderOverlay(); pickPhotosUi(); break;
-    case "remove-photo": pendingPhotos.splice(+t.getAttribute("data-i"),1); stashStaged(); renderChat(true); break;
+    case "remove-photo": {
+      var rpi=+t.getAttribute("data-i");
+      if(rpi>=0 && rpi<pendingPhotos.length && rpi%1===0)
+        pendingPhotos.splice(rpi,1);
+      stashStaged(); renderChat(true); break; }
     case "add-files":
       overlay=null; renderOverlay(); pickFilesUi(); break;
     case "remove-file":

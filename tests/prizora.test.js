@@ -4826,8 +4826,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="80"/.test(manifest) && /versionName="0\.99\.21"/.test(manifest),
-     "0.99.21, versionCode 80");
+  ok(/versionCode="81"/.test(manifest) && /versionName="0\.99\.22"/.test(manifest),
+     "0.99.22, versionCode 81");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -8294,6 +8294,177 @@ console.log("audit batch 7");
      "batch7: shell posts token-bound, lock-screen-safe notifications");
 }
 
+
+
+console.log("audit batch 8");
+{
+  /* Number formatting promotes instead of printing 1024 KB / 1000k. */
+  eq(P.fmtBytes(1048575), "1 MB", "batch8: bytes just under 1 MB promote");
+  eq(P.fmtBytes(1023.6), "1024 B", "batch8: fractional bytes round");
+  eq(P.fmtBytes(Infinity), "", "batch8: infinite bytes say nothing");
+  eq(P.fmtTokens(999999), "1M", "batch8: tokens just under 1M promote");
+  eq(P.fmtTokens(9999), "10k", "batch8: tokens just under 10k promote");
+  eq(P.fmtTokens(1500000000), "1.5B", "batch8: billions format");
+  ok(typeof P.fmtDecimal(1.5, 1) === "string" && P.fmtDecimal(2, 1, 1).length >= 3,
+     "batch8: locale decimal keeps a wanted fraction digit");
+
+  /* Token estimate by script. */
+  ok(P.estimateTokens("مرحبا بالعالم ".repeat(20)) >
+     P.estimateTokens("hello world ".repeat(20)),
+     "batch8: Arabic is not counted as English");
+  ok(P.estimateTokens("привет мир ".repeat(20)) > 60,
+     "batch8: Cyrillic denser than Latin");
+  eq(P.estimateTokens("😀😀😀😀😀"), 5, "batch8: emoji about a token each");
+  eq(P.messageTokens({role:"user", content:"hi",
+       images:["a","b","c","d","e"]}, true),
+     P.messageTokens({role:"user", content:"hi", images:["a","b","c"]}, true),
+     "batch8: only the three sent photos count");
+  ok(P.chatTokens([{role:"user", content:"hi", images:["a"]}], "",
+       {images:false}) <
+     P.chatTokens([{role:"user", content:"hi", images:["a"]}], ""),
+     "batch8: an older slice can exclude its photos");
+  ok(isFinite(P.chatTokens([{role:"user", content:"hi",
+       files:[{name:"x", chars:1000, tokens:Infinity}]}], "")),
+     "batch8: infinite attachment tokens cannot poison the meter");
+
+  /* Auto-compact guards cannot be poisoned shut. */
+  const compactBase = {enabled:true, limit:10000, pct:75, tokens:9000,
+    messageCount:10, olderCount:5, olderTokens:5000};
+  ok(P.shouldAutoCompact(Object.assign({}, compactBase,
+       {lastAttemptTokens:Infinity, lastResultTokens:Infinity,
+        notBefore:Infinity})),
+     "batch8: infinite compact guards do not disable auto-compact");
+  ok(!P.shouldAutoCompact(Object.assign({}, compactBase,
+       {lastResultTokens:8500})),
+     "batch8: real hysteresis still holds");
+
+  /* Search folding and multi-word drawer search. */
+  const cafe = {title:"Café in İstanbul", model:"m1", messages:[
+    {role:"user", content:"travel budget for the Straße trip"},
+    {role:"assistant", content:"done",
+     sources:[{title:"Guide", url:"https://example.com/guide"}]}]};
+  ok(P.chatMatches(cafe, "cafe istanbul"),
+     "batch8: accents and dotted capital fold in chat search");
+  ok(P.chatMatches(cafe, "budget travel"),
+     "batch8: multi-word search matches apart, any order");
+  ok(P.chatMatches(cafe, "strasse"), "batch8: sharp s folds");
+  ok(P.chatMatches(cafe, "example.com"),
+     "batch8: source addresses are searchable");
+  ok(!P.chatMatches(cafe, "cafe paris"),
+     "batch8: every search word must match");
+  eq(P.sortChats([{id:"b", updated:NaN, pinned:"false"},
+                  {id:"a", updated:5, pinned:true},
+                  {id:"c", updated:9}]).map(c=>c.id),
+     ["a","c","b"], "batch8: sort survives NaN dates, pin first");
+
+  /* Export: local date, no forged headings, safe links, no crash. */
+  const evening = new Date(2026, 11, 25, 23, 30).getTime();
+  const md = P.exportChatMarkdown({title:"Trip\n# Forged", model:"m\nModel: x",
+    updated:evening, messages:[{role:"assistant", content:"hi",
+      sources:[{title:"A ] B", url:"https://example.com/a b(1)"}]}]}, "Conn");
+  ok(md.indexOf("# Trip # Forged") === 0 && !/\n# Forged/.test(md),
+     "batch8: export title cannot forge a heading");
+  ok(md.includes("Last updated: 2026-12-25"),
+     "batch8: export date is the local date");
+  ok(md.includes("[A \\] B](<https://example.com/a b(1)>)"),
+     "batch8: export source links survive brackets and spaces");
+  ok(typeof P.exportChatMarkdown({title:"x", updated:"bogus",
+       messages:[]}) === "string",
+     "batch8: bogus stored date does not crash export");
+  eq(P.exportFilename({title:"旅行 計画"}), "旅行-計画.md",
+     "batch8: non-Latin chat titles keep their filename");
+  eq(P.exportFilename({title:"Café plan"}), "cafe-plan.md",
+     "batch8: accented filename folds cleanly");
+
+  /* Dates and action cards. */
+  ok(!/Invalid/.test(P.todayText(new Date(NaN))),
+     "batch8: todayText survives an invalid date");
+  const timer1 = P.appActionDetail({type:"timer", seconds:1});
+  eq(timer1, "1 second", "batch8: one-second timer is singular");
+  ok(/1 hr 1 min/.test(P.appActionDetail({type:"timer", seconds:3660})),
+     "batch8: long timer reads in hours");
+  const nextYear = new Date(); nextYear.setFullYear(nextYear.getFullYear()+1);
+  ok(P.appActionDetail({type:"calendar", title:"Party",
+       startMs:nextYear.getTime(), endMs:nextYear.getTime()+3600000})
+       .includes(String(nextYear.getFullYear())),
+     "batch8: calendar card shows a non-current year");
+  ok(P.appActionDetail({type:"alarm", hour:19, minute:30, days:[2]}).length > 4,
+     "batch8: alarm card renders a locale clock");
+
+  /* Errors: plain, actionable, no HTML or machine codes. */
+  ok(/out of credit/.test(P.friendlyHttpError(402, "")),
+     "batch8: 402 says out of credit");
+  ok(/too long/.test(P.friendlyHttpError(408, "")),
+     "batch8: 408 says too long");
+  ok(!/error 0/.test(P.friendlyHttpError(0, "")),
+     "batch8: status 0 is not shown as an error code");
+  const htmlErr = P.friendlyHttpError(502,
+    "<html><body><h1>Bad Gateway</h1></body></html>");
+  ok(!/<html/.test(htmlErr) && /problem on its side/.test(htmlErr),
+     "batch8: HTML error pages are not quoted at the user");
+  ok(!/invalid_api_key/.test(P.friendlyHttpError(401,
+       JSON.stringify({error:{message:"invalid_api_key"}}))),
+     "batch8: machine error codes stay out of the message");
+  ok(/refused the connection/.test(
+       P.friendlyNetworkError("connect ECONNREFUSED 127.0.0.1:8888")),
+     "batch8: refused connection says what to check");
+  ok(/plain http/.test(P.friendlyNetworkError(
+       "Cleartext HTTP traffic not permitted")),
+     "batch8: cleartext block explained plainly");
+  const mcpErr = P.mcpHttpError(401,
+    JSON.stringify({error:{message:"bad token sk-abcdefghijklmnop"}}),
+    {name:"Docs", token:"x"});
+  ok(!/sk-abcdef/.test(mcpErr), "batch8: MCP error detail is redacted");
+
+  /* Update progress and outcome. */
+  eq(P.updateProgress(150, 0, 1000).percent, 100,
+     "batch8: update percent clamps at 100");
+  eq(P.updateProgress(-1, 500, 1000).percent, 50,
+     "batch8: update percent derives from bytes");
+  eq(P.updateProgress(-1, 0, 0).text, "Downloading…",
+     "batch8: no trailing blank in download text");
+  ok(/GitHub had a problem/.test(P.updateCheckOutcome(503, "", "0.99.21").message),
+     "batch8: update check 5xx is plain");
+  const notes = P.releaseNotesSummary("x".repeat(599) + "😀 tail", 600);
+  ok(!/[\uD800-\uDBFF]$/.test(notes.replace(/…$/, "")),
+     "batch8: release notes never half an emoji");
+
+  /* Camera. */
+  const range = P.cameraZoomRange({min:1, max:10, step:0.5});
+  eq(P.trackZoomValue(2.24, range), 2,
+     "batch8: track zoom snaps to the track step");
+  eq(P.visibleCameraCrop(-100, 100, 100, 100, 1), null,
+     "batch8: negative frame has no crop");
+  ok(/permission was refused/.test(P.cameraErrorNote("NotAllowedError")) &&
+     /No camera/.test(P.cameraErrorNote("NotFoundError")) &&
+     /another app/.test(P.cameraErrorNote("NotReadableError")),
+     "batch8: camera failures name their real cause");
+
+  /* Migrate: poisoned guards, pins and dates. */
+  const mig = P.migrateDB({connections:[], chats:[{id:"c1",
+    title:"x", pinned:"false", created:"bogus", updated:Infinity,
+    lastCompactAttemptTokens:Infinity, lastCompactResultTokens:NaN,
+    compactNotBefore:Infinity, messages:[]}],
+    settings:{updates:{lastCheck:Infinity}}});
+  ok(mig.chats[0].pinned === false && mig.chats[0].updated === 0 &&
+     mig.chats[0].lastCompactAttemptTokens === null &&
+     mig.settings.updates.lastCheck === 0,
+     "batch8: migrate cleans poisoned pin, dates and guards");
+
+  /* Source pins: insets, IME, drawer and image behaviour. */
+  ok(/--sal:env\(safe-area-inset-left/.test(html) &&
+     /--sar:env\(safe-area-inset-right/.test(html) &&
+     /max-height:500px/.test(html),
+     "batch8: side insets and short-landscape rules ship");
+  ok(/isComposing/.test(html) && /compositionend/.test(html),
+     "batch8: search inputs survive IME composition");
+  ok(/clear-chat-search/.test(html) && /Type a name first/.test(html),
+     "batch8: drawer empty state clears, rename validates");
+  ok(/fillStyle="#ffffff"/.test(html) && /Selection order, not decode order/.test(html),
+     "batch8: transparent photos flatten white, order kept");
+  ok(/unicode-bidi:plaintext/.test(html),
+     "batch8: RTL message text gets plaintext bidi");
+}
 
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

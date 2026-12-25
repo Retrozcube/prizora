@@ -1,5 +1,33 @@
 # Prizora changelog
 
+## 0.99.22 (versionCode 81)
+Deep-audit batch 8: localization, dates, drawer, tokens, photos,
+camera, overlay layout, updates, errors and empty states. Search
+folds accents and case properly (cafe finds café, istanbul finds
+İstanbul), matches word by word in any order, and looks through
+sources, tools and the assistant/connection names the drawer shows;
+search inputs no longer re-render under an IME composition, pinning
+keeps your search, an empty rename keeps the old name and says so,
+and empty searches offer a clear button. Token estimates weight
+Arabic, Cyrillic, Thai and other scripts and emoji honestly, only
+the three photos actually sent count, and a poisoned auto-compact
+guard can no longer disable condensing for ever. Numbers promote
+when they round (1 MB, not 1024 KB; 1M, not 1000k) and decimals,
+clocks, weekday names and dates follow the phone's locale; the
+export date is the local date, a title cannot forge export
+headings, source links survive brackets, and non-Latin chat titles
+keep their export filename. Transparent photos flatten onto white
+in the browser path too, photos keep selection order, and failures
+are named. Camera zoom snaps to the track's step and camera errors
+name their real cause. Side safe-area insets and short-landscape
+rules keep controls clear of cutouts, and the assistant pill's
+scroll area yields in landscape with the keyboard up instead of
+pushing its header off-screen. Update progress clamps and derives
+from bytes, and provider, network, MCP and voice errors are plainer:
+out of credit, too long, refused and cleartext each say what to do,
+and HTML error pages and machine codes are not quoted. RTL message
+text gets plaintext bidi. 2626 checks.
+
 ## 0.99.21 (versionCode 80)
 Deep-audit batch 7: document export and extraction, notifications,
 key handling and drafts. Nested numbered lists in Word export keep

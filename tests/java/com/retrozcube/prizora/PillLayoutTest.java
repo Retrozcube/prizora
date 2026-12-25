@@ -73,6 +73,19 @@ public class PillLayoutTest {
         ok(PillLayout.legacySystemBottom(1032, 132) == 132,
                 "old Android: a resized window does not count the keyboard twice");
 
+        // Batch 8: landscape + keyboard leaves little room; the
+        // scroll floor must not push the header off-screen.
+        ok(PillLayout.scrollCap(2000, 484, 1320, 264) == 1320,
+                "roomy screen: scroll capped at the dialog max");
+        ok(PillLayout.scrollCap(900, 484, 1320, 264) == 416,
+                "short screen: scroll takes what is left");
+        ok(PillLayout.scrollCap(600, 484, 1320, 264) == 116,
+                "landscape keyboard: floor yields, input stays reachable");
+        ok(PillLayout.scrollCap(400, 484, 1320, 264) == 0,
+                "no room at all: no scroll area, never negative");
+        ok(PillLayout.scrollCap(-50, -10, 1320, 264) == 0,
+                "nonsense sizes stay sane");
+
         System.out.println("PillLayout: " + checks + " checks");
     }
 }

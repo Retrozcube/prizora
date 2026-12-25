@@ -1297,8 +1297,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     .getDisplayMetrics().heightPixels;
         }
         int available = height - place[2] - Math.max(0, systemTop) - dp(14);
-        int cap = Math.min(dp(480), available - dp(176));
-        cap = Math.max(dp(96), cap);
+        int cap = PillLayout.scrollCap(available, dp(176), dp(480), dp(96));
         if (scroll != null && scroll.maxHeight != cap) {
             scroll.maxHeight = cap;
             scroll.requestLayout();
@@ -1310,7 +1309,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (liveScroll != null) {
             // Live has no input row, but landscape is short: the
             // panel scrolls rather than losing End off the top.
-            int liveCap = Math.max(dp(160), available - dp(92));
+            int liveCap = PillLayout.scrollCap(
+                    available, dp(92), Integer.MAX_VALUE, dp(160));
             if (liveScroll.maxHeight != liveCap) {
                 liveScroll.maxHeight = liveCap;
                 liveScroll.requestLayout();
