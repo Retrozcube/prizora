@@ -4813,8 +4813,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="65"/.test(manifest) && /versionName="0\.99\.6"/.test(manifest),
-     "0.99.6, versionCode 65");
+  ok(/versionCode="66"/.test(manifest) && /versionName="0\.99\.7"/.test(manifest),
+     "0.99.7, versionCode 66");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */

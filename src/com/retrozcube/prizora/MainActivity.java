@@ -363,6 +363,7 @@ public class MainActivity extends Activity {
 
         webView.addJavascriptInterface(bridge, "PrizoraNative");
         clearStaleUpdate();
+        sweepPreviewCache();
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -508,6 +509,10 @@ public class MainActivity extends Activity {
             } else if (markdown != null
                     && PdfPreviewActivity.ACTION_SHARE.equals(action)) {
                 shareExportNative(kind, titleHint, markdown);
+            } else if (action != null) {
+                emitNative("file", "error", put(new JSONObject(),
+                        "message", "That preview is no longer loaded. "
+                                + "Tap Preview again."));
             }
         } else if (requestCode == REQUEST_PREVIEW && resultCode == RESULT_OK && data != null) {
             // "Ask model to fix" in the sealed preview: error text only,
@@ -1688,7 +1693,7 @@ public class MainActivity extends Activity {
                     } else {
                         saveExportViaPicker(kind, filename, bytes);
                     }
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     emitNative("file", "error", put(new JSONObject(),
                             "message", "That " + exportLabel(kind)
                                     + " could not be made."));
@@ -1723,14 +1728,16 @@ public class MainActivity extends Activity {
             }
             ContentValues done = new ContentValues();
             done.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            getContentResolver().update(uri, done, null, null);
+            if (getContentResolver().update(uri, done, null, null) < 1) {
+                throw new IllegalStateException("not published");
+            }
         } catch (Exception e) {
             try { getContentResolver().delete(uri, null, null); }
             catch (Exception ignored) { }
             throw e;
         }
         emitNative("file", "saved", put(put(new JSONObject(),
-                "name", filename), "kind", kind));
+                "name", displayName(uri, filename)), "kind", kind));
     }
 
     /** Android 8/9: no permission-free Downloads, so the user picks. */
@@ -1808,8 +1815,11 @@ public class MainActivity extends Activity {
                             intent.putExtra(Intent.EXTRA_SUBJECT,
                                     filename.replaceAll(
                                             "(?i)\\.(pdf|docx|xlsx)$", ""));
-                            intent.putExtra(Intent.EXTRA_STREAM,
-                                    UpdateProvider.exportUri(kind, token));
+                            android.net.Uri streamUri =
+                                    UpdateProvider.exportUri(kind, token);
+                            intent.putExtra(Intent.EXTRA_STREAM, streamUri);
+                            intent.setClipData(ClipData.newRawUri(
+                                    filename, streamUri));
                             intent.addFlags(
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             Intent chooser = Intent.createChooser(
@@ -1827,7 +1837,7 @@ public class MainActivity extends Activity {
                             }
                         }
                     });
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     emitNative("file", "error", put(new JSONObject(),
                             "message", "That " + exportLabel(kind)
                                     + " could not be made."));
@@ -1887,7 +1897,7 @@ public class MainActivity extends Activity {
                                 }
                             }
                         });
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
                         emitNative("file", "error", put(new JSONObject(),
                                 "message",
                                 "That spreadsheet could not be made."));
@@ -1908,7 +1918,9 @@ public class MainActivity extends Activity {
                     if (!dir.isDirectory() && !dir.mkdirs()) {
                         throw new IllegalStateException("no preview folder");
                     }
-                    final File file = new File(dir, "preview.pdf");
+                    final File file = new File(dir,
+                            "preview-" + UpdateProvider.newShareToken()
+                                    + ".pdf");
                     FileOutputStream out = new FileOutputStream(file);
                     try {
                         out.write(pdf);
@@ -1941,13 +1953,26 @@ public class MainActivity extends Activity {
                             }
                         }
                     });
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     emitNative("file", "error", put(new JSONObject(),
                             "message", "That " + exportLabel(kind)
                                     + " could not be made."));
                 }
             }
         }, "prizora-export").start();
+    }
+
+    /** Orphaned preview PDFs from a killed process never linger. */
+    private void sweepPreviewCache() {
+        try {
+            File dir = new File(getCacheDir(), "pdf-preview");
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    try { f.delete(); } catch (Exception ignored) { }
+                }
+            }
+        } catch (Exception ignored) { }
     }
 
     private void previewPdfNative(String titleHint, String markdown) {
@@ -2708,7 +2733,10 @@ public class MainActivity extends Activity {
             Intent intent = new Intent(Intent.ACTION_SEND);
             intent.setType("application/json");
             intent.putExtra(Intent.EXTRA_SUBJECT, "Prizora backup");
-            intent.putExtra(Intent.EXTRA_STREAM, UpdateProvider.backupUri(token));
+            android.net.Uri backupUri = UpdateProvider.backupUri(token);
+            intent.putExtra(Intent.EXTRA_STREAM, backupUri);
+            intent.setClipData(ClipData.newRawUri(
+                    "Prizora backup", backupUri));
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             Intent chooser = Intent.createChooser(intent, "Share Prizora backup");
             chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

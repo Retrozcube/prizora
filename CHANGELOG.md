@@ -1589,3 +1589,17 @@ disabled or huge-ancestor targets. Voice-server fetch-ahead
 bounded (3 clauses / 24MB) so a hostile server cannot fill memory.
 Relevance rules tightened and synced JS/native (negation/meta
 mentions share nothing). 2002 checks.
+## 0.99.7 (versionCode 66)
+Deep audit round 2, exports: spreadsheet formulas are allowlisted (plain
+arithmetic over in-bounds refs; WEBSERVICE/HYPERLINK/INDIRECT/NOW stay inert
+text), euro/pound keep their currency, long numbers keep exact text,
+scientific notation numeric, R1C1/C/R sheet names legal, XML-invalid
+characters stripped from Word/Excel, ragged tables keep widest row and
+code-span pipes, markdown parser bounded against asterisk/underscore floods,
+numeric entities decode, PDF keeps astral letters and orders RTL lines,
+Word gets bidi/rtl and real tabs, titles never duplicate (any heading
+level), preview dead-states disable Save/Share, preview cache swept and
+per-preview token files, share intents carry ClipData grants, MediaStore
+publish checked and actual filename reported, HTML preview Save saves the
+original code. 2019 checks.
+

@@ -94,6 +94,9 @@ public class PdfPreviewActivity extends Activity {
     private TextView statusView;
     private Button prevButton;
     private Button nextButton;
+    private Button saveButton;
+    private Button shareButton;
+    private boolean loaded;
     private Bitmap pageBitmap;
 
     // Zoom/pan state for the page on screen. zoom 1 = whole page
@@ -138,15 +141,18 @@ public class PdfPreviewActivity extends Activity {
             showStatus("That PDF has no pages to preview.");
             return;
         }
+        loaded = true;
         showPage(0);
     }
 
     @Override
     protected void onDestroy() {
         renderGeneration++;
-        if (renderer != null) {
-            try { renderer.close(); } catch (Exception ignored) { }
-            renderer = null;
+        synchronized (this) {
+            if (renderer != null) {
+                try { renderer.close(); } catch (Exception ignored) { }
+                renderer = null;
+            }
         }
         if (descriptor != null) {
             try { descriptor.close(); } catch (Exception ignored) { }
@@ -263,19 +269,21 @@ public class PdfPreviewActivity extends Activity {
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.addView(barButton(
+        saveButton = barButton(
                 saveLabel == null ? "Save as PDF" : saveLabel, true,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         finishWith(ACTION_SAVE);
                     }
-                }));
-        actions.addView(barButton("Share", false,
+                });
+        shareButton = barButton("Share", false,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         finishWith(ACTION_SHARE);
                     }
-                }));
+                });
+        actions.addView(saveButton);
+        actions.addView(shareButton);
         bottom.addView(actions);
         root.addView(bottom);
         return root;
@@ -299,6 +307,13 @@ public class PdfPreviewActivity extends Activity {
     }
 
     private void finishWith(String action) {
+        if (!loaded) {
+            android.widget.Toast.makeText(this,
+                    "This preview is no longer loaded. Go back and "
+                            + "tap Preview again.",
+                    android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
         Intent result = new Intent();
         result.putExtra(EXTRA_ACTION, action);
         setResult(RESULT_OK, result);
@@ -313,6 +328,12 @@ public class PdfPreviewActivity extends Activity {
         nextButton.setEnabled(false);
         prevButton.setAlpha(0.35f);
         nextButton.setAlpha(0.35f);
+        if (!loaded && saveButton != null) {
+            saveButton.setEnabled(false);
+            shareButton.setEnabled(false);
+            saveButton.setAlpha(0.35f);
+            shareButton.setAlpha(0.35f);
+        }
     }
 
     /** Render one page off the UI thread; stale renders are dropped. */
@@ -355,7 +376,7 @@ public class PdfPreviewActivity extends Activity {
                             page.close();
                         }
                     }
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     if (bitmap != null) bitmap.recycle();
                     bitmap = null;
                 }
@@ -368,7 +389,15 @@ public class PdfPreviewActivity extends Activity {
                             return;
                         }
                         if (done == null) {
-                            showStatus("That page could not be previewed.");
+                            statusView.setText(
+                                    "That page could not be previewed.");
+                            statusView.setVisibility(View.VISIBLE);
+                            prevButton.setEnabled(pageIndex > 0);
+                            nextButton.setEnabled(
+                                    pageIndex < pageCount - 1);
+                            prevButton.setAlpha(pageIndex > 0 ? 1f : 0.35f);
+                            nextButton.setAlpha(
+                                    pageIndex < pageCount - 1 ? 1f : 0.35f);
                             return;
                         }
                         Bitmap old = pageBitmap;

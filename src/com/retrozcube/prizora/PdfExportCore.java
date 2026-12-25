@@ -89,6 +89,9 @@ final class PdfExportCore {
                 String fence = trimmed.substring(0, 3);
                 Block code = new Block(CODE);
                 code.lang = trimmed.substring(3).trim();
+                if (code.lang.length() > 30) {
+                    code.lang = code.lang.substring(0, 30).trim();
+                }
                 StringBuilder body = new StringBuilder();
                 i++;
                 while (i < lines.length
@@ -120,7 +123,7 @@ final class PdfExportCore {
                 continue;
             }
 
-            if (RULE_RE.matcher(line).matches()) {
+            if (trimmed.length() <= 80 && RULE_RE.matcher(line).matches()) {
                 flushPara(blocks, para);
                 blocks.add(new Block(RULE));
                 i++;
@@ -133,20 +136,31 @@ final class PdfExportCore {
                     && lines[i + 1].contains("-")) {
                 flushPara(blocks, para);
                 Block table = new Block(TABLE);
-                List<String> header = splitRow(trimmed);
-                table.columns = header.size();
-                addRow(table, header);
+                List<List<String>> rawRows =
+                        new ArrayList<List<String>>();
+                rawRows.add(splitRow(trimmed));
+                int columns = Math.max(rawRows.get(0).size(),
+                        splitRow(lines[i + 1].trim()).size());
                 i += 2;
                 while (i < lines.length && lines[i].trim().contains("|")
                         && lines[i].trim().length() > 0) {
                     List<String> cells = splitRow(lines[i].trim());
-                    while (cells.size() < table.columns) cells.add("");
-                    if (cells.size() > table.columns) {
-                        cells = new ArrayList<String>(
-                                cells.subList(0, table.columns));
-                    }
-                    addRow(table, cells);
+                    columns = Math.max(columns, cells.size());
+                    rawRows.add(cells);
                     i++;
+                }
+                /* Widest row wins: truncating to the header silently
+                   dropped cells (round-2 audit). */
+                table.columns = Math.min(columns, 64);
+                for (List<String> cells : rawRows) {
+                    List<String> padded =
+                            new ArrayList<String>(cells);
+                    while (padded.size() < table.columns) padded.add("");
+                    if (padded.size() > table.columns) {
+                        padded = new ArrayList<String>(
+                                padded.subList(0, table.columns));
+                    }
+                    addRow(table, padded);
                 }
                 blocks.add(table);
                 continue;
@@ -224,12 +238,17 @@ final class PdfExportCore {
         }
         List<String> cells = new ArrayList<String>();
         StringBuilder cell = new StringBuilder();
+        boolean inCode = false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c == '\\' && i + 1 < s.length() && s.charAt(i + 1) == '|') {
+            if (c == '`') {
+                inCode = !inCode;
+                cell.append(c);
+            } else if (!inCode && c == '\\' && i + 1 < s.length()
+                    && s.charAt(i + 1) == '|') {
                 cell.append('|');
                 i++;
-            } else if (c == '|') {
+            } else if (c == '|' && !inCode) {
                 cells.add(cell.toString().trim());
                 cell.setLength(0);
             } else {
@@ -254,7 +273,7 @@ final class PdfExportCore {
     static List<Run> parseInline(String text) {
         List<Run> runs = new ArrayList<Run>();
         if (text == null) return runs;
-        parseInlineInto(runs, decodeEntities(text), false, false);
+        parseInlineInto(runs, decodeEntities(text), false, false, 0);
         // Merge neighbours with the same style; drop empties.
         List<Run> merged = new ArrayList<Run>();
         for (Run r : runs) {
@@ -275,7 +294,8 @@ final class PdfExportCore {
     }
 
     private static void parseInlineInto(List<Run> out, String s,
-                                        boolean bold, boolean italic) {
+                                        boolean bold, boolean italic,
+                                        int depth) {
         int i = 0;
         StringBuilder plain = new StringBuilder();
         while (i < s.length()) {
@@ -291,34 +311,36 @@ final class PdfExportCore {
                 }
             }
             // **bold** / __bold__
-            if ((c == '*' || c == '_') && i + 1 < s.length()
+            if (depth < 16 && (c == '*' || c == '_') && i + 1 < s.length()
                     && s.charAt(i + 1) == c
                     && (c == '*' || atWordEdge(s, i))) {
                 String mark = s.substring(i, i + 2);
-                int end = s.indexOf(mark, i + 2);
+                int end = boundedIndexOf(s, mark, i + 2);
                 if (end > i + 2) {
                     flushPlain(out, plain, bold, italic);
-                    parseInlineInto(out, s.substring(i + 2, end), true, italic);
+                    parseInlineInto(out, s.substring(i + 2, end), true, italic, depth + 1);
                     i = end + 2;
                     continue;
                 }
             }
             // *italic* / _italic_
-            if ((c == '*' || c == '_') && (c == '*' || atWordEdge(s, i))) {
+            if (depth < 16 && (c == '*' || c == '_')
+                    && (c == '*' || atWordEdge(s, i))) {
                 int end = findClosing(s, c, i + 1);
                 if (end > i + 1) {
                     flushPlain(out, plain, bold, italic);
-                    parseInlineInto(out, s.substring(i + 1, end), bold, true);
+                    parseInlineInto(out, s.substring(i + 1, end), bold, true, depth + 1);
                     i = end + 1;
                     continue;
                 }
             }
             // ~~strike~~ -- printed as plain text; the words matter.
-            if (c == '~' && i + 1 < s.length() && s.charAt(i + 1) == '~') {
-                int end = s.indexOf("~~", i + 2);
+            if (depth < 16 && c == '~' && i + 1 < s.length()
+                    && s.charAt(i + 1) == '~') {
+                int end = boundedIndexOf(s, "~~", i + 2);
                 if (end > i + 2) {
                     flushPlain(out, plain, bold, italic);
-                    parseInlineInto(out, s.substring(i + 2, end), bold, italic);
+                    parseInlineInto(out, s.substring(i + 2, end), bold, italic, depth + 1);
                     i = end + 2;
                     continue;
                 }
@@ -340,7 +362,7 @@ final class PdfExportCore {
                     String label = s.substring(i + 1, link[0]);
                     String url = s.substring(link[0] + 2, link[1] - 1).trim();
                     flushPlain(out, plain, bold, italic);
-                    parseInlineInto(out, label, bold, italic);
+                    parseInlineInto(out, label, bold, italic, depth + 1);
                     if (url.length() > 0 && !url.equals(label.trim())
                             && !url.startsWith("#")) {
                         out.add(new Run(" (" + url + ")", bold, italic, false));
@@ -391,8 +413,18 @@ final class PdfExportCore {
         return i == 0 || !Character.isLetterOrDigit(s.charAt(i - 1));
     }
 
+    /* Emphasis spans are short; bounding the search keeps a
+       hostile reply ("_a " x 100k) from going quadratic. */
+    private static final int INLINE_WINDOW = 4000;
+
+    private static int boundedIndexOf(String s, String mark, int from) {
+        int end = s.indexOf(mark, from);
+        return end >= 0 && end - from <= INLINE_WINDOW ? end : -1;
+    }
+
     private static int findClosing(String s, char mark, int from) {
-        for (int i = from; i < s.length(); i++) {
+        int limit = Math.min(s.length(), from + INLINE_WINDOW);
+        for (int i = from; i < limit; i++) {
             if (s.charAt(i) == mark) {
                 // Not half of a ** pair, and not mid-word for _.
                 if (i + 1 < s.length() && s.charAt(i + 1) == mark) continue;
@@ -418,6 +450,27 @@ final class PdfExportCore {
         if (!s.contains("&")) return s;
         /* &amp; last: decoding it first double-decodes &amp;lt;
            into a real < that then gets eaten as a tag. */
+        java.util.regex.Matcher num = Pattern.compile(
+                "&#(x[0-9a-fA-F]+|\\d+);").matcher(s);
+        StringBuffer decoded = new StringBuffer();
+        while (num.find()) {
+            String body = num.group(1);
+            int cp;
+            try {
+                cp = body.startsWith("x")
+                        ? Integer.parseInt(body.substring(1), 16)
+                        : Integer.parseInt(body, 10);
+            } catch (Exception e) {
+                cp = -1;
+            }
+            String rep = cp > 0 && cp <= 0x10FFFF
+                    && !(cp >= 0xD800 && cp <= 0xDFFF)
+                    ? new String(Character.toChars(cp)) : num.group(0);
+            num.appendReplacement(decoded,
+                    java.util.regex.Matcher.quoteReplacement(rep));
+        }
+        num.appendTail(decoded);
+        s = decoded.toString();
         return s.replace("&lt;", "<")
                 .replace("&gt;", ">").replace("&quot;", "\"")
                 .replace("&#39;", "'").replace("&apos;", "'")
@@ -429,6 +482,18 @@ final class PdfExportCore {
      * fallback (the chat title), else its first line of prose. A
      * preamble like "Here is your PDF:" must never become the title.
      */
+    /** Index of the heading titleOf chose, or -1: renderers skip
+     *  exactly that block so the title never prints twice. */
+    static int titleBlockIndex(List<Block> blocks) {
+        for (int i = 0; i < blocks.size(); i++) {
+            Block b = blocks.get(i);
+            if (b.type == HEADING && b.plainText().trim().length() > 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     static String titleOf(List<Block> blocks, String fallback) {
         for (Block b : blocks) {
             if (b.type == HEADING) {
@@ -450,7 +515,11 @@ final class PdfExportCore {
     private static String clip(String s, int max) {
         if (s.length() <= max) return s;
         int cut = s.lastIndexOf(' ', max);
-        return s.substring(0, cut > max / 2 ? cut : max).trim() + "\u2026";
+        int end = cut > max / 2 ? cut : max;
+        if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(0, end).trim() + "\u2026";
     }
 
     /** A safe Downloads filename from a title: "Linux Commands.pdf". */
@@ -461,9 +530,9 @@ final class PdfExportCore {
     /** Same, for the other exports (0.11.12): ".docx", ".xlsx". */
     static String filenameFor(String title, String ext) {
         String base = title == null ? "" : title;
-        base = base.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ")
+        base = base.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}\\p{Cf}]", " ")
                 .replaceAll("\\s+", " ").trim();
-        base = base.replaceAll("[. ]+$", "");
+        base = base.replaceAll("^[. ]+", "").replaceAll("[. ]+$", "");
         if (base.length() > 80) base = base.substring(0, 80).trim();
         /* Byte cap too: 80 multibyte chars can pass 255 bytes,
            and a substring can split a surrogate pair. */

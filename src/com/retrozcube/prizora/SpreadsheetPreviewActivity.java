@@ -69,6 +69,8 @@ public class SpreadsheetPreviewActivity extends Activity {
     private List<OfficeExportCore.Sheet> sheets;
     private int sheetIndex;
     private LinearLayout tabs;
+    private Button saveButton;
+    private Button shareButton;
     private HorizontalScrollView hScroll;
     private TextView statusView;
 
@@ -86,6 +88,10 @@ public class SpreadsheetPreviewActivity extends Activity {
             statusView.setText("This preview is no longer loaded.\n"
                     + "Go back and tap Preview again.");
             statusView.setVisibility(View.VISIBLE);
+            saveButton.setEnabled(false);
+            shareButton.setEnabled(false);
+            saveButton.setAlpha(0.35f);
+            shareButton.setAlpha(0.35f);
             return;
         }
         buildTabs();
@@ -162,18 +168,20 @@ public class SpreadsheetPreviewActivity extends Activity {
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setBackgroundColor(BAR);
         bottom.setPadding(dp(8), dp(4), dp(8), dp(8));
-        bottom.addView(barButton("Save as spreadsheet", true,
+        saveButton = barButton("Save as spreadsheet", true,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         finishWith(ACTION_SAVE);
                     }
-                }));
-        bottom.addView(barButton("Share", false,
+                });
+        shareButton = barButton("Share", false,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         finishWith(ACTION_SHARE);
                     }
-                }));
+                });
+        bottom.addView(saveButton);
+        bottom.addView(shareButton);
         root.addView(bottom);
         return root;
     }
@@ -196,6 +204,7 @@ public class SpreadsheetPreviewActivity extends Activity {
     }
 
     private void finishWith(String action) {
+        if (sheets == null || sheets.isEmpty()) return;
         Intent result = new Intent();
         result.putExtra(EXTRA_ACTION, action);
         setResult(RESULT_OK, result);
@@ -212,7 +221,7 @@ public class SpreadsheetPreviewActivity extends Activity {
             tab.setText(sheets.get(i).name);
             tab.setTextSize(13);
             tab.setAllCaps(false);
-            tab.setMinHeight(dp(44));
+            tab.setMinHeight(dp(48));
             tab.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     showSheet(index);
@@ -255,7 +264,8 @@ public class SpreadsheetPreviewActivity extends Activity {
                 String text = c < sheet.rows.get(r).size()
                         ? sheet.rows.get(r).get(c) : "";
                 TextView cell = new TextView(this);
-                cell.setText(text);
+                cell.setText(text.length() > 500
+                        ? text.substring(0, 500) + "\u2026" : text);
                 cell.setTextSize(13.5f);
                 cell.setPadding(dp(10), dp(8), dp(10), dp(8));
                 cell.setMaxWidth(dp(240));

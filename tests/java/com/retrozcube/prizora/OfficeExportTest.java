@@ -213,6 +213,87 @@ public class OfficeExportTest {
         ok(guarded.get("xl/worksheets/sheet1.xml").contains("01234"),
                 "leading-zero codes keep their zeros as text");
 
+        // Round-2 audit: hostile formulas stay inert text.
+        String hostile = "| A | B |\n|-|-|\n"
+                + "| x | =WEBSERVICE(\"http://evil.example\") |\n"
+                + "| y | =HYPERLINK(\"http://evil.example\") |\n"
+                + "| z | =SUM(INDIRECT(A1)) |\n"
+                + "| w | =NOW() |\n"
+                + "| v | =SUM(B2:B9999999) |\n"
+                + "| u | =SUM(B2:B5) |\n"
+                + "| t | =B2+B3*2 |\n";
+        String sheet = unzip(OfficeExportCore.xlsx(hostile, "chat"))
+                .get("xl/worksheets/sheet1.xml");
+        ok(!sheet.contains("<f>WEBSERVICE")
+                && !sheet.contains("<f>HYPERLINK")
+                && !sheet.contains("<f>SUM(INDIRECT")
+                && !sheet.contains("<f>NOW")
+                && !sheet.contains("B9999999</f>"),
+                "dangerous formulas never become live cells");
+        ok(sheet.contains("<f>SUM(B2:B5)</f>")
+                && sheet.contains("<f>B2+B3*2</f>"),
+                "plain arithmetic formulas stay formulas");
+        ok(unzip(OfficeExportCore.xlsx(hostile, "chat"))
+                .get("xl/workbook.xml").contains("fullCalcOnLoad"),
+                "formulas recalculate on open");
+        // XML-invalid characters cannot corrupt the package.
+        String badChars = "# T\n\n| A |\n|-|\n| a\uFFFEb\uFFFFc"
+                + "\uD800d |\n";
+        String badSheet = unzip(OfficeExportCore.xlsx(badChars, "chat"))
+                .get("xl/worksheets/sheet1.xml");
+        ok(!badSheet.contains("\uFFFE") && !badSheet.contains("\uFFFF")
+                && badSheet.contains("abcd"),
+                "XML-invalid chars stripped from xlsx");
+        String badDoc = unzip(OfficeExportCore.docx(
+                "# T\n\nText \uFFFE here \uD800 ok", "chat"))
+                .get("word/document.xml");
+        ok(!badDoc.contains("\uFFFE") && badDoc.contains("here"),
+                "XML-invalid chars stripped from docx");
+        // Money keeps its currency; precision is not silently lost.
+        String money = "| A | B |\n|-|-|\n| euro | \u20AC12.50 |\n"
+                + "| pound | \u00A39.99 |\n"
+                + "| big | 123456789012345678 |\n"
+                + "| sci | 1.5e3 |\n";
+        Map<String, String> moneyBook =
+                unzip(OfficeExportCore.xlsx(money, "chat"));
+        String moneySheet = moneyBook.get("xl/worksheets/sheet1.xml");
+        ok(moneySheet.contains("s=\"7\"")
+                && moneySheet.contains("s=\"8\"")
+                && moneyBook.get("xl/styles.xml").contains("\u20AC")
+                && moneyBook.get("xl/styles.xml").contains("\u00A3"),
+                "euro and pound keep their own formats");
+        ok(moneySheet.contains("123456789012345678"),
+                "18-digit numbers keep exact text");
+        ok(moneySheet.contains("<v>1500</v>"),
+                "scientific notation is numeric");
+        // Reserved sheet names.
+        ok(unzip(OfficeExportCore.xlsx(
+                "# R1C1\n\n| A |\n|-|\n| 1 |\n", "chat"))
+                .get("xl/workbook.xml").contains("R1C1 sheet"),
+                "R1C1 sheet name made legal");
+        // Ragged table: widest row wins, code-span pipe is content.
+        java.util.List<OfficeExportCore.Sheet> ragged =
+                OfficeExportCore.sheetsOf(
+                "| A | B |\n|-|-|\n| 1 | 2 | 3 |\n"
+                + "| `x|y` | 4 | 5 |\n", "chat");
+        ok(ragged.get(0).rows.get(0).size() == 3
+                && ragged.get(0).rows.get(1).get(2).equals("3")
+                && ragged.get(0).rows.get(2).get(0).equals("x|y"),
+                "ragged rows and code-span pipes survive");
+        // H2-first title not duplicated; docx bidi + tabs.
+        String h2 = unzip(OfficeExportCore.docx(
+                "## Only Heading\n\nBody text.", "chat"))
+                .get("word/document.xml");
+        ok(h2.indexOf("Only Heading") == h2.lastIndexOf("Only Heading"),
+                "H2 title printed once");
+        String rtl = unzip(OfficeExportCore.docx(
+                "# T\n\n\u05E9\u05DC\u05D5\u05DD "
+                + "\u05E2\u05D5\u05DC\u05DD\n\ncol1\tcol2",
+                "chat")).get("word/document.xml");
+        ok(rtl.contains("<w:bidi/>") && rtl.contains("<w:rtl/>")
+                && rtl.contains("<w:tab/>"),
+                "docx RTL paragraph and real tabs");
+
         System.out.println("OfficeExport: " + checks + " checks");
     }
 }

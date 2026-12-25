@@ -116,8 +116,8 @@ public class PdfExportTest {
         List<PdfExportCore.Block> ragged = PdfExportCore.parse(
                 "| A | B |\n|-|-|\n| only |\n| x | y | z |");
         PdfExportCore.Block rt = find(ragged, PdfExportCore.TABLE);
-        ok(rt != null && rt.rows.size() == 6,
-                "ragged table rows padded and clipped");
+        ok(rt != null && rt.columns == 3 && rt.rows.size() == 9,
+                "ragged table widest row wins, nothing clipped");
 
         // Audit 0.99.4: autolinks and entities keep their text.
         List<PdfExportCore.Block> links = PdfExportCore.parse(
@@ -129,6 +129,30 @@ public class PdfExportTest {
                 "autolinks survive into the document");
         ok(linkText.contains("&lt;tag&gt;"),
                 "entities decode once, never twice");
+
+        // Round-2: hostile inline markdown cannot crash or hang.
+        StringBuilder stars = new StringBuilder();
+        for (int i = 0; i < 20000; i++) stars.append('*');
+        ok(PdfExportCore.parse(stars.toString()) != null,
+                "20000 asterisks parse without stack overflow");
+        StringBuilder under = new StringBuilder();
+        for (int i = 0; i < 50000; i++) under.append("_a ");
+        long t0 = System.nanoTime();
+        PdfExportCore.parse(under.toString());
+        ok((System.nanoTime() - t0) / 1000000 < 5000,
+                "underscore flood parses in bounded time");
+        ok(PdfExportCore.parse("Text &#8212; dash &#x2019; quote")
+                .get(0).plainText().contains("\u2014"),
+                "numeric entities decode");
+        ok(PdfExportCore.filenameFor("..\\u202Eevil", ".pdf")
+                .indexOf('\u202E') < 0
+                && !PdfExportCore.filenameFor("..evil", ".pdf")
+                        .startsWith("."),
+                "filename strips bidi controls and leading dots");
+        List<PdfExportCore.Block> h2 = PdfExportCore.parse(
+                "Intro.\n\n## Real Title\n\nBody.");
+        ok(PdfExportCore.titleBlockIndex(h2) == 1,
+                "title block index finds the H2");
 
         System.out.println("PdfExport: " + checks + " checks");
     }

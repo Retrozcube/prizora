@@ -84,16 +84,10 @@ final class PdfExport {
         pageNo = 0;
         startPage(true);
         drawTitleBlock();
-        boolean skippedTitle = false;
-        for (PdfExportCore.Block b : blocks) {
-            // The first heading became the title; don't print it twice.
-            if (!skippedTitle && b.type == PdfExportCore.HEADING
-                    && b.level == 1
-                    && b.plainText().trim().equals(title)) {
-                skippedTitle = true;
-                continue;
-            }
-            drawBlock(b);
+        int titleIndex = PdfExportCore.titleBlockIndex(blocks);
+        for (int i = 0; i < blocks.size(); i++) {
+            if (i == titleIndex) continue;
+            drawBlock(blocks.get(i));
         }
         finishPage();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -108,6 +102,10 @@ final class PdfExport {
     // ---- pages -------------------------------------------------------
 
     private void startPage(boolean first) {
+        if (pageNo >= 500) {
+            throw new IllegalStateException(
+                    "That reply is too long to make a PDF from.");
+        }
         pageNo++;
         PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(
                 PAGE_W, PAGE_H, pageNo).create();
@@ -262,6 +260,9 @@ final class PdfExport {
                 int count = mono.breakText(expanded, at, expanded.length(),
                         true, avail, null);
                 if (count <= 0) count = 1;
+                if (at + count < expanded.length()
+                        && Character.isHighSurrogate(
+                                expanded.charAt(at + count - 1))) count++;
                 // Prefer breaking at a space when the line overflows.
                 if (at + count < expanded.length()) {
                     int space = expanded.lastIndexOf(' ', at + count);
@@ -327,7 +328,7 @@ final class PdfExport {
         }
         float total = 0f;
         for (int i = 0; i < cols; i++) {
-            want[i] = Math.max(want[i], 52f);
+            want[i] = Math.max(want[i], 30f);
             total += want[i];
         }
         float scale = CONTENT_W / total;
@@ -351,7 +352,8 @@ final class PdfExport {
                 }
                 runs = bold;
             }
-            List<Line> lines = wrapRuns(runs, 9.5f, widths[c] - 12f, 0f, 0f);
+            List<Line> lines = wrapRuns(runs, 9.5f,
+                    Math.max(18f, widths[c] - 12f), 0f, 0f);
             cells.add(lines);
             maxLines = Math.max(maxLines, lines.size());
         }
@@ -426,6 +428,8 @@ final class PdfExport {
         final List<Piece> pieces = new ArrayList<Piece>();
         float indent;
         float width;
+        float avail;
+        boolean rtl;
     }
 
     private List<PdfExportCore.Run> singleRun(String text, boolean bold) {
@@ -486,6 +490,9 @@ final class PdfExport {
                 while (wordW > avail && word.length() > 1) {
                     int count = paint.breakText(word, true, avail, null);
                     if (count <= 0) count = 1;
+                    if (count < word.length()
+                            && Character.isHighSurrogate(
+                                    word.charAt(count - 1))) count++;
                     String part = word.substring(0, count);
                     line.pieces.add(new Piece(part, paint,
                             paint.measureText(part)));
@@ -503,15 +510,49 @@ final class PdfExport {
             }
         }
         if (!line.pieces.isEmpty() || lines.isEmpty()) lines.add(line);
+        for (Line l : lines) {
+            l.avail = width - l.indent;
+            StringBuilder all = new StringBuilder();
+            for (Piece piece : l.pieces) all.append(piece.text);
+            l.rtl = majorityRtl(all.toString());
+        }
         return lines;
     }
 
     private void drawLine(Line line, float x, float baseline) {
+        if (line.rtl) {
+            /* Logical order in, visual order out: first word at the
+               right. Canvas shapes each piece; reversing pieces
+               fixes the word order Hebrew/Arabic lines had. */
+            float at = x + line.indent
+                    + Math.max(0f, line.avail - line.width);
+            for (int i = line.pieces.size() - 1; i >= 0; i--) {
+                Piece piece = line.pieces.get(i);
+                canvas.drawText(piece.text.trim(), at, baseline,
+                        piece.paint);
+                at += piece.width;
+            }
+            return;
+        }
         float at = x + line.indent;
         for (Piece piece : line.pieces) {
             canvas.drawText(piece.text, at, baseline, piece.paint);
             at += piece.width;
         }
+    }
+
+    private static boolean majorityRtl(String text) {
+        int rtl = 0;
+        int ltr = 0;
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if ((cp >= 0x0590 && cp <= 0x08FF)
+                    || (cp >= 0xFB1D && cp <= 0xFDFF)
+                    || (cp >= 0xFE70 && cp <= 0xFEFF)) rtl++;
+            else if (Character.isLetter(cp)) ltr++;
+        }
+        return rtl > 0 && rtl >= ltr;
     }
 
     // ---- paints & text hygiene ---------------------------------------
@@ -547,13 +588,19 @@ final class PdfExport {
     private static String clean(String text) {
         if (text == null) return "";
         StringBuilder out = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (Character.isHighSurrogate(c) || Character.isLowSurrogate(c)) {
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            /* Only pictographs/emoji lack glyphs. Astral letters
+               (CJK ext, math alphanumerics, historic scripts) and
+               ZWJ (Indic shaping) are real text and stay. */
+            if ((cp >= 0x1F000 && cp <= 0x1FAFF)
+                    || (cp >= 0x2600 && cp <= 0x27BF)
+                    || cp == 0xFE0F || cp == 0xFFFE || cp == 0xFFFF
+                    || (cp >= 0xD800 && cp <= 0xDFFF)) {
                 continue;
             }
-            if (c == '\uFE0F' || c == '\u200D') continue;
-            out.append(c);
+            out.appendCodePoint(cp);
         }
         return out.toString();
     }
@@ -561,6 +608,10 @@ final class PdfExport {
     private String clipToWidth(String text, Paint paint, float width) {
         if (paint.measureText(text) <= width) return text;
         int count = paint.breakText(text, true, width, null);
-        return text.substring(0, Math.max(0, count - 1)).trim() + "\u2026";
+        int end = Math.max(0, count - 1);
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end).trim() + "\u2026";
     }
 }

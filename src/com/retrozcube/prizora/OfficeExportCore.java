@@ -57,23 +57,34 @@ final class OfficeExportCore {
     private static String esc(String s) {
         if (s == null) return "";
         StringBuilder out = new StringBuilder(s.length() + 16);
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
+        for (int i = 0; i < s.length();) {
+            int cp = s.codePointAt(i);
+            i += Character.charCount(cp);
+            switch (cp) {
                 case '&': out.append("&amp;"); break;
                 case '<': out.append("&lt;"); break;
                 case '>': out.append("&gt;"); break;
                 case '"': out.append("&quot;"); break;
                 case '\'': out.append("&apos;"); break;
                 default:
-                    // XML 1.0 refuses most control characters outright;
-                    // a stray one must not corrupt the whole file.
-                    if (c >= 0x20 || c == '\t' || c == '\n' || c == '\r') {
-                        out.append(c);
+                    /* XML 1.0 Char: tab/nl/cr, 0x20-0xD7FF,
+                       0xE000-0xFFFD, astral. Lone surrogates and
+                       U+FFFE/U+FFFF corrupt the whole file. */
+                    if (cp == '\t' || cp == '\n' || cp == '\r'
+                            || (cp >= 0x20 && cp <= 0xD7FF)
+                            || (cp >= 0xE000 && cp <= 0xFFFD)
+                            || cp >= 0x10000) {
+                        out.appendCodePoint(cp);
                     }
             }
         }
         return out.toString();
+    }
+
+    /** Truncate to max code points, never splitting a pair. */
+    private static String clipCp(String s, int max) {
+        if (s.codePointCount(0, s.length()) <= max) return s;
+        return s.substring(0, s.offsetByCodePoints(0, max));
     }
 
     private static byte[] zip(String[][] entries) throws IOException {
@@ -156,9 +167,24 @@ final class OfficeExportCore {
                 sheet.rows.addAll(parseCsv(b.code));
                 if (!sheet.rows.isEmpty()) sheets.add(sheet);
                 heading = null;
+            } else {
+                /* A heading names only the table right after it,
+                   not one pages later. */
+                heading = null;
             }
         }
         if (sheets.isEmpty()) sheets.add(fallbackSheet(blocks, title));
+        for (Sheet sheet : sheets) {
+            if (sheet.rows.size() > 20000) {
+                sheet.rows.subList(20000, sheet.rows.size()).clear();
+            }
+            for (List<String> row : sheet.rows) {
+                if (row.size() > 64) {
+                    row.subList(64, row.size()).clear();
+                }
+            }
+        }
+        if (sheets.size() > 64) sheets.subList(64, sheets.size()).clear();
         nameSheets(sheets, title);
         return sheets;
     }
@@ -192,6 +218,20 @@ final class OfficeExportCore {
             sheet.rows.add(header);
             for (List<String> row : items) {
                 while (split && row.size() < 2) row.add("");
+                sheet.rows.add(row);
+            }
+            /* Prose/code around the list is content too; dropping
+               it silently lost half the reply. */
+            for (PdfExportCore.Block b : blocks) {
+                String text = b.type == PdfExportCore.CODE
+                        ? b.code.trim()
+                        : (b.type == PdfExportCore.PARAGRAPH
+                           || b.type == PdfExportCore.QUOTE)
+                          ? b.plainText().trim() : "";
+                if (text.length() == 0) continue;
+                List<String> row = new ArrayList<String>();
+                row.add(text);
+                if (split) row.add("");
                 sheet.rows.add(row);
             }
             return sheet;
@@ -298,24 +338,25 @@ final class OfficeExportCore {
                 name = name.replaceAll("[\\[\\]:*?/\\\\]", " ")
                         .replaceAll("\\s+", " ").trim();
             }
-            if (name.length() > 31) name = name.substring(0, 31).trim();
+            name = clipCp(name, 31).trim();
             /* Excel also forbids a leading/trailing apostrophe, the
                reserved name History, and anything that looks like a
                cell reference (Q1, AB12) -- each makes a workbook
                Excel refuses or demands to repair (audit 0.99.4). */
             name = name.replaceAll("^'+|'+$", "").trim();
             if (name.equalsIgnoreCase("History")
-                    || name.matches("(?i)[A-Za-z]{1,3}[0-9]+")) {
-                name = name + " sheet";
-                if (name.length() > 31) name = name.substring(0, 31).trim();
+                    || name.matches("(?i)[A-Za-z]{1,3}[0-9]+")
+                    || name.matches("(?i)R[0-9]*C[0-9]*")
+                    || name.equalsIgnoreCase("C")
+                    || name.equalsIgnoreCase("R")) {
+                name = clipCp(name, 25).trim() + " sheet";
             }
             if (name.length() == 0) name = "Sheet " + (i + 1);
             String base = name;
             int n = 2;
             while (!used.add(name.toLowerCase(Locale.US))) {
                 String suffix = " (" + n++ + ")";
-                name = base.substring(0,
-                        Math.min(base.length(), 31 - suffix.length()))
+                name = clipCp(base, 31 - suffix.length())
                         .trim() + suffix;
             }
             sheet.name = name;
@@ -331,6 +372,8 @@ final class OfficeExportCore {
     private static final int STYLE_DECIMAL = 4;
     private static final int STYLE_MONEY = 5;
     private static final int STYLE_PERCENT = 6;
+    private static final int STYLE_EURO = 7;
+    private static final int STYLE_POUND = 8;
 
     private static final class CellValue {
         boolean numeric;
@@ -356,22 +399,29 @@ final class OfficeExportCore {
             negative = true;
             s = s.substring(1, s.length() - 1).trim();
         }
-        boolean money = false;
-        if (s.startsWith("$") || s.startsWith("\u20AC")
-                || s.startsWith("\u00A3")) {
-            money = true;
-            s = s.substring(1).trim();
-        }
+        int moneyStyle = 0;
+        if (s.startsWith("$")) moneyStyle = STYLE_MONEY;
+        else if (s.startsWith("\u20AC")) moneyStyle = STYLE_EURO;
+        else if (s.startsWith("\u00A3")) moneyStyle = STYLE_POUND;
+        boolean money = moneyStyle != 0;
+        if (money) s = s.substring(1).trim();
         boolean percent = false;
         if (s.endsWith("%")) {
             percent = true;
             s = s.substring(0, s.length() - 1).trim();
         }
         String digits = s.replace(",", "").replace(" ", "");
-        if (!digits.matches("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)")) return null;
+        if (!digits.matches("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)"
+                + "([eE][+-]?\\d+)?")) return null;
         /* Leading-zero codes (01234) are identifiers, not amounts:
            keep them text so the zeros survive. */
-        if (digits.matches("[+-]?0\\d+") && !money && !percent) return null;
+        if (digits.matches("[+-]?0\\d+(\\.\\d*)?([eE].*)?")
+                && !money && !percent) return null;
+        /* Past 15 significant digits a double silently rounds the
+           user's number; keep the exact text instead. */
+        String sig = digits.replaceAll("[^0-9]", "")
+                .replaceAll("^0+", "");
+        if (sig.length() > 15) return null;
         try {
             out.value = Double.parseDouble(digits);
         } catch (NumberFormatException e) {
@@ -387,7 +437,7 @@ final class OfficeExportCore {
             out.value /= 100.0;
             out.style = STYLE_PERCENT;
         } else if (money) {
-            out.style = STYLE_MONEY;
+            out.style = moneyStyle;
         } else if (digits.contains(".")) {
             out.style = STYLE_DECIMAL;
         } else {
@@ -396,15 +446,65 @@ final class OfficeExportCore {
         return out;
     }
 
+    private static final java.util.Set<String> SAFE_FUNCTIONS =
+            new HashSet<String>(java.util.Arrays.asList(
+                    "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA",
+                    "PRODUCT", "ROUND", "ABS", "SQRT", "POWER", "IF",
+                    "MEDIAN", "STDEV", "INT", "MOD"));
+
+    /**
+     * A formula is live only if it is plain arithmetic over
+     * in-workbook cell refs with allowlisted functions. Anything
+     * else a model writes after "=" (WEBSERVICE, HYPERLINK,
+     * INDIRECT, IMPORTXML, NOW...) stays inert text: a spreadsheet
+     * must never phone home or pull other data when opened.
+     */
+    private static boolean safeFormula(String body) {
+        if (body.length() == 0 || body.length() > 500) return false;
+        if (!body.matches("[A-Za-z0-9_.,:()+\\-*/^% $<> =]+")) {
+            return false;
+        }
+        java.util.regex.Matcher id = java.util.regex.Pattern.compile(
+                "[A-Za-z_][A-Za-z0-9_.]*").matcher(body);
+        while (id.find()) {
+            String word = id.group(0);
+            String upper = word.toUpperCase(Locale.US);
+            int after = id.end();
+            while (after < body.length() && body.charAt(after) == ' ') {
+                after++;
+            }
+            if (after < body.length() && body.charAt(after) == '(') {
+                if (!SAFE_FUNCTIONS.contains(upper)) return false;
+                continue;
+            }
+            if (upper.equals("TRUE") || upper.equals("FALSE")) continue;
+            /* Otherwise it must be a cell ref inside Excel bounds. */
+            java.util.regex.Matcher ref = java.util.regex.Pattern
+                    .compile("(?i)\\$?([A-Z]{1,3})\\$?([0-9]+)")
+                    .matcher(word);
+            if (!ref.matches()) return false;
+            int col = 0;
+            String letters = ref.group(1).toUpperCase(Locale.US);
+            for (int i = 0; i < letters.length(); i++) {
+                col = col * 26 + (letters.charAt(i) - 'A' + 1);
+            }
+            long row;
+            try {
+                row = Long.parseLong(ref.group(2));
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            if (col < 1 || col > 16384 || row < 1 || row > 1048576) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static CellValue cellValue(String raw) {
         String s = raw == null ? "" : raw.trim();
-        // A formula the model wrote stays a formula -- but only one
-        // made of cell refs, numbers and operators, never free text
-        // that merely starts with "=".
         if (s.length() > 1 && s.startsWith("=")
-                && s.substring(1).matches(
-                        "[A-Za-z0-9_.,:()+\\-*/^% $]+")
-                && s.substring(1).matches(".*[A-Za-z0-9].*")) {
+                && safeFormula(s.substring(1))) {
             CellValue out = new CellValue();
             out.formula = true;
             out.numeric = true;
@@ -470,7 +570,9 @@ final class OfficeExportCore {
             for (int c = 0; c < row.size(); c++) {
                 String text = row.get(c);
                 /* Excel's per-cell limit; past it the file is corrupt. */
-                if (text.length() > 32767) text = text.substring(0, 32767);
+                if (text.codePointCount(0, text.length()) > 32767) {
+                    text = clipCp(text, 32766) + "\u2026";
+                }
                 String ref = columnName(c) + (r + 1);
                 if (r == 0) {
                     xml.append("<c r=\"").append(ref)
@@ -524,8 +626,12 @@ final class OfficeExportCore {
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
             + "<styleSheet xmlns=\"http://schemas.openxmlformats.org/"
             + "spreadsheetml/2006/main\">"
-            + "<numFmts count=\"1\"><numFmt numFmtId=\"164\""
-            + " formatCode=\"&quot;$&quot;#,##0.00\"/></numFmts>"
+            + "<numFmts count=\"3\"><numFmt numFmtId=\"164\""
+            + " formatCode=\"&quot;$&quot;#,##0.00\"/>"
+            + "<numFmt numFmtId=\"165\""
+            + " formatCode=\"&quot;\u20AC&quot;#,##0.00\"/>"
+            + "<numFmt numFmtId=\"166\""
+            + " formatCode=\"&quot;\u00A3&quot;#,##0.00\"/></numFmts>"
             + "<fonts count=\"2\">"
             + "<font><sz val=\"11\"/><name val=\"Calibri\"/></font>"
             + "<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/>"
@@ -544,7 +650,7 @@ final class OfficeExportCore {
             + "</border></borders>"
             + "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\""
             + " fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
-            + "<cellXfs count=\"7\">"
+            + "<cellXfs count=\"9\">"
             // 0 default
             + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\""
             + " xfId=\"0\"/>"
@@ -565,6 +671,11 @@ final class OfficeExportCore {
             + "<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
             + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
             + "<xf numFmtId=\"10\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            // 7 euro, 8 pound: never silently re-denominate money
+            + "<xf numFmtId=\"165\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            + "<xf numFmtId=\"166\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
             + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
             + "</cellXfs>"
             + "<cellStyles count=\"1\"><cellStyle name=\"Normal\""
@@ -618,7 +729,7 @@ final class OfficeExportCore {
                     .append(".xml\"/>");
         }
         types.append("</Types>");
-        workbook.append("</sheets></workbook>");
+        workbook.append("</sheets><calcPr fullCalcOnLoad=\"1\"/></workbook>");
         rels.append("<Relationship Id=\"rId").append(sheets.size() + 1)
                 .append("\" Type=\"http://schemas.openxmlformats.org/"
                 + "officeDocument/2006/relationships/styles\""
@@ -651,7 +762,8 @@ final class OfficeExportCore {
 
     private static String runXml(PdfExportCore.Run run, boolean boldAll) {
         StringBuilder xml = new StringBuilder("<w:r>");
-        boolean styled = run.bold || boldAll || run.italic || run.code;
+        boolean styled = run.bold || boldAll || run.italic || run.code
+                || majorityRtl(run.text);
         if (styled) {
             xml.append("<w:rPr>");
             if (run.code) {
@@ -662,10 +774,18 @@ final class OfficeExportCore {
             }
             if (run.bold || boldAll) xml.append("<w:b/>");
             if (run.italic) xml.append("<w:i/>");
+            if (majorityRtl(run.text)) xml.append("<w:rtl/>");
             xml.append("</w:rPr>");
         }
-        xml.append("<w:t xml:space=\"preserve\">")
-                .append(esc(run.text)).append("</w:t></w:r>");
+        String[] parts = run.text.split("\t", -1);
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) xml.append("<w:tab/>");
+            if (parts[i].length() > 0) {
+                xml.append("<w:t xml:space=\"preserve\">")
+                        .append(esc(parts[i])).append("</w:t>");
+            }
+        }
+        xml.append("</w:r>");
         return xml.toString();
     }
 
@@ -676,6 +796,22 @@ final class OfficeExportCore {
         return xml.toString();
     }
 
+    private static boolean majorityRtl(String text) {
+        if (text == null) return false;
+        text = text.replaceAll("<[^>]+>", "");
+        int rtl = 0;
+        int ltr = 0;
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if ((cp >= 0x0590 && cp <= 0x08FF)
+                    || (cp >= 0xFB1D && cp <= 0xFDFF)
+                    || (cp >= 0xFE70 && cp <= 0xFEFF)) rtl++;
+            else if (Character.isLetter(cp)) ltr++;
+        }
+        return rtl > 0 && rtl >= ltr;
+    }
+
     private static String paragraph(String style, String inner,
                                     String extraProps) {
         StringBuilder xml = new StringBuilder("<w:p><w:pPr>");
@@ -683,6 +819,7 @@ final class OfficeExportCore {
             xml.append("<w:pStyle w:val=\"").append(style).append("\"/>");
         }
         if (extraProps != null) xml.append(extraProps);
+        if (majorityRtl(inner)) xml.append("<w:bidi/>");
         xml.append("</w:pPr>").append(inner).append("</w:p>");
         return xml.toString();
     }
@@ -699,7 +836,14 @@ final class OfficeExportCore {
                     .append(" w:val=\"single\" w:sz=\"4\" w:space=\"0\""
                             + " w:color=\"DDDAE8\"/>");
         }
-        xml.append("</w:tblBorders></w:tblPr>");
+        xml.append("</w:tblBorders><w:tblLayout w:type=\"fixed\"/>"
+                + "</w:tblPr><w:tblGrid>");
+        int colWidth = Math.max(360, 9638 / cols);
+        for (int c = 0; c < cols; c++) {
+            xml.append("<w:gridCol w:w=\"").append(colWidth)
+                    .append("\"/>");
+        }
+        xml.append("</w:tblGrid>");
         for (int r = 0; r < rows; r++) {
             xml.append("<w:tr>");
             if (r == 0) {
@@ -844,19 +988,17 @@ final class OfficeExportCore {
         int listNumId = 0;
         int listKind = -1;
         int listPrevNumber = 0;
-        boolean skippedTitle = false;
+        int titleIndex = PdfExportCore.titleBlockIndex(blocks);
+        int blockIndex = -1;
         for (PdfExportCore.Block b : blocks) {
+            blockIndex++;
             if (b.type != PdfExportCore.LIST_ITEM) {
                 listKind = -1;
                 listPrevNumber = 0;
             }
             switch (b.type) {
                 case PdfExportCore.HEADING:
-                    if (!skippedTitle && b.level == 1
-                            && b.plainText().trim().equals(title)) {
-                        skippedTitle = true;
-                        break;
-                    }
+                    if (blockIndex == titleIndex) break;
                     body.append(paragraph(
                             "Heading" + Math.min(6, Math.max(1, b.level)),
                             runsXml(b.runs, true), null));

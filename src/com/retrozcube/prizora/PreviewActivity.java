@@ -284,8 +284,10 @@ public class PreviewActivity extends Activity {
         try {
             out = getContentResolver().openOutputStream(data.getData());
             if (out == null) throw new Exception("no stream");
-            out.write((html == null ? "" : html).getBytes("UTF-8"));
-            Toast.makeText(this, "Preview saved", Toast.LENGTH_SHORT).show();
+            String toSave = sourceCode != null
+                    && sourceCode.trim().length() > 0 ? sourceCode : html;
+            out.write((toSave == null ? "" : toSave).getBytes("UTF-8"));
+            Toast.makeText(this, "Code saved", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             Toast.makeText(this, "That preview could not be saved.",
                     Toast.LENGTH_SHORT).show();
