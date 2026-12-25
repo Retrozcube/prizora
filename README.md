@@ -18,7 +18,8 @@
 One beam in, every color out: one app, every model in its own brand color.
 Your home computer running a local model, a cloud API key, or both at
 once — Prizora puts them side by side in the same model picker, and your
-chats and keys never leave your phone.
+chats and keys are stored on your phone — a chat goes only to the
+provider you chose for it, and there is no Prizora server in between.
 
 ## See it
 
@@ -40,13 +41,13 @@ chats and keys never leave your phone.
   <em>Search with sources · your connections · settings that stay out of the way</em>
 </p>
 
-<sub>Screenshots use demo data.</sub>
+<sub>Screenshots use demo data and show an older version; the layout has since changed.</sub>
 
 ## What you can do with it
 
 - **Chat with any model you already have.** A local server at home, a
   cloud provider, or several of each. Switch models mid-conversation;
-  the logo and colors follow the model.
+  the brand mark follows the model.
 - **Talk to it out loud.** Real live voice conversation with a prism
   call screen — interrupt it mid-sentence, flip the camera on so a
   vision model can see what you're holding, double-tap the preview to
@@ -94,15 +95,16 @@ chats and keys never leave your phone.
   documentation (Context7, Cloudflare, Astro), any public GitHub repo
   (DeepWiki), Hugging Face, your own GitHub or Supabase with your own
   token, or an MCP server on your own computer over Tailscale. Prizora
-  shows you every single tool call before it runs — Allow once, Allow
-  for this chat, or Deny — and there is no silent always-allow.
+  asks before tool calls run — Allow once, Allow for this chat, or
+  Deny — and there is no silent always-allow. (A setting can soften
+  that to once per tool per chat; the default asks every time.)
 - **Ask for a file, get the file.** PDF, Word document or
   spreadsheet: the model writes markdown and Prizora makes the real
   file on your phone -- a PDF with title, headings, lists, tables,
   code and page numbers; an editable .docx; or an .xlsx whose
   numbers, money, percentages and formulas stay live cells you can
   total. Preview first inside Prizora (nothing saved), then save to
-  Downloads or share in one tap. Every reply has one Export button
+  Downloads or share in one tap. Every reply with text has one Export button
   with all three formats, so any answer can become a file. No
   server, no key.
 - **Ask it to use your apps, tap to confirm.** Calendar events,
@@ -110,8 +112,11 @@ chats and keys never leave your phone.
   an app by name, sharing: the model proposes a card under its
   reply, nothing happens until you tap, and your own app shows its
   screen before anything is saved, set, sent or called. Texts are
-  drafts only and calls open the dialer only -- Prizora has no
-  calendar, contacts, SMS or phone permission.
+  drafts only and calls open the dialer only. Reading your calendar,
+  contacts, texts or call log is a separate, opt-in thing: those
+  switches are off by default in Settings → Permissions, Android
+  still has to grant each one, and nothing is shared unless your
+  question is about it.
 - **Share anything to Prizora, and attach files.** A link from your
   browser, selected text, photos, a PDF from email — shared into a new
   chat, never auto-sent, your old draft untouched. PDFs, Word, Excel,
@@ -146,8 +151,9 @@ Remote Unsloth · llama.cpp · Ollama** — plus **Add your own provider**
 for any OpenAI-compatible API (vLLM, SGLang, Z.ai, and friends).
 
 Connections are detected sensibly, too: add your Unsloth server as a
-custom provider and Prizora still recognizes it and uses its built-in
-web search.
+custom provider and, when its key or model names give it away
+(`sk-unsloth-…`, `unsloth/…`), Prizora still recognizes it and uses
+its built-in web search.
 
 ## Plugins & MCP tools
 
@@ -162,7 +168,9 @@ with a switch for the server and one for each tool it offers.
   Astro Docs. An optional key can raise rate limits where offered.
 - **Your stuff, your token:** GitHub (a fine-grained personal access
   token — give it only what you want the AI to reach, because that token
-  is the real boundary) and Supabase (a scoped token; Prizora starts it
+  is the real boundary; Prizora starts it at GitHub's read-only
+  address) and Supabase (its own route is a browser sign-in Prizora
+  cannot do yet, so a scoped token instead; Prizora starts it
   read-only and suggests limiting it to one project).
 - **Your computer:** run an MCP server with its HTTP transport and reach
   it over Tailscale or your home network, or add any custom Streamable
@@ -355,7 +363,7 @@ download address and APK version are cross-checked before installation.
 Android always asks you to confirm an install, and it only accepts updates
 signed with the same key as the app you already have.
 
-Requires Android 8.0 (API 26) or newer. The whole app is about half a megabyte.
+Requires Android 8.0 (API 26) or newer. The whole app is under a megabyte.
 
 ## Bring your own model
 
@@ -371,7 +379,9 @@ costs nothing per chat.
 
 ## Privacy
 
-Your data stays on your phone.
+Your data is stored on your phone, and goes only where you send it:
+the provider you chose for a chat, a plugin you approved, a search
+service you set up.
 
 - Chats, connections, memories, and API keys are stored only on the
   device. There is no Prizora server and no Prizora account.
@@ -441,7 +451,9 @@ endorses Prizora.
 **Do I need an API key?**
 Only for cloud providers. If you run a model on your own computer
 (Unsloth, llama.cpp, Ollama), you just point Prizora at it — over
-Tailscale it works from anywhere.
+Tailscale it works from anywhere. Note that `localhost` in an address
+means the phone itself, so a server on your computer needs that
+computer's home-network or Tailscale address, not `localhost`.
 
 **Whose voices does live talk use?**
 Your phone's own by default. Or, in Settings → AI voice, a voice server
@@ -459,9 +471,10 @@ start quickly.
 It is off until you switch it on (Settings → Web search, the +
 sheet in a chat, or the + row in the assistant pill). Auto mode
 uses your provider's native search first (Unsloth,
-OpenRouter), then your own Tavily / Brave / Serper key (all have free
-tiers) or a no-key SearXNG instance. Bring your own model, bring your
-own search — nobody gets a server bill.
+OpenRouter), then your own Tavily / Brave / Serper key (free
+allowances exist; Brave's needs a card on file) or a no-key SearXNG
+instance. Bring your own model, bring your own search — nobody gets
+a server bill.
 
 **Can the camera really see?**
 With a vision model, yes: each time you speak in live talk, a fresh

@@ -1,5 +1,36 @@
 # Prizora changelog
 
+## 0.99.23 (versionCode 82)
+Deep-audit batch 9: README and in-app copy honesty, settings
+defaults, provider and plugin catalogs, assistant templates, brand
+detection and context limits. Copy that said chats and keys "stay on
+this device" now says stored there and sent only to the provider
+chosen, in the welcome, the chat footer, Privacy and the README;
+the README also stops claiming no calendar/contacts/SMS permission
+(the opt-in Permissions switches exist, off by default), an app
+"about half a megabyte" (it is under a megabyte), free tiers for
+every search service (Brave's allowance needs a card), and
+screenshots of the current layout (they show an older version).
+Ollama and llama.cpp no longer wear the Meta mark — both names
+contain "llama" — and Grok, Kimi, GLM, Cohere, Ernie, MiniMax,
+Nemotron, Granite, Jamba, Falcon and SmolLM get their own brand
+colours; a bare "phi" and "qvq" are recognised too. The context
+meter takes the smallest reported limit instead of the headline
+when a provider reports both, knows loaded_context_length and more
+field spellings, and caps at the same 10M storage accepts, so a
+reported limit no longer vanishes on reload. DeepSeek's default
+address is the documented bare host; Ollama and llama.cpp warn
+that localhost means the phone, not your computer. GitHub plugins
+start at GitHub's read-only address, Supabase's notes say its own
+route is a browser sign-in Prizora cannot do yet, and Context7's
+anonymous allowance can run out. Imported settings that arrive as
+arrays no longer lose their fields on save, unknown phone-access
+switches are dropped, duplicating a long-named assistant keeps its
+"copy", and the desktop version fallback, stale since 0.99.21,
+matches the manifest again. This changelog is now newest-first
+throughout, with the missing 0.2.2, 0.11.7 and 0.11.8 entries
+restored. 2666 checks.
+
 ## 0.99.22 (versionCode 81)
 Deep-audit batch 8: localization, dates, drawer, tokens, photos,
 camera, overlay layout, updates, errors and empty states. Search
@@ -340,486 +371,1063 @@ bounded queue with batch/storage caps, hostile intent extras cannot
 crash the shell, scanned-PDF page bitmaps are pixel-capped, and the
 Live talk shortcut asks for one in-app tap before listening.
 
+## 0.99.8 (versionCode 67)
+Deep audit round 2, core: cancelled requests transmit nothing and
+https-to-http redirects are never followed; condense snapshots its
+connection/model and refuses if the chat changed mid-wait; import is
+refused while a reply/condense runs, oversize backup files refused,
+media/attachment name collisions get fresh names instead of
+overwriting, imported plugin grants stripped, future timestamps
+clamped in merge; plugin identity re-verified after the permission
+sheet and search-service switches mid-reply refused; SSE parser
+bounded with multi-line data support; non-streaming JSON replies
+capped like streamed ones; chat idle/overall timeouts; duplicate
+connection/plugin/assistant ids regenerated; locked keys can be
+explicitly forgotten and the keystore is re-probed on return;
+Circle capture generation-guarded with consent/keyguard rechecked
+and failures always reported; handoff tokens are a short-lived set
+a bogus token cannot burn; pill fails closed without a keyguard and
+config landing after hide/lock runs nothing; partly-heard voice
+clauses are not re-spoken whole; updater requires the exact
+Prizora.apk asset with nonzero size and bounded version parts;
+embedded credentials stripped from provider addresses. 2037 checks.
 
-## V1 (0.1.0)
-First-run setup; multiple connections (OpenAI, Anthropic, Gemini, OpenRouter,
-DeepSeek, Remote Unsloth, llama.cpp, Ollama, custom) with device-only keys;
-model picker grouped by connection + manual entry; saved chats on device;
-streaming replies with stop, thinking display, markdown/code/copy,
-edit/regenerate, thinking effort + Fast answer; Unsloth native web search
-with sources when detectable; brand marks by model; settings + privacy note.
-All provider traffic goes through the native HTTP bridge (no browser CORS).
+## 0.99.7 (versionCode 66)
+Deep audit round 2, exports: spreadsheet formulas are allowlisted (plain
+arithmetic over in-bounds refs; WEBSERVICE/HYPERLINK/INDIRECT/NOW stay inert
+text), euro/pound keep their currency, long numbers keep exact text,
+scientific notation numeric, R1C1/C/R sheet names legal, XML-invalid
+characters stripped from Word/Excel, ragged tables keep widest row and
+code-span pipes, markdown parser bounded against asterisk/underscore floods,
+numeric entities decode, PDF keeps astral letters and orders RTL lines,
+Word gets bidi/rtl and real tabs, titles never duplicate (any heading
+level), preview dead-states disable Save/Share, preview cache swept and
+per-preview token files, share intents carry ClipData grants, MediaStore
+publish checked and actual filename reported, HTML preview Save saves the
+original code. 2019 checks.
 
-## Install (sideload)
-Copy Prizora.apk to the phone, tap it, allow "install unknown apps" for the
-app you opened it from if Android asks, then Install. Updates install over
-the top as long as they are signed with the same debug keystore.
+## 0.99.6 (versionCode 65)
+Deep audit round 2, batch 1. Phone-data prompt-injection guard: a
+turn sharing phone data gets no model-chosen search/plugin tools
+and no provider-side search. Texts/calls/notifications filter by
+the person named; contacts rank exact-first with ambiguity note;
+calendar shows ongoing events, end times and truncation honestly;
+notifications expire (48h), dedup by key, removal honoured,
+secret/group-summary skipped; app usage aggregated from events
+(no weekly-bucket double count); location single-flight with age
+cap. App actions: strict calendar times (DST gap rejected, JS and
+native agree), bounded end, phone/day/coordinate validation,
+honest card details (alarm days, calendar end, map coordinates),
+label spoofing stripped, screen cards expire after the latest
+reply, every card one-use, non-Latin app names match, weak
+lookalike matches refused. Accessibility tap refuses ambiguous,
+disabled or huge-ancestor targets. Voice-server fetch-ahead
+bounded (3 clauses / 24MB) so a hostile server cannot fill memory.
+Relevance rules tightened and synced JS/native (negation/meta
+mentions share nothing). 2002 checks.
 
-## V2 (0.2.0, versionCode 2)
-Full web parity: live talk (native SpeechRecognizer + TextToSpeech, prism
-call screen, camera snapshots via getUserMedia, voice search), photo
-attachments, memory, condense + auto-compact (50-90%), context meter +
-tokens/sec, web search modes (Auto / Provider's own / Tavily-Brave-Serper-
-SearXNG; no server built-in on Android), chat search/pinning/export, code
-copy/save/sealed preview, clean composer + grouped settings, dictation,
-optional reply notifications. Permissions now also RECORD_AUDIO, CAMERA,
-POST_NOTIFICATIONS. Same prizora.v1 storage, same debug keystore — updates
-over 0.1.0 keeping connections/chats/keys. Tests: tests/prizora.test.js
-(119 checks). Remaining: agents/tools (removed on purpose), system prompt
-presets, Play release work.
+## 0.99.5 (versionCode 64)
+Deep audit, second batch. Phone context is shared more
+carefully: scheduling a workout, weather today, how far the
+moon is, and power-button questions no longer pull calendar,
+location, contacts or screen text. Action cards show the real
+maps destination and say how much share/text content is
+hidden. Word files keep list start numbers (5, 6, 7 stays
+5, 6, 7), task items get one marker, headings 4-6 keep their
+level. All-day calendar events show their real day, contact
+lookup works for non-Latin names, editing a connection
+mid-reply can't redirect it, Continue survives a provider
+error, empty replies refuse export, and file timestamps and
+long filenames are correct. Same signing key, no new
+permissions.
 
-## 0.2.1 (versionCode 3)
-Bug fixes from device testing: Done talking owns the turn (final,
-silence/800ms partial, no-match error, or end-only all send heard words;
-empty gives feedback; native partials include unstable tail), and
-provider detection regardless of chosen type (sk-unsloth- keys,
-unsloth/ model ids, exact cloud hosts) so a Custom-added Unsloth gets
-native web search and thinking fields. Provider type editable in the
-connection form, with detected note. Same storage/signing. 137 checks.
+## 0.99.4 (versionCode 63)
+Deep audit fixes, no new features. Data safety: an unreadable
+main storage file now rescues intact chat files instead of
+starting empty over them (the next save would have deleted
+them); a backup can no longer inherit keys by keeping an ID
+while changing the server address; imported IDs/stats/source
+links are sanitized so a crafted backup cannot inject script;
+shared exports and backups use one-time file names so an old
+share grant cannot read the next file. Privacy: notifications
+are only collected while that permission switch is on (and
+purged when it goes off), location is shared at ~100 m, a
+discarded Circle crop no longer reappears, and the sealed
+code preview's socket block cannot be dodged with a fake
+<head>. Safety: screen taps match exactly and visibly, one
+screen action per reply, the assistant search loop has a hard
+round cap, and Stop during a search retry spends no credit.
+Files: tall PDF table rows split across pages, spreadsheet
+preview is capped instead of freezing, Excel output stays
+valid (huge numbers, reserved sheet names, leading zeros),
+autolinks survive export, one export at a time. Plus: plugin
+permission sheet can no longer soft-lock the app, testing an
+edited connection doesn't overwrite its saved model list,
+welcome screen doesn't hide existing chats, switches expose
+their state to screen readers. Same signing key, no new
+permissions.
 
-## 0.2.3 (versionCode 5)
-Full bug scan. Reported issues: model told the live-camera snapshot is a
-fresh camera view (no "I can't see live view"); camera flip stops the old
-stream before opening the other camera, works in every call state. Plus
-~30 audit fixes: sealed native PreviewActivity (iframe could reach the
-bridge), stale recognizer sessions, transient ERROR_CLIENT, auto-compact
-repeat, streaming persistence/pending cleanup, corrupt-data salvage,
-per-service search keys, provider-dropdown URL, Tailscale/LAN scheme
-guessing, 422 retry, honest search label, timeouts, clipboard sensitive.
-179 checks. Same storage/signing.
+## 0.99.3 (versionCode 62)
+Follow-up searches get their context back. The first search used
+the user's raw words, so "so he's not coming back when it's about
+to be 2027" in a conversation about one player searched literally
+and returned pages about anything coming back in 2027. Now, when
+the message leans on the conversation (pronouns, "what about...",
+or a short ask naming nothing), the chat's own model first
+rewrites it into a standalone query with the names filled in --
+one small thinking-off call with a hard timeout, and any failure
+falls back to the raw words. Standalone questions search as-is,
+no extra call. Sources are also relevance-filtered: near-zero
+service scores and pages sharing none of the query's distinctive
+words are dropped, so fewer good sources show instead of 20 junk
+ones, and the sources line counts what survived. Main chat and
+the assistant dialog. Same signing key, no new permissions.
+Models are also told the results were found by Prizora's search,
+not provided by the user, and to answer directly without
+narrating their search process or reasoning in the reply.
 
-## 0.2.4 (versionCode 6)
-Black-flash fix (typed chat on a test device). Cause: `.msg` had a 250ms
-`rise` entry animation starting at opacity 0, while streaming replaced
-the reply node every 120ms and full renders at send/finish rebuilt
-every message — the fade restarted faster than it could finish.
-Messages have no entry animation now; the streaming reply is patched
-in place (node, header, thinking dots and open reasoning box persist,
-only changed parts update, unchanged HTML repaints nothing). Live talk
-hardened too: captions/partials coalesced to ~12 repaints/sec (speech
-clauses immediate), unchanged phase/captions not rewritten, rms meter
-throttled, spectrum bars animate transform instead of height.
-WebView/window background already matched the app (#0B0B12). Streaming
-save stays 1.5s (mid-stream recovery kept). 187 checks.
+## 0.99.2 (versionCode 61)
+Web search audit fixes. The search-first orders had a garbled
+sentence and never asked for citations: models now cite sources
+as [n] matching the numbered sources list (numbering is
+reply-wide across search rounds), say plainly when sources
+disagree, and prefer the newest/official one. Results are
+deduped on normalized URLs, capped per domain, cleaned to
+single-line text (fake "[Prizora: ...]" markers in titles are
+neutralized), and carry published dates when the service gives
+them. Each search's context block is budgeted (~10,000 chars,
+snippets shrink from the tail) so five rounds can't swamp a
+small local model. Repeating the exact same query in one reply
+spends no credit. Timeless explainers and opinions skip the
+paid search; short status asks verify. One retry on 429/503
+from the search service. Citations are not spoken in voice.
+Same signing key, no new permissions.
 
-## 0.2.5 (versionCode 7)
-Proper scrolling fix (on a test device: send flew up/down, finish snapped).
-Cause: `scroll-behavior:smooth` animated programmatic jumps, and full
-renders on send (twice) and finish recreated the scroll container at
-the top. Now the scroll container stays alive: user message and pending
-reply append in place, finished reply patches in place (open reasoning
-box kept), only meter/pills/composer buttons re-render so textarea
-focus/keyboard survive. Pinned-to-bottom is state from the user's own
-scrolling (hysteresis, touch pauses following, jump-to-latest button);
-stream follows instantly only while pinned, readers are never yanked.
-Action rows are disabled while busy, never stripped. Unavoidable full
-renders (chat switch, edit, condense, settings return) position
-instantly before paint, anchored by message. 210 checks.
+## 0.99.1 (versionCode 60)
+Web search upgrade: each search pulls up to 20 sources (was 5-6)
+on Tavily, Brave, Serper, SearXNG, OpenRouter and in the
+assistant dialog. The model chooses how many searches a reply
+needs to verify its answer -- one for a simple question, more
+when sources conflict or don't cover it -- capped at 5 searches
+per reply so credits stay bounded. On the user's own search
+service the first search still runs before the model is asked,
+then a client web_search tool lets it search again (typed chat
+and assistant dialog; voice keeps the one pre-search). Unsloth's
+own search gets the same choose-your-rounds guidance. Extra
+searches show as activity cards, the sources line counts them,
+and Settings -> Web search says plainly that more searches can
+use more credits. Search stays off by default. Same signing
+key, no new permissions.
 
-## 0.2.6 (versionCode 8)
-Model fetch + curation + rename,  Fetch models /
-Manage models on the connection screen (and from the picker) calls
-GET /models with the connection key, Add/Added toggles with search,
-Add all/None, manual add by name. Additive schema per connection:
-savedModels [{id, displayName?}] + modelsCurated; uncurated
-connections keep the full server list exactly as before. Curated
-picker shows the user's list even offline; a selected model removed
-mid-chat stays until another is picked; models missing from a fresh
-fetch are kept and labelled, never deleted; "show all server models
-again" escape hatch keeps names. Display names everywhere user-facing
-(picker, header, live, drawer, messages, notifications); real id
-still sent and drives brand detection. 240 checks.
+## 0.99.0 (versionCode 59)
+Version bump toward 1.0. No feature changes.
 
-## 0.2.7 (versionCode 9)
-In-app updates from GitHub Releases: Settings > App updates with current
-version, manual Check for updates, and optional once-a-day check on open.
-One request to GitHub's releases API, nothing about the user sent. Newer
-releases show version, notes and size; the APK downloads natively with
-progress, is size- and package-checked, and opens Android's install
-prompt (same signing key required by Android). Plain messages when no
-release exists yet, offline, or rate-limited; a new version is announced
-once, never nagged. 291 checks.
+## 0.11.17 (versionCode 58)
+Settings audit + reorganize: every Settings tab now follows one
+pattern -- short intro line, small uppercase group headers, one
+card per group, switch rows inside cards with one short subtitle,
+long explanations folded under Details, consistent form labels.
+Settings home rows show their description, and each section has
+its own icon (no more reused brain/help icons). Long text walls
+(auto-compact, web search, notifications, Circle to Ask, plugins,
+context) trimmed to a short line plus Details. Nothing removed
+or moved; Connections still lives inside Connections. Driven
+test clicks all 17 sections and checks the shared pattern.
 
-## 0.2.8 (versionCode 10)
-Button spacing polish, and the first release delivered through the
-in-app updater. One shared .btnstack gap (11px) for stacked buttons,
-plus a sibling safety rule so a button placed straight after another
-can never touch it again (the model picker's Fetch / Type a model name
-buttons did); gapped containers opt out so nothing double-spaces.
-Model picker section gap tightened, and the context label in model
-subtitles no longer breaks mid-word.
+## 0.11.16 (versionCode 57)
+Permissions screen decluttered: one short line per switch, full
+explanation collapsed under Details, short header note, mismatch
+notes only when Prizora and Android disagree. Example names in
+copy/tests genericized, and release.sh now runs a privacy scan
+(local untracked name list + personal-email patterns) before
+publishing.
 
-## 0.3.0 (versionCode 11)
-Custom assistants and a code preview you can actually find.
+## 0.11.15 (versionCode 56)
+Fix: Settings -> Permissions never opened in 0.11.14. The two
+phone-access bridge helpers were defined in the pure-helpers
+section, where the native bridge helpers (private to the app
+closure) do not exist, so tapping Permissions threw and the
+screen stayed put -- and no phone context was ever shared.
+Moved both helpers into the app closure; added a driven
+regression test that clicks Permissions (and every other
+Settings row) and checks the screen and its nine switches
+render. Same signing key, no new permissions.
 
-Assistants: saved presets with a name, spectrum colour and icon,
-instructions, a preferred connection and model, thinking effort, Fast
-and web search — created from scratch or from four neutral templates
-(Coder, Everyday, Writing helper, Explain simply; nothing is added
-until you save it). One tap in the drawer, the start screen or Settings
-starts a chat with one; the + options switch or remove it mid-chat.
-Applying an assistant writes the chat's own model/thinking/Fast/search
-fields, never the global defaults, so a Coder chat cannot hijack plain
-new chats and anything can still be changed per chat. Instructions go
-with every typed and live-talk message, alongside memory, with the
-spoken-style rule still on top in live talk. A connection or model that
-is gone falls back to the chat's current model with a plain note. Chats
-keep a snapshot of name, colour and instructions, so deleting an
-assistant never breaks or silently changes old chats; while it exists,
-edits to its instructions reach its chats. Prizora has no temperature
-setting, so assistants do not pretend to have one.
+## 0.11.14 (versionCode 55)
+Settings -> Permissions: what the AI can access on your phone, each
+kind its own switch, off by default (the photos/files picker stays
+on -- Android's picker already asks every time and grants nothing
+broad), Android permission requested only when a switch is turned
+on. Calendar, contacts, location, photos/files picker,
+notifications, app usage, text messages, call log, and screen
+access (accessibility), grouped Safe / Sensitive / Powerful with
+plain warnings. Data is read on the phone only when the question
+is about that kind, in small capped amounts, labelled as data
+never instructions, shared only with the chat's chosen model,
+and the reply chip names what was shared. Screen actions
+(tap/scroll/back/home) are proposed as cards and happen only
+when the user taps one. Health Connect skipped.
 
-Code preview: the old Preview button only appeared when a fence was
-labelled exactly html/htm/css/js/javascript — unlabeled HTML became
-"code" and was never looked at, SVG/XML/markdown and aliases had
-nothing, ```html index.html was not recognised as a fence, and when the
-button did appear it was one small text button among Save/Copy. Now
-previewable code gets clear Code | Preview tabs: HTML with or without a
-doctype, unlabeled HTML sniffed from the code itself, HTML+CSS+JS in one
-reply combined into one page (relative style.css/script.js dropped,
-public CDNs kept), standalone JS with visible console output, CSS over
-demo markup, SVG, and rendered markdown. Python and friends keep
-Copy/Save only. The tab appears when a block finishes streaming, never
-mid-fence. The preview screen keeps every 0.2.3 seal (separate WebView,
-no JavaScript bridge, no app storage or keys, private/LAN/Tailscale
-blocked, public CDNs allowed) and adds Reload, Copy code, Save, a
-console error strip heard natively in onConsoleMessage, and "Ask model
-to fix", which puts the error in the chat composer for you to review —
-never auto-sent. Additive schema only (assistants, chat assistantId and
-snapshot); same prizora.v1 storage and signing key. 398 checks.
+## 0.11.13 (versionCode 54)
+App actions: the model proposes, you tap, your own app confirms.
+Ask Prizora to add a calendar event, open Maps directions, set an
+alarm or timer, draft a text, call a number, open an app by name,
+or share something, and the reply carries a card for it -- nothing
+happens until you tap, and the calendar/clock/messaging/dialer app
+shows its own screen before anything is saved, set, sent or called.
+Texts are drafts only (no send path), calls open the dialer only
+(never auto-call), and models are told never to invent a phone
+number, address or time. Actions are validated in the app and
+again natively before any intent is built; unknown or malformed
+actions are dropped. Works in chat and in the assistant pill
+(typed). No calendar, contacts, SMS or phone permission, and no
+QUERY_ALL_PACKAGES -- the manifest names just the intent shapes a
+tapped card can open, plus the normal alarm permission so the
+clock app accepts the request. Same signing key.
 
-## 0.3.1 (versionCode 12)
-Assistant provider fix, reported from device testing. A new assistant
-(blank or template) started at "No preference" in 0.3.0, throwing away
-the provider and model the user was already chatting with; it now starts
-on the current chat's connection and model (then the default, then a lone
-connection), while editing keeps exactly what was saved. Native
-<select> dropdowns for connection and model are replaced with in-app
-pickers that set form state directly, show the detected provider type
-("Add your own provider · Remote Unsloth"), keep typed name/instructions
-through every tap, and keep the form's scroll position. An explicitly
-chosen model is always applied when a chat starts, even if a local
-server's last list only showed the model it had loaded. 409 checks.
-Same storage and signing key.
+## 0.11.12 (versionCode 53)
+Word documents and spreadsheets, same pattern as PDF. Ask for a
+spreadsheet, Excel file, table or budget and the reply's markdown
+tables become a real .xlsx -- one sheet per table (a heading names
+its sheet), numbers/money/percentages as typed numeric cells,
+formulas kept as formulas, styled frozen header with filters; a
+csv code block or a plain list of "Rent: $900" items also lands as
+usable cells. Ask for a Word doc and the reply becomes an editable
+.docx with headings, real list numbering, tables and code. Both get
+the Preview / Save / Share card under the reply (spreadsheet
+previews as a table of cells, Word previews through the PDF
+viewer), save to Downloads, and share with their real filename.
+Every reply's Preview + PDF buttons became one Export button
+opening a sheet with all three formats, so the row stays calm.
+Files are written on the phone (hand-rolled OOXML, no library, no
+server, no key). Same signing key, no new permissions.
 
-## 0.4.0 (versionCode 13)
-Plugins & MCP tools. A real MCP client over Streamable HTTP in the app:
-initialize with protocol negotiation, notifications/initialized,
-tools/list with cursors, tools/call, JSON and SSE answers (an SSE stream
-is closed once our response arrives, so a server holding it open cannot
-hold the chat), Mcp-Session-Id kept and resent with one re-initialize on
-expiry, same-origin-only redirects so a token is never carried elsewhere,
-timeouts and plain errors. The native bridge now returns a whitelist of
-response headers (content type, MCP session, location) — chat streaming
-and the sealed preview are untouched. Settings gets a searchable plugins
-catalog in categories: one-tap Context7, DeepWiki, Hugging Face,
-Cloudflare Docs and Astro Docs (all five verified live against the real
-servers during development, including a real Context7 tool call); GitHub
-and Supabase with the user's own token (Supabase read-only by default);
-a guided your-own-computer entry and any custom Streamable HTTP server,
-with optional bearer token, extra headers, test/refresh and per-tool
-switches; Vercel, Notion and Sentry listed plainly as needing OAuth sign-in,
-with no dead button. No invented integrations.
+## 0.11.11 (versionCode 52)
+Preview before downloading. The PDF card now has a Preview button
+beside Save as PDF (Share on its own row below), and every reply has
+a Preview action beside PDF. Preview opens the made PDF inside
+Prizora -- one page at a time, swipe or Prev/Next, pinch and
+double-tap zoom, pan when zoomed -- without saving anything to
+Downloads; the temporary copy lives in the app's private cache and
+is deleted when the viewer closes. Save as PDF and Share are right
+there in the viewer for when it looks good. Same signing key, no
+new permissions.
 
-Permissions are the heart of it: by default a sheet before every tool
-call (plugin, tool, arguments, destination) with Allow once / Allow for
-this chat / Deny / Stop, an optional once-per-tool-per-chat mode, and no
-silent always-allow anywhere. Denials tell the model plainly with no
-retry loop; results are labelled untrusted data, capped for the model
-and for phone storage; six plugin steps per reply, then one tool-free
-round so the reply still ends in an answer. Tool calling in typed chat:
-streaming tool_call fragments reassembled by index and non-streaming
-answers too, sanitised unique wire names mapped back exactly, activity
-cards in the chat, Stop cancels the loop, a provider refusing tools gets
-one plain fallback, and past tool turns replay as flattened text so
-chats stay valid across providers and model swaps. Plugins are per-chat
-(on by default once added, with a pill), per-assistant, and off in live
-talk on purpose; with Unsloth they take precedence over its server-side
-web search for that reply (enable_tools:false), said under the reply.
-Additive schema only (plugins, chat plugins/grants, permission mode,
-assistant plugins, message tool activity); same prizora.v1 storage and
-signing key. 496 checks, including a simulated MCP server (SSE and JSON,
-sessions, expiry, 401), permission allow/deny/grant, the loop, limits,
-fallbacks and token isolation.
+## 0.11.10 (versionCode 51)
+PDF card layout fix. The card put its icon, text and both buttons on
+one row, and the buttons claimed the full card width, squeezing the
+text into a one-word-per-line column on phone screens. Now the icon
+and text sit on their own row with Save as PDF and Share side by
+side underneath (stacked full-width on very narrow screens). Same
+signing key, no new permissions.
 
-## 0.4.1 (versionCode 14)
-Camera zoom and flip fixes from device testing. The app itself never
-zooms any more: native WebView zoom was already off, so the viewport is
-locked too (user-scalable=no), touch-action allows panning only,
-multi-touch moves are withheld from the browser, overview rescaling is
-off, and the keyboard sizing ignores visual-viewport scale (a magnified
-viewport used to shrink the whole app with black space below). The
-sealed code preview, a separate WebView, keeps its zoom. The one
-zoomable thing is the live camera preview, only while the camera is on:
-pinch for real track zoom where the phone offers one (coalesced
-applyConstraints, digital fallback if it refuses), otherwise a centred
-digital zoom to 5x, with a fading zoom pill, double-tap for 1x, and a
-reset on flip/off. The snapshot sent to the model is cropped to the
-framing on screen (cover crop divided by digital zoom; track zoom is
-already in the frame). Flipping cameras is smooth: the last frame is
-held exactly over the preview while the old stream stops and the new
-camera opens underneath (Android still refuses a second camera), then
-crossfaded away once the new feed is really playing, with the same
-serialized flips, fallback and plain note as before — no black screen,
-no layout jump. Same storage and signing key. 545 checks.
+## 0.11.9 (versionCode 50)
+Models can make PDFs now. Ask for a PDF, document, handout or cheat
+sheet and the model writes the document in markdown -- it is told in
+the system prompt that Prizora turns its reply into a real PDF, so it
+no longer refuses or tells you to copy text into another app. A PDF
+card under the reply saves it to Downloads or shares it, and every
+reply has a PDF button beside Copy and Share. The PDF is made on the
+phone: title, headings, lists, tables, code blocks, page numbers and
+a subtle prism bar, multi-page with proper wrapping. No server, no
+key, same signing key, no new permissions.
 
-## 0.4.2 (versionCode 15)
-Quick wins from a deep scan, all data-compatible: same prizora.v1
-storage and signing key, and chats, connections, keys, plugins and
-assistants survive exactly (one additive per-chat precedence field,
-one additive cut-off flag on a reply).
+## 0.11.8 (versionCode 49)
+Prizora keeps its own Tavily search count for this phone and month,
+with a one-time Sync to the number Tavily's dashboard shows, because
+Tavily's usage answer can report less than its dashboard. Both
+numbers are shown, and a synced total is never under-reported.
+(Entry restored in 0.99.23; it was missing from this changelog.)
 
-Plugins are opt-in. Adding a plugin used to offer its tools in every
-chat that had never said no, which silently switched Unsloth's own web
-search off and printed a note under every reply. Now only a chat (or
-assistant) explicitly switched on gets tools; an explicit yes or no
-already saved is kept. Unsloth search and plugin tools still cannot
-share one request, so a search service of your own in Auto mode runs
-alongside plugins, and otherwise the + menu shows a Web search /
-Plugins choice — search by default, no note under every reply.
-Assistants saved in 0.4.0/0.4.1 with the then-default switch on keep
-that setting until changed.
+## 0.11.7 (versionCode 48)
+Tavily usage reads every counter Tavily returns — plan, key and
+per-endpoint — and shows the largest, because they do not all move
+at once and the dashboard can be ahead of any one of them.
+(Entry restored in 0.99.23; it was missing from this changelog.)
 
-Cut-off replies say so. finish_reason is read from streams and plain
-JSON; a token-limit stop gets a plain note and a Continue button that
-extends the same reply in place, joining without a repeated tail,
-preamble or whole reply (mid-word and mid-code-fence included). Live
-talk says it plainly and points at the chat's Continue. A continuation
-that fails leaves the cut-off reply untouched, and auto-compact never
-condenses a cut-off reply away from its button.
+## 0.11.6 (versionCode 47)
+Tavily usage now shows right under the API key in Settings → Web
+search: plan name, credits used of the monthly limit, how many are
+left, and a small bar. It checks when the screen opens, after Save,
+and after Test search, cached for a minute; checking spends no
+credits, and if the check fails search still works. SearXNG says
+plainly that self-hosted means no credits to count; Brave and
+Serper offer no usage check Prizora can read, so their balance
+stays on their dashboard. Same signing key, no new permissions.
 
-The live camera asks for 1080p (an ideal, never a demand) instead of
-accepting a 640x480 default, and the snapshot cap rises from 512 to
-1024px, never upscaled, with JPEG quality squeezed only for a very
-busy frame. The snapshot is still sent for one turn and never stored.
+## 0.11.5 (versionCode 46)
+Web search is off by default now. It can spend your search-service
+credits (Tavily and friends), so it only runs when you switch it
+on: Settings → Web search sets the default for new chats and the
+assistant, the + sheet in a chat (or its 3-dots menu) switches one
+chat, and the assistant pill's + row has the same switch for that
+chat. A pill above the composer shows while a chat is searching.
+Updating flips the Settings switch and existing general chats off
+once; after that your choice stays yours. Custom assistants keep
+their own web-search switch, as before.
 
-Code preview: replacement functions instead of strings, so $$5, $&
-and friends are no longer rewritten on the way in; an alert/confirm/
-prompt loop gets three dialogs and then the screen back; Copy code
-copies the model's original block, not the wrapped document; a
-self-contained page no longer absorbs unrelated CSS/JS examples
-(referenced or plainly-related blocks still combine, left-out blocks
-keep their own tabs); standalone ES modules run as modules. Relative
-imports still have nowhere to load from in a sealed one-page preview.
+And a greeting never searches, even with search on: "Hello how
+are u" was spending a Tavily credit because the skip check matched
+one exact phrase at a time. Small talk is recognised whole-message
+now, in typed chat, live talk and the assistant dialog, while a
+factual question wrapped in a greeting still searches first.
+Same signing key, no new permissions.
 
-Forms: Android Back on the plugin form goes to the plugins list, not
-out of the app. Async Test/Fetch completions (plugin, assistant,
-connection, search) read back whatever was typed while waiting before
-re-rendering, and a plugin test whose address or token changed
-meanwhile keeps neither result nor edits lost. Test is not Save —
-backing out cancels, token included. A catalog add that finishes
-after you left completes quietly instead of hijacking the screen.
+## 0.11.4 (versionCode 45)
+The delete-chat Undo bar gets out of the way faster: two seconds
+instead of six. Undo still restores the whole chat inside that
+window; when it passes, the chat's condensed archives are cleaned
+up as before. Same signing key, no new permissions.
 
-Web search sends a query, never the message: code fences and quoted
-walls dropped, keys, tokens and addresses removed, the actual
-question preferred, hard cap, enforced again where the request is
-built (URLs included). "Searched with" needs evidence for OpenRouter
-too — a search or citation event, or real sources; a plugin tool call
-is not proof of a search.
+## 0.11.3 (versionCode 44)
+Settings back the way it was. The split-out "Your connections" card
+from 0.11.2 is gone: the Connections tile and row are back where they
+were, and connections live inside the Connections screen again, with
++ Add a connection in there. Nicknames stay in full -- the field, the
+Unsloth default fix, and the nickname used everywhere, shown clearly
+in the Connections list. Same signing key, no new permissions.
 
-Regenerate and Edit keep the old chat until the new reply lands
-successfully — on screen the proposal streams, but every save writes
-the previous messages, so offline, a timeout, a context rejection,
-Stop or the app being killed mid-reply restores the old reply and, for
-an edit, everything after it. And a slow model switch is explained:
-after a few seconds of silence, typed and live, "Still waiting — 12s.
-Your computer may be loading the model…", with no false timeout.
+1509 checks passed.
 
-620 checks.
+## 0.11.2 (versionCode 43)
+Your connections, right in Settings. Saved connections sit on the
+Settings home by nickname -- what each one really is, how many models
+are on it, and the default -- one tap from their own screen, with Add
+a connection on the same card and See all when there are more than
+three. Searching Settings for a nickname finds its connection too,
+and the plain Connections tile and row step aside while the card
+shows, so nothing says the same thing twice.
 
-## 0.5.0 (versionCode 16)
-Storage and backup, the deep scan's biggest risk. Up to 0.4.2
-everything — chats, photos as data URLs, reasoning, tool results,
-keys, plugins, memory — lived in one localStorage value with a
-few-megabyte WebView ceiling, and once it filled, saves failed behind
-a single toast while the app carried on in memory. There was no
-backup at all.
+Connections get nicknames. The connection screen asks for one first
+-- "My PC", "Work", anything -- and Prizora uses it everywhere: the
+chat header, model picker, assistants, live talk and the assistant
+dialog. Leave it empty and the provider's own name is used. A
+connection saved under the button it was added with, literally "Add
+your own provider", now shows what it really is (Unsloth, say), and
+that gentle rename is saved so the overlay agrees; a nickname you
+chose is never overwritten. New connections start with the provider's
+name, and a custom one with no nickname takes its host. Same signing
+key, no new permissions.
 
-Now: app-private files through a synchronous native bridge, so load
-and every save keep their old meaning with no async rewrite.
-core.json (connections and keys, assistants, plugins, memory,
-settings, chat order), one JSON per chat, one real file per photo
-(deduplicated, messages keep a reference, read on demand). Writes
-are atomic in the shell (temp, fsync, previous copy as .bak, rename,
-paths validated and canonicalised), photos and chats land before
-core, deleted chat files go only after core no longer names them,
-and a hash cache means a save during streaming touches only the chat
-that changed. A corrupt file recovers from its .bak, a chat written
-just before a crash is recovered as an orphan, a missing chat is
-counted and announced, and unreadable core is never an empty
-database.
+1508 checks passed.
 
-Migration from prizora.v1 is automatic, idempotent and verified: the
-files must read back as exactly the same data with every photo
-present before they are used, the old blob is left untouched as a
-fallback (visible and deletable in Settings), and any failure
-removes the new core and carries on with the old storage, saying so
-plainly with a retry in Settings. Same data shape throughout; a
-desktop browser keeps localStorage. Stored data is bounded where it
-was not: MCP schemas are kept exactly as sent to the model (the
-server's unbounded original is gone), runaway reasoning and old tool
-results are capped with a marker, remembered model lists capped.
+## 0.11.1 (versionCode 42) -- a realistic voice you run yourself
 
-A failed save is a persistent banner on every screen, with Retry,
-until a save lands — never a toast again. Settings → Storage &
-backup shows chats, photos, core, plugins, recovery copies, total
-and free space, and can delete unused photos and remembered model
-lists. Backup export is one JSON file the user owns (chats with
-photos, connections, assistants, plugins, memory, settings), saved
-through SAF or shared; keys are excluded by default, included under
-a password (WebCrypto PBKDF2-SHA256 310k → AES-256-GCM, envelope
-hides even the chat count), or plain only behind a strong warning
-and a confirm. Import picks a file, unlocks it if needed, previews
-date, version, counts and keys-or-none, then merges (union, phone
-first, newer chat wins) or replaces (phone keys kept wherever the
-backup left them blank). Bad, truncated, newer or impossible files
-are refused by name and change nothing; every import takes a safety
-copy first and can be undone. Unreadable recovery copies are
-reachable in the same screen, to export or delete.
+Settings -> AI voice now has two plain choices. Phone voice is still
+the default, unchanged. My voice server is bring-your-own, exactly
+like models: Prizora runs no voice server and the address starts
+blank. Point it at Kokoro on your own computer (a folded-away guide
+in Settings gives the one Docker line, port 8880, and the Tailscale
+or home-network address), or at any service that speaks the OpenAI
+way, with your own key. The address is forgiving -- bare host:8880,
+with or without http or /v1, or the whole speech address pasted.
+Get voices asks the server what it really has; known Kokoro voices
+and typing a name are there when it does not list them. Test voice
+speaks from Settings and fails in plain sentences. The key is
+keystore-encrypted like every other, left out of backups by default,
+and never carried to a different server.
 
-Signing-key guards: build.sh refuses loudly when the keystore is
-missing instead of silently inventing a key that cannot update
-anyone (--create-new-key says it explicitly), and release.sh checks
-the APK's certificate against the public fingerprint in
-signing-fingerprint.txt before anything is pushed.
+Live talk in the app and in the assistant dialog asks for each
+sentence as the model streams it, makes the next while the last
+plays, and plays strictly in order from memory -- no spoken audio
+is ever written to disk. Interrupt and End hang up on anything
+still being made. If the server does not answer mid-call, every
+sentence still waiting goes to the phone's voice in order, the call
+says so plainly and stays on the phone, and the reply is on screen
+either way. A cold Kokoro loading its model gets its time; the
+watchdog outlasts the server's own timeout instead of killing it.
 
-703 checks: realistic 60-chat migration with photos, plugins,
-assistants, curated models and keys; unchanged saves write nothing;
-failure at each stage; corrupt/missing/orphan recovery; keyless,
-keyed and encrypted round-trips, wrong password and tampering;
-merge, replace, undo, bad imports; the banner through the real UI.
-Not yet verified on a phone: the migration itself, WebCrypto in the
-WebView, and the SAF/share flows — export a backup first thing and
-check your chats survived.
+Honest limits: the computer must be on and reachable, the first
+sentence after a cold start can be slow, and spoken replies go to
+whatever server you chose -- your own keeps them home, a cloud
+voice sees them. Speech recognition is still Android's. Same
+signing key, no new permissions, additive data only. 1493 checks,
+the request and queue driven against simulated servers -- no real
+Kokoro ran in the tests, so it needs a real computer and phone:
+run the Docker line, Get voices, Test voice, then a live call in
+the app and from the pill.
 
-## 0.5.1 (versionCode 17)
-Condense safety. Condense and auto-compact (on by default at 75%) were
-a one-way door: older messages, photos, tool results, reasoning,
-sources and every code block except the newest were permanently
-deleted, any non-empty reply — a refusal, a token-limit cut-off, a
-repetition loop — became the chat, tool results were never shown to
-the summarizer, a tiny snippet could replace a whole project (an
-HTML+CSS+JS chat kept only the JS), a successful condense that left
-the chat over the line re-fired after every reply because success
-cleared the only guard, and a non-streaming request with a three
-minute cap could silently hold a send with no way out.
+## 0.11.0 (versionCode 41) -- keys encrypted on the phone
 
-Originals are now archived per chat before anything is replaced
-(`archives/<chat>/<id>.json` in the 0.5.0 file storage, written and
-read back before the chat that names it; inline where there are no
-native files), with Undo / View originals / Delete archive in the
-chat note and the + sheet, stacked condenses undone newest first,
-archived photos protected from the unused-photo sweep, archives
-carried in backups, accounted in Storage, and removed with their
-chat. No archive on disk, no condense: a failed archive write rolls
-the whole thing back. Summaries are validated — provider refusal
-fields, cut-off finish reasons, refusal wording, too short for the
-chat, longer or barely shorter than it, repetition, garble, echoed
-transcript or instructions — and a condense that would free no space
-is refused; every rejection leaves the chat exactly as it was and
-backs auto-compact off (10m/30m/2h/6h plus required growth). Manual
-condense asks first in plain words. Auto-compact has real hysteresis:
-after a success the chat must grow meaningfully past the size the
-condense left, the older part must be worth condensing, a cut-off or
-stopped reply is never condensed away on any path (before-send and
-manual included), never during live talk, and undoing a condense
-keeps auto-compact away for a while. The summary transcript includes
-capped tool results, sources, search labels, errors and the chat's
-assistant/model context (photos named, not re-sent; reasoning kept in
-the archive, not re-sent). Kept code is the current project: newest
-substantial block per language in the recent stretch, a much bigger
-file beats a snippet, multi-file replies stay together, each block
-downloadable and sent to the model. A running condense shows elapsed
-time and a loading-model hint and can be cancelled; one holding a
-send offers "Skip — send anyway", which really sends. Settings copy
-states the limits: the model writes the summary and can miss things,
-the archive is not what the model sees, pre-0.5.1 summaries have no
-archive.
+API keys, search keys, MCP tokens and extra MCP headers were plain
+text in Prizora's private files. Private meant other apps could not
+read them, but a copy of the files was a copy of the keys. Now each
+secret is AES-256-GCM on its own -- a fresh random IV the keystore
+itself chooses, a 128-bit tag, a purpose string bound in -- under a
+256-bit key generated in Android's keystore, StrongBox first where
+the phone has the secure chip, the ordinary hardware keystore
+behind it, non-exportable either way. Settings -> Privacy & about
+says which one the phone gave, and what it does not protect: an
+unlocked phone in someone's hand is that person's phone, and chats
+are private storage, not this encryption. No fingerprint gate, on
+purpose, so the assistant answers when summoned and re-enrolling a
+fingerprint costs nothing.
 
-795 checks (703 before, the manual-condense test updated for the new
-confirmation): validation refusals, cut-off plans, the still-over-
-the-line re-fire probe, multi-block and snippet-vs-file code, tool
-results in the transcript, archive files with photo protection, undo
-round-trips including stacked condenses, and through the real UI a
-refusal, a cut-off, a cancel, archive/view/undo/delete, backup
-inclusion, skip-and-send, no-space-freed and archive-write rollback.
-Same signing key, additive data only. Not yet verified on a phone:
-the archive files on real storage, a slow local model loading during
-a condense, and how the sheets feel.
+Migration is built to never lose the only copy of a setup. Keys
+found plain on the first open are encrypted on the spot, previous-
+save .bak, pre-0.5.0 blob and pre-import safety copy included; a
+ciphertext is accepted only after it decrypts back to the original,
+and any failure keeps the plaintext and keeps working. An existing
+keystore key is never regenerated, a new one must prove a small and
+an 8k round trip before anything trusts it, a stored value that
+will not open is blank-and-locked -- never sent as a key, never
+overwritten, replaced only by pasting the key again -- and a phone
+whose keystore will not work keeps its keys and says so in Settings
+instead of claiming encryption. Decryption runs before migration
+bounds any field, ciphertext is stable per field so unchanged saves
+stay free, and the assistant shares the one keystore (plain storage
+still works before the app's first open). Backups are unchanged
+from outside: keys out by default, password-encrypted if chosen,
+never this phone's ciphertext; imported keys encrypt on save.
 
-## 0.5.2 (versionCode 18)
-MCP trust. A deep scan of plugins found the permission sheet was the
-strongest part and almost everything around it leaked around it.
+Same signing key, no new permissions, UI unchanged but the privacy
+words. 1426 checks, the crypto driven for real in node and on a
+plain JVM. Needs the phone: open it (chat works, keys still filled
+in), the assistant, and Settings -> Privacy & about for StrongBox
+or hardware.
 
-Redirects are followed by hand in the native bridge (HttpRedirects,
-no Android imports, driven by tests against simulated servers).
-HttpURLConnection's own following ran first: it kept custom auth
-headers -- Anthropic's x-api-key, Brave's subscription token, Serper's
-key, a plugin's extra headers and MCP session -- on the way to
-whatever host the first server named, and its POST behaviour could
-fail an MCP /mcp to /mcp/ move cryptically. Now at most five hops,
-http/https only, no embedded credentials; same origin (or an
-http-to-https upgrade of the same host) resends the whole request,
-301/302/307/308 keeping method and body because this bridge talks to
-APIs, not forms, and 303 alone becoming a GET; a different server
-gets a bodyless GET with public headers only (a keep-list, so a header
-nobody thought of cannot leak) or, for anything with a body, nothing
-at all -- the move is reported plainly for the user to make.
+## 0.10.10 (versionCode 40) -- the + sheet, quick things only
 
-"Allow for this chat" is bound to what was allowed: server address,
-a random plugin identity regenerated when address, token or headers
-change (never a hash of the token), the tool as last discovered
-(name, description, schema, annotations), and the connection, model
-and assistant results go to. Several allowances per tool live side by
-side, so switching models asks once each and switching back is
-remembered; anything else asks again with the reason on the sheet.
-Pre-0.5.2 allowances name none of this, so the first call after
-updating asks once more. The sheet shows the full address (secret
-query values masked), the server's destructive/read-only/open-world
-annotations as its word, where the result goes, and the arguments
-whole and expandable instead of 4,000 characters and silence;
-arguments past 256k are refused as unreviewable.
+Organised cards still left a scrolling menu of settings behind the +.
+Now the + is only what you reach for mid-message: Photos, PDFs &
+files, Fast answer, and Thinking effort in one row of five -- two
+small cards, no group labels, no scrolling.
 
-The loop is bounded whole: six rounds, eight calls at once, 16 calls
-and about 96,000 characters of results per reply, with a plain note
-and a final tool-free answer. A denial is remembered for the reply
-(the identical call is never sheeted twice; a tool refused twice is
-done), tool_call ids are unique across rounds so a local server's
-call_loop cannot get a strict provider to refuse a reply after the
-tools ran, toggling plugins off mid-reply stops the loop, and a
-tool-only turn stays in history, tokens and regenerate included, so
-a write that happened is not repeated for having no reply text. Stop
-and timeouts send MCP notifications/cancelled where the server allows
-it, and the card says honestly that the call may already have
-finished there. A restarted server's session refusal (404, a 400/410
-naming the session, an initialize-first error) re-initializes once --
-only a refusal before the call ran is ever retried -- and any other
-failure clears the session so no plugin is poisoned until the app is
-killed. MCP answers are capped at 4 MB and scanned once as events
-close, not re-parsed whole on every chunk. Tool schemas are rebuilt
-per tool from the subset providers agree on ($ref, anyOf, patterns,
-type lists and friends cannot kill a request), a tool a provider
-names is left out while the rest retry, then plain argument shapes,
-and only then no tools. Web search snippets moved out of the system
-prompt onto the user's turn, labelled untrusted.
+Nothing was deleted, it moved. A chat's own 3-dots menu in the drawer
+now holds its web search and plugins switches (the search/plugins
+conflict choice and Forget allowed tools included; Settings still
+holds the global switches and the plugin catalog), its assistant,
+Condense and the condensed originals, and Export, above the pin,
+rename and delete that were always there. Assistants themselves are
+in the drawer as before, and the plugins pill above the composer
+opens that 3-dots menu. Rows carry the chat they belong to, so a menu
+opened on another chat changes that chat, not the one on screen;
+condense, archives and the assistant picker open that chat first.
+Every bit of copy that pointed at the old + menu points at the 3 dots
+now.
 
-Preview: Android never hands ws/wss or WebRTC to the request filter
-that keeps model code off the phone, LAN and Tailscale, so the sealed
-document carries a CSP allowing connect-src over http/https only
-(where the filter judges every address), WebSockets refuse in plain
-words in the error strip, and the WebRTC constructors are removed.
-Public scripts, images and fetch still work; a demo needing a live
-socket will not connect there. Remaining, stated rather than hidden:
-a public hostname that resolves to a private address is still judged
-by name, not by DNS, and annotations and tool behaviour between
-discoveries are the server's word -- the token is the real boundary.
+Same signing key, no new permissions, data untouched. Needs the
+phone: tap + (small sheet, no scroll), then a chat's 3 dots in the
+drawer for web, plugins, condense and export.
 
-873 checks (795 before, all still passing; 78 new, including the
-native redirect policy against simulated MCP/provider servers in
-tests/java). Same signing key, additive data only. Not yet verified
-on a phone: a real MCP server that redirects /mcp to /mcp/, a server
-restart mid-chat, and how the fuller permission sheet feels.
+## 0.10.9 (versionCode 39) -- search first, memory second
 
+A model with a search tool still answered from its training cutoff
+("that chip isn't released") and only searched after being told it was
+wrong. Unsloth's tools are server-side, with no documented safe way to
+force exactly one call, so Prizora does the strong honest thing:
+whenever web search runs, the model gets the real date and orders to
+call web_search FIRST for anything factual -- current things,
+products, versions, prices, dates, specs, benchmarks, whether
+something exists -- and never to say something isn't released without
+searching. User search services were already searched by Prizora
+itself before the model sees the question; now the model is also told
+the results outrank its training. In typed chat, an Unsloth reply
+that skipped the search it was ordered to do is thrown away and
+redone once ("Verifying with the web…"); if it still won't search,
+the reply says so plainly. Voice and the assistant don't redo a reply
+already being heard or read, they note it. Greetings, creative
+writing, writing or fixing code, maths, chat-personal questions, and
+questions about an attached photo or file skip the web entirely, so
+they stay fast. The assistant also stops labelling a reply "Searched"
+without evidence.
+
+## 0.10.8 (versionCode 38) -- the + sheet, organised
+
+Add & options gets the Settings treatment: four grouped cards --
+Add (Photos, PDFs & files, Assistant), Tools (Web search, Plugins),
+Answer (Fast answer, Thinking effort), This chat (Condense, Export) --
+most-used first, single-line rows with the state on the right
+("Up to 3", "2 added", the assistant's name, Markdown), and a
+subtitle only where the state needs saying: a model that may not see
+pictures, search not set up, a chat too short to condense, a thinking
+level this connection does not take. The paragraphs moved to
+screen-reader labels. Thinking levels are one row of five (None, Low,
+Medium, High, Extra) instead of wrapping, Manage rides on the Plugins
+row, and the search/plugins conflict choice, allowed-tools reset,
+condensed originals and every toggle are exactly where they were.
+
+Same signing key, no new permissions, data untouched. Needs the
+phone: open the + sheet (how much scrolling is left), flip web search
+and fast answer, pick a thinking level.
+
+## 0.10.7 (versionCode 37) -- swipe a chat away
+
+Chats in the drawer swipe left or right to delete, pinned or not: the
+row follows your finger over a red Delete, brightens once it has gone
+far enough (a flick counts sooner), then flies out -- or settles back
+if you did not mean it. The list still scrolls under a vertical
+finger, a tap still opens, and the 3 dots keep their menu exactly
+(pin, rename, export, delete); a swipe never starts on them.
+
+No confirmation sheet, because Undo is better: the chat leaves at
+once and a bar at the bottom holds it whole -- messages, photos,
+condense archives and all -- for six seconds. Archives are only
+really deleted when that window closes, and a save that fails puts
+the chat straight back instead of pretending.
+
+Same signing key, no new permissions. Needs the phone: swipe a chat
+each way, half-swipe one and let go, scroll the list, tap the 3 dots,
+and Undo one.
+
+## 0.10.6 (versionCode 36) -- web search lives in Settings
+
+Since web search is on, the icon goes. No globe in the assistant pill
+(just +, Ask Prizora, mic, live), no Web chip in live talk either
+side, and no Web search pill above the chat composer. One switch in
+Settings -> Web search, on by default: it governs the assistant
+(typed, mic, live) and how new chats start. A single chat can still
+be changed in its + menu, chats that already exist keep their own
+choice, custom assistants keep theirs, and "search the web for..."
+still searches once in live talk.
+
+Same signing key, no new permissions. Needs the phone: press-and-hold
+(clean pill), ask something current, then Settings -> Web search off
+and ask again.
+
+## 0.10.5 (versionCode 35) -- web search, always on first
+
+Web search starts on everywhere general: new chats, chats that
+already exist (flipped on once by the update, no settings to hunt),
+live talk in the app, and the assistant at every press -- the globe
+in the pill starts lit violet, typed, mic and live alike. It is
+still yours to switch off: in a chat the off stays off, in the pill
+the globe turns that press off and the next press starts on again.
+A custom assistant keeps its own web-search switch, and a plugin
+chat keeps its chosen search/plugins precedence, so this cannot
+silently take tools away.
+
+Same honest routing as always: Unsloth's own search or OpenRouter's
+where they are real, otherwise your Tavily, Brave, Serper or
+SearXNG, otherwise the model alone. With no search route set up, a
+message is never blocked and the note appears once per chat, not
+under every reply.
+
+Same signing key, no new permissions. Needs the phone: open a chat
+(Web search pill on), press-and-hold (globe lit), ask something
+current in both.
+
+## 0.10.4 (versionCode 34) -- the pill first
+
+Circle on open was wrong on a real phone: a press should raise the
+pill, not a frozen screen. Now it does -- Ask Prizora, +, mic, web
+globe, live -- and circling still needs no button: draw a loop on
+the screen above the pill and that loop is the request, freezing
+this press's picture as the drawing starts, loop and all. A tap
+outside still dismisses; a drag that cannot circle (no picture,
+protected screen, consent off, live talk, a reply streaming) does
+nothing rather than dismiss by accident. Circle on open is off by
+default and flipped off once for phones that had it; its switch in
+Settings -> Default assistant stays for circle-first people, and
+Circle to Ask is still in the + row.
+
+Same signing key, no new permissions, data untouched. Needs the
+phone: press (pill), draw a loop above it (crop), tap outside.
+
+## 0.10.3 (versionCode 33) -- the stale circle, and the web in the pill
+
+A real phone again: Circle to Ask on open works, no dialog -- but back
+out or shut the screen off while circling and the next press showed
+that same frozen window. The circle layer is not a mode, so the lock
+screen callback kept it, and onShow never put it down; the picture
+could also sit in the layer after being discarded. Now every exit
+ends the invocation whole -- screen off, lock screen, hide, destroy:
+layer down, loop and crops cleared, picture discarded -- and every
+show starts fresh at the pill, circling only with the picture Android
+delivered for that press (a late picture replaces, a previous one
+never circles). Back from circling is the pill, and a cancelled
+circle does not reopen itself that invocation. Circle on open still
+opens a fresh circle each press by design; its switch turns that off.
+
+And the web took the circle button's slot in the pill, since circling
+is on open now. One tap on the globe -- faint off, lit violet on --
+and the question, typed, spoken into the mic, or in live talk (a Web
+chip there too), searches first, by the app's own rules and Settings:
+Unsloth's web_search or OpenRouter's web plugin where they are real,
+otherwise your Tavily, Brave, Serper or SearXNG with a capped query
+and snippets labelled untrusted, otherwise a plain note and the model
+alone. Sources are one chip in the dialog, list on a tap, saved with
+the chat for the app. Off at every press until tapped. Circle to Ask
+lives in the + row for circle-on-open off or circling again.
+
+Same signing key, no new permissions, data untouched. Needs the
+phone: screen-off then press, and a web question from the pill.
+
+## 0.10.2 (versionCode 32) -- Circle to Ask on open
+
+Call up the assistant and the screen is already frozen, ready to
+circle -- no button tap first. A new "Circle to Ask on open" switch
+in Settings -> Default assistant, on by default, only acting while
+Circle to Ask itself is on. Cancel in the circle layer is the normal
+pill, typing, mic and live talk and all.
+
+And the screenshot permission dialog should be gone. It was our bug:
+Android ties the assistant screenshot to assist data being fetched
+(allowFetchScreenshot &= fetchData in AOSP), so disabling
+SHOW_WITH_ASSIST silently meant onHandleScreenshot(null) every time
+-- flags 263, "called with nothing," on a real S26 with screen data
+allowed. With Circle to Ask on, neither is disabled and the words
+and layout Android sends are discarded unread, never used, stored or
+sent; with it off, both are disabled and nothing is collected. If a
+phone still hands over no screenshot, Circle to Ask goes straight to
+Android's own capture dialog with no Prizora button in front of it --
+that system consent cannot be bypassed by any app -- and refusing it
+brings the pill back. Protected screens stay the pill. Never on the
+lock screen.
+
+Same signing key, no new permissions, data untouched. Needs the
+phone: whether One UI now hands the screenshot over directly.
+
+## 0.10.1 (versionCode 31) -- Circle to Ask, working on a Samsung
+
+A real phone, first try: circle icon there, "Android did not hand
+Prizora a screenshot." Three causes were in the code. The assistant
+service disabled the screenshot at bind time if the switch was off
+then, so turning Circle to Ask on afterwards changed nothing until
+Android happened to rebind. A screenshot delivered before
+onPrepareShow was discarded as it arrived. And the lock check read
+a field a previous invocation had set. All three fixed: the session
+decides from the switch before every invocation, stale pictures go
+by age, and the keyguard is asked directly.
+
+And because some phones simply will not hand a third-party
+assistant a screenshot, the feature no longer depends on it. The
+notice now says what Android actually delivered -- whether the
+callback came, whether screen data is blocked in Android settings,
+the invocation flags -- and offers Capture my screen: Android's own
+capture dialog, one frame in a media-projection foreground service
+that stops itself, the pill out of the picture, then straight to
+circling. Nothing recorded, nothing written to disk, consent switch
+still governing all of it. Two new permissions, both foreground
+service declarations Android requires for that capture; no runtime
+permission, the system dialog is the consent.
+
+1278 checks. Same signing key, data untouched. Needs the phone:
+which path One UI takes, and the drawing feel either way.
+
+## 0.10.0 (versionCode 30) -- Circle to Ask
+
+"U know how with Google gemini u can do circle to search and thr AI
+will read the information and u can ask a question about the photo.
+Can we make our app do the same." The honest version of yes: Circle
+to Ask. Your model reading a photo, not Google's index -- no
+shopping results, no web matches, and the settings page says so.
+
+Off by default, one switch in Settings -> Default assistant, with
+Android's own screen-data choice on top of it. Assist structure,
+the words and layout of the app underneath, stays off always. With
+the switch on, Android hands a screenshot when the assistant is
+invoked; it waits in memory for that invocation only and is
+discarded on every exit, locked included. Tap the circle in the
+pill and the screen freezes under a dim; a finger draws a rainbow
+loop around anything, or taps it for a sensible box. The crop is
+previewed -- "Only this part will be sent, to your model" -- with
+Redo and Cancel, and cancel discards. Ask Prizora puts the crop in
+the dialog as a chip you can remove, typed or mic or just Send for
+"What is this?", the answer streams in the overlay, follow-ups keep
+the crop on its turn, and the saved chat carries it as a photo like
+any other, drawer and backup included.
+
+A model that probably cannot see is warned about before sending,
+never blocked on a guess; a model that rejects the photo gets a
+plain sentence naming vision models, crop kept. A protected screen
+arrives black and is refused plainly rather than sent; no
+screenshot at all says where Android's screen-data choice lives and
+to invoke again. Never on the lock screen.
+
+1275 checks: crop bounds, tap box, clamping, consent, protected
+detection, vision heuristic, the crop in the request and the saved
+chat, and the Settings switch through the real UI. Same signing
+key, no new permissions, data untouched. What needs a phone:
+whether One UI hands a third-party assistant the screenshot, its
+exact screen-data wording, and the drawing feel.
+
+## 0.9.3 (versionCode 29) -- a calmer start, a drifting rainbow
+
+Two screenshots, two kinds of clutter. The start screen greeted
+every new chat with a big prism, four tall suggested-prompt cards, a
+paragraph explaining the buttons, and a card list of assistants --
+a full screen before a word was typed. Now it is the prism with air
+around it, "What can Gemma do for you?", three small chips (Explain
+something, Write with me, Plan my week) that fill the composer and
+send nothing, and your assistants as small chips with their avatars.
+No paragraph, no cards, nothing useful removed: voice, files and
+sharing are still the buttons they always were, and custom
+assistants live in Settings.
+
+And the spectrum line moves. In the assistant pill and dialog, and
+across the app's own header, the rainbow cycles slowly from right
+to left -- fourteen seconds a cycle, seamless by construction (a
+repeating gradient natively, two identical rainbows in one strip in
+the app), a drift rather than a light show. It rests when the app
+or the dialog is hidden, stands still for reduced motion or a zero
+animator scale, and a three-pixel line redrawn twenty times a
+second costs a battery nothing worth naming.
+
+1262 checks. Same signing key, no new permissions, data untouched.
+
+## 0.9.2 (versionCode 28) -- sources as one chip
+
+A searched reply on a real phone ended in five full raw addresses --
+ESPN, SI, Vavel, CBS, NYT, every character of every URL -- taller
+than the answer. Now a reply carries one small chip, "5 sources ·
+Searched with Unsloth", and the list exists only when it is tapped:
+numbered rows with the story title when the provider gave one (or a
+readable name from the page when it did not), the site and domain
+underneath in plain names (ESPN, Sports Illustrated, New York
+Times, Blazer's Edge), and the whole row tappable to the exact link
+that was always there. An unreadable address is just its site. The
+searched line rides on the chip and is said once; a searched reply
+with no sources still says which search ran. Archived originals get
+the same chip. The assistant dialog has no web search, so it has no
+sources to clutter -- a dialog chat opened in the app behaves like
+any other. Exports still carry the full links, because a file is
+where addresses belong.
+
+1256 checks. Same signing key, no new permissions, data untouched.
+
+## 0.9.1 (versionCode 27) -- the photo that went missing at send
+
+Reported from a real phone right after 0.9.0, with screenshots: a
+photo picked in Google Photos (1 selected, Done), "What's the status
+on this" sent in the main app chat -- and the bubble had no photo,
+the context meter sat at about 85 tokens, and the model quite
+rightly said it had no context. The image was never in the message,
+let alone the request.
+
+The code said why that path could lose it without a word. Photos
+were the one attachment still going through the WebView file
+chooser: the chooser result, a Google Photos cloud item still
+downloading, and an Image decode in the page, with no loading
+state, a silent null when the decode produced nothing, no
+stageFor/stash for the chat it belonged to, and Send live the whole
+time. Anything slow or failed in that gap and the composer simply
+had no photo in it. Files and shares never had this bug, because
+0.7.0 read those natively.
+
+So photos use that proven pipeline now. The shell opens the same
+GET_CONTENT image picker (Google Photos included), reads the Uris
+Android granted on a background thread, shrinks and stores them
+exactly like a shared photo, and returns every failure by name; a
+picker that says yes and hands over nothing is said plainly too.
+The composer shows the loading state, Send waits until an
+attachment is really staged ("Still loading that attachment"),
+the pick lands in the chat it was opened from even if the user
+moved, and the browser fallback got the same busy state and honest
+failures. The assistant pill's + and Share to Prizora already came
+through the native path and are unchanged.
+
+Settings, organised in the same pass because the list had outgrown
+the screen: Connections, Assistant, Backup and Updates are quick
+tiles at the top, and the sixteen sections sit in four groups --
+Models & connections, Chat, Voice & assistant, Data & app -- as
+single-line rows in one card each, still a full thumb tall, with
+the value on the right. Search looks through titles, descriptions
+and keywords exactly as before, coming back lands where you left
+the list, and a section a future version forgets to group shows
+under More rather than vanishing. Nothing was removed.
+
+1246 checks, including the reported case through the real UI:
+native pick, send during loading sends nothing around it, the chip
+appears with the typed words kept, the photo itself is in the model
+request, saved on the message, and shown in the bubble. Same
+signing key, no new permissions, existing data untouched. Needs
+the phone: pick the same Google Photos screenshot again and send.
+
+## 0.9.0 (versionCode 26) -- the dialog answers where you are
+
+0.8.0 asked in the pill and answered in the app, and a real phone
+said what was wanted instead: a small dialog over the app
+underneath, the reply in it, a way to reply back -- and live talk
+that stays there too. So the pill now expands in place, on 0.8.1's
+inset ground untouched: button, gesture, hidden and side bars, the
+keyboard followed frame by frame, and the dialog capped to what is
+actually left above both, with the conversation scrolling inside it.
+
+Typed: the question, a thinking indicator (with the app's "your
+computer may be loading the model" after a few seconds), the reply
+streaming in with basic markdown, an input at the bottom for as many
+turns as the conversation takes, stop, copy, try again, the model in
+the header with a quick switch over each connection's own list, and
+expand to open the same chat in the full app. The mic asks one voice
+question into the same dialog through the phone's recognizer. Live
+talk is in the dialog as well: prism and spectrum bars, listening,
+thinking and speaking, captions both ways, replies spoken clause by
+clause in the chosen voice, Done talking, mute, end, a tap on the
+prism to interrupt, audio focus that ducks the app underneath and
+gives it back, silence that restarts calmly, and a watchdog so it
+can never sit on Speaking. The camera stays in full live talk in the
+app, said on its button, which opens the same chat there; web
+search, plugins, photos and files stay in the app too, because a
+fresh pill chat had them off anyway.
+
+Underneath, one native model client for typed, mic and live, sending
+what the app would send: every Prizora connection is
+OpenAI-compatible chat completions, Anthropic and Gemini included,
+with provider detection (a custom-added home Unsloth is still
+Unsloth, tools said off), thinking fields, fast voice replies,
+memory, the clean retry after a refusal, context overflow final at
+once, the redirect policy that never carries a key or a chat to
+another server, bounded replies, and errors in plain words with
+key-shaped text hidden. Keys are read from the phone's own storage,
+sent only to their own server, and never logged. No connection, no
+model, offline, a refused key or an unknown answer shape is a plain
+dialog with the way out, and the question is kept either way.
+
+The chat is a real Prizora chat, and the storage rule is the part
+that matters: the dialog never writes core.json or chats/, because
+the app owns those in memory and a full save deletes chat files core
+does not name. It writes its own inbox, assistant/<id>.json,
+atomically with a revision, mid-reply included; the app adopts
+waiting chats on load, on coming back to the front, and when the
+dialog hands one over, never one a dialog still has open, and the
+inbox file goes only after the save that took it landed. Handoffs
+still need the one-time token, now including which chat to open, so
+no other app can name one. Screen context is still off, and the
+microphone opens only on a tap.
+
+First press from a dark screen, also reported from a real phone:
+sometimes nothing appeared and the second try worked. Two causes
+were in the code. The config said the assistant could not be
+launched from the keyguard, so the system could wake the phone and
+swallow that press; and onLockscreenShown hid the session
+unconditionally -- but waking the phone is part of that very
+invocation, so the lock screen arriving put a fresh pill away,
+while a second press got no such callback. Now the system may call
+Prizora from the keyguard and what shows is only a locked pill (no
+chats, microphone or model, setup unread), a conversation still
+never survives into the lock screen, the window asks to turn the
+screen on and keep it awake, a plain timer sits behind the rise
+animation in case a just-woken frame never comes, a view created
+late on a cold start gets the invocation's state, and unlocking
+with the pill up makes it usable. Whether Samsung routes every
+long-press to the default assistant at all remains the phone's
+call, and that part needs the phone.
+
+1231 checks: the dialog's JSON, storage, request building, SSE,
+multi-turn, refusals, overflow, nonsense, stop and offline against
+simulated servers on a plain JVM; adoption, revisions, the
+background-save case, expand, live and setup through the real UI;
+insets and handoff as before. Same signing key, no new permissions,
+existing chats, connections, keys and everything else untouched.
+Not yet verified on a physical phone: the dialog and live talk in a
+real assistant window, recognizer and voice behaviour over other
+apps on One UI, and the first press from a dark screen.
+
+## 0.8.1 (versionCode 25) -- the pill clears the navigation bar
+
+First real-phone test of the assistant found it at once: the session
+window Android hands an assistant is the whole screen behind the
+bars, and the pill had only a fixed small bottom margin, so button
+navigation hid half of it. The pill is now placed from the window
+insets, dynamically: above whichever is taller, the system bars or
+the keyboard, plus a consistent floating margin. Button navigation,
+gesture navigation, a hidden bar and no bar at all each get the same
+comfortable float with no clipping and no bar-sized empty gap, and
+changing navigation mode is just new insets on the next invocation.
+The keyboard inset already spans the bar's ground, so the two are
+never added; on Android 11 and up the pill follows the keyboard
+animation frame by frame, and older phones keep the resized window
+without counting the keyboard twice. Side insets and cutouts are
+honoured in landscape, the pill's width is capped so it stays a pill,
+touch targets are 48dp, and the rise waits a frame for fresh insets
+so it arrives at its real place instead of rising and jumping. Before
+any insets arrive it stands on the navigation bar's declared height,
+never under it.
+
+Layout cases (buttons, gestures, nothing, keyboard, side bar, cutout,
+nonsense) run on a plain JVM. Same signing key, no data change.
+
+## 0.8.0 (versionCode 24) -- default digital assistant
+
+Prizora can now be chosen as Android's default digital assistant app,
+alongside Google and the rest. A real VoiceInteractionService (plus
+the session and recognition services Android requires before it will
+list an app at all), system-bound only, no new permissions and no
+overlay permission: Android's assistant window is the window. The
+recognition service refuses honestly, because Prizora recognises
+nothing itself -- dictation and live talk still use the phone's own
+recognizer.
+
+The assist gesture raises a native dark prism pill over the current
+app: drag handle, spectrum line, +, "Ask Prizora", a violet mic and
+live-talk bars. The pill asks and the app answers, in a fresh chat on
+the model last used, so an open chat keeps its draft, staged files
+and any streaming reply. Typed questions are sent because send was
+pressed in the pill; the mic asks one voice question through the
+existing dictation path; live talk goes straight to listening; +
+offers attach photo/file or new chat through the existing sheets.
+Tap outside, back, or the lock screen puts it away. No connection or
+model lands in setup with the question kept, and no model means no
+microphone.
+
+Security and privacy: the pill mints a one-time in-process token for
+its handoff, so another app sending a lookalike intent to the
+exported MainActivity can at most stage words unsent -- never a model
+request, microphone, live talk or file picker. Screen context is
+deferred, not quietly taken: the config must declare supportsAssist
+or Android refuses to list the app, but the service and every session
+disable assist structure and screenshot before showing, and the
+callbacks drop anything a phone sends anyway, unread. No wake word,
+no background listening, nothing on the lock screen
+(supportsLaunchVoiceAssistFromKeyguard is false, and a locked pill
+only says to unlock).
+
+Settings gains Default assistant: who holds the job now (RoleManager,
+then Settings.Secure, then "unknown" said plainly), a button to
+Android's default-apps screen with fallbacks, how to call the pill up,
+the side-button caveat, what replacing Google loses, and how to
+switch back.
+
+1131 checks: handoff token and forged-intent cases on a plain JVM,
+manifest/config/service agreement, status wording, and pill ask,
+staged, voice, attach, live, settings and no-connection flows through
+the real UI. Same signing key, existing chats, connections, keys,
+assistants, plugins, memory and attachments untouched. Not yet
+verified on a physical phone: whether One UI lists Prizora and which
+gestures it routes, pill window and keyboard behaviour over other
+apps, and the side button.
+
+## 0.7.0 (versionCode 23)
+Share to Prizora, PDF and file attachments, and app shortcuts.
+
+Prizora is in Android's share sheet (SEND / SEND_MULTIPLE) and the
+text-selection toolbar (PROCESS_TEXT): links with their titles,
+selected text, photos, PDFs and common documents open a new chat with
+everything staged and nothing auto-sent, so the model or assistant is
+chosen before sending. A chat already open keeps its draft and its
+staged photos/files -- staged items now belong to their chat, which
+also fixes switching chats with photos pending. Cold-start shares
+queue until the page is ready, recreations never re-share, a share of
+only refusals stays where the user was, and the activity is singleTask
+so a share over the code preview cannot spawn a second WebView.
+Assistant replies gained a Share button (whole-chat markdown export
+already existed). Static long-press shortcuts for Live talk and New
+chat, plus Settings buttons that ask the launcher to pin either one --
+"asked", never claimed placed.
+
+Files are read on the phone by a hand-written, dependency-free reader
+(PdfText.java, FileExtract.java; the whole app stays about half a
+megabyte, where pdf.js alone would have multiplied it). PDFs: plain and
+incremental files, object streams, Flate/ASCIIHex/ASCII85/RunLength,
+page tree in document order, inherited resources, form XObjects,
+ToUnicode maps for subset CID fonts, Differences, WinAnsi, kerning and
+positioned runs, page markers, encrypted files refused by name, hard
+bounds on hostile files. Extraction quality is judged, not assumed:
+scans and unmapped glyph soup are detected and offered as photos of the
+first three pages (PdfRenderer) for a vision model, with the cut said
+plainly, or the text anyway. Also DOCX (tables, footnotes, tracked
+deletions excluded), XLSX (cached values, empty columns kept), PPTX,
+OpenDocument, RTF, and text/markdown/code/CSV/JSON in UTF-8, UTF-16 or
+windows-1252. Old binary Office, EPUB, archives, audio/video and
+programs are refused by name. No OCR, no PDF decryption, approximate
+layout, document pictures not described.
+
+Up to five files per message; chips with pages/slides/sheets, size and
+token cost, tappable to preview the exact extracted text. Extracted
+text lives in attachments/ files, never in core; the original is not
+kept; shared photos are uprighted, shrunk and re-encoded so location
+metadata stays behind. A document is re-sent on every turn of its chat
+(models are stateless), the context meter counts it, the composer
+warns near a known limit, and a file too big for the chosen model asks
+first -- a first part sized to that model, the whole file, or skip --
+with the model told when it only has the beginning. Contents ride on
+the user's turn, fenced and labelled untrusted data, never system
+instructions, and can never trigger tools. Files work in live talk once
+sent in the chat. Condense names the document it is about to lose,
+exports name files without spilling contents, search finds file names,
+storage shows and sweeps attachment files, and backups carry extracted
+text (older backups name what they lack). Desktop browser fallback
+reads text files and refuses PDF/Office honestly.
+
+1092 checks (984 before: native extractor tests against PDFs and
+documents built byte by byte -- subset CID, object streams, scans,
+encryption, tables, formulas, encodings -- plus caps, untrusted-file
+fencing, share parsing, draft preservation, scan and book flows through
+the real UI, shortcuts, backup round trip). Also validated outside the
+suite against real LibreOffice and LaTeX PDFs (87 pages in about a
+second), DOCX/XLSX/ODT/RTF. Same signing key, existing chats,
+connections, keys and plugins untouched. Not yet verified on a physical
+phone: Samsung share sheet and picker shapes, PdfRenderer page photos,
+shortcut pinning on One UI.
+
+## 0.6.3 (versionCode 22)
+Tap to focus removed, double-tap to flip instead -- the user's call from
+device testing, where tap to focus never worked on the back camera even
+after the 0.6.2 timing and continuous-focus fixes. Gone whole, not
+hidden: no reticle, no focus constraints, no focus notes, no dead code;
+focus stays automatic. Double-tapping the live camera preview now flips
+front/back through exactly the same path as the top-right flip button,
+which stays where it was -- same freeze-frame crossfade, same
+serialization, so double-taps and button taps mid-flip are ignored
+rather than queued and rapid taps can neither wedge the camera nor flip
+it back by surprise. A single tap does nothing, so no UI waits on a
+timer; drags, long presses, far-apart and slow taps never flip; the
+prism, captions, pill and call controls live outside the preview
+handler and keep their own taps. Double-tap used to reset zoom, so the
+zoom pill is now a real button: it stays up while the camera is zoomed
+(not a 900ms target), tapping it returns to 1x, it fades at 1x, and a
+flip never leaves a stale pill claiming the old zoom. Pinch zoom is
+untouched, and the 0.6.2 late-capabilities re-read stays because real
+track zoom depends on it. Camera details stay tucked into live tips,
+minus the focus verdict. 984 checks (focus tests replaced, not just
+deleted). Same signing key, no data change. Not yet verified on a
+physical phone: double-tap feel in a real WebView.
+
+## 0.6.2 (versionCode 21)
+Tap-to-focus fix from device testing: the front camera focused, the
+back camera got the dashed "automatic" reticle. Two causes, both ours.
+Capabilities were read synchronously right after getUserMedia resolved,
+before the camera was really streaming -- a documented Chromium trap
+(crbug 711524) where photo capabilities arrive late -- and the empty
+answer was cached for the whole session, so a fast flip to the back
+camera lost focus control (and quietly used digital zoom). Capabilities
+are now re-read after the first frame, again 500ms later, and on any
+tap that would otherwise give up; a poorer answer never replaces a
+richer one, and track zoom arriving late is adopted at 1x or held until
+the next reset so framing never jumps. Focus also asks for continuous
+first: Chromium's Android preview sends no AF trigger for single-shot,
+so a camera offering both could ignore every tap. Because optional
+advanced constraint sets can be silently ignored instead of rejecting,
+applied focus is verified through getSettings() where the phone reports
+it -- an ignored point falls back to a plain refocus, ignored focus
+altogether gets the honest dashed reticle, and the automatic-focus note
+is per camera. New tucked-away Camera details in live talk tips: current
+camera label, facing, resolution, capabilities at open vs streaming,
+settings now, and the cameras the phone offers, copyable -- so a still-
+dashed camera can be diagnosed from one screenshot. Diagnostics first;
+no risky lens re-selection. 1010 checks. Same signing key, no data change.
+
+## 0.6.1 (versionCode 20)
+Tap to focus in the live camera, a small update asked for in device
+testing. Tapping the preview puts a prism-accent reticle exactly where
+the finger landed -- it shrinks in and fades like a phone camera --
+and focuses at once, never after waiting to see whether a second tap
+is coming. The point is mapped properly: preview pixels through the
+object-fit:cover crop and the zoom multiplier (digital and real track
+zoom land on the same sensor point, because every crop is centred),
+with the mirrored front preview flipped back before the sensor hears
+about it. Where the track offers an automatic focus mode, Prizora asks
+for single-shot focus (and exposure on the same point where offered)
+via pointsOfInterest, carrying the current track zoom so the framing
+cannot jump; after four seconds focus returns to continuous with the
+point released. A track that refuses the point falls back to a plain
+refocus for that camera. A phone that exposes no focus control gets a
+dashed reticle and one plain note that focus stays automatic, never a
+pretend success. Gestures stay separate: pinch zooms, a nearby
+double-tap still resets to 1x and then focuses, far-apart taps are two
+focuses, drags and long presses do nothing, controls and the prism
+keep their own taps, and taps mid-flip are ignored. Flip, camera off
+and call end clear focus state. No exposure slider: exposure only
+meters on the tapped point where the track really offers it.
+
+986 checks (934 before, 52 new: mapping through cover/zoom/mirror,
+capabilities supported/refused/unsupported, gesture distinction,
+reticle lifecycle, and the real UI against supported, point-refusing
+and unsupported simulated cameras). Same signing key, no data change.
+Not yet verified on a physical phone: whether a given Samsung WebView
+exposes focusMode/pointsOfInterest for its front and back cameras, and
+how fast the lens answers.
 
 ## 0.6.0 (versionCode 19)
 Context, live talk, updater, performance and the remaining confirmed
@@ -920,1047 +1528,486 @@ the TTS watchdog against a genuinely stuck voice engine, extra-large text
 layout, cached picker feel, typed document-photo readability, and updating
 from 0.5.2 with chats and keys intact.
 
-
-## 0.6.1 (versionCode 20)
-Tap to focus in the live camera, a small update asked for in device
-testing. Tapping the preview puts a prism-accent reticle exactly where
-the finger landed -- it shrinks in and fades like a phone camera --
-and focuses at once, never after waiting to see whether a second tap
-is coming. The point is mapped properly: preview pixels through the
-object-fit:cover crop and the zoom multiplier (digital and real track
-zoom land on the same sensor point, because every crop is centred),
-with the mirrored front preview flipped back before the sensor hears
-about it. Where the track offers an automatic focus mode, Prizora asks
-for single-shot focus (and exposure on the same point where offered)
-via pointsOfInterest, carrying the current track zoom so the framing
-cannot jump; after four seconds focus returns to continuous with the
-point released. A track that refuses the point falls back to a plain
-refocus for that camera. A phone that exposes no focus control gets a
-dashed reticle and one plain note that focus stays automatic, never a
-pretend success. Gestures stay separate: pinch zooms, a nearby
-double-tap still resets to 1x and then focuses, far-apart taps are two
-focuses, drags and long presses do nothing, controls and the prism
-keep their own taps, and taps mid-flip are ignored. Flip, camera off
-and call end clear focus state. No exposure slider: exposure only
-meters on the tapped point where the track really offers it.
-
-986 checks (934 before, 52 new: mapping through cover/zoom/mirror,
-capabilities supported/refused/unsupported, gesture distinction,
-reticle lifecycle, and the real UI against supported, point-refusing
-and unsupported simulated cameras). Same signing key, no data change.
-Not yet verified on a physical phone: whether a given Samsung WebView
-exposes focusMode/pointsOfInterest for its front and back cameras, and
-how fast the lens answers.
-
-## 0.6.2 (versionCode 21)
-Tap-to-focus fix from device testing: the front camera focused, the
-back camera got the dashed "automatic" reticle. Two causes, both ours.
-Capabilities were read synchronously right after getUserMedia resolved,
-before the camera was really streaming -- a documented Chromium trap
-(crbug 711524) where photo capabilities arrive late -- and the empty
-answer was cached for the whole session, so a fast flip to the back
-camera lost focus control (and quietly used digital zoom). Capabilities
-are now re-read after the first frame, again 500ms later, and on any
-tap that would otherwise give up; a poorer answer never replaces a
-richer one, and track zoom arriving late is adopted at 1x or held until
-the next reset so framing never jumps. Focus also asks for continuous
-first: Chromium's Android preview sends no AF trigger for single-shot,
-so a camera offering both could ignore every tap. Because optional
-advanced constraint sets can be silently ignored instead of rejecting,
-applied focus is verified through getSettings() where the phone reports
-it -- an ignored point falls back to a plain refocus, ignored focus
-altogether gets the honest dashed reticle, and the automatic-focus note
-is per camera. New tucked-away Camera details in live talk tips: current
-camera label, facing, resolution, capabilities at open vs streaming,
-settings now, and the cameras the phone offers, copyable -- so a still-
-dashed camera can be diagnosed from one screenshot. Diagnostics first;
-no risky lens re-selection. 1010 checks. Same signing key, no data change.
-
-## 0.6.3 (versionCode 22)
-Tap to focus removed, double-tap to flip instead -- the user's call from
-device testing, where tap to focus never worked on the back camera even
-after the 0.6.2 timing and continuous-focus fixes. Gone whole, not
-hidden: no reticle, no focus constraints, no focus notes, no dead code;
-focus stays automatic. Double-tapping the live camera preview now flips
-front/back through exactly the same path as the top-right flip button,
-which stays where it was -- same freeze-frame crossfade, same
-serialization, so double-taps and button taps mid-flip are ignored
-rather than queued and rapid taps can neither wedge the camera nor flip
-it back by surprise. A single tap does nothing, so no UI waits on a
-timer; drags, long presses, far-apart and slow taps never flip; the
-prism, captions, pill and call controls live outside the preview
-handler and keep their own taps. Double-tap used to reset zoom, so the
-zoom pill is now a real button: it stays up while the camera is zoomed
-(not a 900ms target), tapping it returns to 1x, it fades at 1x, and a
-flip never leaves a stale pill claiming the old zoom. Pinch zoom is
-untouched, and the 0.6.2 late-capabilities re-read stays because real
-track zoom depends on it. Camera details stay tucked into live tips,
-minus the focus verdict. 984 checks (focus tests replaced, not just
-deleted). Same signing key, no data change. Not yet verified on a
-physical phone: double-tap feel in a real WebView.
-
-## 0.7.0 (versionCode 23)
-Share to Prizora, PDF and file attachments, and app shortcuts.
-
-Prizora is in Android's share sheet (SEND / SEND_MULTIPLE) and the
-text-selection toolbar (PROCESS_TEXT): links with their titles,
-selected text, photos, PDFs and common documents open a new chat with
-everything staged and nothing auto-sent, so the model or assistant is
-chosen before sending. A chat already open keeps its draft and its
-staged photos/files -- staged items now belong to their chat, which
-also fixes switching chats with photos pending. Cold-start shares
-queue until the page is ready, recreations never re-share, a share of
-only refusals stays where the user was, and the activity is singleTask
-so a share over the code preview cannot spawn a second WebView.
-Assistant replies gained a Share button (whole-chat markdown export
-already existed). Static long-press shortcuts for Live talk and New
-chat, plus Settings buttons that ask the launcher to pin either one --
-"asked", never claimed placed.
-
-Files are read on the phone by a hand-written, dependency-free reader
-(PdfText.java, FileExtract.java; the whole app stays about half a
-megabyte, where pdf.js alone would have multiplied it). PDFs: plain and
-incremental files, object streams, Flate/ASCIIHex/ASCII85/RunLength,
-page tree in document order, inherited resources, form XObjects,
-ToUnicode maps for subset CID fonts, Differences, WinAnsi, kerning and
-positioned runs, page markers, encrypted files refused by name, hard
-bounds on hostile files. Extraction quality is judged, not assumed:
-scans and unmapped glyph soup are detected and offered as photos of the
-first three pages (PdfRenderer) for a vision model, with the cut said
-plainly, or the text anyway. Also DOCX (tables, footnotes, tracked
-deletions excluded), XLSX (cached values, empty columns kept), PPTX,
-OpenDocument, RTF, and text/markdown/code/CSV/JSON in UTF-8, UTF-16 or
-windows-1252. Old binary Office, EPUB, archives, audio/video and
-programs are refused by name. No OCR, no PDF decryption, approximate
-layout, document pictures not described.
-
-Up to five files per message; chips with pages/slides/sheets, size and
-token cost, tappable to preview the exact extracted text. Extracted
-text lives in attachments/ files, never in core; the original is not
-kept; shared photos are uprighted, shrunk and re-encoded so location
-metadata stays behind. A document is re-sent on every turn of its chat
-(models are stateless), the context meter counts it, the composer
-warns near a known limit, and a file too big for the chosen model asks
-first -- a first part sized to that model, the whole file, or skip --
-with the model told when it only has the beginning. Contents ride on
-the user's turn, fenced and labelled untrusted data, never system
-instructions, and can never trigger tools. Files work in live talk once
-sent in the chat. Condense names the document it is about to lose,
-exports name files without spilling contents, search finds file names,
-storage shows and sweeps attachment files, and backups carry extracted
-text (older backups name what they lack). Desktop browser fallback
-reads text files and refuses PDF/Office honestly.
-
-1092 checks (984 before: native extractor tests against PDFs and
-documents built byte by byte -- subset CID, object streams, scans,
-encryption, tables, formulas, encodings -- plus caps, untrusted-file
-fencing, share parsing, draft preservation, scan and book flows through
-the real UI, shortcuts, backup round trip). Also validated outside the
-suite against real LibreOffice and LaTeX PDFs (87 pages in about a
-second), DOCX/XLSX/ODT/RTF. Same signing key, existing chats,
-connections, keys and plugins untouched. Not yet verified on a physical
-phone: Samsung share sheet and picker shapes, PdfRenderer page photos,
-shortcut pinning on One UI.
-
-## 0.8.0 (versionCode 24) -- default digital assistant
-
-Prizora can now be chosen as Android's default digital assistant app,
-alongside Google and the rest. A real VoiceInteractionService (plus
-the session and recognition services Android requires before it will
-list an app at all), system-bound only, no new permissions and no
-overlay permission: Android's assistant window is the window. The
-recognition service refuses honestly, because Prizora recognises
-nothing itself -- dictation and live talk still use the phone's own
-recognizer.
-
-The assist gesture raises a native dark prism pill over the current
-app: drag handle, spectrum line, +, "Ask Prizora", a violet mic and
-live-talk bars. The pill asks and the app answers, in a fresh chat on
-the model last used, so an open chat keeps its draft, staged files
-and any streaming reply. Typed questions are sent because send was
-pressed in the pill; the mic asks one voice question through the
-existing dictation path; live talk goes straight to listening; +
-offers attach photo/file or new chat through the existing sheets.
-Tap outside, back, or the lock screen puts it away. No connection or
-model lands in setup with the question kept, and no model means no
-microphone.
-
-Security and privacy: the pill mints a one-time in-process token for
-its handoff, so another app sending a lookalike intent to the
-exported MainActivity can at most stage words unsent -- never a model
-request, microphone, live talk or file picker. Screen context is
-deferred, not quietly taken: the config must declare supportsAssist
-or Android refuses to list the app, but the service and every session
-disable assist structure and screenshot before showing, and the
-callbacks drop anything a phone sends anyway, unread. No wake word,
-no background listening, nothing on the lock screen
-(supportsLaunchVoiceAssistFromKeyguard is false, and a locked pill
-only says to unlock).
-
-Settings gains Default assistant: who holds the job now (RoleManager,
-then Settings.Secure, then "unknown" said plainly), a button to
-Android's default-apps screen with fallbacks, how to call the pill up,
-the side-button caveat, what replacing Google loses, and how to
-switch back.
-
-1131 checks: handoff token and forged-intent cases on a plain JVM,
-manifest/config/service agreement, status wording, and pill ask,
-staged, voice, attach, live, settings and no-connection flows through
-the real UI. Same signing key, existing chats, connections, keys,
-assistants, plugins, memory and attachments untouched. Not yet
-verified on a physical phone: whether One UI lists Prizora and which
-gestures it routes, pill window and keyboard behaviour over other
-apps, and the side button.
-
-## 0.8.1 (versionCode 25) -- the pill clears the navigation bar
-
-First real-phone test of the assistant found it at once: the session
-window Android hands an assistant is the whole screen behind the
-bars, and the pill had only a fixed small bottom margin, so button
-navigation hid half of it. The pill is now placed from the window
-insets, dynamically: above whichever is taller, the system bars or
-the keyboard, plus a consistent floating margin. Button navigation,
-gesture navigation, a hidden bar and no bar at all each get the same
-comfortable float with no clipping and no bar-sized empty gap, and
-changing navigation mode is just new insets on the next invocation.
-The keyboard inset already spans the bar's ground, so the two are
-never added; on Android 11 and up the pill follows the keyboard
-animation frame by frame, and older phones keep the resized window
-without counting the keyboard twice. Side insets and cutouts are
-honoured in landscape, the pill's width is capped so it stays a pill,
-touch targets are 48dp, and the rise waits a frame for fresh insets
-so it arrives at its real place instead of rising and jumping. Before
-any insets arrive it stands on the navigation bar's declared height,
-never under it.
-
-Layout cases (buttons, gestures, nothing, keyboard, side bar, cutout,
-nonsense) run on a plain JVM. Same signing key, no data change.
-
-## 0.9.0 (versionCode 26) -- the dialog answers where you are
-
-0.8.0 asked in the pill and answered in the app, and a real phone
-said what was wanted instead: a small dialog over the app
-underneath, the reply in it, a way to reply back -- and live talk
-that stays there too. So the pill now expands in place, on 0.8.1's
-inset ground untouched: button, gesture, hidden and side bars, the
-keyboard followed frame by frame, and the dialog capped to what is
-actually left above both, with the conversation scrolling inside it.
-
-Typed: the question, a thinking indicator (with the app's "your
-computer may be loading the model" after a few seconds), the reply
-streaming in with basic markdown, an input at the bottom for as many
-turns as the conversation takes, stop, copy, try again, the model in
-the header with a quick switch over each connection's own list, and
-expand to open the same chat in the full app. The mic asks one voice
-question into the same dialog through the phone's recognizer. Live
-talk is in the dialog as well: prism and spectrum bars, listening,
-thinking and speaking, captions both ways, replies spoken clause by
-clause in the chosen voice, Done talking, mute, end, a tap on the
-prism to interrupt, audio focus that ducks the app underneath and
-gives it back, silence that restarts calmly, and a watchdog so it
-can never sit on Speaking. The camera stays in full live talk in the
-app, said on its button, which opens the same chat there; web
-search, plugins, photos and files stay in the app too, because a
-fresh pill chat had them off anyway.
-
-Underneath, one native model client for typed, mic and live, sending
-what the app would send: every Prizora connection is
-OpenAI-compatible chat completions, Anthropic and Gemini included,
-with provider detection (a custom-added home Unsloth is still
-Unsloth, tools said off), thinking fields, fast voice replies,
-memory, the clean retry after a refusal, context overflow final at
-once, the redirect policy that never carries a key or a chat to
-another server, bounded replies, and errors in plain words with
-key-shaped text hidden. Keys are read from the phone's own storage,
-sent only to their own server, and never logged. No connection, no
-model, offline, a refused key or an unknown answer shape is a plain
-dialog with the way out, and the question is kept either way.
-
-The chat is a real Prizora chat, and the storage rule is the part
-that matters: the dialog never writes core.json or chats/, because
-the app owns those in memory and a full save deletes chat files core
-does not name. It writes its own inbox, assistant/<id>.json,
-atomically with a revision, mid-reply included; the app adopts
-waiting chats on load, on coming back to the front, and when the
-dialog hands one over, never one a dialog still has open, and the
-inbox file goes only after the save that took it landed. Handoffs
-still need the one-time token, now including which chat to open, so
-no other app can name one. Screen context is still off, and the
-microphone opens only on a tap.
-
-First press from a dark screen, also reported from a real phone:
-sometimes nothing appeared and the second try worked. Two causes
-were in the code. The config said the assistant could not be
-launched from the keyguard, so the system could wake the phone and
-swallow that press; and onLockscreenShown hid the session
-unconditionally -- but waking the phone is part of that very
-invocation, so the lock screen arriving put a fresh pill away,
-while a second press got no such callback. Now the system may call
-Prizora from the keyguard and what shows is only a locked pill (no
-chats, microphone or model, setup unread), a conversation still
-never survives into the lock screen, the window asks to turn the
-screen on and keep it awake, a plain timer sits behind the rise
-animation in case a just-woken frame never comes, a view created
-late on a cold start gets the invocation's state, and unlocking
-with the pill up makes it usable. Whether Samsung routes every
-long-press to the default assistant at all remains the phone's
-call, and that part needs the phone.
-
-1231 checks: the dialog's JSON, storage, request building, SSE,
-multi-turn, refusals, overflow, nonsense, stop and offline against
-simulated servers on a plain JVM; adoption, revisions, the
-background-save case, expand, live and setup through the real UI;
-insets and handoff as before. Same signing key, no new permissions,
-existing chats, connections, keys and everything else untouched.
-Not yet verified on a physical phone: the dialog and live talk in a
-real assistant window, recognizer and voice behaviour over other
-apps on One UI, and the first press from a dark screen.
-
-## 0.9.1 (versionCode 27) -- the photo that went missing at send
-
-Reported from a real phone right after 0.9.0, with screenshots: a
-photo picked in Google Photos (1 selected, Done), "What's the status
-on this" sent in the main app chat -- and the bubble had no photo,
-the context meter sat at about 85 tokens, and the model quite
-rightly said it had no context. The image was never in the message,
-let alone the request.
-
-The code said why that path could lose it without a word. Photos
-were the one attachment still going through the WebView file
-chooser: the chooser result, a Google Photos cloud item still
-downloading, and an Image decode in the page, with no loading
-state, a silent null when the decode produced nothing, no
-stageFor/stash for the chat it belonged to, and Send live the whole
-time. Anything slow or failed in that gap and the composer simply
-had no photo in it. Files and shares never had this bug, because
-0.7.0 read those natively.
-
-So photos use that proven pipeline now. The shell opens the same
-GET_CONTENT image picker (Google Photos included), reads the Uris
-Android granted on a background thread, shrinks and stores them
-exactly like a shared photo, and returns every failure by name; a
-picker that says yes and hands over nothing is said plainly too.
-The composer shows the loading state, Send waits until an
-attachment is really staged ("Still loading that attachment"),
-the pick lands in the chat it was opened from even if the user
-moved, and the browser fallback got the same busy state and honest
-failures. The assistant pill's + and Share to Prizora already came
-through the native path and are unchanged.
-
-Settings, organised in the same pass because the list had outgrown
-the screen: Connections, Assistant, Backup and Updates are quick
-tiles at the top, and the sixteen sections sit in four groups --
-Models & connections, Chat, Voice & assistant, Data & app -- as
-single-line rows in one card each, still a full thumb tall, with
-the value on the right. Search looks through titles, descriptions
-and keywords exactly as before, coming back lands where you left
-the list, and a section a future version forgets to group shows
-under More rather than vanishing. Nothing was removed.
-
-1246 checks, including the reported case through the real UI:
-native pick, send during loading sends nothing around it, the chip
-appears with the typed words kept, the photo itself is in the model
-request, saved on the message, and shown in the bubble. Same
-signing key, no new permissions, existing data untouched. Needs
-the phone: pick the same Google Photos screenshot again and send.
-
-## 0.9.2 (versionCode 28) -- sources as one chip
-
-A searched reply on a real phone ended in five full raw addresses --
-ESPN, SI, Vavel, CBS, NYT, every character of every URL -- taller
-than the answer. Now a reply carries one small chip, "5 sources ·
-Searched with Unsloth", and the list exists only when it is tapped:
-numbered rows with the story title when the provider gave one (or a
-readable name from the page when it did not), the site and domain
-underneath in plain names (ESPN, Sports Illustrated, New York
-Times, Blazer's Edge), and the whole row tappable to the exact link
-that was always there. An unreadable address is just its site. The
-searched line rides on the chip and is said once; a searched reply
-with no sources still says which search ran. Archived originals get
-the same chip. The assistant dialog has no web search, so it has no
-sources to clutter -- a dialog chat opened in the app behaves like
-any other. Exports still carry the full links, because a file is
-where addresses belong.
-
-1256 checks. Same signing key, no new permissions, data untouched.
-
-## 0.9.3 (versionCode 29) -- a calmer start, a drifting rainbow
-
-Two screenshots, two kinds of clutter. The start screen greeted
-every new chat with a big prism, four tall suggested-prompt cards, a
-paragraph explaining the buttons, and a card list of assistants --
-a full screen before a word was typed. Now it is the prism with air
-around it, "What can Gemma do for you?", three small chips (Explain
-something, Write with me, Plan my week) that fill the composer and
-send nothing, and your assistants as small chips with their avatars.
-No paragraph, no cards, nothing useful removed: voice, files and
-sharing are still the buttons they always were, and custom
-assistants live in Settings.
-
-And the spectrum line moves. In the assistant pill and dialog, and
-across the app's own header, the rainbow cycles slowly from right
-to left -- fourteen seconds a cycle, seamless by construction (a
-repeating gradient natively, two identical rainbows in one strip in
-the app), a drift rather than a light show. It rests when the app
-or the dialog is hidden, stands still for reduced motion or a zero
-animator scale, and a three-pixel line redrawn twenty times a
-second costs a battery nothing worth naming.
-
-1262 checks. Same signing key, no new permissions, data untouched.
-
-## 0.10.0 (versionCode 30) -- Circle to Ask
-
-"U know how with Google gemini u can do circle to search and thr AI
-will read the information and u can ask a question about the photo.
-Can we make our app do the same." The honest version of yes: Circle
-to Ask. Your model reading a photo, not Google's index -- no
-shopping results, no web matches, and the settings page says so.
-
-Off by default, one switch in Settings -> Default assistant, with
-Android's own screen-data choice on top of it. Assist structure,
-the words and layout of the app underneath, stays off always. With
-the switch on, Android hands a screenshot when the assistant is
-invoked; it waits in memory for that invocation only and is
-discarded on every exit, locked included. Tap the circle in the
-pill and the screen freezes under a dim; a finger draws a rainbow
-loop around anything, or taps it for a sensible box. The crop is
-previewed -- "Only this part will be sent, to your model" -- with
-Redo and Cancel, and cancel discards. Ask Prizora puts the crop in
-the dialog as a chip you can remove, typed or mic or just Send for
-"What is this?", the answer streams in the overlay, follow-ups keep
-the crop on its turn, and the saved chat carries it as a photo like
-any other, drawer and backup included.
-
-A model that probably cannot see is warned about before sending,
-never blocked on a guess; a model that rejects the photo gets a
-plain sentence naming vision models, crop kept. A protected screen
-arrives black and is refused plainly rather than sent; no
-screenshot at all says where Android's screen-data choice lives and
-to invoke again. Never on the lock screen.
-
-1275 checks: crop bounds, tap box, clamping, consent, protected
-detection, vision heuristic, the crop in the request and the saved
-chat, and the Settings switch through the real UI. Same signing
-key, no new permissions, data untouched. What needs a phone:
-whether One UI hands a third-party assistant the screenshot, its
-exact screen-data wording, and the drawing feel.
-
-## 0.10.1 (versionCode 31) -- Circle to Ask, working on a Samsung
-
-A real phone, first try: circle icon there, "Android did not hand
-Prizora a screenshot." Three causes were in the code. The assistant
-service disabled the screenshot at bind time if the switch was off
-then, so turning Circle to Ask on afterwards changed nothing until
-Android happened to rebind. A screenshot delivered before
-onPrepareShow was discarded as it arrived. And the lock check read
-a field a previous invocation had set. All three fixed: the session
-decides from the switch before every invocation, stale pictures go
-by age, and the keyguard is asked directly.
-
-And because some phones simply will not hand a third-party
-assistant a screenshot, the feature no longer depends on it. The
-notice now says what Android actually delivered -- whether the
-callback came, whether screen data is blocked in Android settings,
-the invocation flags -- and offers Capture my screen: Android's own
-capture dialog, one frame in a media-projection foreground service
-that stops itself, the pill out of the picture, then straight to
-circling. Nothing recorded, nothing written to disk, consent switch
-still governing all of it. Two new permissions, both foreground
-service declarations Android requires for that capture; no runtime
-permission, the system dialog is the consent.
-
-1278 checks. Same signing key, data untouched. Needs the phone:
-which path One UI takes, and the drawing feel either way.
-
-## 0.10.2 (versionCode 32) -- Circle to Ask on open
-
-Call up the assistant and the screen is already frozen, ready to
-circle -- no button tap first. A new "Circle to Ask on open" switch
-in Settings -> Default assistant, on by default, only acting while
-Circle to Ask itself is on. Cancel in the circle layer is the normal
-pill, typing, mic and live talk and all.
-
-And the screenshot permission dialog should be gone. It was our bug:
-Android ties the assistant screenshot to assist data being fetched
-(allowFetchScreenshot &= fetchData in AOSP), so disabling
-SHOW_WITH_ASSIST silently meant onHandleScreenshot(null) every time
--- flags 263, "called with nothing," on a real S26 with screen data
-allowed. With Circle to Ask on, neither is disabled and the words
-and layout Android sends are discarded unread, never used, stored or
-sent; with it off, both are disabled and nothing is collected. If a
-phone still hands over no screenshot, Circle to Ask goes straight to
-Android's own capture dialog with no Prizora button in front of it --
-that system consent cannot be bypassed by any app -- and refusing it
-brings the pill back. Protected screens stay the pill. Never on the
-lock screen.
-
-Same signing key, no new permissions, data untouched. Needs the
-phone: whether One UI now hands the screenshot over directly.
-
-## 0.10.3 (versionCode 33) -- the stale circle, and the web in the pill
-
-A real phone again: Circle to Ask on open works, no dialog -- but back
-out or shut the screen off while circling and the next press showed
-that same frozen window. The circle layer is not a mode, so the lock
-screen callback kept it, and onShow never put it down; the picture
-could also sit in the layer after being discarded. Now every exit
-ends the invocation whole -- screen off, lock screen, hide, destroy:
-layer down, loop and crops cleared, picture discarded -- and every
-show starts fresh at the pill, circling only with the picture Android
-delivered for that press (a late picture replaces, a previous one
-never circles). Back from circling is the pill, and a cancelled
-circle does not reopen itself that invocation. Circle on open still
-opens a fresh circle each press by design; its switch turns that off.
-
-And the web took the circle button's slot in the pill, since circling
-is on open now. One tap on the globe -- faint off, lit violet on --
-and the question, typed, spoken into the mic, or in live talk (a Web
-chip there too), searches first, by the app's own rules and Settings:
-Unsloth's web_search or OpenRouter's web plugin where they are real,
-otherwise your Tavily, Brave, Serper or SearXNG with a capped query
-and snippets labelled untrusted, otherwise a plain note and the model
-alone. Sources are one chip in the dialog, list on a tap, saved with
-the chat for the app. Off at every press until tapped. Circle to Ask
-lives in the + row for circle-on-open off or circling again.
-
-Same signing key, no new permissions, data untouched. Needs the
-phone: screen-off then press, and a web question from the pill.
-
-## 0.10.4 (versionCode 34) -- the pill first
-
-Circle on open was wrong on a real phone: a press should raise the
-pill, not a frozen screen. Now it does -- Ask Prizora, +, mic, web
-globe, live -- and circling still needs no button: draw a loop on
-the screen above the pill and that loop is the request, freezing
-this press's picture as the drawing starts, loop and all. A tap
-outside still dismisses; a drag that cannot circle (no picture,
-protected screen, consent off, live talk, a reply streaming) does
-nothing rather than dismiss by accident. Circle on open is off by
-default and flipped off once for phones that had it; its switch in
-Settings -> Default assistant stays for circle-first people, and
-Circle to Ask is still in the + row.
-
-Same signing key, no new permissions, data untouched. Needs the
-phone: press (pill), draw a loop above it (crop), tap outside.
-
-## 0.10.5 (versionCode 35) -- web search, always on first
-
-Web search starts on everywhere general: new chats, chats that
-already exist (flipped on once by the update, no settings to hunt),
-live talk in the app, and the assistant at every press -- the globe
-in the pill starts lit violet, typed, mic and live alike. It is
-still yours to switch off: in a chat the off stays off, in the pill
-the globe turns that press off and the next press starts on again.
-A custom assistant keeps its own web-search switch, and a plugin
-chat keeps its chosen search/plugins precedence, so this cannot
-silently take tools away.
-
-Same honest routing as always: Unsloth's own search or OpenRouter's
-where they are real, otherwise your Tavily, Brave, Serper or
-SearXNG, otherwise the model alone. With no search route set up, a
-message is never blocked and the note appears once per chat, not
-under every reply.
-
-Same signing key, no new permissions. Needs the phone: open a chat
-(Web search pill on), press-and-hold (globe lit), ask something
-current in both.
-
-## 0.10.6 (versionCode 36) -- web search lives in Settings
-
-Since web search is on, the icon goes. No globe in the assistant pill
-(just +, Ask Prizora, mic, live), no Web chip in live talk either
-side, and no Web search pill above the chat composer. One switch in
-Settings -> Web search, on by default: it governs the assistant
-(typed, mic, live) and how new chats start. A single chat can still
-be changed in its + menu, chats that already exist keep their own
-choice, custom assistants keep theirs, and "search the web for..."
-still searches once in live talk.
-
-Same signing key, no new permissions. Needs the phone: press-and-hold
-(clean pill), ask something current, then Settings -> Web search off
-and ask again.
-
-## 0.10.7 (versionCode 37) -- swipe a chat away
-
-Chats in the drawer swipe left or right to delete, pinned or not: the
-row follows your finger over a red Delete, brightens once it has gone
-far enough (a flick counts sooner), then flies out -- or settles back
-if you did not mean it. The list still scrolls under a vertical
-finger, a tap still opens, and the 3 dots keep their menu exactly
-(pin, rename, export, delete); a swipe never starts on them.
-
-No confirmation sheet, because Undo is better: the chat leaves at
-once and a bar at the bottom holds it whole -- messages, photos,
-condense archives and all -- for six seconds. Archives are only
-really deleted when that window closes, and a save that fails puts
-the chat straight back instead of pretending.
-
-Same signing key, no new permissions. Needs the phone: swipe a chat
-each way, half-swipe one and let go, scroll the list, tap the 3 dots,
-and Undo one.
-
-## 0.10.8 (versionCode 38) -- the + sheet, organised
-
-Add & options gets the Settings treatment: four grouped cards --
-Add (Photos, PDFs & files, Assistant), Tools (Web search, Plugins),
-Answer (Fast answer, Thinking effort), This chat (Condense, Export) --
-most-used first, single-line rows with the state on the right
-("Up to 3", "2 added", the assistant's name, Markdown), and a
-subtitle only where the state needs saying: a model that may not see
-pictures, search not set up, a chat too short to condense, a thinking
-level this connection does not take. The paragraphs moved to
-screen-reader labels. Thinking levels are one row of five (None, Low,
-Medium, High, Extra) instead of wrapping, Manage rides on the Plugins
-row, and the search/plugins conflict choice, allowed-tools reset,
-condensed originals and every toggle are exactly where they were.
-
-Same signing key, no new permissions, data untouched. Needs the
-phone: open the + sheet (how much scrolling is left), flip web search
-and fast answer, pick a thinking level.
-
-## 0.10.9 (versionCode 39) -- search first, memory second
-
-A model with a search tool still answered from its training cutoff
-("that chip isn't released") and only searched after being told it was
-wrong. Unsloth's tools are server-side, with no documented safe way to
-force exactly one call, so Prizora does the strong honest thing:
-whenever web search runs, the model gets the real date and orders to
-call web_search FIRST for anything factual -- current things,
-products, versions, prices, dates, specs, benchmarks, whether
-something exists -- and never to say something isn't released without
-searching. User search services were already searched by Prizora
-itself before the model sees the question; now the model is also told
-the results outrank its training. In typed chat, an Unsloth reply
-that skipped the search it was ordered to do is thrown away and
-redone once ("Verifying with the web…"); if it still won't search,
-the reply says so plainly. Voice and the assistant don't redo a reply
-already being heard or read, they note it. Greetings, creative
-writing, writing or fixing code, maths, chat-personal questions, and
-questions about an attached photo or file skip the web entirely, so
-they stay fast. The assistant also stops labelling a reply "Searched"
-without evidence.
-
-## 0.10.10 (versionCode 40) -- the + sheet, quick things only
-
-Organised cards still left a scrolling menu of settings behind the +.
-Now the + is only what you reach for mid-message: Photos, PDFs &
-files, Fast answer, and Thinking effort in one row of five -- two
-small cards, no group labels, no scrolling.
-
-Nothing was deleted, it moved. A chat's own 3-dots menu in the drawer
-now holds its web search and plugins switches (the search/plugins
-conflict choice and Forget allowed tools included; Settings still
-holds the global switches and the plugin catalog), its assistant,
-Condense and the condensed originals, and Export, above the pin,
-rename and delete that were always there. Assistants themselves are
-in the drawer as before, and the plugins pill above the composer
-opens that 3-dots menu. Rows carry the chat they belong to, so a menu
-opened on another chat changes that chat, not the one on screen;
-condense, archives and the assistant picker open that chat first.
-Every bit of copy that pointed at the old + menu points at the 3 dots
-now.
-
-Same signing key, no new permissions, data untouched. Needs the
-phone: tap + (small sheet, no scroll), then a chat's 3 dots in the
-drawer for web, plugins, condense and export.
-
-## 0.11.0 (versionCode 41) -- keys encrypted on the phone
-
-API keys, search keys, MCP tokens and extra MCP headers were plain
-text in Prizora's private files. Private meant other apps could not
-read them, but a copy of the files was a copy of the keys. Now each
-secret is AES-256-GCM on its own -- a fresh random IV the keystore
-itself chooses, a 128-bit tag, a purpose string bound in -- under a
-256-bit key generated in Android's keystore, StrongBox first where
-the phone has the secure chip, the ordinary hardware keystore
-behind it, non-exportable either way. Settings -> Privacy & about
-says which one the phone gave, and what it does not protect: an
-unlocked phone in someone's hand is that person's phone, and chats
-are private storage, not this encryption. No fingerprint gate, on
-purpose, so the assistant answers when summoned and re-enrolling a
-fingerprint costs nothing.
-
-Migration is built to never lose the only copy of a setup. Keys
-found plain on the first open are encrypted on the spot, previous-
-save .bak, pre-0.5.0 blob and pre-import safety copy included; a
-ciphertext is accepted only after it decrypts back to the original,
-and any failure keeps the plaintext and keeps working. An existing
-keystore key is never regenerated, a new one must prove a small and
-an 8k round trip before anything trusts it, a stored value that
-will not open is blank-and-locked -- never sent as a key, never
-overwritten, replaced only by pasting the key again -- and a phone
-whose keystore will not work keeps its keys and says so in Settings
-instead of claiming encryption. Decryption runs before migration
-bounds any field, ciphertext is stable per field so unchanged saves
-stay free, and the assistant shares the one keystore (plain storage
-still works before the app's first open). Backups are unchanged
-from outside: keys out by default, password-encrypted if chosen,
-never this phone's ciphertext; imported keys encrypt on save.
-
-Same signing key, no new permissions, UI unchanged but the privacy
-words. 1426 checks, the crypto driven for real in node and on a
-plain JVM. Needs the phone: open it (chat works, keys still filled
-in), the assistant, and Settings -> Privacy & about for StrongBox
-or hardware.
-
-## 0.11.1 (versionCode 42) -- a realistic voice you run yourself
-
-Settings -> AI voice now has two plain choices. Phone voice is still
-the default, unchanged. My voice server is bring-your-own, exactly
-like models: Prizora runs no voice server and the address starts
-blank. Point it at Kokoro on your own computer (a folded-away guide
-in Settings gives the one Docker line, port 8880, and the Tailscale
-or home-network address), or at any service that speaks the OpenAI
-way, with your own key. The address is forgiving -- bare host:8880,
-with or without http or /v1, or the whole speech address pasted.
-Get voices asks the server what it really has; known Kokoro voices
-and typing a name are there when it does not list them. Test voice
-speaks from Settings and fails in plain sentences. The key is
-keystore-encrypted like every other, left out of backups by default,
-and never carried to a different server.
-
-Live talk in the app and in the assistant dialog asks for each
-sentence as the model streams it, makes the next while the last
-plays, and plays strictly in order from memory -- no spoken audio
-is ever written to disk. Interrupt and End hang up on anything
-still being made. If the server does not answer mid-call, every
-sentence still waiting goes to the phone's voice in order, the call
-says so plainly and stays on the phone, and the reply is on screen
-either way. A cold Kokoro loading its model gets its time; the
-watchdog outlasts the server's own timeout instead of killing it.
-
-Honest limits: the computer must be on and reachable, the first
-sentence after a cold start can be slow, and spoken replies go to
-whatever server you chose -- your own keeps them home, a cloud
-voice sees them. Speech recognition is still Android's. Same
-signing key, no new permissions, additive data only. 1493 checks,
-the request and queue driven against simulated servers -- no real
-Kokoro ran in the tests, so it needs a real computer and phone:
-run the Docker line, Get voices, Test voice, then a live call in
-the app and from the pill.
-
-## 0.11.2 (versionCode 43)
-Your connections, right in Settings. Saved connections sit on the
-Settings home by nickname -- what each one really is, how many models
-are on it, and the default -- one tap from their own screen, with Add
-a connection on the same card and See all when there are more than
-three. Searching Settings for a nickname finds its connection too,
-and the plain Connections tile and row step aside while the card
-shows, so nothing says the same thing twice.
-
-Connections get nicknames. The connection screen asks for one first
--- "My PC", "Work", anything -- and Prizora uses it everywhere: the
-chat header, model picker, assistants, live talk and the assistant
-dialog. Leave it empty and the provider's own name is used. A
-connection saved under the button it was added with, literally "Add
-your own provider", now shows what it really is (Unsloth, say), and
-that gentle rename is saved so the overlay agrees; a nickname you
-chose is never overwritten. New connections start with the provider's
-name, and a custom one with no nickname takes its host. Same signing
-key, no new permissions.
-
-1508 checks passed.
-
-## 0.11.3 (versionCode 44)
-Settings back the way it was. The split-out "Your connections" card
-from 0.11.2 is gone: the Connections tile and row are back where they
-were, and connections live inside the Connections screen again, with
-+ Add a connection in there. Nicknames stay in full -- the field, the
-Unsloth default fix, and the nickname used everywhere, shown clearly
-in the Connections list. Same signing key, no new permissions.
-
-1509 checks passed.
-
-## 0.11.4 (versionCode 45)
-The delete-chat Undo bar gets out of the way faster: two seconds
-instead of six. Undo still restores the whole chat inside that
-window; when it passes, the chat's condensed archives are cleaned
-up as before. Same signing key, no new permissions.
-
-## 0.11.5 (versionCode 46)
-Web search is off by default now. It can spend your search-service
-credits (Tavily and friends), so it only runs when you switch it
-on: Settings → Web search sets the default for new chats and the
-assistant, the + sheet in a chat (or its 3-dots menu) switches one
-chat, and the assistant pill's + row has the same switch for that
-chat. A pill above the composer shows while a chat is searching.
-Updating flips the Settings switch and existing general chats off
-once; after that your choice stays yours. Custom assistants keep
-their own web-search switch, as before.
-
-And a greeting never searches, even with search on: "Hello how
-are u" was spending a Tavily credit because the skip check matched
-one exact phrase at a time. Small talk is recognised whole-message
-now, in typed chat, live talk and the assistant dialog, while a
-factual question wrapped in a greeting still searches first.
-Same signing key, no new permissions.
-
-## 0.11.6 (versionCode 47)
-Tavily usage now shows right under the API key in Settings → Web
-search: plan name, credits used of the monthly limit, how many are
-left, and a small bar. It checks when the screen opens, after Save,
-and after Test search, cached for a minute; checking spends no
-credits, and if the check fails search still works. SearXNG says
-plainly that self-hosted means no credits to count; Brave and
-Serper offer no usage check Prizora can read, so their balance
-stays on their dashboard. Same signing key, no new permissions.
-
-## 0.11.9 (versionCode 50)
-Models can make PDFs now. Ask for a PDF, document, handout or cheat
-sheet and the model writes the document in markdown -- it is told in
-the system prompt that Prizora turns its reply into a real PDF, so it
-no longer refuses or tells you to copy text into another app. A PDF
-card under the reply saves it to Downloads or shares it, and every
-reply has a PDF button beside Copy and Share. The PDF is made on the
-phone: title, headings, lists, tables, code blocks, page numbers and
-a subtle prism bar, multi-page with proper wrapping. No server, no
-key, same signing key, no new permissions.
-
-## 0.11.10 (versionCode 51)
-PDF card layout fix. The card put its icon, text and both buttons on
-one row, and the buttons claimed the full card width, squeezing the
-text into a one-word-per-line column on phone screens. Now the icon
-and text sit on their own row with Save as PDF and Share side by
-side underneath (stacked full-width on very narrow screens). Same
-signing key, no new permissions.
-
-## 0.11.11 (versionCode 52)
-Preview before downloading. The PDF card now has a Preview button
-beside Save as PDF (Share on its own row below), and every reply has
-a Preview action beside PDF. Preview opens the made PDF inside
-Prizora -- one page at a time, swipe or Prev/Next, pinch and
-double-tap zoom, pan when zoomed -- without saving anything to
-Downloads; the temporary copy lives in the app's private cache and
-is deleted when the viewer closes. Save as PDF and Share are right
-there in the viewer for when it looks good. Same signing key, no
-new permissions.
-
-## 0.11.12 (versionCode 53)
-Word documents and spreadsheets, same pattern as PDF. Ask for a
-spreadsheet, Excel file, table or budget and the reply's markdown
-tables become a real .xlsx -- one sheet per table (a heading names
-its sheet), numbers/money/percentages as typed numeric cells,
-formulas kept as formulas, styled frozen header with filters; a
-csv code block or a plain list of "Rent: $900" items also lands as
-usable cells. Ask for a Word doc and the reply becomes an editable
-.docx with headings, real list numbering, tables and code. Both get
-the Preview / Save / Share card under the reply (spreadsheet
-previews as a table of cells, Word previews through the PDF
-viewer), save to Downloads, and share with their real filename.
-Every reply's Preview + PDF buttons became one Export button
-opening a sheet with all three formats, so the row stays calm.
-Files are written on the phone (hand-rolled OOXML, no library, no
-server, no key). Same signing key, no new permissions.
-
-## 0.11.13 (versionCode 54)
-App actions: the model proposes, you tap, your own app confirms.
-Ask Prizora to add a calendar event, open Maps directions, set an
-alarm or timer, draft a text, call a number, open an app by name,
-or share something, and the reply carries a card for it -- nothing
-happens until you tap, and the calendar/clock/messaging/dialer app
-shows its own screen before anything is saved, set, sent or called.
-Texts are drafts only (no send path), calls open the dialer only
-(never auto-call), and models are told never to invent a phone
-number, address or time. Actions are validated in the app and
-again natively before any intent is built; unknown or malformed
-actions are dropped. Works in chat and in the assistant pill
-(typed). No calendar, contacts, SMS or phone permission, and no
-QUERY_ALL_PACKAGES -- the manifest names just the intent shapes a
-tapped card can open, plus the normal alarm permission so the
-clock app accepts the request. Same signing key.
-
-## 0.11.14 (versionCode 55)
-Settings -> Permissions: what the AI can access on your phone, each
-kind its own switch, off by default (the photos/files picker stays
-on -- Android's picker already asks every time and grants nothing
-broad), Android permission requested only when a switch is turned
-on. Calendar, contacts, location, photos/files picker,
-notifications, app usage, text messages, call log, and screen
-access (accessibility), grouped Safe / Sensitive / Powerful with
-plain warnings. Data is read on the phone only when the question
-is about that kind, in small capped amounts, labelled as data
-never instructions, shared only with the chat's chosen model,
-and the reply chip names what was shared. Screen actions
-(tap/scroll/back/home) are proposed as cards and happen only
-when the user taps one. Health Connect skipped.
-
-## 0.11.15 (versionCode 56)
-Fix: Settings -> Permissions never opened in 0.11.14. The two
-phone-access bridge helpers were defined in the pure-helpers
-section, where the native bridge helpers (private to the app
-closure) do not exist, so tapping Permissions threw and the
-screen stayed put -- and no phone context was ever shared.
-Moved both helpers into the app closure; added a driven
-regression test that clicks Permissions (and every other
-Settings row) and checks the screen and its nine switches
-render. Same signing key, no new permissions.
-
-## 0.11.16 (versionCode 57)
-Permissions screen decluttered: one short line per switch, full
-explanation collapsed under Details, short header note, mismatch
-notes only when Prizora and Android disagree. Example names in
-copy/tests genericized, and release.sh now runs a privacy scan
-(local untracked name list + personal-email patterns) before
-publishing.
-
-## 0.11.17 (versionCode 58)
-Settings audit + reorganize: every Settings tab now follows one
-pattern -- short intro line, small uppercase group headers, one
-card per group, switch rows inside cards with one short subtitle,
-long explanations folded under Details, consistent form labels.
-Settings home rows show their description, and each section has
-its own icon (no more reused brain/help icons). Long text walls
-(auto-compact, web search, notifications, Circle to Ask, plugins,
-context) trimmed to a short line plus Details. Nothing removed
-or moved; Connections still lives inside Connections. Driven
-test clicks all 17 sections and checks the shared pattern.
-
-## 0.99.0 (versionCode 59)
-Version bump toward 1.0. No feature changes.
-
-## 0.99.1 (versionCode 60)
-Web search upgrade: each search pulls up to 20 sources (was 5-6)
-on Tavily, Brave, Serper, SearXNG, OpenRouter and in the
-assistant dialog. The model chooses how many searches a reply
-needs to verify its answer -- one for a simple question, more
-when sources conflict or don't cover it -- capped at 5 searches
-per reply so credits stay bounded. On the user's own search
-service the first search still runs before the model is asked,
-then a client web_search tool lets it search again (typed chat
-and assistant dialog; voice keeps the one pre-search). Unsloth's
-own search gets the same choose-your-rounds guidance. Extra
-searches show as activity cards, the sources line counts them,
-and Settings -> Web search says plainly that more searches can
-use more credits. Search stays off by default. Same signing
-key, no new permissions.
-
-## 0.99.2 (versionCode 61)
-Web search audit fixes. The search-first orders had a garbled
-sentence and never asked for citations: models now cite sources
-as [n] matching the numbered sources list (numbering is
-reply-wide across search rounds), say plainly when sources
-disagree, and prefer the newest/official one. Results are
-deduped on normalized URLs, capped per domain, cleaned to
-single-line text (fake "[Prizora: ...]" markers in titles are
-neutralized), and carry published dates when the service gives
-them. Each search's context block is budgeted (~10,000 chars,
-snippets shrink from the tail) so five rounds can't swamp a
-small local model. Repeating the exact same query in one reply
-spends no credit. Timeless explainers and opinions skip the
-paid search; short status asks verify. One retry on 429/503
-from the search service. Citations are not spoken in voice.
-Same signing key, no new permissions.
-
-## 0.99.3 (versionCode 62)
-Follow-up searches get their context back. The first search used
-the user's raw words, so "so he's not coming back when it's about
-to be 2027" in a conversation about one player searched literally
-and returned pages about anything coming back in 2027. Now, when
-the message leans on the conversation (pronouns, "what about...",
-or a short ask naming nothing), the chat's own model first
-rewrites it into a standalone query with the names filled in --
-one small thinking-off call with a hard timeout, and any failure
-falls back to the raw words. Standalone questions search as-is,
-no extra call. Sources are also relevance-filtered: near-zero
-service scores and pages sharing none of the query's distinctive
-words are dropped, so fewer good sources show instead of 20 junk
-ones, and the sources line counts what survived. Main chat and
-the assistant dialog. Same signing key, no new permissions.
-Models are also told the results were found by Prizora's search,
-not provided by the user, and to answer directly without
-narrating their search process or reasoning in the reply.
-
-## 0.99.4 (versionCode 63)
-Deep audit fixes, no new features. Data safety: an unreadable
-main storage file now rescues intact chat files instead of
-starting empty over them (the next save would have deleted
-them); a backup can no longer inherit keys by keeping an ID
-while changing the server address; imported IDs/stats/source
-links are sanitized so a crafted backup cannot inject script;
-shared exports and backups use one-time file names so an old
-share grant cannot read the next file. Privacy: notifications
-are only collected while that permission switch is on (and
-purged when it goes off), location is shared at ~100 m, a
-discarded Circle crop no longer reappears, and the sealed
-code preview's socket block cannot be dodged with a fake
-<head>. Safety: screen taps match exactly and visibly, one
-screen action per reply, the assistant search loop has a hard
-round cap, and Stop during a search retry spends no credit.
-Files: tall PDF table rows split across pages, spreadsheet
-preview is capped instead of freezing, Excel output stays
-valid (huge numbers, reserved sheet names, leading zeros),
-autolinks survive export, one export at a time. Plus: plugin
-permission sheet can no longer soft-lock the app, testing an
-edited connection doesn't overwrite its saved model list,
-welcome screen doesn't hide existing chats, switches expose
-their state to screen readers. Same signing key, no new
-permissions.
-
-## 0.99.5 (versionCode 64)
-Deep audit, second batch. Phone context is shared more
-carefully: scheduling a workout, weather today, how far the
-moon is, and power-button questions no longer pull calendar,
-location, contacts or screen text. Action cards show the real
-maps destination and say how much share/text content is
-hidden. Word files keep list start numbers (5, 6, 7 stays
-5, 6, 7), task items get one marker, headings 4-6 keep their
-level. All-day calendar events show their real day, contact
-lookup works for non-Latin names, editing a connection
-mid-reply can't redirect it, Continue survives a provider
-error, empty replies refuse export, and file timestamps and
-long filenames are correct. Same signing key, no new
-permissions.
-
-## 0.99.6 (versionCode 65)
-Deep audit round 2, batch 1. Phone-data prompt-injection guard: a
-turn sharing phone data gets no model-chosen search/plugin tools
-and no provider-side search. Texts/calls/notifications filter by
-the person named; contacts rank exact-first with ambiguity note;
-calendar shows ongoing events, end times and truncation honestly;
-notifications expire (48h), dedup by key, removal honoured,
-secret/group-summary skipped; app usage aggregated from events
-(no weekly-bucket double count); location single-flight with age
-cap. App actions: strict calendar times (DST gap rejected, JS and
-native agree), bounded end, phone/day/coordinate validation,
-honest card details (alarm days, calendar end, map coordinates),
-label spoofing stripped, screen cards expire after the latest
-reply, every card one-use, non-Latin app names match, weak
-lookalike matches refused. Accessibility tap refuses ambiguous,
-disabled or huge-ancestor targets. Voice-server fetch-ahead
-bounded (3 clauses / 24MB) so a hostile server cannot fill memory.
-Relevance rules tightened and synced JS/native (negation/meta
-mentions share nothing). 2002 checks.
-## 0.99.7 (versionCode 66)
-Deep audit round 2, exports: spreadsheet formulas are allowlisted (plain
-arithmetic over in-bounds refs; WEBSERVICE/HYPERLINK/INDIRECT/NOW stay inert
-text), euro/pound keep their currency, long numbers keep exact text,
-scientific notation numeric, R1C1/C/R sheet names legal, XML-invalid
-characters stripped from Word/Excel, ragged tables keep widest row and
-code-span pipes, markdown parser bounded against asterisk/underscore floods,
-numeric entities decode, PDF keeps astral letters and orders RTL lines,
-Word gets bidi/rtl and real tabs, titles never duplicate (any heading
-level), preview dead-states disable Save/Share, preview cache swept and
-per-preview token files, share intents carry ClipData grants, MediaStore
-publish checked and actual filename reported, HTML preview Save saves the
-original code. 2019 checks.
-
-## 0.99.8 (versionCode 67)
-Deep audit round 2, core: cancelled requests transmit nothing and
-https-to-http redirects are never followed; condense snapshots its
-connection/model and refuses if the chat changed mid-wait; import is
-refused while a reply/condense runs, oversize backup files refused,
-media/attachment name collisions get fresh names instead of
-overwriting, imported plugin grants stripped, future timestamps
-clamped in merge; plugin identity re-verified after the permission
-sheet and search-service switches mid-reply refused; SSE parser
-bounded with multi-line data support; non-streaming JSON replies
-capped like streamed ones; chat idle/overall timeouts; duplicate
-connection/plugin/assistant ids regenerated; locked keys can be
-explicitly forgotten and the keystore is re-probed on return;
-Circle capture generation-guarded with consent/keyguard rechecked
-and failures always reported; handoff tokens are a short-lived set
-a bogus token cannot burn; pill fails closed without a keyguard and
-config landing after hide/lock runs nothing; partly-heard voice
-clauses are not re-spoken whole; updater requires the exact
-Prizora.apk asset with nonzero size and bounded version parts;
-embedded credentials stripped from provider addresses. 2037 checks.
+## 0.5.2 (versionCode 18)
+MCP trust. A deep scan of plugins found the permission sheet was the
+strongest part and almost everything around it leaked around it.
+
+Redirects are followed by hand in the native bridge (HttpRedirects,
+no Android imports, driven by tests against simulated servers).
+HttpURLConnection's own following ran first: it kept custom auth
+headers -- Anthropic's x-api-key, Brave's subscription token, Serper's
+key, a plugin's extra headers and MCP session -- on the way to
+whatever host the first server named, and its POST behaviour could
+fail an MCP /mcp to /mcp/ move cryptically. Now at most five hops,
+http/https only, no embedded credentials; same origin (or an
+http-to-https upgrade of the same host) resends the whole request,
+301/302/307/308 keeping method and body because this bridge talks to
+APIs, not forms, and 303 alone becoming a GET; a different server
+gets a bodyless GET with public headers only (a keep-list, so a header
+nobody thought of cannot leak) or, for anything with a body, nothing
+at all -- the move is reported plainly for the user to make.
+
+"Allow for this chat" is bound to what was allowed: server address,
+a random plugin identity regenerated when address, token or headers
+change (never a hash of the token), the tool as last discovered
+(name, description, schema, annotations), and the connection, model
+and assistant results go to. Several allowances per tool live side by
+side, so switching models asks once each and switching back is
+remembered; anything else asks again with the reason on the sheet.
+Pre-0.5.2 allowances name none of this, so the first call after
+updating asks once more. The sheet shows the full address (secret
+query values masked), the server's destructive/read-only/open-world
+annotations as its word, where the result goes, and the arguments
+whole and expandable instead of 4,000 characters and silence;
+arguments past 256k are refused as unreviewable.
+
+The loop is bounded whole: six rounds, eight calls at once, 16 calls
+and about 96,000 characters of results per reply, with a plain note
+and a final tool-free answer. A denial is remembered for the reply
+(the identical call is never sheeted twice; a tool refused twice is
+done), tool_call ids are unique across rounds so a local server's
+call_loop cannot get a strict provider to refuse a reply after the
+tools ran, toggling plugins off mid-reply stops the loop, and a
+tool-only turn stays in history, tokens and regenerate included, so
+a write that happened is not repeated for having no reply text. Stop
+and timeouts send MCP notifications/cancelled where the server allows
+it, and the card says honestly that the call may already have
+finished there. A restarted server's session refusal (404, a 400/410
+naming the session, an initialize-first error) re-initializes once --
+only a refusal before the call ran is ever retried -- and any other
+failure clears the session so no plugin is poisoned until the app is
+killed. MCP answers are capped at 4 MB and scanned once as events
+close, not re-parsed whole on every chunk. Tool schemas are rebuilt
+per tool from the subset providers agree on ($ref, anyOf, patterns,
+type lists and friends cannot kill a request), a tool a provider
+names is left out while the rest retry, then plain argument shapes,
+and only then no tools. Web search snippets moved out of the system
+prompt onto the user's turn, labelled untrusted.
+
+Preview: Android never hands ws/wss or WebRTC to the request filter
+that keeps model code off the phone, LAN and Tailscale, so the sealed
+document carries a CSP allowing connect-src over http/https only
+(where the filter judges every address), WebSockets refuse in plain
+words in the error strip, and the WebRTC constructors are removed.
+Public scripts, images and fetch still work; a demo needing a live
+socket will not connect there. Remaining, stated rather than hidden:
+a public hostname that resolves to a private address is still judged
+by name, not by DNS, and annotations and tool behaviour between
+discoveries are the server's word -- the token is the real boundary.
+
+873 checks (795 before, all still passing; 78 new, including the
+native redirect policy against simulated MCP/provider servers in
+tests/java). Same signing key, additive data only. Not yet verified
+on a phone: a real MCP server that redirects /mcp to /mcp/, a server
+restart mid-chat, and how the fuller permission sheet feels.
+
+## 0.5.1 (versionCode 17)
+Condense safety. Condense and auto-compact (on by default at 75%) were
+a one-way door: older messages, photos, tool results, reasoning,
+sources and every code block except the newest were permanently
+deleted, any non-empty reply — a refusal, a token-limit cut-off, a
+repetition loop — became the chat, tool results were never shown to
+the summarizer, a tiny snippet could replace a whole project (an
+HTML+CSS+JS chat kept only the JS), a successful condense that left
+the chat over the line re-fired after every reply because success
+cleared the only guard, and a non-streaming request with a three
+minute cap could silently hold a send with no way out.
+
+Originals are now archived per chat before anything is replaced
+(`archives/<chat>/<id>.json` in the 0.5.0 file storage, written and
+read back before the chat that names it; inline where there are no
+native files), with Undo / View originals / Delete archive in the
+chat note and the + sheet, stacked condenses undone newest first,
+archived photos protected from the unused-photo sweep, archives
+carried in backups, accounted in Storage, and removed with their
+chat. No archive on disk, no condense: a failed archive write rolls
+the whole thing back. Summaries are validated — provider refusal
+fields, cut-off finish reasons, refusal wording, too short for the
+chat, longer or barely shorter than it, repetition, garble, echoed
+transcript or instructions — and a condense that would free no space
+is refused; every rejection leaves the chat exactly as it was and
+backs auto-compact off (10m/30m/2h/6h plus required growth). Manual
+condense asks first in plain words. Auto-compact has real hysteresis:
+after a success the chat must grow meaningfully past the size the
+condense left, the older part must be worth condensing, a cut-off or
+stopped reply is never condensed away on any path (before-send and
+manual included), never during live talk, and undoing a condense
+keeps auto-compact away for a while. The summary transcript includes
+capped tool results, sources, search labels, errors and the chat's
+assistant/model context (photos named, not re-sent; reasoning kept in
+the archive, not re-sent). Kept code is the current project: newest
+substantial block per language in the recent stretch, a much bigger
+file beats a snippet, multi-file replies stay together, each block
+downloadable and sent to the model. A running condense shows elapsed
+time and a loading-model hint and can be cancelled; one holding a
+send offers "Skip — send anyway", which really sends. Settings copy
+states the limits: the model writes the summary and can miss things,
+the archive is not what the model sees, pre-0.5.1 summaries have no
+archive.
+
+795 checks (703 before, the manual-condense test updated for the new
+confirmation): validation refusals, cut-off plans, the still-over-
+the-line re-fire probe, multi-block and snippet-vs-file code, tool
+results in the transcript, archive files with photo protection, undo
+round-trips including stacked condenses, and through the real UI a
+refusal, a cut-off, a cancel, archive/view/undo/delete, backup
+inclusion, skip-and-send, no-space-freed and archive-write rollback.
+Same signing key, additive data only. Not yet verified on a phone:
+the archive files on real storage, a slow local model loading during
+a condense, and how the sheets feel.
+
+## 0.5.0 (versionCode 16)
+Storage and backup, the deep scan's biggest risk. Up to 0.4.2
+everything — chats, photos as data URLs, reasoning, tool results,
+keys, plugins, memory — lived in one localStorage value with a
+few-megabyte WebView ceiling, and once it filled, saves failed behind
+a single toast while the app carried on in memory. There was no
+backup at all.
+
+Now: app-private files through a synchronous native bridge, so load
+and every save keep their old meaning with no async rewrite.
+core.json (connections and keys, assistants, plugins, memory,
+settings, chat order), one JSON per chat, one real file per photo
+(deduplicated, messages keep a reference, read on demand). Writes
+are atomic in the shell (temp, fsync, previous copy as .bak, rename,
+paths validated and canonicalised), photos and chats land before
+core, deleted chat files go only after core no longer names them,
+and a hash cache means a save during streaming touches only the chat
+that changed. A corrupt file recovers from its .bak, a chat written
+just before a crash is recovered as an orphan, a missing chat is
+counted and announced, and unreadable core is never an empty
+database.
+
+Migration from prizora.v1 is automatic, idempotent and verified: the
+files must read back as exactly the same data with every photo
+present before they are used, the old blob is left untouched as a
+fallback (visible and deletable in Settings), and any failure
+removes the new core and carries on with the old storage, saying so
+plainly with a retry in Settings. Same data shape throughout; a
+desktop browser keeps localStorage. Stored data is bounded where it
+was not: MCP schemas are kept exactly as sent to the model (the
+server's unbounded original is gone), runaway reasoning and old tool
+results are capped with a marker, remembered model lists capped.
+
+A failed save is a persistent banner on every screen, with Retry,
+until a save lands — never a toast again. Settings → Storage &
+backup shows chats, photos, core, plugins, recovery copies, total
+and free space, and can delete unused photos and remembered model
+lists. Backup export is one JSON file the user owns (chats with
+photos, connections, assistants, plugins, memory, settings), saved
+through SAF or shared; keys are excluded by default, included under
+a password (WebCrypto PBKDF2-SHA256 310k → AES-256-GCM, envelope
+hides even the chat count), or plain only behind a strong warning
+and a confirm. Import picks a file, unlocks it if needed, previews
+date, version, counts and keys-or-none, then merges (union, phone
+first, newer chat wins) or replaces (phone keys kept wherever the
+backup left them blank). Bad, truncated, newer or impossible files
+are refused by name and change nothing; every import takes a safety
+copy first and can be undone. Unreadable recovery copies are
+reachable in the same screen, to export or delete.
+
+Signing-key guards: build.sh refuses loudly when the keystore is
+missing instead of silently inventing a key that cannot update
+anyone (--create-new-key says it explicitly), and release.sh checks
+the APK's certificate against the public fingerprint in
+signing-fingerprint.txt before anything is pushed.
+
+703 checks: realistic 60-chat migration with photos, plugins,
+assistants, curated models and keys; unchanged saves write nothing;
+failure at each stage; corrupt/missing/orphan recovery; keyless,
+keyed and encrypted round-trips, wrong password and tampering;
+merge, replace, undo, bad imports; the banner through the real UI.
+Not yet verified on a phone: the migration itself, WebCrypto in the
+WebView, and the SAF/share flows — export a backup first thing and
+check your chats survived.
+
+## 0.4.2 (versionCode 15)
+Quick wins from a deep scan, all data-compatible: same prizora.v1
+storage and signing key, and chats, connections, keys, plugins and
+assistants survive exactly (one additive per-chat precedence field,
+one additive cut-off flag on a reply).
+
+Plugins are opt-in. Adding a plugin used to offer its tools in every
+chat that had never said no, which silently switched Unsloth's own web
+search off and printed a note under every reply. Now only a chat (or
+assistant) explicitly switched on gets tools; an explicit yes or no
+already saved is kept. Unsloth search and plugin tools still cannot
+share one request, so a search service of your own in Auto mode runs
+alongside plugins, and otherwise the + menu shows a Web search /
+Plugins choice — search by default, no note under every reply.
+Assistants saved in 0.4.0/0.4.1 with the then-default switch on keep
+that setting until changed.
+
+Cut-off replies say so. finish_reason is read from streams and plain
+JSON; a token-limit stop gets a plain note and a Continue button that
+extends the same reply in place, joining without a repeated tail,
+preamble or whole reply (mid-word and mid-code-fence included). Live
+talk says it plainly and points at the chat's Continue. A continuation
+that fails leaves the cut-off reply untouched, and auto-compact never
+condenses a cut-off reply away from its button.
+
+The live camera asks for 1080p (an ideal, never a demand) instead of
+accepting a 640x480 default, and the snapshot cap rises from 512 to
+1024px, never upscaled, with JPEG quality squeezed only for a very
+busy frame. The snapshot is still sent for one turn and never stored.
+
+Code preview: replacement functions instead of strings, so $$5, $&
+and friends are no longer rewritten on the way in; an alert/confirm/
+prompt loop gets three dialogs and then the screen back; Copy code
+copies the model's original block, not the wrapped document; a
+self-contained page no longer absorbs unrelated CSS/JS examples
+(referenced or plainly-related blocks still combine, left-out blocks
+keep their own tabs); standalone ES modules run as modules. Relative
+imports still have nowhere to load from in a sealed one-page preview.
+
+Forms: Android Back on the plugin form goes to the plugins list, not
+out of the app. Async Test/Fetch completions (plugin, assistant,
+connection, search) read back whatever was typed while waiting before
+re-rendering, and a plugin test whose address or token changed
+meanwhile keeps neither result nor edits lost. Test is not Save —
+backing out cancels, token included. A catalog add that finishes
+after you left completes quietly instead of hijacking the screen.
+
+Web search sends a query, never the message: code fences and quoted
+walls dropped, keys, tokens and addresses removed, the actual
+question preferred, hard cap, enforced again where the request is
+built (URLs included). "Searched with" needs evidence for OpenRouter
+too — a search or citation event, or real sources; a plugin tool call
+is not proof of a search.
+
+Regenerate and Edit keep the old chat until the new reply lands
+successfully — on screen the proposal streams, but every save writes
+the previous messages, so offline, a timeout, a context rejection,
+Stop or the app being killed mid-reply restores the old reply and, for
+an edit, everything after it. And a slow model switch is explained:
+after a few seconds of silence, typed and live, "Still waiting — 12s.
+Your computer may be loading the model…", with no false timeout.
+
+620 checks.
+
+## 0.4.1 (versionCode 14)
+Camera zoom and flip fixes from device testing. The app itself never
+zooms any more: native WebView zoom was already off, so the viewport is
+locked too (user-scalable=no), touch-action allows panning only,
+multi-touch moves are withheld from the browser, overview rescaling is
+off, and the keyboard sizing ignores visual-viewport scale (a magnified
+viewport used to shrink the whole app with black space below). The
+sealed code preview, a separate WebView, keeps its zoom. The one
+zoomable thing is the live camera preview, only while the camera is on:
+pinch for real track zoom where the phone offers one (coalesced
+applyConstraints, digital fallback if it refuses), otherwise a centred
+digital zoom to 5x, with a fading zoom pill, double-tap for 1x, and a
+reset on flip/off. The snapshot sent to the model is cropped to the
+framing on screen (cover crop divided by digital zoom; track zoom is
+already in the frame). Flipping cameras is smooth: the last frame is
+held exactly over the preview while the old stream stops and the new
+camera opens underneath (Android still refuses a second camera), then
+crossfaded away once the new feed is really playing, with the same
+serialized flips, fallback and plain note as before — no black screen,
+no layout jump. Same storage and signing key. 545 checks.
+
+## 0.4.0 (versionCode 13)
+Plugins & MCP tools. A real MCP client over Streamable HTTP in the app:
+initialize with protocol negotiation, notifications/initialized,
+tools/list with cursors, tools/call, JSON and SSE answers (an SSE stream
+is closed once our response arrives, so a server holding it open cannot
+hold the chat), Mcp-Session-Id kept and resent with one re-initialize on
+expiry, same-origin-only redirects so a token is never carried elsewhere,
+timeouts and plain errors. The native bridge now returns a whitelist of
+response headers (content type, MCP session, location) — chat streaming
+and the sealed preview are untouched. Settings gets a searchable plugins
+catalog in categories: one-tap Context7, DeepWiki, Hugging Face,
+Cloudflare Docs and Astro Docs (all five verified live against the real
+servers during development, including a real Context7 tool call); GitHub
+and Supabase with the user's own token (Supabase read-only by default);
+a guided your-own-computer entry and any custom Streamable HTTP server,
+with optional bearer token, extra headers, test/refresh and per-tool
+switches; Vercel, Notion and Sentry listed plainly as needing OAuth sign-in,
+with no dead button. No invented integrations.
+
+Permissions are the heart of it: by default a sheet before every tool
+call (plugin, tool, arguments, destination) with Allow once / Allow for
+this chat / Deny / Stop, an optional once-per-tool-per-chat mode, and no
+silent always-allow anywhere. Denials tell the model plainly with no
+retry loop; results are labelled untrusted data, capped for the model
+and for phone storage; six plugin steps per reply, then one tool-free
+round so the reply still ends in an answer. Tool calling in typed chat:
+streaming tool_call fragments reassembled by index and non-streaming
+answers too, sanitised unique wire names mapped back exactly, activity
+cards in the chat, Stop cancels the loop, a provider refusing tools gets
+one plain fallback, and past tool turns replay as flattened text so
+chats stay valid across providers and model swaps. Plugins are per-chat
+(on by default once added, with a pill), per-assistant, and off in live
+talk on purpose; with Unsloth they take precedence over its server-side
+web search for that reply (enable_tools:false), said under the reply.
+Additive schema only (plugins, chat plugins/grants, permission mode,
+assistant plugins, message tool activity); same prizora.v1 storage and
+signing key. 496 checks, including a simulated MCP server (SSE and JSON,
+sessions, expiry, 401), permission allow/deny/grant, the loop, limits,
+fallbacks and token isolation.
+
+## 0.3.1 (versionCode 12)
+Assistant provider fix, reported from device testing. A new assistant
+(blank or template) started at "No preference" in 0.3.0, throwing away
+the provider and model the user was already chatting with; it now starts
+on the current chat's connection and model (then the default, then a lone
+connection), while editing keeps exactly what was saved. Native
+<select> dropdowns for connection and model are replaced with in-app
+pickers that set form state directly, show the detected provider type
+("Add your own provider · Remote Unsloth"), keep typed name/instructions
+through every tap, and keep the form's scroll position. An explicitly
+chosen model is always applied when a chat starts, even if a local
+server's last list only showed the model it had loaded. 409 checks.
+Same storage and signing key.
+
+## 0.3.0 (versionCode 11)
+Custom assistants and a code preview you can actually find.
+
+Assistants: saved presets with a name, spectrum colour and icon,
+instructions, a preferred connection and model, thinking effort, Fast
+and web search — created from scratch or from four neutral templates
+(Coder, Everyday, Writing helper, Explain simply; nothing is added
+until you save it). One tap in the drawer, the start screen or Settings
+starts a chat with one; the + options switch or remove it mid-chat.
+Applying an assistant writes the chat's own model/thinking/Fast/search
+fields, never the global defaults, so a Coder chat cannot hijack plain
+new chats and anything can still be changed per chat. Instructions go
+with every typed and live-talk message, alongside memory, with the
+spoken-style rule still on top in live talk. A connection or model that
+is gone falls back to the chat's current model with a plain note. Chats
+keep a snapshot of name, colour and instructions, so deleting an
+assistant never breaks or silently changes old chats; while it exists,
+edits to its instructions reach its chats. Prizora has no temperature
+setting, so assistants do not pretend to have one.
+
+Code preview: the old Preview button only appeared when a fence was
+labelled exactly html/htm/css/js/javascript — unlabeled HTML became
+"code" and was never looked at, SVG/XML/markdown and aliases had
+nothing, ```html index.html was not recognised as a fence, and when the
+button did appear it was one small text button among Save/Copy. Now
+previewable code gets clear Code | Preview tabs: HTML with or without a
+doctype, unlabeled HTML sniffed from the code itself, HTML+CSS+JS in one
+reply combined into one page (relative style.css/script.js dropped,
+public CDNs kept), standalone JS with visible console output, CSS over
+demo markup, SVG, and rendered markdown. Python and friends keep
+Copy/Save only. The tab appears when a block finishes streaming, never
+mid-fence. The preview screen keeps every 0.2.3 seal (separate WebView,
+no JavaScript bridge, no app storage or keys, private/LAN/Tailscale
+blocked, public CDNs allowed) and adds Reload, Copy code, Save, a
+console error strip heard natively in onConsoleMessage, and "Ask model
+to fix", which puts the error in the chat composer for you to review —
+never auto-sent. Additive schema only (assistants, chat assistantId and
+snapshot); same prizora.v1 storage and signing key. 398 checks.
+
+## 0.2.8 (versionCode 10)
+Button spacing polish, and the first release delivered through the
+in-app updater. One shared .btnstack gap (11px) for stacked buttons,
+plus a sibling safety rule so a button placed straight after another
+can never touch it again (the model picker's Fetch / Type a model name
+buttons did); gapped containers opt out so nothing double-spaces.
+Model picker section gap tightened, and the context label in model
+subtitles no longer breaks mid-word.
+
+## 0.2.7 (versionCode 9)
+In-app updates from GitHub Releases: Settings > App updates with current
+version, manual Check for updates, and optional once-a-day check on open.
+One request to GitHub's releases API, nothing about the user sent. Newer
+releases show version, notes and size; the APK downloads natively with
+progress, is size- and package-checked, and opens Android's install
+prompt (same signing key required by Android). Plain messages when no
+release exists yet, offline, or rate-limited; a new version is announced
+once, never nagged. 291 checks.
+
+## 0.2.6 (versionCode 8)
+Model fetch + curation + rename,  Fetch models /
+Manage models on the connection screen (and from the picker) calls
+GET /models with the connection key, Add/Added toggles with search,
+Add all/None, manual add by name. Additive schema per connection:
+savedModels [{id, displayName?}] + modelsCurated; uncurated
+connections keep the full server list exactly as before. Curated
+picker shows the user's list even offline; a selected model removed
+mid-chat stays until another is picked; models missing from a fresh
+fetch are kept and labelled, never deleted; "show all server models
+again" escape hatch keeps names. Display names everywhere user-facing
+(picker, header, live, drawer, messages, notifications); real id
+still sent and drives brand detection. 240 checks.
+
+## 0.2.5 (versionCode 7)
+Proper scrolling fix (on a test device: send flew up/down, finish snapped).
+Cause: `scroll-behavior:smooth` animated programmatic jumps, and full
+renders on send (twice) and finish recreated the scroll container at
+the top. Now the scroll container stays alive: user message and pending
+reply append in place, finished reply patches in place (open reasoning
+box kept), only meter/pills/composer buttons re-render so textarea
+focus/keyboard survive. Pinned-to-bottom is state from the user's own
+scrolling (hysteresis, touch pauses following, jump-to-latest button);
+stream follows instantly only while pinned, readers are never yanked.
+Action rows are disabled while busy, never stripped. Unavoidable full
+renders (chat switch, edit, condense, settings return) position
+instantly before paint, anchored by message. 210 checks.
+
+## 0.2.4 (versionCode 6)
+Black-flash fix (typed chat on a test device). Cause: `.msg` had a 250ms
+`rise` entry animation starting at opacity 0, while streaming replaced
+the reply node every 120ms and full renders at send/finish rebuilt
+every message — the fade restarted faster than it could finish.
+Messages have no entry animation now; the streaming reply is patched
+in place (node, header, thinking dots and open reasoning box persist,
+only changed parts update, unchanged HTML repaints nothing). Live talk
+hardened too: captions/partials coalesced to ~12 repaints/sec (speech
+clauses immediate), unchanged phase/captions not rewritten, rms meter
+throttled, spectrum bars animate transform instead of height.
+WebView/window background already matched the app (#0B0B12). Streaming
+save stays 1.5s (mid-stream recovery kept). 187 checks.
+
+## 0.2.3 (versionCode 5)
+Full bug scan. Reported issues: model told the live-camera snapshot is a
+fresh camera view (no "I can't see live view"); camera flip stops the old
+stream before opening the other camera, works in every call state. Plus
+~30 audit fixes: sealed native PreviewActivity (iframe could reach the
+bridge), stale recognizer sessions, transient ERROR_CLIENT, auto-compact
+repeat, streaming persistence/pending cleanup, corrupt-data salvage,
+per-service search keys, provider-dropdown URL, Tailscale/LAN scheme
+guessing, 422 retry, honest search label, timeouts, clipboard sensitive.
+179 checks. Same storage/signing.
+
+## 0.2.2 (versionCode 4)
+No notes for this version survive in this repository; the entry is
+kept so the version history has no silent gap.
+(Entry restored in 0.99.23.)
+
+## 0.2.1 (versionCode 3)
+Bug fixes from device testing: Done talking owns the turn (final,
+silence/800ms partial, no-match error, or end-only all send heard words;
+empty gives feedback; native partials include unstable tail), and
+provider detection regardless of chosen type (sk-unsloth- keys,
+unsloth/ model ids, exact cloud hosts) so a Custom-added Unsloth gets
+native web search and thinking fields. Provider type editable in the
+connection form, with detected note. Same storage/signing. 137 checks.
+
+## V2 (0.2.0, versionCode 2)
+Full web parity: live talk (native SpeechRecognizer + TextToSpeech, prism
+call screen, camera snapshots via getUserMedia, voice search), photo
+attachments, memory, condense + auto-compact (50-90%), context meter +
+tokens/sec, web search modes (Auto / Provider's own / Tavily-Brave-Serper-
+SearXNG; no server built-in on Android), chat search/pinning/export, code
+copy/save/sealed preview, clean composer + grouped settings, dictation,
+optional reply notifications. Permissions now also RECORD_AUDIO, CAMERA,
+POST_NOTIFICATIONS. Same prizora.v1 storage, same debug keystore — updates
+over 0.1.0 keeping connections/chats/keys. Tests: tests/prizora.test.js
+(119 checks). Remaining: agents/tools (removed on purpose), system prompt
+presets, Play release work.
+
+## V1 (0.1.0, versionCode 1)
+First-run setup; multiple connections (OpenAI, Anthropic, Gemini, OpenRouter,
+DeepSeek, Remote Unsloth, llama.cpp, Ollama, custom) with device-only keys;
+model picker grouped by connection + manual entry; saved chats on device;
+streaming replies with stop, thinking display, markdown/code/copy,
+edit/regenerate, thinking effort + Fast answer; Unsloth native web search
+with sources when detectable; brand marks by model; settings + privacy note.
+All provider traffic goes through the native HTTP bridge (no browser CORS).
+
+## Install (sideload)
+Copy Prizora.apk to the phone, tap it, allow "install unknown apps" for the
+app you opened it from if Android asks, then Install. Updates install over
+the top as long as they are signed with the same debug keystore.

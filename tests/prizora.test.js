@@ -1658,7 +1658,7 @@ console.log("plugins: catalog honesty + pure MCP helpers");
   eq(cat("deepwiki").url,"https://mcp.deepwiki.com/mcp","DeepWiki address as verified");
   eq(cat("cloudflare-docs").url,"https://docs.mcp.cloudflare.com/mcp","Cloudflare Docs address");
   eq(cat("huggingface").url,"https://huggingface.co/mcp","Hugging Face address");
-  eq(cat("github").url,"https://api.githubcopilot.com/mcp/","GitHub address, trailing slash kept");
+  eq(cat("github").url,"https://api.githubcopilot.com/mcp/readonly","GitHub starts read-only");
   ok(cat("supabase").url.includes("read_only=true"),"Supabase starts read-only, on purpose");
   ok(!P.PLUGIN_CATALOG.some(e=>/exa/i.test(e.name)),
      "no Exa: its no-auth story was not solid enough to ship");
@@ -4826,8 +4826,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="81"/.test(manifest) && /versionName="0\.99\.22"/.test(manifest),
-     "0.99.22, versionCode 81");
+  ok(/versionCode="82"/.test(manifest) && /versionName="0\.99\.23"/.test(manifest),
+     "0.99.23, versionCode 82");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -8464,6 +8464,118 @@ console.log("audit batch 8");
      "batch8: transparent photos flatten white, order kept");
   ok(/unicode-bidi:plaintext/.test(html),
      "batch8: RTL message text gets plaintext bidi");
+}
+
+
+console.log("batch 9: docs/copy honesty, catalogs, brands, context, defaults");
+{
+  /* Brand detection: runtimes are not Meta, new families get marks. */
+  eq(P.detectBrand("ollama"), "generic", "batch9: Ollama is not Meta");
+  eq(P.detectBrand("llama.cpp"), "generic", "batch9: llama.cpp is not Meta");
+  eq(P.detectBrand("llama3.2:3b"), "meta", "batch9: a real Llama still matches");
+  eq(P.detectBrand("meta-llama/Llama-3.1-8B"), "meta", "batch9: meta-llama matches");
+  eq(P.detectBrand("phi"), "microsoft", "batch9: bare phi is Microsoft");
+  eq(P.detectBrand("qvq-max"), "qwen", "batch9: qvq is Qwen");
+  eq(P.detectBrand("voxtral-small"), "mistral", "batch9: voxtral is Mistral");
+  eq(P.detectBrand("grok-4"), "xai", "batch9: grok is xAI");
+  eq(P.detectBrand("moonshotai/kimi-k2"), "moonshot", "batch9: kimi is Moonshot");
+  eq(P.detectBrand("z-ai/glm-4.6"), "zhipu", "batch9: glm is Zhipu");
+  eq(P.detectBrand("command-a-03-2025"), "cohere", "batch9: command-a is Cohere");
+  eq(P.detectBrand("codex-mini-latest"), "openai", "batch9: codex is OpenAI");
+  eq(P.detectBrand("dolphin-phi"), "microsoft", "batch9: dolphin-phi boundary holds");
+  eq(P.detectBrand("philosophy-101"), "generic", "batch9: philosophy is not phi");
+
+  /* Context limits: smallest reported wins, storage cap agrees. */
+  eq(P.contextLimitFromModel({context_length:262144, max_input_tokens:131072}),
+     131072, "batch9: smaller max_input_tokens beats the headline");
+  eq(P.contextLimitFromModel({loaded_context_length:32768, max_context_length:262144}),
+     32768, "batch9: loaded context is the served limit");
+  eq(P.contextLimitFromModel({contextWindow:128000}), 128000,
+     "batch9: camelCase contextWindow is read");
+  eq(P.contextLimitFromModel({context_length:50000000}), null,
+     "batch9: a limit storage would drop is not promised");
+  eq(P.parseModelMeta([{id:"m",context_length:128000},{id:"m",context_length:32768}]),
+     {m:32768}, "batch9: duplicated model id keeps the smaller limit");
+
+  /* Provider catalog: documented addresses, localhost trap named. */
+  const prov=id=>P.PROVIDERS.find(x=>x.id===id);
+  eq(prov("deepseek").url, "https://api.deepseek.com",
+     "batch9: DeepSeek default is the documented bare host");
+  eq(prov("anthropic").url, "https://api.anthropic.com/v1", "batch9: Anthropic address");
+  eq(prov("gemini").url, "https://generativelanguage.googleapis.com/v1beta/openai",
+     "batch9: Gemini address");
+  ok(/localhost means this phone/.test(prov("ollama").urlHint) &&
+     /localhost means this phone/.test(prov("llamacpp").urlHint),
+     "batch9: local providers warn localhost is the phone");
+  ok(P.PROVIDERS.every(x=>x.name && x.blurb && x.key),
+     "batch9: every provider card is complete");
+
+  /* Plugin catalog honesty. */
+  const cat9=id=>P.PLUGIN_CATALOG.find(e=>e.id===id);
+  ok(/read-only/.test(cat9("github").notes) && /remove \/readonly/.test(cat9("github").notes),
+     "batch9: GitHub notes explain the read-only start");
+  ok(/browser sign-in \(OAuth\)/.test(cat9("supabase").notes),
+     "batch9: Supabase notes name the OAuth route Prizora cannot do");
+  ok(/anonymous allowance can run out/.test(cat9("context7").notes),
+     "batch9: Context7 anonymous allowance is not promised forever");
+  ok(P.PLUGIN_CATALOG.every(e=>e.cat && e.name && e.d &&
+       (e.auth==="oauth" || e.auth==="custom" || /^https:\/\//.test(e.url))),
+     "batch9: every catalog entry is complete and https where fixed");
+
+  /* Templates: neutral, plugins off, duplicate keeps its copy. */
+  ok(P.ASSISTANT_TEMPLATES.every(x=>x.plugins===false && x.search===false),
+     "batch9: templates start with search and plugins off");
+  ok(P.ASSISTANT_TEMPLATES.every(x=>
+       P.ASSISTANT_COLORS.some(c=>c.id===x.color) &&
+       P.ASSISTANT_ICONS.includes(x.icon)),
+     "batch9: template colours and icons exist");
+  const dup=P.duplicateAssistant({id:"a",name:"x".repeat(60),instructions:"hi"}, "b", 1);
+  ok(/ copy$/.test(dup.name) && dup.name.length<=60,
+     "batch9: duplicating a long name keeps the copy suffix");
+
+  /* Defaults for a stranger, and poisoned nested settings. */
+  const def=P.defaultSettings();
+  ok(def.webSearch===false && def.pluginPermissions==="ask" &&
+     def.notifications===false && def.thinking==="medium" &&
+     def.autoCompact===true && def.autoCompactPct===75 &&
+     def.voice.source==="phone" && def.searchService.apiKey==="",
+     "batch9: first-run defaults are the quiet ones");
+  const mig=P.migrateDB({connections:[],chats:[],settings:{
+    voice:[], searchService:[], updates:[], phoneAccess:[],
+    contextLimits:[], modelContexts:{m:99999999}}});
+  ok(!Array.isArray(mig.settings.voice) && mig.settings.voice.rate===1 &&
+     !Array.isArray(mig.settings.searchService) &&
+     !Array.isArray(mig.settings.contextLimits) &&
+     mig.settings.phoneAccess.photos===true &&
+     mig.settings.modelContexts.m===undefined,
+     "batch9: array-shaped settings are rebuilt, oversize limits dropped");
+  const mig2=P.migrateDB({connections:[],chats:[],settings:{
+    phoneAccess:{sms:true, evil:true}}});
+  ok(mig2.settings.phoneAccess.sms===true &&
+     !("evil" in mig2.settings.phoneAccess),
+     "batch9: unknown phone-access switches are dropped");
+  ok(JSON.parse(JSON.stringify(mig)).settings.voice.rate===1,
+     "batch9: rebuilt settings survive a save round-trip");
+
+  /* Copy honesty pins: stored, not "stay"; version agrees everywhere. */
+  const readme=fs.readFileSync(path.join(__dirname,"../README.md"),"utf8");
+  const changelog=fs.readFileSync(path.join(__dirname,"../CHANGELOG.md"),"utf8");
+  const manifest9=fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
+  ok(!/never leave your phone|half a megabyte|has no\n  calendar/.test(readme) &&
+     /stored on your phone/.test(readme) && /under a megabyte/.test(readme),
+     "batch9: README copy matches the app");
+  ok(!/Keys and chats stay on this device|live only on this device/.test(html) &&
+     /stored only on this device/.test(html),
+     "batch9: in-app copy says stored, not stay");
+  const vName=manifest9.match(/versionName="([^"]+)"/)[1];
+  ok(html.includes('var VERSION = "'+vName+'"') &&
+     changelog.startsWith("# Prizora changelog\n\n## "+vName+" "),
+     "batch9: manifest, VERSION fallback and changelog agree");
+  const codes=[...changelog.matchAll(/^## .*versionCode (\d+)\)/gm)].map(m=>+m[1]);
+  ok(codes.every((c,i)=>i===0 || c<codes[i-1]) && codes[codes.length-1]===1,
+     "batch9: changelog is newest-first with no silent gaps at the ends");
+  ok(!/2026-12-25T18:00/.test(html) && /YYYY-MM-DDTHH:MM/.test(html),
+     "batch9: calendar example is a placeholder, not a real date");
 }
 
 console.log(`\n${n} checks passed`);

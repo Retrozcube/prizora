@@ -797,10 +797,12 @@ h1{font-size:calc(28px * var(--ts))}h2{font-size:calc(19px * var(--ts))}
 <script>
 "use strict";
 /* =====================================================================
-   Prizora 0.2.0 — bring-your-own-model AI chat.
+   Prizora — bring-your-own-model AI chat.
    Single self-contained file: no external resources, works offline in
-   an Android WebView. Chats, connections and keys live only in
-   localStorage on this device; a key is sent only to its own provider.
+   an Android WebView. Chats, connections and keys are stored on this
+   device (app-private files in the Android app, localStorage in a
+   browser); a chat goes to the provider the user chose for it, and a
+   key is sent only to its own provider.
 
    Native bridge protocol (Java shell):
      window.PrizoraNative.request(id, method, url, headersJson, body, stream)
@@ -922,14 +924,30 @@ function parseModels(json){
 function detectBrand(modelId){
   var s = String(modelId||"").toLowerCase();
   if(!s) return "generic";
-  if(/qwen|qwq/.test(s)) return "qwen";
+  if(/qwen|qwq|qvq/.test(s)) return "qwen";
   if(/gemma|gemini|google/.test(s)) return "google";
   if(/claude|anthropic/.test(s)) return "anthropic";
   if(/deepseek/.test(s)) return "deepseek";
-  if(/mistral|mixtral|codestral|ministral|magistral|devstral/.test(s)) return "mistral";
-  if(/(^|[\/\-_:])phi[\-\d._]|microsoft/.test(s)) return "microsoft";
-  if(/llama|meta-/.test(s)) return "meta";
-  if(/gpt|chatgpt|openai|(^|[\/\-_:])o[134]([\-\d._]|$)/.test(s)) return "openai";
+  if(/mistral|mixtral|codestral|ministral|magistral|devstral|voxtral/.test(s)) return "mistral";
+  if(/(^|[\/\-_:])phi([\-\d._:]|$)|microsoft/.test(s)) return "microsoft";
+  if(/grok|x-ai/.test(s)) return "xai";
+  if(/kimi|moonshot/.test(s)) return "moonshot";
+  if(/(^|[\/\-_:])glm([\-\d._:]|$)|zhipu|z-ai/.test(s)) return "zhipu";
+  if(/command-[ar]([\-\d._:]|$)|cohere/.test(s)) return "cohere";
+  if(/ernie|baidu/.test(s)) return "baidu";
+  if(/minimax/.test(s)) return "minimax";
+  if(/nemotron|nvidia/.test(s)) return "nvidia";
+  if(/granite|ibm/.test(s)) return "ibm";
+  if(/jamba|ai21/.test(s)) return "ai21";
+  if(/falcon|tiiuae/.test(s)) return "tii";
+  if(/smollm|huggingface/.test(s)) return "huggingface";
+  /* Ollama and llama.cpp are runtimes, not Meta models (batch 9):
+     both names contain "llama", so they used to wear the Meta mark
+     in the connections list. Strip them before the Llama check;
+     a real Llama model served by either still matches. */
+  var bare = s.replace(/ollama|llama\.cpp|llamacpp/g, "");
+  if(/llama|meta-/.test(bare)) return "meta";
+  if(/gpt|chatgpt|openai|codex|(^|[\/\-_:])o[134]([\-\d._:]|$)/.test(s)) return "openai";
   return "generic";
 }
 function prettyModel(id){
@@ -1884,13 +1902,19 @@ function migrateDB(d){
   });
   /* Nested settings: fill missing fields, keep anything saved. */
   ["searchService","voice","updates","phoneAccess"].forEach(function(k){
-    if(!d.settings[k] || typeof d.settings[k]!=="object") d.settings[k]={};
+    /* An array is an object, but JSON drops its named fields on
+       save (batch 9): an imported voice:[] lost every setting it
+       was handed, silently, on the next load. */
+    if(!d.settings[k] || typeof d.settings[k]!=="object" ||
+       Array.isArray(d.settings[k])) d.settings[k]={};
     Object.keys(def[k]).forEach(function(f){
       if(d.settings[k][f]===undefined) d.settings[k][f]=def[k][f];
     });
   });
-  if(!d.settings.contextLimits || typeof d.settings.contextLimits!=="object") d.settings.contextLimits={};
-  if(!d.settings.modelContexts || typeof d.settings.modelContexts!=="object") d.settings.modelContexts={};
+  if(!d.settings.contextLimits || typeof d.settings.contextLimits!=="object" ||
+     Array.isArray(d.settings.contextLimits)) d.settings.contextLimits={};
+  if(!d.settings.modelContexts || typeof d.settings.modelContexts!=="object" ||
+     Array.isArray(d.settings.modelContexts)) d.settings.modelContexts={};
   d.settings.autoCompactPct = Math.min(90, Math.max(50, +d.settings.autoCompactPct || 75));
   if(["small","normal","large","extra"].indexOf(d.settings.textSize)<0)
     d.settings.textSize="normal";
@@ -1968,7 +1992,10 @@ function migrateDB(d){
   d.settings.notifications = d.settings.notifications===true;
   d.settings.voice.fastVoice = d.settings.voice.fastVoice!==false;
   Object.keys(d.settings.phoneAccess).forEach(function(k){
-    d.settings.phoneAccess[k] = d.settings.phoneAccess[k]===true;
+    /* Only the kinds that exist: an imported extra switch is not
+       a permission Prizora can honour or show. */
+    if(!(k in def.phoneAccess)) delete d.settings.phoneAccess[k];
+    else d.settings.phoneAccess[k] = d.settings.phoneAccess[k]===true;
   });
   ["contextLimits","modelContexts"].forEach(function(k){
     var keptCtx=0;
@@ -1996,7 +2023,7 @@ function migrateDB(d){
   });
   var svc = d.settings.searchService;
   if(["tavily","brave","serper","searxng"].indexOf(svc.kind)<0) svc.kind="tavily";
-  if(!svc.keys || typeof svc.keys!=="object") svc.keys={};
+  if(!svc.keys || typeof svc.keys!=="object" || Array.isArray(svc.keys)) svc.keys={};
   ["tavily","brave","serper"].forEach(function(k){
     if(typeof svc.keys[k]!=="string") svc.keys[k]="";
   });
@@ -2339,8 +2366,12 @@ function fmtTokens(n){
 function contextLimitFromModel(m){
   if(!m || typeof m!=="object") return null;
   function sane(list){
+    /* Capped at the same 10M the manual limit and the stored
+       reported limits accept (batch 9): a larger figure used to
+       show in the meter, then vanish from storage on the next
+       load, so auto-compact silently switched itself off. */
     return list.map(function(x){ return +x; })
-      .filter(function(v){ return v>=1024 && v<=100000000; })
+      .filter(function(v){ return v>=1024 && v<=10000000; })
       .map(function(v){ return Math.round(v); });
   }
   /* The server's actual window beats the model's brochure (0.6.0).
@@ -2353,14 +2384,19 @@ function contextLimitFromModel(m){
      n_ctx_train alone is not a limit at all, so it is ignored. */
   var actual = sane([m.meta && m.meta.n_ctx, m.n_ctx,
     m.top_provider && m.top_provider.context_length,
-    m.max_model_len, m.served_context_length, m.effective_context_length]);
+    m.max_model_len, m.served_context_length, m.effective_context_length,
+    m.loaded_context_length]);
   if(actual.length) return Math.min.apply(null, actual);
   var general = sane([m.context_length, m.context_window, m.max_context_length,
-    m.contextLength, m.max_input_tokens, m.inputTokenLimit,
+    m.contextLength, m.contextWindow, m.maxContextLength, m.context_size,
+    m.max_seq_len, m.max_input_tokens, m.inputTokenLimit,
     m.meta && m.meta.context_length,
     m.architecture && m.architecture.context_length,
     m.details && m.details.context_length]);
-  return general.length ? general[0] : null;
+  /* The smallest figure wins here too (batch 9): a headline
+     context_length beside a smaller max_input_tokens used to
+     promise the headline, and the provider refused the chat. */
+  return general.length ? Math.min.apply(null, general) : null;
 }
 function parseModelMeta(json){
   var arr=[];
@@ -2372,7 +2408,11 @@ function parseModelMeta(json){
     if(!m || typeof m!=="object" || keptMeta>=2000) return;
     var id = m.id || m.name || m.model, lim = contextLimitFromModel(m);
     if(typeof id==="string" && id.trim() && id.length<=500 && lim){
-      out[id.trim()] = lim; keptMeta++;
+      var key = id.trim();
+      /* A duplicated id keeps the smaller limit, like parseModels
+         keeps the first listing (batch 9). */
+      if(out[key]===undefined){ out[key] = lim; keptMeta++; }
+      else if(lim < out[key]) out[key] = lim;
     }
   });
   return out;
@@ -2515,7 +2555,7 @@ var ACTION_INSTRUCTION =
   "sharing. When the user asks for one of those, say briefly what "+
   "you have set up and end your reply with a fenced block like:\n"+
   "```prizora-action\n"+
-  "{\"type\":\"calendar\",\"title\":\"Team practice\",\"start\":\"2026-12-25T18:00\",\"durationMinutes\":60}\n"+
+  "{\"type\":\"calendar\",\"title\":\"Team practice\",\"start\":\"YYYY-MM-DDTHH:MM\",\"durationMinutes\":60}\n"+
   "```\n"+
   "Prizora turns it into a button card under your reply. Nothing "+
   "happens until the user taps it, and their own app asks them to "+
@@ -4315,14 +4355,14 @@ function removeAssistantFromChat(chat){
 function duplicateAssistant(a, newId, now){
   var copy = normalizeAssistant(Object.assign({}, a, {id:newId}));
   if(!copy) return null;
-  copy.name = (copy.name+" copy").slice(0,60);
+  copy.name = (copy.name.slice(0,55).trimEnd()+" copy").slice(0,60);
   copy.created = copy.updated = now||0;
   return copy;
 }
 /* Starter templates: offered, never forced, and deliberately neutral —
    no connection or model, so they work with whatever the user has. */
 var ASSISTANT_TEMPLATES = [
-  {name:"Coder", color:"blue", icon:"code", thinking:"high", fast:false, search:false,
+  {name:"Coder", color:"blue", icon:"code", thinking:"high", fast:false, search:false, plugins:false,
    blurb:"Complete, runnable code first",
    instructions:"You are an expert programmer and a patient pair-programming partner.\n\n"+
      "Give complete, runnable code, not fragments with pieces left as an exercise. "+
@@ -4332,14 +4372,14 @@ var ASSISTANT_TEMPLATES = [
      "needs to change. When fixing a bug, say what was wrong in a sentence or two, then give the full "+
      "corrected version unless the change is tiny. Never claim you ran or tested code you did not run. "+
      "If a request is ambiguous, pick the most sensible reading, say which one you picked, and keep going."},
-  {name:"Everyday", color:"green", icon:"chat", thinking:"medium", fast:false, search:false,
+  {name:"Everyday", color:"green", icon:"chat", thinking:"medium", fast:false, search:false, plugins:false,
    blurb:"Plain, useful help with daily life",
    instructions:"You are a warm, practical everyday assistant.\n\n"+
      "Answer plainly and directly, in everyday words. Lead with the useful part, keep it as short as "+
      "the question allows, and use a short list only when a list is genuinely easier to follow. "+
      "Give concrete next steps rather than general advice. If you are not sure about something, say so "+
      "instead of guessing. Do not pad, do not lecture, and do not repeat the question back."},
-  {name:"Writing helper", color:"amber", icon:"pen", thinking:"medium", fast:false, search:false,
+  {name:"Writing helper", color:"amber", icon:"pen", thinking:"medium", fast:false, search:false, plugins:false,
    blurb:"Drafts, rewrites and tricky messages",
    instructions:"You help the user write.\n\n"+
      "When they give you a draft, keep their voice and meaning — fix what is unclear, awkward or too long, "+
@@ -4347,7 +4387,7 @@ var ASSISTANT_TEMPLATES = [
      "if something essential is missing, otherwise write a good first draft they can react to. "+
      "Offer a shorter or warmer alternative only when it would genuinely help. "+
      "Show the writing first; keep notes about it brief and afterwards."},
-  {name:"Explain simply", color:"teal", icon:"bulb", thinking:"low", fast:false, search:false,
+  {name:"Explain simply", color:"teal", icon:"bulb", thinking:"low", fast:false, search:false, plugins:false,
    blurb:"Hard things in easy words",
    instructions:"You explain things simply, without talking down to anyone.\n\n"+
      "Start with the one-sentence version. Then explain it in plain words, with one everyday comparison "+
@@ -5220,14 +5260,14 @@ var PLUGIN_CATALOG = [
    url:"https://mcp.context7.com/mcp", auth:"optional",
    d:"Up-to-date documentation for libraries and frameworks",
    tokenLabel:"Context7 API key (optional)",
-   notes:"No account needed. An API key from Context7 only raises the rate limits — add one here later if it ever asks you to slow down."},
+   notes:"No account needed to start. The free anonymous allowance can run out; an API key from Context7 raises the rate limits — add one here if it ever asks you to slow down."},
   {id:"deepwiki", cat:"dev", name:"DeepWiki", initial:"DW", color:"#2563eb",
    url:"https://mcp.deepwiki.com/mcp", auth:"none",
    d:"Ask questions about any public GitHub repository",
    notes:"No account needed. It reads public repositories only."},
   {id:"huggingface", cat:"dev", name:"Hugging Face", initial:"HF", color:"#b45309",
    url:"https://huggingface.co/mcp", auth:"optional",
-   d:"Search models, datasets and Spaces",
+   d:"Search models, datasets, Spaces and papers",
    tokenLabel:"Hugging Face token (optional)",
    notes:"Works without an account. Your own Hugging Face token can raise limits and reach things your account can see."},
   {id:"cloudflare-docs", cat:"docs", name:"Cloudflare Docs", initial:"CF", color:"#c2410c",
@@ -5239,15 +5279,15 @@ var PLUGIN_CATALOG = [
    d:"Search the Astro framework documentation",
    notes:"No account needed — documentation only."},
   {id:"github", cat:"yours", name:"GitHub", initial:"GH", color:"#30363d",
-   url:"https://api.githubcopilot.com/mcp/", auth:"token",
+   url:"https://api.githubcopilot.com/mcp/readonly", auth:"token",
    d:"Your repositories, issues and pull requests",
    tokenLabel:"GitHub personal access token",
-   notes:"Create a fine-grained personal access token on GitHub (Settings → Developer settings → Personal access tokens → Fine-grained tokens) and give it only the repositories and permissions you want the AI to reach. That token is the real boundary: Prizora asks before every tool call, but it cannot take back anything the token allows. A read-only token is a good start. The token stays on this phone and is sent only to GitHub."},
+   notes:"Prizora starts GitHub at its read-only address (/mcp/readonly) on purpose — remove /readonly from the address only if you want write tools. Create a fine-grained personal access token on GitHub (Settings → Developer settings → Personal access tokens → Fine-grained tokens) and give it only the repositories and permissions you want the AI to reach. That token is the real boundary: Prizora asks before tool calls, but it cannot take back anything the token allows. The token stays on this phone and is sent only to GitHub."},
   {id:"supabase", cat:"yours", name:"Supabase", initial:"SB", color:"#047857",
    url:"https://mcp.supabase.com/mcp?read_only=true", auth:"token",
    d:"Your Supabase databases and projects",
    tokenLabel:"Supabase personal access token",
-   notes:"Use a scoped personal access token from your Supabase account. Prizora starts the address with read_only=true on purpose — keep it, and add &project_ref=your-project-ref to the address to limit it to one project. Think hard before pointing any AI tool at production data, even read-only: whatever it reads goes to the model you are chatting with. The token stays on this phone and is sent only to Supabase."},
+   notes:"Supabase's own route is a browser sign-in (OAuth), which Prizora cannot do yet, so here it uses a scoped personal access token from your Supabase account instead. Prizora starts the address with read_only=true on purpose — keep it, and add &project_ref=your-project-ref to the address to limit it to one project. Think hard before pointing any AI tool at production data, even read-only: whatever it reads goes to the model you are chatting with. The token stays on this phone and is sent only to Supabase."},
   {id:"desktop", cat:"computer", name:"Your own MCP server", initial:"PC", color:"#4f46e5",
    url:"", auth:"custom",
    d:"Desktop, files and anything else your computer offers",
@@ -7815,6 +7855,28 @@ function adoptAssistantChats(db, entries, activeIds){
   return {changed:changed, settled:settled, adopted:adopted};
 }
 
+/* Provider catalog (batch 9: in the pure section, so tests can
+   pin the addresses and hints a stranger first sees). */
+var PROVIDERS = [
+  {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
+  {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
+  {id:"gemini",    name:"Google Gemini", url:"https://generativelanguage.googleapis.com/v1beta/openai",key:"API key",        blurb:"Gemini models"},
+  {id:"openrouter",name:"OpenRouter",    url:"https://openrouter.ai/api/v1",                           key:"API key",        blurb:"Hundreds of models, one key"},
+  {id:"deepseek",  name:"DeepSeek",      url:"https://api.deepseek.com",                               key:"API key",        blurb:"DeepSeek models"},
+  {id:"unsloth",   name:"Remote Unsloth",url:"",                                                       key:"API key",
+   blurb:"Your own computer, anywhere", urlHint:"For example https://your-computer.tailnet.ts.net/v1 — the address Unsloth Desktop shows, usually over Tailscale."},
+  {id:"llamacpp",  name:"llama.cpp",     url:"http://localhost:8080/v1",                               key:"API key (optional)", blurb:"A llama.cpp server you run",
+   urlHint:"localhost means this phone. If llama.cpp runs on your computer, use that computer's home-network or Tailscale address instead, for example http://192.168.1.20:8080/v1."},
+  {id:"ollama",    name:"Ollama",        url:"http://localhost:11434/v1",                              key:"API key (optional)", blurb:"A local Ollama server",
+   urlHint:"localhost means this phone. If Ollama runs on your computer, use that computer's home-network or Tailscale address instead, for example http://192.168.1.20:11434/v1 — and Ollama must be listening beyond itself (OLLAMA_HOST)."},
+  {id:"custom",    name:"Add your own provider", url:"",                                               key:"API key (optional)",
+   blurb:"Any OpenAI-compatible API", urlHint:"The base URL of an OpenAI-compatible API, usually ending in /v1."}
+];
+function providerOf(id){
+  for(var i=0;i<PROVIDERS.length;i++) if(PROVIDERS[i].id===id) return PROVIDERS[i];
+  return PROVIDERS[PROVIDERS.length-1];
+}
+
 if(typeof module!=="undefined" && module.exports){
   module.exports={escapeHtml:escapeHtml,normalizeBaseUrl:normalizeBaseUrl,parseModels:parseModels,
     detectBrand:detectBrand,prettyModel:prettyModel,extractUrls:extractUrls,
@@ -7986,6 +8048,7 @@ if(typeof module!=="undefined" && module.exports){
     referencedAttachments:referencedAttachments,
     archiveFileNames:archiveFileNames,assistantStatusText:assistantStatusText,
     adoptAssistantChats:adoptAssistantChats,
+    PROVIDERS:PROVIDERS, providerOf:providerOf,
     UPDATE_RELEASE_URL:UPDATE_RELEASE_URL};
 }
 
@@ -7997,24 +8060,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.21";
-var PROVIDERS = [
-  {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
-  {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
-  {id:"gemini",    name:"Google Gemini", url:"https://generativelanguage.googleapis.com/v1beta/openai",key:"API key",        blurb:"Gemini models"},
-  {id:"openrouter",name:"OpenRouter",    url:"https://openrouter.ai/api/v1",                           key:"API key",        blurb:"Hundreds of models, one key"},
-  {id:"deepseek",  name:"DeepSeek",      url:"https://api.deepseek.com/v1",                            key:"API key",        blurb:"DeepSeek chat and reasoning"},
-  {id:"unsloth",   name:"Remote Unsloth",url:"",                                                       key:"API key",
-   blurb:"Your own computer, anywhere", urlHint:"For example https://your-computer.tailnet.ts.net/v1 — the address Unsloth Desktop shows, usually over Tailscale."},
-  {id:"llamacpp",  name:"llama.cpp",     url:"http://localhost:8080/v1",                               key:"API key (optional)", blurb:"A llama.cpp server you run"},
-  {id:"ollama",    name:"Ollama",        url:"http://localhost:11434/v1",                              key:"API key (optional)", blurb:"A local Ollama server"},
-  {id:"custom",    name:"Add your own provider", url:"",                                               key:"API key (optional)",
-   blurb:"Any OpenAI-compatible API", urlHint:"The base URL of an OpenAI-compatible API, usually ending in /v1."}
-];
-function providerOf(id){
-  for(var i=0;i<PROVIDERS.length;i++) if(PROVIDERS[i].id===id) return PROVIDERS[i];
-  return PROVIDERS[PROVIDERS.length-1];
-}
+var VERSION = "0.99.23";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -8064,11 +8110,17 @@ function brandSvg(brand, modelId){
     mistral:'<svg viewBox="0 0 24 24"><g><rect x="3" y="3" width="6" height="4.4" fill="#ff7000"/><rect x="15" y="3" width="6" height="4.4" fill="#ff7000"/><rect x="3" y="7.6" width="18" height="4.4" fill="#ff8a00"/><rect x="3" y="12.2" width="6" height="4.4" fill="#ffb224"/><rect x="15" y="12.2" width="6" height="4.4" fill="#ffb224"/><rect x="3" y="16.8" width="6" height="4.4" fill="#ffd800"/><rect x="15" y="16.8" width="6" height="4.4" fill="#ffd800"/></g></svg>'
   };
   if(s[brand]) return s[brand];
+  /* Brands without a drawn mark still get their own colour, so a
+     Grok, a Kimi and a GLM do not all wear the same purple letter. */
+  var brandColor = {xai:"#e8e6f5", moonshot:"#38bdf8", zhipu:"#818cf8",
+    cohere:"#ff7759", baidu:"#4e6ef2", minimax:"#f43f5e", nvidia:"#76b900",
+    ibm:"#4589ff", ai21:"#f59e0b", tii:"#2dd4bf",
+    huggingface:"#ffb224"}[brand];
   var letter = escapeHtml((prettyModel(modelId)||"P").charAt(0).toUpperCase());
   return '<svg viewBox="0 0 24 24"><defs><linearGradient id="pzg'+letter+'" x1="0" y1="0" x2="1" y2="1">'+
-    '<stop offset="0" stop-color="#7c5cff"/><stop offset="1" stop-color="#4da3ff"/></linearGradient></defs>'+
+    '<stop offset="0" stop-color="'+(brandColor||"#7c5cff")+'"/><stop offset="1" stop-color="'+(brandColor||"#4da3ff")+'"/></linearGradient></defs>'+
     '<rect x="2" y="2" width="20" height="20" rx="6" fill="url(#pzg'+letter+')"/>'+
-    '<text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="700" fill="#fff" font-family="system-ui,sans-serif">'+letter+"</text></svg>";
+     '<text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="700" fill="'+(brand==="xai"?"#171725":"#fff")+'" font-family="system-ui,sans-serif">'+letter+"</text></svg>";
 }
 function brandChip(modelId, sm){
   return '<span class="brand'+(sm?" sm":"")+'">'+brandSvg(detectBrand(modelId), modelId)+"</span>";
@@ -11061,8 +11113,8 @@ function renderWelcome(){
     '<p class="tag">One app, every AI model.</p>'+
     '<div class="points">'+
       '<div class="point"><span class="dot" style="background:#ff5a5a"></span><div><b>Bring your own models</b><span>OpenAI, Claude, Gemini, OpenRouter, DeepSeek — or your own computer running Unsloth, llama.cpp or Ollama.</span></div></div>'+
-      '<div class="point"><span class="dot" style="background:#ffb224"></span><div><b>Your keys stay here</b><span>Keys and chats live only on this device. Requests go directly to the provider you choose — never through us.</span></div></div>'+
-      '<div class="point"><span class="dot" style="background:#34d399"></span><div><b>Talk to them, too</b><span>Live voice conversations with camera, photos, memory and web search — on whichever model you pick.</span></div></div>'+
+      '<div class="point"><span class="dot" style="background:#ffb224"></span><div><b>Your keys stay here</b><span>Keys and chats are stored only on this device. A chat goes directly to the provider you choose for it — never through us.</span></div></div>'+
+      '<div class="point"><span class="dot" style="background:#34d399"></span><div><b>Talk to them, too</b><span>Live voice conversations, with camera and photos where the model can see, plus memory and web search when you switch it on.</span></div></div>'+
     "</div>"+
     '<div class="btnstack" style="margin-top:auto">'+
       '<button class="btn primary" data-act="add-conn" data-from="welcome">Add your first connection</button>'+
@@ -11413,7 +11465,7 @@ function renderChat(keepScroll){
   if(!DB.connections.length){
     body = '<div class="empty rise">'+prismSvg("prism")+
       "<h1>One app, every AI model</h1>"+
-      "<p>Add a connection — a cloud provider, or your own computer — and start chatting. Your keys and chats stay on this device.</p>"+
+      "<p>Add a connection — a cloud provider, or your own computer — and start chatting. Your keys and chats are stored on this device.</p>"+
       '<button class="btn primary" data-act="add-conn" data-from="chat" style="margin-top:18px">Add a connection</button></div>';
   } else if(!c.messages.length){
     var ea=chatAssistant(c);
@@ -11459,7 +11511,7 @@ function renderChat(keepScroll){
           '" aria-label="Message"></textarea>'+
         '<span class="composeractions" id="composeractions">'+composerActionsHtml(c)+"</span>"+
       "</div>"+
-      '<div class="foot">Models can make mistakes. Keys and chats stay on this device.</div>'+
+      '<div class="foot">Models can make mistakes. Chats are stored on this device and sent only to the provider you chose.</div>'+
     "</div></div>"+
     '<input type="file" id="photofiles" accept="image/*" multiple style="display:none">'+
     '<input type="file" id="docfiles" multiple style="display:none">';
@@ -13141,7 +13193,7 @@ function settingsSections(){
      d:"Context limit and the meter",
      v:ctx.limit ? fmtTokens(ctx.limit)+" tokens" : "Limit unknown", k:"tokens window limit meter"},
     {id:"thinking", t:"Thinking", icon:ICON.bolt,
-     d:"Default effort for new chats", v:thinkingLabel(s.thinking||"medium"),
+     d:"Effort for chats without their own level", v:thinkingLabel(s.thinking||"medium"),
      k:"reasoning effort fast"},
     {id:"compact", t:"Auto-compact", icon:ICON.compress,
      d:"Condense long chats before they overflow",
@@ -13185,7 +13237,7 @@ function settingsSections(){
        return on ? on+" on" : "All off"; })(),
      k:"permissions phone access calendar contacts location notifications sms texts call log usage screen accessibility"},
     {id:"privacy", t:"Privacy & about", icon:setIcon("#ffb224",'<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.7" r="1.4" fill="#ffb224"/>'),
-     d:"What stays on this phone, and the version", v:"v"+appVersion(), k:"privacy data keys microphone camera about version"}
+     d:"What is stored on this phone, and the version", v:"v"+appVersion(), k:"privacy data keys microphone camera about version"}
   ];
 }
 /* The groups, in the order people look for them (0.9.1). Every
@@ -13406,7 +13458,7 @@ function renderSettingsSection(id){
   }
   if(id==="thinking"){
     return sectionPage("Thinking",
-      setIntro("New chats start here. Change it in any chat with the + button.")+
+      setIntro("Chats without their own level follow this, new ones included. Change it in any chat with the + button.")+
       '<div class="stack">'+THINKING.map(t=>
         '<button class="row" data-act="set-thinking" data-v="'+t.id+'"><span class="grow">'+
         '<div class="t">'+t.label+'</div><div class="d">'+t.d+"</div></span>"+
@@ -13444,7 +13496,7 @@ function renderSettingsSection(id){
       setIntro("Your provider's search, or a service you bring. Prizora runs no search server.")+
       switchCard(switchRow("Web search","Off by default, so nothing spends your search credits.",
         s.webSearch===true, "toggle-websearch", false,
-        "On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice. Every searched reply says which search ran. Each search pulls up to 20 sources, and the model chooses how many searches a reply needs to verify its answer — one for a simple question, up to 5 when sources conflict or don't cover it. More searches can use more of your search credits (on Tavily, each search is a credit); the sources line under a reply shows how many ran. Follow-up questions are rewritten with the conversation first, so 'is he coming back?' searches with the name filled in, and off-topic results are dropped instead of padding the list."))+
+        "On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice. Every searched reply says which search ran. Each search pulls up to 20 sources, and the model chooses how many searches a reply needs to verify its answer — one for a simple question, up to 5 when sources conflict or don't cover it. More searches can use more of your search credits (on Tavily, each search is a credit); the sources line under a reply shows how many ran. With your own search service, follow-up questions are rewritten with the conversation first, so 'is he coming back?' searches with the name filled in, and off-topic results are dropped instead of padding the list."))+
       setGroup("How it searches")+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+
@@ -13657,14 +13709,14 @@ function renderSettingsSection(id){
   }
   /* privacy */
   sectionPage("Privacy & about",
-    setIntro("What stays on this phone, and the version.")+
-    '<div class="card"><p style="margin:0 0 10px"><b>Your keys and chats stay on this device.</b></p>'+
+    setIntro("What is stored on this phone, and the version.")+
+    '<div class="card"><p style="margin:0 0 10px"><b>Your keys and chats are stored on this device.</b></p>'+
     '<p class="small" style="margin:0 0 10px">Prizora has no account and no server of its own. A message goes directly from this phone to the provider you chose, with the key you saved for that provider — and nowhere else. Memory, drafts and photos in chats are stored only here. Deleting the app deletes everything in it, unless you exported a backup in Storage &amp; backup — that file is yours, and Prizora never sees it.</p>'+
     secretsPrivacyHtml()+
     '<p class="small" style="margin:0 0 10px"><b>Voice:</b> your speech goes to Android\'s speech recognizer. Whether that happens on this phone or through Google depends on your phone\'s speech settings — Prizora doesn\'t choose, and never records or keeps audio. The words it hears go to your chosen model, like a typed message. Replies are spoken by the phone unless you choose your own voice server in Settings → AI voice — then the words being spoken go to that server, sentence by sentence, and the audio is played from memory and never kept. Your own computer keeps that at home; a cloud voice sees your replies, so choose it like a model.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Camera:</b> only while you have it switched on in a call, and only one still photo is sent with each thing you say — to your model, not to us. Camera photos are not kept in the chat.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Updates:</b> Prizora asks GitHub for its latest release — once a day on open if you leave that on, or when you tap Check. The check sends nothing about you: no account, no device, no telemetry.</p>'+
-    '<p class="small" style="margin:0 0 10px"><b>Plugins:</b> an MCP server you added sees only the tool calls you approved, with its own token and no other. What it returns goes to the model you are chatting with, so a plugin reading private things is only as private as that model. Nothing runs without your yes.</p>'+
+    '<p class="small" style="margin:0 0 10px"><b>Plugins:</b> an MCP server you added sees only the tool calls you approved, with its own token and no other. What it returns goes to the model you are chatting with, so a plugin reading private things is only as private as that model. Nothing runs without your yes — and if you soften that to once per tool per chat in Plugins, that one yes is the one that counts.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Files:</b> a PDF or document you attach or share is turned into text on this phone — nothing is uploaded to read it, and the original is not kept. That text then goes to the model you send it to, with every message in that chat, exactly like words you typed. A private document belongs on a model you trust; your own computer counts.</p>'+
     '<p class="small" style="margin:0"><b>Web search:</b> your provider\'s own, or a search service you set up. Prizora runs no search server and sees none of it.</p></div>'+
     setGroup("About")+
@@ -14090,6 +14142,7 @@ function assistantBlurb(a){
   if(a.fast) bits.push("Fast");
   else if(a.thinking) bits.push("Thinking "+thinkingLabel(a.thinking).toLowerCase());
   if(a.search) bits.push("web search");
+  if(a.plugins===true) bits.push("plugins");
   return bits.join(" · ") || "Uses the chat's model";
 }
 function startAssistantChat(a){
@@ -14982,7 +15035,7 @@ function renderOverlay(){
       PROVIDERS.map(p=>{
         var glyph = p.id==="unsloth" ? '<span class="brand">'+prismSvg("")+"</span>"
                   : p.id==="custom" ? '<span class="brand">'+ICON.plug+"</span>"
-                  : brandChip({openai:"gpt",anthropic:"claude",gemini:"gemini",openrouter:"",deepseek:"deepseek",llamacpp:"llama",ollama:""}[p.id]||p.name);
+                  : brandChip({openai:"gpt",anthropic:"claude",gemini:"gemini",openrouter:"",deepseek:"deepseek",llamacpp:"",ollama:""}[p.id]||p.name);
         if(p.id==="openrouter") glyph='<span class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="#a7a5c2" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 9V3M14.6 13.5l5.2 3M9.4 13.5l-5.2 3"/><circle cx="12" cy="3" r="1.4" fill="#a7a5c2"/><circle cx="20.5" cy="17" r="1.4" fill="#a7a5c2"/><circle cx="3.5" cy="17" r="1.4" fill="#a7a5c2"/></svg></span>';
         if(p.id==="ollama") glyph='<span class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="#e8e6f5" stroke-width="2"><circle cx="12" cy="13" r="7"/><circle cx="9.4" cy="12" r="1.2" fill="#e8e6f5"/><circle cx="14.6" cy="12" r="1.2" fill="#e8e6f5"/><path d="M7 7.5C6 5 7 3 9 2.6M17 7.5c1-2.5 0-4.5-2-4.9"/></svg></span>';
         return '<button class="menuitem" data-act="pick-provider" data-id="'+p.id+'">'+glyph+
