@@ -220,6 +220,13 @@ final class PhoneAccess {
                 .format(new Date(ms));
     }
 
+    private static String whenUtcDay(long ms) {
+        SimpleDateFormat f = new SimpleDateFormat(
+                "EEE d MMM 'all day'", Locale.US);
+        f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        return f.format(new Date(ms));
+    }
+
     private static String read(Context context, String kind,
                                String question) {
         if ("calendar".equals(kind)) return calendar(context);
@@ -258,7 +265,11 @@ final class PhoneAccess {
                 String title = c.getString(0);
                 long begin = c.getLong(1);
                 String place = c.getString(3);
-                out.append("- ").append(when(begin)).append(": ")
+                boolean allDay = c.getInt(4) != 0;
+                /* All-day instances begin at UTC midnight; local
+                   formatting showed the previous evening. */
+                out.append("- ").append(allDay ? whenUtcDay(begin)
+                        : when(begin)).append(": ")
                         .append(title == null ? "(no title)" : title);
                 if (place != null && place.trim().length() > 0) {
                     out.append(" at ").append(place.trim());
@@ -277,7 +288,7 @@ final class PhoneAccess {
         // Names the question mentions: words that are not the ask.
         String q = question == null ? "" : question;
         List<String> words = new ArrayList<String>();
-        for (String w : q.replaceAll("[^A-Za-z ]", " ").split("\\s+")) {
+        for (String w : q.replaceAll("[^\\p{L} ]", " ").split("\\s+")) {
             String lower = w.toLowerCase(Locale.US);
             if (w.length() > 2 && !lower.matches(
                     "text|message|call|ring|phone|number|contact|"
@@ -296,7 +307,7 @@ final class PhoneAccess {
                             ContactsContract.CommonDataKinds.Phone.NUMBER},
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
                             + " LIKE ?",
-                    new String[]{"%" + word + "%"}, null);
+                    new String[]{"%" + word.replace("%", "").replace("_", "") + "%"}, null);
             if (c == null) continue;
             try {
                 while (c.moveToNext() && found < 5) {

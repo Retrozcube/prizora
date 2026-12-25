@@ -1554,3 +1554,18 @@ edited connection doesn't overwrite its saved model list,
 welcome screen doesn't hide existing chats, switches expose
 their state to screen readers. Same signing key, no new
 permissions.
+
+## 0.99.5 (versionCode 64)
+Deep audit, second batch. Phone context is shared more
+carefully: scheduling a workout, weather today, how far the
+moon is, and power-button questions no longer pull calendar,
+location, contacts or screen text. Action cards show the real
+maps destination and say how much share/text content is
+hidden. Word files keep list start numbers (5, 6, 7 stays
+5, 6, 7), task items get one marker, headings 4-6 keep their
+level. All-day calendar events show their real day, contact
+lookup works for non-Latin names, editing a connection
+mid-reply can't redirect it, Continue survives a provider
+error, empty replies refuse export, and file timestamps and
+long filenames are correct. Same signing key, no new
+permissions.

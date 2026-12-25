@@ -95,8 +95,10 @@ final class OfficeExportCore {
     }
 
     private static String coreProps(String title) {
-        String when = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",
-                Locale.US).format(new Date());
+        SimpleDateFormat fmt = new SimpleDateFormat(
+                "yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        fmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        String when = fmt.format(new Date());
         return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<cp:coreProperties"
                 + " xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\""
@@ -747,6 +749,9 @@ final class OfficeExportCore {
             + headingStyle("Heading1", "heading 1", 36, "240")
             + headingStyle("Heading2", "heading 2", 31, "200")
             + headingStyle("Heading3", "heading 3", 26, "160")
+            + headingStyle("Heading4", "heading 4", 23, "140")
+            + headingStyle("Heading5", "heading 5", 21, "120")
+            + headingStyle("Heading6", "heading 6", 19, "120")
             + "<w:style w:type=\"paragraph\" w:styleId=\"ListBullet\">"
             + "<w:name w:val=\"List Bullet\"/><w:basedOn w:val=\"Normal\"/>"
             + "<w:pPr><w:spacing w:after=\"40\"/></w:pPr></w:style>"
@@ -780,7 +785,8 @@ final class OfficeExportCore {
     }
 
     /** Bullet + decimal abstract numbering; one num per list group. */
-    private static String numberingXml(List<Integer> groupKinds) {
+    private static String numberingXml(List<Integer> groupKinds,
+            List<Integer> groupStarts) {
         StringBuilder xml = new StringBuilder(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<w:numbering xmlns:w=\"http://schemas.openxmlformats"
@@ -804,7 +810,14 @@ final class OfficeExportCore {
         for (int i = 0; i < groupKinds.size(); i++) {
             xml.append("<w:num w:numId=\"").append(i + 1)
                     .append("\"><w:abstractNumId w:val=\"")
-                    .append(groupKinds.get(i)).append("\"/></w:num>");
+                    .append(groupKinds.get(i)).append("\"/>");
+            int start = i < groupStarts.size() ? groupStarts.get(i) : 1;
+            if (start > 1) {
+                xml.append("<w:lvlOverride w:ilvl=\"0\">")
+                        .append("<w:startOverride w:val=\"")
+                        .append(start).append("\"/></w:lvlOverride>");
+            }
+            xml.append("</w:num>");
         }
         xml.append("</w:numbering>");
         return xml.toString();
@@ -827,6 +840,7 @@ final class OfficeExportCore {
         // Each run of same-kind list items is one numbering group, so
         // a second numbered list restarts at 1 like it should.
         List<Integer> groupKinds = new ArrayList<Integer>();
+        List<Integer> groupStarts = new ArrayList<Integer>();
         int listNumId = 0;
         int listKind = -1;
         int listPrevNumber = 0;
@@ -844,7 +858,7 @@ final class OfficeExportCore {
                         break;
                     }
                     body.append(paragraph(
-                            "Heading" + Math.min(3, Math.max(1, b.level)),
+                            "Heading" + Math.min(6, Math.max(1, b.level)),
                             runsXml(b.runs, true), null));
                     break;
                 case PdfExportCore.LIST_ITEM: {
@@ -860,6 +874,7 @@ final class OfficeExportCore {
                             || (numbered && number <= listPrevNumber)) {
                         listKind = kind;
                         groupKinds.add(kind);
+                        groupStarts.add(numbered ? Math.max(1, number) : 1);
                         listNumId = groupKinds.size();
                     }
                     listPrevNumber = number;
@@ -870,12 +885,15 @@ final class OfficeExportCore {
                                 b.marker + " ", false, false, false));
                         runs.addAll(b.runs);
                     }
-                    String props = "<w:numPr><w:ilvl w:val=\""
+                    boolean task = b.marker.startsWith("[");
+                    String props = task ? null
+                            : "<w:numPr><w:ilvl w:val=\""
                             + Math.min(3, b.level)
                             + "\"/><w:numId w:val=\"" + listNumId
                             + "\"/></w:numPr>";
                     body.append(paragraph(
-                            numbered ? "ListNumber" : "ListBullet",
+                            task ? null
+                                    : numbered ? "ListNumber" : "ListBullet",
                             runsXml(runs, false), props));
                     break;
                 }
@@ -963,7 +981,7 @@ final class OfficeExportCore {
                 {"docProps/core.xml", coreProps(title)},
                 {"word/document.xml", document},
                 {"word/styles.xml", DOCX_STYLES},
-                {"word/numbering.xml", numberingXml(groupKinds)},
+                {"word/numbering.xml", numberingXml(groupKinds, groupStarts)},
                 {"word/_rels/document.xml.rels",
                         "<?xml version=\"1.0\" encoding=\"UTF-8\""
                         + " standalone=\"yes\"?>"

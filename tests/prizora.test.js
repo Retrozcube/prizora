@@ -4813,8 +4813,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="63"/.test(manifest) && /versionName="0\.99\.4"/.test(manifest),
-     "0.99.4, versionCode 63");
+  ok(/versionCode="64"/.test(manifest) && /versionName="0\.99\.5"/.test(manifest),
+     "0.99.5, versionCode 64");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -6849,6 +6849,30 @@ console.log("Deep audit 0.99.4 regressions");
      "assistant search loop has a hard round cap");
   ok(/cropThumb.setImageBitmap\(null\)/.test(fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8")),
      "circle clear removes the thumbnail too");
+}
+
+console.log("Deep audit 0.99.5 regressions");
+{
+  eq(P.phoneAccessKinds("help me schedule a workout"), [],
+     "scheduling a workout shares no calendar");
+  eq(P.phoneAccessKinds("what's the weather today?"), [],
+     "weather today alone shares no location");
+  eq(P.phoneAccessKinds("how far is the moon?"), [],
+     "how far is the moon shares no location");
+  eq(P.phoneAccessKinds("what's my phone usage?"), ["usage"],
+     "phone usage is usage only, no contacts");
+  eq(P.phoneAccessKinds("how do I press the power button?"), [],
+     "power button question shares no screen");
+  ok(P.stripAppActions("Use this:\n```prizora-action\nthen explain it")
+       .includes("then explain it"),
+     "discussing action syntax keeps the text");
+  eq(P.stripAppActions("Hi\n```prizora-action\n{\"type\":\"share\""),
+     "Hi", "unclosed action JSON still stripped");
+  ok(P.appActionDetail({type:"share",text:"x".repeat(500)})
+       .includes("more characters"),
+     "share card says how much text is hidden");
+  ok(P.appActionDetail({type:"maps",label:"Home",query:"1 Main St"})
+       .includes("1 Main St"), "maps card shows the real destination");
 }
 
 console.log(`\n${n} checks passed`);

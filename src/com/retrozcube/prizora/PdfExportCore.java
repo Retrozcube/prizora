@@ -465,6 +465,13 @@ final class PdfExportCore {
                 .replaceAll("\\s+", " ").trim();
         base = base.replaceAll("[. ]+$", "");
         if (base.length() > 80) base = base.substring(0, 80).trim();
+        /* Byte cap too: 80 multibyte chars can pass 255 bytes,
+           and a substring can split a surrogate pair. */
+        while (base.length() > 0
+                && (base.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 180
+                    || Character.isHighSurrogate(base.charAt(base.length() - 1)))) {
+            base = base.substring(0, base.length() - 1).trim();
+        }
         if (base.length() == 0) base = "Prizora document";
         if (!base.toLowerCase().endsWith(ext)) base += ext;
         return base;

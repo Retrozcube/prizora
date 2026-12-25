@@ -2210,10 +2210,14 @@ function parseAppActions(content){
   return out;
 }
 function stripAppActions(content){
-  return String(content||"")
-    .replace(/```prizora-action[ \t]*\r?\n[\s\S]*?```/gi,"")
-    .replace(/```prizora-action[ \t]*\r?\n[\s\S]*$/i,"")
-    .replace(/\n{3,}/g,"\n\n").trim();
+  var s = String(content||"")
+    .replace(/```prizora-action[ \t]*\r?\n[\s\S]*?```/gi,"");
+  /* An unclosed fence is stripped only when what follows looks
+     like the action JSON itself; a reply discussing the syntax
+     keeps its text for Copy/Share/Export (audit). */
+  s = s.replace(/```prizora-action[ \t]*\r?\n([\s\S]*)$/i,
+    function(m, rest){ return /^\s*[[{]/.test(rest) ? "" : m; });
+  return s.replace(/\n{3,}/g,"\n\n").trim();
 }
 function appActionTitle(a){
   return {calendar:"Add to calendar",maps:"Open in Maps",
@@ -2224,17 +2228,23 @@ function appActionTitle(a){
     (a.type==="open_app" ? "Open "+a.app : "App action");
 }
 function appActionDetail(a){
-  function short(t){ t=String(t||"").replace(/\s+/g," ").trim();
-    return t.length<=90 ? t : t.slice(0,89)+"\u2026"; }
+  function short(t, n){ t=String(t||"").replace(/\s+/g," ").trim();
+    n=n||90;
+    return t.length<=n ? t : t.slice(0,n-1)+"\u2026 (+"+(t.length-n+1)+" more characters)"; }
   if(a.type==="calendar"){
     var when;
     try{ when=new Date(a.startMs).toLocaleString(undefined,
       {weekday:"short",day:"numeric",month:"short",
        hour:"numeric",minute:"2-digit"}); }
     catch(e){ when=new Date(a.startMs).toString(); }
-    return a.title+" \u00b7 "+when+(a.location?" \u00b7 "+a.location:"");
+    return a.title+" \u00b7 "+when+(a.location?" \u00b7 "+a.location:"")+
+      (a.description?" \u00b7 "+short(a.description,120):"");
   }
-  if(a.type==="maps") return a.label||a.query||(a.lat+", "+a.lng);
+  if(a.type==="maps"){
+    var dest=a.query||(a.lat!=null ? a.lat+", "+a.lng : "");
+    return a.label && dest && a.label!==dest ? a.label+" \u00b7 "+dest
+      : (a.label||dest);
+  }
   if(a.type==="alarm"){
     var h12=a.hour%12===0?12:a.hour%12;
     return h12+":"+(a.minute<10?"0":"")+a.minute+
@@ -2249,12 +2259,12 @@ function appActionDetail(a){
   }
   if(a.type==="sms")
     return (a.to?"To "+a.to+" \u00b7 ":"")+
-      (a.body?"\u201c"+short(a.body)+"\u201d":"Opens your messaging app");
+      (a.body?"\u201c"+short(a.body,300)+"\u201d":"Opens your messaging app");
   if(a.type==="call")
     return (a.label?a.label+" \u00b7 ":"")+a.number+
       " \u00b7 opens the dialer, never auto-calls";
   if(a.type==="open_app") return "Opens the app on this phone";
-  if(a.type==="share") return "\u201c"+short(a.text)+"\u201d";
+  if(a.type==="share") return "\u201c"+short(a.text,300)+"\u201d";
   if(a.type==="screen_tap")
     return a.text ? "Taps \u201c"+a.text+"\u201d on the current screen"
       : "Taps the current screen at "+a.x+"%, "+a.y+"%";
@@ -2309,14 +2319,14 @@ function phoneAccessOn(settings, kind){
 function phoneAccessKinds(text){
   var t=" "+String(text||"").toLowerCase()+" ", out=[];
   function has(re){ return re.test(t); }
-  if(has(/\b(calendar|schedule|agenda|appointments?|meetings?|what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight)|what do i have|am i free|am i busy|free (today|tomorrow|tonight|this)|plans? (today|tomorrow|tonight|this week|for))\b/)) out.push("calendar");
-  if(has(/\b(contacts?|phone ?book|number for|(text|message|call|ring|phone) [a-z]+|who is [a-z]+ in my)\b/)) out.push("contacts");
-  if(has(/\b(near me|nearby|where am i|around here|closest|nearest|directions? to|weather (here|today|outside)|how far (is|to))\b/)) out.push("location");
+  if(has(/\b(my (calendar|schedule|agenda|appointments?|meetings?)|calendar|agenda|what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight)|what do i have|am i free|am i busy|free (today|tomorrow|tonight|this)|plans? (today|tomorrow|tonight|this week))\b/)) out.push("calendar");
+  if(has(/\b(contacts?|phone ?book|number for|(text|message|call|ring) [a-z]+|who is [a-z]+ in my)\b/)) out.push("contacts");
+  if(has(/\b(near me|nearby|where am i|around here|closest|nearest|directions? to|weather (here|outside|near me)|how far (is it|from here|away is))\b/)) out.push("location");
   if(has(/\b(notifications?|buzzing|alerts?|what did i miss|missed (anything|any))\b/)) out.push("notifications");
   if(has(/\b(text messages?|texts? from|who texted|sms|messages? from|my messages|read my texts?)\b/)) out.push("sms");
   if(has(/\b(call log|who called|missed calls?|recent calls?|last call)\b/)) out.push("calllog");
   if(has(/\b(screen ?time|app usage|most used apps?|time on my phone|phone usage|which apps?)\b/)) out.push("usage");
-  if(has(/\b(on my screen|this screen|what'?s on (the|this)|tap |press the|click |scroll (down|up)|go back|press back|home screen button)\b/)) out.push("accessibility");
+  if(has(/\b(on my screen|this screen|what'?s on (the|this)|tap (the|on|that)|press (the )?(button|back|home)|click (the|on|that)|scroll (down|up)|go back|press back|home screen button)\b/)) out.push("accessibility");
   return out;
 }
 /* phoneContextFor() and phoneStatus() live in the app section
@@ -6544,7 +6554,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.4";
+var VERSION = "0.99.5";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -7344,6 +7354,9 @@ function exportUi(kind, action, c, m){
      save another's document. */
   if(Date.now()<exportBusyUntil){
     toast("Still making the last file — one at a time"); return;
+  }
+  if(!stripAppActions(m.content).trim()){
+    toast("There's nothing in that reply to make a file from"); return;
   }
   exportBusyUntil = Date.now()+(action==="save" ? 30000 : 4000);
   var meta=EXPORT_KINDS[kind] || EXPORT_KINDS.pdf;
@@ -8609,7 +8622,7 @@ async function generate(c, opts){
       } else {
         msg.content = joinedContinuation(continueWas.content,
           (msg.content||"").slice(continueWas.content.length));
-        if(r.cancelled) msg.truncated = true;   /* stopped mid-continue: still continuable */
+        if(r.cancelled || r.sseError) msg.truncated = true;   /* stopped/errored mid-continue: still continuable */
       }
     }
     if(replacement){
@@ -11609,6 +11622,17 @@ function testConn(){
 }
 function saveConn(){
   var conn = formConn(), isNew = !form.id;
+  /* Editing the live connection mid-reply redirected later
+     attempts (retries, tool rounds) to the new address/key
+     under the old label (audit). Name-only edits still save. */
+  if(!isNew && (stream || busyTask)){
+    var cur=connById(conn.id);
+    if(cur && (cur.baseUrl!==conn.baseUrl || cur.apiKey!==conn.apiKey
+        || cur.provider!==conn.provider)){
+      toast("Wait for this reply, or stop it first — then save the new address");
+      return;
+    }
+  }
   if(!conn.baseUrl){ form.result={ok:false,msg:"Add the base URL first — that is the address Prizora should talk to."}; renderConnForm(); return; }
   var testedModels = (form._knownUrl===conn.baseUrl && form.knownModels && form.knownModels.length)
     ? form.knownModels : null;
