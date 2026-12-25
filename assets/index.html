@@ -1273,12 +1273,30 @@ function thinkingSupportNote(provider, model, level){
 }
 /* Plain http with a key: fine on a private network the user controls,
    a real leak anywhere else. Said once, where the key is typed. */
+/* Private/LAN/Tailscale hosts, where plain http to your own
+   computer is the normal setup (audit 0.99.16). */
+function isPrivateVoiceHost(host){
+  var h=String(host||"").toLowerCase().replace(/^\[|\]$/g,"");
+  return h==="localhost" || h==="::1" || h==="0.0.0.0" ||
+    /^127\./.test(h) || /^192\.168\./.test(h) || /^10\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) ||
+    /^169\.254\./.test(h) || /^f[cd][0-9a-f]{2}:/.test(h) ||
+    /^fe[89ab][0-9a-f]:/.test(h) ||
+    /\.(local|home|lan|internal|ts\.net)$/.test(h) ||
+    h.indexOf(".")<0;
+}
+function cleartextPublicVoice(url){
+  var m=String(url||"").match(/^http:\/\/([^\/]+)/i);
+  if(!m) return false;
+  return !isPrivateVoiceHost(hostPortOf(m[1]).host);
+}
 function cleartextKeyWarning(url, hasKey){
-  var u = String(url||"").trim();
-  if(!hasKey || !/^http:\/\//i.test(u)) return "";
-  var h = hostPortOf(u.replace(/^http:\/\//i,"").split("/")[0]).host;
-  if(h==="localhost" || h==="[::1]" || /^127\./.test(h)) return "";
-  return "This address is plain http and has a key: the key and your chats travel unencrypted unless this is a private network you control, like Tailscale or your home network. Prefer https anywhere else.";
+  if(!hasKey || !cleartextPublicVoice(String(url||"").trim())) return "";
+  return "This address is plain http to a public host and has a key: "+
+    "the key and your chats would travel unencrypted, so Prizora "+
+    "does not send a voice-server key to it. Use https, or your own "+
+    "Wi-Fi/Tailscale address.";
 }
 /* Context overflow, across providers (0.6.0). The same failure wears
    many coats: OpenAI's context_length_exceeded, Anthropic's "prompt
@@ -2340,7 +2358,7 @@ function appActionTitle(a){
     (a.type==="screen_scroll" ? "Scroll "+a.direction : null) ||
     (a.type==="open_app" ? "Open "+a.app : "App action");
 }
-function appActionDetail(a){
+function appActionDetail(a, targetLabel){
   function short(t, n){ t=String(t||"").replace(/\s+/g," ").trim();
     n=n||90;
     return t.length<=n ? t : t.slice(0,n-1)+"\u2026 (+"+(t.length-n+1)+" more characters)"; }
@@ -2391,12 +2409,14 @@ function appActionDetail(a){
       " \u00b7 opens the dialer, never auto-calls";
   if(a.type==="open_app") return "Opens the app on this phone";
   if(a.type==="share") return "\u201c"+short(a.text,300)+"\u201d";
+  var inApp = targetLabel || "the current screen";
   if(a.type==="screen_tap")
-    return a.text ? "Taps \u201c"+a.text+"\u201d on the current screen"
-      : "Taps the current screen at "+a.x+"%, "+a.y+"%";
-  if(a.type==="screen_scroll") return "Scrolls the current screen "+a.direction;
-  if(a.type==="screen_back") return "One Back press, like the system button";
-  if(a.type==="screen_home") return "Goes to the home screen";
+    return a.text ? "Taps \u201c"+a.text+"\u201d in "+inApp
+      : "Taps "+inApp+" at "+a.x+"%, "+a.y+"%";
+  if(a.type==="screen_scroll") return "Scrolls "+inApp+" "+a.direction;
+  if(a.type==="screen_back")
+    return "One Back press in "+inApp+", like the system button";
+  if(a.type==="screen_home") return "Goes to the home screen from "+inApp;
   return "";
 }
 
@@ -2442,8 +2462,45 @@ function phoneAccessOn(settings, kind){
   return !!(settings && settings.phoneAccess &&
     settings.phoneAccess[kind]===true);
 }
+/* The part of a message that is the user's own ask (audit
+   0.99.16): a long paste can contain "what's on my calendar" as
+   somebody else's words, and that must not share phone data.
+   Fences, blockquotes and a forwarded tail go; a long message is
+   judged by its first and closing lines, only when they look
+   like an ask. PhoneAccessCore.java carries the same rules. */
+function phoneQuestionText(rawIn){
+  var s=String(rawIn||"").replace(/```[\s\S]*?(```|$)/g," ")
+    .replace(/~~~[\s\S]*?(~~~|$)/g," ");
+  var low=s.toLowerCase(), fwd=low.indexOf("begin forwarded message");
+  if(fwd<0) fwd=low.indexOf("---------- forwarded message");
+  if(fwd>=0) s=s.slice(0,fwd);
+  var lines=s.split("\n").filter(function(l){
+    return !/^\s*>/.test(l) && l.trim(); }).map(function(l){ return l.trim(); });
+  if(s.length<=280 && lines.length<=8) return lines.join("\n");
+  function ask(t){ t=String(t||"").trim().toLowerCase();
+    return t.indexOf("?")>=0 ||
+      /^(please\s+)?(what|who|when|where|how|can|could|would|tell|show|check|read|tap|scroll|text|call|contact|is|are|do|does|am)\b/.test(t); }
+  var out=[];
+  if(lines.length && lines[0].length<=240 && ask(lines[0])) out.push(lines[0]);
+  var tail=lines.slice(-2).filter(function(l,i,a){
+    return !(out.length && lines.length<=2 && i===0); }).join(" ");
+  if(tail.length<=300 && ask(tail)) out.push(tail);
+  return out.join("\n");
+}
+function phoneNegated(t){
+  var V="(read|reading|check|checking|look|looking|share|sharing|use|using|open|opening|tell|telling|show|showing|give|giving|send|sending|access|accessing|peek|peeking|search|searching|pull up|bring up|tap|tapping|scroll|scrolling)";
+  return /\bnever\s+mind\b/.test(t) ||
+    new RegExp("\\b(don't|dont|do\\s+not|never|stop|shouldn't|mustn't|can't|cannot|won't)\\s+(?:(?:ever|please|just|you|want\\s+you\\s+to|want\\s+to|need\\s+you\\s+to|need\\s+to|have\\s+to|going\\s+to|gonna)\\s+){0,3}"+V+"\\b").test(t) ||
+    /\bwithout\s+(?:you\s+)?(checking|looking|reading|using|sharing|opening|searching|tapping|scrolling|accessing)\b/.test(t) ||
+    new RegExp("\\bno\\s+need\\s+(?:for\\s+you\\s+)?to\\s+"+V+"\\b").test(t) ||
+    new RegExp("\\bnot\\s+(asking|telling)\\s+you\\s+to\\s+"+V+"\\b").test(t) ||
+    new RegExp("\\b(i'd|i\\s+would)\\s+rather\\s+you\\s+(didn't|did\\s+not|don't|do\\s+not)\\s+"+V+"\\b").test(t) ||
+    /\b(avoid|skip)\s+(checking|looking|reading|using|sharing|opening|my|the)\b/.test(t) ||
+    /\bleave\s+my\s+(texts?|messages?|calendar|schedule|contacts?|location|notifications?|calls?|screen)\b[^.?!]*\balone\b/.test(t) ||
+    /\bforget\s+(about\s+)?(my|the)\s+(texts?|messages?|calendar|schedule|contacts?|location|notifications?|calls?|screen)\b/.test(t);
+}
 function phoneAccessKinds(text){
-  var raw=String(text||"");
+  var raw=phoneQuestionText(text);
   /* Negated or meta mentions share nothing: "don't read my texts,
      explain SMS" and quoted phrases are about the words, not a
      request for the data (round-2 audit). A single quote only
@@ -2456,7 +2513,7 @@ function phoneAccessKinds(text){
     .replace(/[\u201c\u201d]/g,'"').replace(/[\u2018\u2019]/g,"'")
     .replace(/"[^"]*"/g," ")
     .replace(/(^|[\s(\[{])'[^'\n]*'(?=$|[\s)\]}.,;:!?])/g,"$1 ")+" ";
-  if(/\b(don't|dont|do\s+not|never|stop|shouldn't|mustn't)\s+(?:(?:ever|please|just|you)\s+){0,2}(read|reading|check|checking|look at|looking at|share|sharing|use|using|open|opening|tell|telling|show|showing|give|giving|send|sending|access|accessing|peek at|peeking at|search|searching|pull up|bring up)\b/.test(t)) return [];
+  if(phoneNegated(t)) return [];
   if(/\b(what does|what is the meaning of|explain the (word|term)|define)\b/.test(t) &&
      !/\b(my|from|recent|last|missed)\b/.test(t)) return [];
   var out=[];
@@ -2907,9 +2964,11 @@ function filterRelevantSources(results, query, kind){
     var hay = " "+((r.title||"")+" "+(r.snippet||"")+" "+(r.url||""))
       .toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g,"")
       .replace(/[^\p{L}\p{N}.]+/gu," ")+" ";
+    /* Word boundaries (audit 0.99.16): "cat" must not match
+       "catalog"; a plural s either way still counts. */
     var hits = terms.filter(function(t){
-      return hay.indexOf(" "+t+" ")>=0 || hay.indexOf(" "+t.replace(/s$/,"")+" ")>=0 ||
-             hay.indexOf(" "+t)>=0; }).length;
+      return hay.indexOf(" "+t+" ")>=0 || hay.indexOf(" "+t+"s ")>=0 ||
+             hay.indexOf(" "+t.replace(/s$/,"")+" ")>=0; }).length;
     if(score!==null ? hits>=1 : hits>=(terms.length>=4?2:1)) return true;
     /* No distinctive word in common: only a confident Tavily
        score (a synonym-heavy good source) keeps it. Unscored
@@ -3572,9 +3631,12 @@ function voiceServerConfig(v){
   v = v||{};
   var base = normalizeVoiceServerUrl(v.serverUrl);
   if(!base) return null;
+  var key=String(v.serverKey||"").trim();
+  var blocked=!!key && cleartextPublicVoice(base);
   return {baseUrl:base, speechUrl:base+"/audio/speech",
     voicesUrl:base+"/audio/voices",
-    apiKey:String(v.serverKey||"").trim(),
+    /* The key never travels plain http to a public host. */
+    apiKey:blocked ? "" : key, keyBlocked:blocked,
     model:String(v.serverModel||"").trim() || "kokoro",
     voice:String(v.serverVoice||"").trim() || "af_heart",
     speed:Math.min(2, Math.max(0.5, +v.rate || 1))};
@@ -5778,6 +5840,7 @@ function createSecretVault(codec){
   }
   return {get available(){ return !!codec; }, decryptDb:decryptDb, encryptedCopy:encryptedCopy,
           hasLocked:function(){ return Object.keys(locked).length>0; },
+          isLocked:function(id){ return !!locked[id]; },
           forgetLocked:function(){ locked = Object.create(null); },
           setCodec:function(next){ codec = next; }};
 }
@@ -6230,7 +6293,16 @@ function readDbFiles(backend, secrets){
               ? core.primaryText : core.bakText};
   }
   var db = core.value, recovered = [], missingChats = 0;
-  if(core.recovered) recovered.push("core");
+  if(core.recovered){
+    recovered.push("core");
+    /* Consent is never read from the .bak (audit 0.99.16): a
+       switch turned off in the newest save must not resurrect
+       from the previous one. Chats and connections recover;
+       phone access comes back off. */
+    if(db.settings && db.settings.phoneAccess)
+      Object.keys(db.settings.phoneAccess).forEach(function(k){
+        db.settings.phoneAccess[k]=false; });
+  }
   var order = Array.isArray(db.chatOrder) ? db.chatOrder : [];
   delete db.chatOrder; delete db.storageSchema;
   var chats = [], seen = {}, expected = {};
@@ -6940,7 +7012,7 @@ if(typeof module!=="undefined" && module.exports){
     PDF_INSTRUCTION:PDF_INSTRUCTION,FILE_INSTRUCTION:FILE_INSTRUCTION,wantsPdf:wantsPdf,wantsExport:wantsExport,
     ACTION_INSTRUCTION:ACTION_INSTRUCTION,parseAppActions:parseAppActions,stripAppActions:stripAppActions,
     validateAppAction:validateAppAction,appActionTitle:appActionTitle,appActionDetail:appActionDetail,
-    PHONE_ACCESS:PHONE_ACCESS,phoneAccessKinds:phoneAccessKinds,phoneAccessOn:phoneAccessOn,
+    PHONE_ACCESS:PHONE_ACCESS,phoneAccessKinds:phoneAccessKinds,phoneAccessOn:phoneAccessOn,phoneQuestionText:phoneQuestionText,phoneNegated:phoneNegated,
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
@@ -7059,7 +7131,7 @@ if(typeof module!=="undefined" && module.exports){
     decryptBackup:decryptBackup, bytesToB64:bytesToB64,
     b64ToBytes:b64ToBytes, BACKUP_FORMAT:BACKUP_FORMAT,
     redactSecrets:redactSecrets, thinkingSupportNote:thinkingSupportNote,
-    cleartextKeyWarning:cleartextKeyWarning,
+    cleartextKeyWarning:cleartextKeyWarning,cleartextPublicVoice:cleartextPublicVoice,isPrivateVoiceHost:isPrivateVoiceHost,
     isContextOverflow:isContextOverflow,
     CONTEXT_OVERFLOW_MESSAGE:CONTEXT_OVERFLOW_MESSAGE,
     toolDefinitionTokens:toolDefinitionTokens,
@@ -7100,7 +7172,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.15";
+var VERSION = "0.99.16";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -7341,6 +7413,13 @@ function load(){
     else if(got.recovered && got.recovered.length)
       storageNotice = "Prizora recovered your data from its backup copies after an "+
         "interrupted save. Everything it could read is here.";
+    if((got.recovered||[]).indexOf("core")>=0 ||
+       (got.recovered||[]).indexOf("core-corrupt")>=0){
+      /* Belt and braces: the native deny list agrees that a
+         recovered core shares nothing until switched on again. */
+      PHONE_ACCESS.forEach(function(x){
+        if(nativeHas("phoneOff")) nativeCall("phoneOff", x.id); });
+    }
     noteSecrets(got.secrets);
     return migrateDB(got.db);
   }
@@ -7587,6 +7666,24 @@ function nativeCall(m){
 /* Ask the phone for this question's context. Native re-checks
    every switch and grant, so a kind that is off or revoked
    shares nothing even if this side asked. */
+var screenBindings = {}; /* chat|msg|index -> {token,label,expiresAt} */
+function screenBindingFor(chat, msg, ai, action){
+  if(!nativeHas("screenActionBind")) return null;
+  var key=(chat&&chat.id)+"|"+(msg&&msg.id)+"|"+ai;
+  var held=screenBindings[key];
+  if(held && held.expiresAt>Date.now()) return held;
+  if(held && held.none && Date.now()-held.at<5000) return null;
+  try{
+    var got=JSON.parse(nativeCall("screenActionBind",
+      JSON.stringify(action))||"null");
+    if(got && got.token){
+      screenBindings[key]=got;
+      return got;
+    }
+  }catch(e){}
+  screenBindings[key]={none:true, at:Date.now(), expiresAt:0};
+  return null;
+}
 function phoneContextFor(text){
   if(!DB) return {text:"", shared:[]};
   var kinds = phoneAccessKinds(text).filter(function(k){
@@ -7609,18 +7706,30 @@ var phonePending = {}; /* kind -> true while Android is being asked */
 function reconcilePhoneAccess(){
   var st=phoneStatus();
   if(!st || !DB || !DB.settings.phoneAccess) return false;
-  var changed=false;
+  var turnedOn=false;
   Object.keys(DB.settings.phoneAccess).forEach(function(k){
     if(k==="photos") return;
     if(phonePending[k] && st[k]===true){
       delete phonePending[k];
-      if(DB.settings.phoneAccess[k]!==true){ DB.settings.phoneAccess[k]=true; changed=true; }
+      if(DB.settings.phoneAccess[k]!==true){
+        DB.settings.phoneAccess[k]=true;
+        /* On only once the yes is saved (audit 0.99.16); a
+           failed save fails closed into the native deny list. */
+        if(save()){
+          if(nativeHas("phoneOn")) nativeCall("phoneOn", k);
+          turnedOn=true;
+        } else {
+          DB.settings.phoneAccess[k]=false;
+          if(nativeHas("phoneOff")) nativeCall("phoneOff", k);
+        }
+      }
     } else if(DB.settings.phoneAccess[k]===true && st[k]!==true && !phonePending[k]){
-      DB.settings.phoneAccess[k]=false; changed=true;
+      DB.settings.phoneAccess[k]=false;
+      if(nativeHas("phoneOff")) nativeCall("phoneOff", k);
+      save();
     }
   });
-  if(changed) save();
-  return changed;
+  return turnedOn;
 }
 function hasSpeech(){ return nativeHas("speechStart"); }
 function notificationsOn(){
@@ -7629,6 +7738,7 @@ function notificationsOn(){
 }
 function appVersion(){ return nativeCall("appVersion") || VERSION; }
 var permissionWaiters = {};   /* name -> [resolve] */
+var permissionAsking = {};    /* name -> true until the native result */
 var speechHandler = null;     /* one listener: live call OR dictation */
 var ttsHandler = null;
 var ttsState = {ready:false, voices:[], asked:false};
@@ -7674,10 +7784,22 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
          grant after the user changed their mind is ignored. */
       if(phonePending[p.kind]){
         delete phonePending[p.kind];
-        DB.settings.phoneAccess[p.kind] = !!p.granted;
-        save();
-        toast(p.granted ? "On -- only shared when you ask about it"
-          : "Not granted, so it stays off");
+        if(p.granted){
+          DB.settings.phoneAccess[p.kind] = true;
+          if(save()){
+            if(nativeHas("phoneOn")) nativeCall("phoneOn", p.kind);
+            toast("On -- only shared when you ask about it");
+          } else {
+            DB.settings.phoneAccess[p.kind] = false;
+            if(nativeHas("phoneOff")) nativeCall("phoneOff", p.kind);
+            toast("That could not be saved, so it stays off");
+          }
+        } else {
+          DB.settings.phoneAccess[p.kind] = false;
+          if(nativeHas("phoneOff")) nativeCall("phoneOff", p.kind);
+          save();
+          toast("Not granted, so it stays off");
+        }
       }
     }
     if(type==="resume"){
@@ -7694,6 +7816,7 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
     if(screen==="settings" && settingsSection==="permissions")
       renderSettings();
   } else if(channel==="permission" && type==="result"){
+    delete permissionAsking[p.name];
     (permissionWaiters[p.name]||[]).splice(0).forEach(r=>r(!!p.granted));
   } else if(channel==="speech"){
     if(speechHandler) speechHandler(type, p);
@@ -7763,6 +7886,8 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
   }
 };
 function ensurePermission(name){
+  if(["audio","camera","notifications"].indexOf(name)<0)
+    return Promise.resolve(false);
   if(!nativeHas("hasPermission")) return Promise.resolve(name==="camera");
   if(nativeCall("hasPermission", name)) return Promise.resolve(true);
   return new Promise(resolve=>{
@@ -7779,11 +7904,15 @@ function ensurePermission(name){
       resolve(v);
     };
     var waiting=permissionWaiters[name] = permissionWaiters[name]||[];
-    var first=!waiting.length;
     waiting.push(finish);
-    /* One Android ask at a time per permission: parallel asks
-       resolved each other's waiters with the wrong answer. */
-    if(first) nativeCall("requestPermission", name);
+    /* One Android ask at a time per permission (audit 0.99.16):
+       the asking flag outlives a waiter's timeout, so a caller
+       arriving after 25s joins the dialog already up instead of
+       stacking a second one. Native serializes across names. */
+    if(!permissionAsking[name]){
+      permissionAsking[name]=true;
+      nativeCall("requestPermission", name);
+    }
     setTimeout(()=>finish(!!nativeCall("hasPermission", name)), 25000);
   });
 }
@@ -7809,12 +7938,19 @@ function speakText(id, text, opts){
   var v = DB.settings.voice;
   if(!opts.phone && (opts.server || v.source==="server") &&
      nativeHas("voiceServerSpeak")){
+    /* A saved key that would not open refuses the server outright
+       (audit 0.99.16) -- never speak to it keyless as if no key
+       had been set. The phone voice takes over. */
+    if(secretVault.isLocked("voice:serverKey")){
+      if(opts.server) return false;
+    } else {
     var cfg = voiceServerConfig(v);
     if(cfg){
       nativeCall("voiceServerSpeak", id, text, JSON.stringify(cfg));
       return "server";
     }
     if(opts.server) return false;
+    }
   }
   initTTS();
   if(!nativeHas("ttsSpeak")) return false;
@@ -7852,6 +7988,12 @@ function readVoiceServerFields(){
    are still right there. */
 async function fetchVoiceServerVoices(){
   readVoiceServerFields();
+  if(secretVault.isLocked("voice:serverKey")){
+    voiceUi.msg="Your saved voice-server key would not open, so "+
+      "Prizora will not contact the server until it does. Unlock "+
+      "or re-enter it in Settings.";
+    voiceUi.ok=false; return renderSettings();
+  }
   var cfg = voiceServerConfig(DB.settings.voice);
   if(!cfg){
     voiceUi.msg="Add your voice server's address first — for Kokoro, "+
@@ -10077,11 +10219,17 @@ function messageHtml(c, m, idx){
          is live only on the latest reply. Every card is one-use:
          a second tap must not create a duplicate event/alarm. */
       var used = m.actionsUsed && m.actionsUsed.indexOf(ai)>=0;
-      var expired = /^screen_/.test(a.type) && !isLast;
+      /* Bound natively to the app the model saw (audit
+         0.99.16): the card names it, and with no fresh binding
+         the card is expired rather than aimed at whatever is
+         in front now. */
+      var binding = /^screen_/.test(a.type) && isLast && !used
+        ? screenBindingFor(c, m, ai, a) : null;
+      var expired = /^screen_/.test(a.type) && (!isLast || !binding) && !used;
       var dead = used || expired;
       h += '<div class="pdfcard"><div class="pdfhead"><span class="pdficon">'+ICON.share+'</span>'+
         '<span class="grow"><div class="pdftitle">'+esc(appActionTitle(a))+'</div>'+
-        '<div class="pdfsub">'+esc(appActionDetail(a))+
+        '<div class="pdfsub">'+esc(appActionDetail(a, binding && binding.label))+
         (expired ? " \u00b7 expired -- ask again for a fresh one" : "")+
         '</div></span></div>'+
         '<div class="pdfbtns"><div class="pdfbtnrow">'+
@@ -11565,6 +11713,15 @@ function applyImport(backup, mode, skipSnapshot){
   storageCache = {hashes:{}}; mediaCache = {}; attachmentTextCache = {};
   if(!save())
     return "The backup is loaded, but saving it failed — see the banner at the top. Free some space and tap Retry before closing Prizora.";
+  /* The native deny list agrees with the imported switches
+     (audit 0.99.16): a replace denies everything it forced off;
+     an undo re-allows only what this phone's own copy had on. */
+  if(DB.settings.phoneAccess)
+    Object.keys(DB.settings.phoneAccess).forEach(function(k){
+      if(DB.settings.phoneAccess[k]===true){
+        if(nativeHas("phoneOn")) nativeCall("phoneOn", k);
+      } else if(nativeHas("phoneOff")) nativeCall("phoneOff", k);
+    });
   /* Only after the imported database is safely saved: archive files
      no chat names any more (a replace that removed their chat) go,
      rather than taking space no screen can reach. */
@@ -14912,6 +15069,8 @@ async function startCamera(){
       if(attempt) await new Promise(r=>setTimeout(r, attempt===1?250:400));
       if(L!==call || op!==L.cameraOp) return;
       try{
+        /* Fresh gesture token for the native WebView gate. */
+        if(nativeHas("mediaGesture")) nativeCall("mediaGesture","camera");
         ms=await navigator.mediaDevices.getUserMedia(
           {video:cameraVideoConstraints(facing), audio:false});  /* video only, 1080p ideal */
         L.facing=facing;
@@ -15442,11 +15601,28 @@ document.addEventListener("click", function(e){
       if(!s.phoneAccess) s.phoneAccess={};
       if(s.phoneAccess[id]===true || phonePending[id]){
         delete phonePending[id];
-        s.phoneAccess[id]=false; save(); renderSettings();
-        if(nativeHas("phoneOff")) nativeCall("phoneOff", id);
-        toast("Off -- nothing more will be shared");
+        /* Fail closed (audit 0.99.16): the native deny is
+           recorded first, and "off" is only claimed when that
+           deny or a verified save makes it true. */
+        var denied = nativeHas("phoneOff") &&
+          nativeCall("phoneOff", id)===true;
+        s.phoneAccess[id]=false;
+        var savedOff = save();
+        renderSettings();
+        toast(denied || savedOff
+          ? "Off -- nothing more will be shared"
+          : "That off could not be recorded -- it is off here, "+
+            "but check again before asking about it");
       } else if(id==="photos"){
-        s.phoneAccess[id]=true; save(); renderSettings();
+        s.phoneAccess[id]=true;
+        if(save()){
+          if(nativeHas("phoneOn")) nativeCall("phoneOn", id);
+        } else {
+          s.phoneAccess[id]=false;
+          if(nativeHas("phoneOff")) nativeCall("phoneOff", id);
+          toast("That could not be saved, so it stays off");
+        }
+        renderSettings();
       } else if(nativeHas("phoneRequest")){
         /* Consent is not saved until Android grants and this is
            still the latest tap. Until then it is only pending. */
@@ -15718,6 +15894,14 @@ document.addEventListener("click", function(e){
       }
       if(!nativeHas("appAction")){
         toast("App actions need the Android app"); break;
+      }
+      if(/^screen_/.test(action.type)){
+        var binding2=screenBindingFor(c, am, aai, action);
+        if(!binding2){
+          toast("That screen action expired -- ask again"); break;
+        }
+        action=Object.assign({}, action,
+          {screenToken:binding2.token});
       }
       var result=nativeCall("appAction", JSON.stringify(action));
       if(result && result!=="ok") toast(result);

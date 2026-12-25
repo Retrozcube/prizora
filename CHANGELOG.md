@@ -1,5 +1,37 @@
 # Prizora changelog
 
+## 0.99.16 (versionCode 75)
+Deep-audit batch 3, pill, permissions and voice. Phone-access
+consent is never read back from a backup copy, and turning a
+switch off records a native no first, so "off" is only claimed
+when it is true. Screen actions are bound to the app the model
+saw, named on the card, one-use and two minutes at most, and
+Prizora's own window is never read or tapped. Pill speech
+callbacks carry a generation, so interrupted speech cannot eat
+the next reply's count. Location warming checks the switch,
+forgets its fix when switched off, and respects coarse-only
+permission. One-time-code notifications are never kept, the
+existing shade is captured when the listener reconnects, and
+negated or pasted asks ("I don't want you to read my texts",
+a trigger inside a pasted email) share nothing. Circle to Ask
+fails closed on the lock screen everywhere, screenshots expire
+after a minute, capture frames carry a request generation,
+crops are recycled and encoded off the UI thread, and crop
+thumbnails are size-capped. Pill dictation lands in the draft
+for review like the main app and prefers on-device
+recognition; live talk and the mic no longer race a reply, lose
+words, or silently consume a circled photo. The WebView camera
+gate checks origin and a fresh tap, and permission asks are
+serialized. Retry is latest-error only, a circled photo is
+re-sent only on its own turn and asks again for a new model,
+and the shared-data note survives. A voice-server key never
+travels plain http to a public host, a rejected clause is
+re-spoken by the phone voice, and a locked key refuses the
+server. Pill search matches the app: freshness, Brave news,
+Serper top stories, SearXNG answers, word-boundary relevance
+with diacritics, rewrite cleaning, and a context budget that
+drops whole sources from the tail.
+
 ## 0.99.15 (versionCode 74)
 Deep-audit batch 2, exports and imports. Word, PowerPoint and
 Excel text now spends the stored-text budget once, so long

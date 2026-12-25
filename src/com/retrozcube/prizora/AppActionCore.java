@@ -313,6 +313,144 @@ final class AppActionCore {
         return "live";
     }
 
+    /* ---- screen-action binding (audit 0.99.16) ----
+       A screen card used to act on whatever was in front when it
+       was tapped, however much later and in whatever app. Now a
+       card is bound natively to the package the model actually
+       saw, the moment it saw it, and one use: the summary notes
+       the foreground app, drawing the card mints (or reuses) a
+       token for that exact action against that look, and running
+       it consumes the token only if the same app is still in
+       front inside the window. Prizora's own window never binds. */
+    static final long SCREEN_BINDING_MS = 120000L;
+    static final String OWN_PACKAGE = "com.retrozcube.prizora";
+
+    static final class ScreenBinding {
+        String token;
+        String pkg;
+        String label;
+        String fingerprint;
+        long issuedAt;
+        long expiresAt;
+        boolean consumed;
+    }
+
+    private static String summaryPkg;
+    private static String summaryLabel;
+    private static long summaryAt;
+    private static final Map<String, ScreenBinding> BINDINGS =
+            new LinkedHashMap<String, ScreenBinding>();
+
+    static synchronized void noteScreenSummary(String pkg, String label,
+                                               long now) {
+        if (pkg == null || pkg.length() == 0 || OWN_PACKAGE.equals(pkg)) {
+            summaryPkg = null;
+            summaryLabel = null;
+            summaryAt = 0;
+            return;
+        }
+        summaryPkg = pkg;
+        summaryLabel = label == null || label.length() == 0 ? pkg : label;
+        summaryAt = now;
+    }
+
+    static synchronized void clearScreenBindings() {
+        BINDINGS.clear();
+        summaryPkg = null;
+        summaryLabel = null;
+        summaryAt = 0;
+    }
+
+    private static String fingerprint(Map<String, Object> a) {
+        Map<String, Object> copy = new LinkedHashMap<String, Object>(a);
+        copy.remove("screenToken");
+        return AssistantJson.write(copy);
+    }
+
+    /** The binding for this card, or null when there is no fresh
+     *  look at another app to bind it to. Re-drawing a card
+     *  reuses its binding; it never extends the window. */
+    static synchronized ScreenBinding bindScreenAction(
+            Map<String, Object> a, long now) {
+        if (a == null || !String.valueOf(a.get("type"))
+                .startsWith("screen_")) {
+            return null;
+        }
+        String fp = fingerprint(a);
+        for (ScreenBinding b : BINDINGS.values()) {
+            if (b.fingerprint.equals(fp) && !b.consumed
+                    && now <= b.expiresAt) {
+                return b;
+            }
+        }
+        if (summaryPkg == null || now - summaryAt > SCREEN_BINDING_MS
+                || summaryAt > now) {
+            return null;
+        }
+        ScreenBinding b = new ScreenBinding();
+        byte[] bytes = new byte[12];
+        new java.security.SecureRandom().nextBytes(bytes);
+        StringBuilder token = new StringBuilder();
+        for (byte x : bytes) {
+            token.append(Character.forDigit((x >> 4) & 0xF, 16));
+            token.append(Character.forDigit(x & 0xF, 16));
+        }
+        b.token = token.toString();
+        b.pkg = summaryPkg;
+        b.label = summaryLabel;
+        b.fingerprint = fp;
+        b.issuedAt = summaryAt;
+        b.expiresAt = summaryAt + SCREEN_BINDING_MS;
+        BINDINGS.put(b.token, b);
+        if (BINDINGS.size() > 32) {
+            java.util.Iterator<String> it = BINDINGS.keySet().iterator();
+            while (BINDINGS.size() > 32 && it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
+        return b;
+    }
+
+    /**
+     * Consume a binding for one run. Null means go; anything else
+     * is the plain reason not to. Consumption happens before the
+     * action, so a double-tap or a replay can never fire twice.
+     */
+    static synchronized String consumeScreenBinding(
+            String token, Map<String, Object> a, String currentPkg,
+            long now) {
+        ScreenBinding b = token == null ? null : BINDINGS.get(token);
+        if (b == null) {
+            return "That screen action was not bound to a fresh look "
+                    + "at the screen, so nothing was done. Ask again "
+                    + "while the app is in front.";
+        }
+        if (b.consumed) {
+            return "That screen action was already used, so nothing "
+                    + "was done again.";
+        }
+        if (now > b.expiresAt) {
+            b.consumed = true;
+            return "That screen action expired -- it was proposed "
+                    + "against " + b.label + " a while ago. Ask again "
+                    + "for a fresh one.";
+        }
+        if (!b.fingerprint.equals(fingerprint(a))) {
+            return "That screen action does not match the card that "
+                    + "was confirmed, so nothing was done.";
+        }
+        if (currentPkg == null || OWN_PACKAGE.equals(currentPkg)
+                || !b.pkg.equals(currentPkg)) {
+            b.consumed = true;
+            return "That card was for " + b.label + ", which is no "
+                    + "longer in front, so nothing was done. Ask "
+                    + "again while it is.";
+        }
+        b.consumed = true;
+        return null;
+    }
+
     /** Card heading, plain words. */
     static String title(Map<String, Object> a) {
         String type = String.valueOf(a.get("type"));
@@ -355,8 +493,13 @@ final class AppActionCore {
         return "App action";
     }
 
-    /** Card detail line: exactly what the tap will hand over. */
     static String detail(Map<String, Object> a) {
+        return detail(a, null);
+    }
+
+    /** Card detail line: exactly what the tap will hand over. A
+     *  screen card names its target app (audit 0.99.16). */
+    static String detail(Map<String, Object> a, String targetLabel) {
         String type = String.valueOf(a.get("type"));
         if ("calendar".equals(type)) {
             String when = new SimpleDateFormat("EEE d MMM, h:mm a",
@@ -445,21 +588,24 @@ final class AppActionCore {
         if ("share".equals(type)) {
             return "\u201c" + shorten(String.valueOf(a.get("text")), 300) + "\u201d";
         }
+        String in = targetLabel == null || targetLabel.length() == 0
+                ? "the current screen" : targetLabel;
         if ("screen_tap".equals(type)) {
             String tapText = text(a, "text", 120);
             return tapText != null
-                    ? "Taps \u201c" + tapText + "\u201d on the current screen"
-                    : "Taps the current screen at " + a.get("x")
+                    ? "Taps \u201c" + tapText + "\u201d in " + in
+                    : "Taps " + in + " at " + a.get("x")
                             + "%, " + a.get("y") + "%";
         }
         if ("screen_scroll".equals(type)) {
-            return "Scrolls the current screen " + a.get("direction");
+            return "Scrolls " + in + " " + a.get("direction");
         }
         if ("screen_back".equals(type)) {
-            return "One Back press, like the system button";
+            return "One Back press in " + in
+                    + ", like the system button";
         }
         if ("screen_home".equals(type)) {
-            return "Goes to the home screen";
+            return "Goes to the home screen from " + in;
         }
         return "";
     }

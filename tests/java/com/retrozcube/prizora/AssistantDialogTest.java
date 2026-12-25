@@ -200,6 +200,20 @@ public class AssistantDialogTest {
         write(new File(empty, "prizora-data/core.json"), "{not json");
         ok(new AssistantStore(empty).load().problem != null,
                 "unreadable storage is said plainly, nothing invented");
+        // Audit 0.99.16: consent never resurrects from the .bak.
+        write(new File(empty, "prizora-data/core.json.bak"),
+                "{\"connections\":[],\"settings\":{\"phoneAccess\":{"
+                + "\"sms\":true,\"calendar\":true,\"photos\":true}}}");
+        AssistantStore bakStore = new AssistantStore(empty);
+        ok(bakStore.load().phoneAccess.isEmpty(),
+                "recovered core shares nothing until switched on again");
+        Map<String, Object> bakSettings = AssistantJson.object(
+                bakStore.coreMap().get("settings"));
+        Map<String, Object> bakAccess = AssistantJson.object(
+                bakSettings.get("phoneAccess"));
+        ok(Boolean.FALSE.equals(bakAccess.get("sms"))
+                && Boolean.FALSE.equals(bakAccess.get("photos")),
+                "coreMap strips every consent from the backup copy");
     }
 
     private static void requestTests() {
@@ -774,8 +788,18 @@ public class AssistantDialogTest {
                 && !CircleCore.looksVisionCapable("unsloth/qwen3-coder"),
                 "vision models recognised, a coder warned about");
 
-        // The crop in the request, on its turn, follow-ups included,
-        // and saved as the app's own images field.
+        // Audit 0.99.16: the crop rides only its own latest turn;
+        // a follow-up does not re-send it, to this or any model.
+        ok(CircleCore.screenshotFresh(1000, 61000)
+                && !CircleCore.screenshotFresh(1000, 61001)
+                && !CircleCore.screenshotFresh(0, 1000),
+                "screenshot expiry is one minute");
+        ok(CircleCore.cropDataUrlOk("data:image/jpeg;base64,AAAA")
+                && !CircleCore.cropDataUrlOk("data:text/html;base64,AAAA")
+                && !CircleCore.cropDataUrlOk(
+                        "data:image/jpeg;base64," + new String(
+                                new char[2500000])),
+                "crop data URL capped and image-only");
         AssistantCore.Config config = new AssistantCore.Config();
         AssistantCore.Chat c = chat("unsloth/gemma-4", "What is the score?");
         c.messages.get(0).image = "data:image/jpeg;base64,Q1JPUA==";
@@ -785,9 +809,28 @@ public class AssistantDialogTest {
         c.messages.add(gen);
         AssistantCore.Request r = AssistantCore.buildRequest(config,
                 conn("custom", "https://pc.example/v1", "k"), c, gen, false, true);
-        ok(r.body.contains("image_url") && r.body.contains("Q1JPUA==")
-                && r.body.contains("And the quarter?"),
-                "a follow-up still has the circled crop, only the crop");
+        ok(!r.body.contains("Q1JPUA==")
+                && r.body.contains("And the quarter?")
+                && r.body.contains("not re-sent"),
+                "a follow-up does not re-send the circled crop");
+        AssistantCore.Chat retryChat = chat("unsloth/gemma-4",
+                "What is the score?");
+        retryChat.messages.get(0).image =
+                "data:image/jpeg;base64,Q1JPUA==";
+        AssistantCore.Message retryGen =
+                new AssistantCore.Message("assistant", "");
+        retryChat.messages.add(retryGen);
+        ok(AssistantCore.buildRequest(config,
+                conn("custom", "https://pc.example/v1", "k"),
+                retryChat, retryGen, false, true).body
+                        .contains("Q1JPUA=="),
+                "the crop's own latest turn still sends it");
+        retryChat.messages.get(0).imageOmitted = true;
+        ok(!AssistantCore.buildRequest(config,
+                conn("custom", "https://pc.example/v1", "k"),
+                retryChat, retryGen, false, true).body
+                        .contains("Q1JPUA=="),
+                "retry-without-photo omits the crop");
         ok(AssistantJson.write(AssistantCore.chatToMap(c))
                 .contains("\"images\":[\"data:image/jpeg"),
                 "and the saved chat carries it as a photo");
@@ -971,6 +1014,95 @@ public class AssistantDialogTest {
         ok(kept.size() == 1
                         && "https://a.example/1".equals(kept.get(0).url),
                 "off-topic and low-score sources dropped");
+        // Audit 0.99.16: pill search parity with the app.
+        AssistantCore.Config freshCfg = new AssistantCore.Config();
+        freshCfg.searchKind = "brave";
+        freshCfg.searchKey = "k";
+        ok(AssistantSearch.buildRequest(freshCfg, "latest score")
+                        .url.contains("freshness=pw")
+                && !AssistantSearch.buildRequest(freshCfg, "history")
+                        .url.contains("freshness"),
+                "Brave freshness on time-sensitive asks only");
+        freshCfg.searchKind = "serper";
+        ok(AssistantSearch.buildRequest(freshCfg, "latest score")
+                        .body.contains("\"tbs\":\"qdr:w\""),
+                "Serper freshness");
+        freshCfg.searchKind = "searxng";
+        freshCfg.searchUrl = "http://pc:8080";
+        ok(AssistantSearch.buildRequest(freshCfg, "latest score")
+                        .url.contains("time_range=week"),
+                "SearXNG freshness");
+        freshCfg.searchKind = "tavily";
+        ok(AssistantSearch.buildRequest(freshCfg, "latest score")
+                        .body.contains("\"time_range\":\"week\""),
+                "Tavily freshness");
+        ok(AssistantSearch.parse("brave",
+                "{\"web\":{\"results\":[{\"title\":\"Web\","
+                + "\"url\":\"https://a.example/1\",\"description\":\"w\"}]},"
+                + "\"news\":{\"results\":[{\"title\":\"News\","
+                + "\"url\":\"https://b.example/2\",\"description\":\"n\"}]}}")
+                .size() == 2,
+                "Brave news results included");
+        java.util.List<AssistantSearch.Source> serper =
+                AssistantSearch.parse("serper",
+                "{\"topStories\":[{\"title\":\"Story\","
+                + "\"link\":\"https://a.example/1\",\"snippet\":\"s\"}],"
+                + "\"answerBox\":{\"title\":\"Answer\","
+                + "\"link\":\"https://b.example/2\",\"snippet\":\"a\"},"
+                + "\"knowledgeGraph\":{\"title\":\"Thing\","
+                + "\"website\":\"https://c.example/3\","
+                + "\"description\":\"d\"},"
+                + "\"organic\":[{\"title\":\"Organic\","
+                + "\"link\":\"https://d.example/4\",\"snippet\":\"o\"}]}");
+        ok(serper.size() == 4
+                && "Thing".equals(serper.get(0).title),
+                "Serper top stories, answer and knowledge graph");
+        java.util.List<AssistantSearch.Source> searx =
+                AssistantSearch.parse("searxng",
+                "{\"answers\":[{\"answer\":\"42\","
+                + "\"url\":\"https://a.example/1\"}],"
+                + "\"results\":[{\"title\":\"R\","
+                + "\"url\":\"https://b.example/2\",\"content\":\"c\"}]}");
+        ok(searx.size() == 2 && "Answer".equals(searx.get(0).title),
+                "SearXNG answers lead");
+        ok(AssistantSearch.parse("tavily",
+                "{\"results\":[{\"title\":\"Catalog of goods\","
+                + "\"url\":\"https://a.example/1\","
+                + "\"content\":\"catalogue\",\"score\":0.3}]}",
+                "cat health").isEmpty(),
+                "relevance is word-boundary, cat is not catalog");
+        ok(AssistantSearch.parse("tavily",
+                "{\"results\":[{\"title\":\"Don\u010di\u0107 returns\","
+                + "\"url\":\"https://a.example/1\","
+                + "\"content\":\"calf\",\"score\":0.9}]}",
+                "doncic calf").size() == 1,
+                "relevance folds diacritics both ways");
+        ok("guard calf timeline".equals(AssistantSearch.cleanRewrite(
+                "<think>reasoning</think>\nHere is the query: "
+                + "guard calf timeline", "fallback"))
+                && "fallback".equals(AssistantSearch.cleanRewrite(
+                        "one\ntwo\nthree\nfour", "fallback"))
+                && "fallback".equals(AssistantSearch.cleanRewrite(
+                        "Based on the conversation, the user wants "
+                        + "to know about the guard and his calf and "
+                        + "the timeline for returning to play soon",
+                        "fallback")),
+                "cleanRewrite parity: think, preamble, lines, meta");
+        java.util.List<AssistantSearch.Source> huge =
+                new java.util.ArrayList<AssistantSearch.Source>();
+        for (int i = 0; i < 20; i++) {
+            AssistantSearch.Source src = new AssistantSearch.Source(
+                    "Title " + i + " " + new String(new char[400])
+                            .replace('\0', 't'),
+                    "https://example.com/" + i + "/"
+                            + new String(new char[400])
+                                    .replace('\0', 'u'));
+            src.snippet = new String(new char[2000]).replace('\0', 's');
+            huge.add(src);
+        }
+        ok(AssistantSearch.contextText("q", huge, "Searched")
+                        .length() <= 10000,
+                "context budget tail-drops whole sources");
         ok(AssistantSearch.verifyInstruction("service-tool")
                         .contains("not provided by the")
                 && AssistantSearch.verifyInstruction("unsloth")

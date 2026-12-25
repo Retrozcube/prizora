@@ -4825,8 +4825,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="74"/.test(manifest) && /versionName="0\.99\.15"/.test(manifest),
-     "0.99.15, versionCode 74");
+  ok(/versionCode="75"/.test(manifest) && /versionName="0\.99\.16"/.test(manifest),
+     "0.99.16, versionCode 75");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -4965,6 +4965,7 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantSearch.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/PhoneAccessCore.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/SecretBox.java"),
+      path.join(__dirname,"../src/com/retrozcube/prizora/HostGuard.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/VoiceServerCore.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/VoiceServerTest.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/SecretBoxTest.java"),
@@ -7217,10 +7218,10 @@ console.log("Deep audit 0.99.13 regressions");
   const capture=read("ScreenCapture.java");
   const service=read("CircleCaptureService.java");
   const activity=read("CircleCaptureActivity.java");
-  ok(/if \(!wantCircle\)/.test(capture)
+  ok(/if \(!isCurrent\(requestGeneration\)\)/.test(capture)
      && /bitmap\.recycle\(\)/.test(capture)
      && /CircleCore\.captureSize/.test(service)
-     && /boolean wanted = ScreenCapture\.wantCircle/.test(service)
+     && /boolean wanted = ScreenCapture\.isCurrent/.test(service)
      && /saved != null/.test(activity),
      "unwanted frames discarded, capture bounded, no stacked "
      +"consent dialog, failure raises no pill nobody waits for");
@@ -7230,7 +7231,7 @@ console.log("Deep audit 0.99.13 regressions");
      && /Math\.min\(sbn\.getPostTime\(\)/.test(listener),
      "emptied notifications leave nothing stale; post times clamped");
 
-  ok(/var first=!waiting\.length/.test(html)
+  ok(/permissionAsking\[name\]/.test(html)
      && /list\.splice\(at,1\)/.test(html)
      && /dictationPending/.test(html)
      && /L!==call/.test(html)
@@ -7583,6 +7584,155 @@ console.log("batch 2 exports/imports (0.99.15)");
     else throw e;
   }
 }
+
+
+console.log("batch 3 pill/permissions/voice (0.99.16)");
+{
+  const read=n=>fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/"+n),"utf8");
+  const session=read("PrizoraAssistantSession.java"),
+        main=read("MainActivity.java"),
+        phone=read("PhoneAccess.java"),
+        listener=read("PrizoraNotificationListener.java"),
+        access=read("PrizoraAccessibilityService.java"),
+        actions=read("AppActions.java"),
+        capture=read("ScreenCapture.java"),
+        captureAct=read("CircleCaptureActivity.java"),
+        store=read("AssistantStore.java");
+  // H1: consent never from .bak; toggle-off fail-closed.
+  {
+    const be={files:new Map(),
+      read:function(p){ return this.files.has(p)?this.files.get(p):null; },
+      size:function(p){ return this.files.has(p)?this.files.get(p).length:-1; },
+      list:function(){ return []; }};
+    be.files.set("core.json","{not json");
+    be.files.set("core.json.bak",JSON.stringify({
+      connections:[],chatOrder:[],
+      settings:{phoneAccess:{sms:true,calendar:true,photos:true}}}));
+    const got=P.readDbFiles(be);
+    eq([got.db.settings.phoneAccess.sms,
+        got.db.settings.phoneAccess.photos],[false,false],
+       "H1: recovered core consent comes back off");
+  }
+  ok(/stripPhoneConsent/.test(store)
+     && /PhoneAccess\.deny/.test(main)
+     && /boolean phoneOff/.test(main)
+     && /denied \|\| savedOff/.test(html)
+     && /nativeCall\("phoneOn"/.test(html),
+     "H1: native deny first, off claimed only when recorded");
+  ok(/Imported phone-access switches never turn on/.test(html),
+     "H1: imported phoneAccess still forced off (0.99.14)");
+  // H2: binding, naming, own window.
+  ok(/consumeScreenBinding/.test(actions)
+     && /screenActionBind/.test(main)
+     && /screenBindingFor/.test(html)
+     && /binding\.label/.test(html)
+     && /Prizora itself is in front/.test(access)
+     && /expectedPkg/.test(access),
+     "H2: screen actions bound, named, own window excluded");
+  eq(P.appActionDetail({type:"screen_tap",text:"Send"},"Messages"),
+     "Taps \u201cSend\u201d in Messages",
+     "H2: web card names the target app");
+  // H3: generation-token TTS callbacks.
+  ok(/ttsGeneration\+\+/.test(session)
+     && /phoneUtterances\.remove\(id\)/.test(session)
+     && /serverClauses\.remove\(id\)/.test(session)
+     && /tts != engine\[0\]/.test(session)
+     && /pendingGeneration == ttsGeneration/.test(session),
+     "H3: stale TTS/server/onInit callbacks settle nothing");
+  // M1: location toggle, clear fix, coarse-only.
+  ok(/!enabled\(context, "location"\)/.test(phone)
+     && /clearLocation\(\)/.test(phone)
+     && /chooseLocationProvider/.test(phone)
+     && /Approximate latitude/.test(phone),
+     "M1: warm checks toggle, fix cleared, coarse handled");
+  // M2: OTP, cache, shade capture.
+  ok(/looksLikeOtp/.test(listener)
+     && /onListenerConnected/.test(listener)
+     && /getActiveNotifications/.test(listener)
+     && /cachedStamp/.test(phone),
+     "M2: OTP skipped, enabled cached, shade captured on connect");
+  // M3: negation + pasted text, JS mirror of the Java corpus.
+  for(const q of ["I don't want you to read my texts",
+      "answer without checking my calendar",
+      "never mind my calendar, what's on it Friday?",
+      "no need to look at my texts",
+      "leave my texts alone, who texted me?"])
+    eq(P.phoneAccessKinds(q),[],"M3: negated shares nothing: "+q);
+  {
+    const paste="Summarize this email:\n"+
+      "A long update about the project, its deadlines, owners, "+
+      "risks, budgets, hiring, travel, venues and catering.\n"+
+      "Someone asked: what's on my calendar Friday?\n"+
+      "Another line: who texted me yesterday?\n"+
+      "More detail follows about the long road ahead for "+
+      "everyone involved in this large programme of work.\n"+
+      "Please summarize the key points.";
+    eq(P.phoneAccessKinds(paste),[],"M3: pasted triggers share nothing");
+    eq(P.phoneAccessKinds(paste+"\nWhat's on my calendar Friday?"),
+       ["calendar"],"M3: closing ask after a paste shares its kind");
+  }
+  // M4/M5/M6: Circle fail-closed, generation, bitmaps, encode.
+  ok(/isLockedNow\(\)/.test(session)
+     && !/kg != null && kg\.isKeyguardLocked/.test(session)
+     && /screenshotFresh\(\)/.test(session)
+     && /beginRequest/.test(capture)
+     && /isCurrent\(captureGeneration\)/.test(captureAct)
+     && /clearChosenCrop\(\)/.test(session)
+     && /clearPendingCrop\(\)/.test(session)
+     && /cropDataUrlOk/.test(session)
+     && /prizora-crop-encode/.test(session)
+     && /catch \(Exception e2\)/.test(session),
+     "M4-M6: keyguard fail-closed, expiry, generation, bitmaps");
+  // M7/M12: dictation draft, offline, awaiting races, crop kept.
+  ok(/insertDictation\(clean\)/.test(session)
+     && !/input\.setText\(""\);\s*submit\(clean/.test(session)
+     && /EXTRA_PREFER_OFFLINE/.test(session)
+     && /EXTRA_PREFER_OFFLINE/.test(main)
+     && /awaitingAnswer\) \{\s*showNotice\("Wait for this reply/.test(session)
+     && /addUserMessage\(text, false\)/.test(session)
+     && /joinDraft\(dictationBase/.test(session),
+     "M7/M12: dictation to draft, offline preferred, races held");
+  // M8: WebView origin/gesture, permission serialization.
+  ok(/file:\/\/\/android_asset/.test(main)
+     && /consumeMediaGesture/.test(main)
+     && /mediaGesture/.test(html)
+     && /permissionAsking/.test(html)
+     && /permissionQueue/.test(main),
+     "M8: origin+gesture gate, serialized permission asks");
+  // M11: retry latest, crop consent, note accumulation.
+  ok(/chat\.messages\.get\(chat\.messages\.size\(\) - 1\) != failed/.test(session)
+     && /imageSentTo/.test(session)
+     && /Retry without/.test(session)
+     && /appendNote\(t\.msg/.test(session)
+     && /appendNote\(msg, result\)/.test(session),
+     "M11: latest-error retry, crop consent, notes accumulate");
+  // M13: cleartext block, clause kept, locked refuse.
+  {
+    const pub=P.voiceServerConfig({serverUrl:"http://voice.example.com:8880",
+      serverKey:"secret",serverModel:"kokoro",serverVoice:"af_heart",rate:1});
+    ok(pub.keyBlocked && pub.apiKey==="",
+       "M13: key blocked over plain http to a public host");
+    const lan=P.voiceServerConfig({serverUrl:"http://192.168.1.20:8880",
+      serverKey:"secret",serverModel:"kokoro",serverVoice:"af_heart",rate:1});
+    ok(!lan.keyBlocked && lan.apiKey==="secret"
+       && P.cleartextKeyWarning("http://192.168.1.20:8880/v1",true)===""
+       && /will not|does not send/.test(
+            P.cleartextKeyWarning("http://voice.example.com/v1",true)),
+       "M13: LAN key kept, public warning honest");
+  }
+  ok(/Rejected is not lost/.test(session)
+     && /voiceServerKeyLocked/.test(session)
+     && /isLocked\("voice:serverKey"\)/.test(html),
+     "M13: rejected clause re-spoken, locked key refuses");
+  // Search parity (JS side; Java side in AssistantDialogTest).
+  ok(/freshness=pw/.test(html) && /topStories/.test(html)
+     && /answers/.test(html),
+     "search: app freshness/news/answers present for parity");
+  eq(P.appActionDetail({type:"screen_scroll",direction:"down"},"News"),
+     "Scrolls News down","H2: scroll card names its app");
+}
+
 
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

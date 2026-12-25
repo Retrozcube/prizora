@@ -40,10 +40,103 @@ final class PhoneAccessCore {
         return Pattern.compile(regex).matcher(text).find();
     }
 
+    /**
+     * The part of a message that is the user's own ask, for
+     * relevance judging (audit 0.99.16). A long paste -- an email,
+     * a document, a forwarded thread -- can contain "what's on my
+     * calendar" or "who texted me" as somebody else's words; that
+     * must not share phone data. Fences and blockquotes go, a
+     * forwarded tail goes, and a long message is judged by its
+     * first line and its closing lines only, and those only when
+     * they look like an ask. Mirrors phoneQuestionText in the web
+     * UI -- keep them in step.
+     */
+    static String questionText(String rawIn) {
+        String raw = rawIn == null ? "" : rawIn;
+        String s = raw.replaceAll("(?s)```.*?(```|$)", " ")
+                .replaceAll("(?s)~~~.*?(~~~|$)", " ");
+        String low = s.toLowerCase(Locale.US);
+        int fwd = low.indexOf("begin forwarded message");
+        if (fwd < 0) fwd = low.indexOf("---------- forwarded message");
+        if (fwd >= 0) s = s.substring(0, fwd);
+        List<String> lines = new ArrayList<String>();
+        for (String line : s.split("\n")) {
+            if (line.matches("^\\s*>.*")) continue;
+            if (line.trim().length() > 0) lines.add(line.trim());
+        }
+        if (s.length() <= 280 && lines.size() <= 8) {
+            return String.join("\n", lines);
+        }
+        StringBuilder out = new StringBuilder();
+        if (!lines.isEmpty() && lines.get(0).length() <= 240
+                && looksLikeAsk(lines.get(0))) {
+            out.append(lines.get(0)).append("\n");
+        }
+        int from = Math.max(0, lines.size() - 2);
+        StringBuilder tail = new StringBuilder();
+        for (int i = from; i < lines.size(); i++) {
+            if (i == 0 && out.length() > 0) continue;
+            if (tail.length() > 0) tail.append(" ");
+            tail.append(lines.get(i));
+        }
+        if (tail.length() <= 300 && looksLikeAsk(tail.toString())) {
+            out.append(tail);
+        }
+        return out.toString();
+    }
+
+    private static boolean looksLikeAsk(String text) {
+        String t = text == null ? "" : text.trim().toLowerCase(Locale.US);
+        return t.contains("?")
+                || t.matches("^(please\\s+)?(what|who|when|where|how|"
+                        + "can|could|would|tell|show|check|read|tap|"
+                        + "scroll|text|call|contact|is|are|do|does|am)\\b.*");
+    }
+
+    private static final String ACCESS_VERB =
+            "(read|reading|check|checking|look|looking|share|sharing|"
+            + "use|using|open|opening|tell|telling|show|showing|give|"
+            + "giving|send|sending|access|accessing|peek|peeking|"
+            + "search|searching|pull up|bring up|tap|tapping|scroll|"
+            + "scrolling)";
+
+    /** Negated asks share nothing, however they are phrased
+     *  (audit 0.99.16): "I don't want you to read my texts",
+     *  "without checking", "never mind", "no need to look". */
+    static boolean negated(String t) {
+        return has(t, "\\bnever\\s+mind\\b")
+                || has(t, "\\b(don't|dont|do\\s+not|never|stop|"
+                        + "shouldn't|mustn't|can't|cannot|won't)\\s+"
+                        + "(?:(?:ever|please|just|you|want\\s+you\\s+to|"
+                        + "want\\s+to|need\\s+you\\s+to|need\\s+to|"
+                        + "have\\s+to|going\\s+to|gonna)\\s+){0,3}"
+                        + ACCESS_VERB + "\\b")
+                || has(t, "\\bwithout\\s+(?:you\\s+)?"
+                        + "(checking|looking|reading|using|sharing|"
+                        + "opening|searching|tapping|scrolling|accessing)\\b")
+                || has(t, "\\bno\\s+need\\s+(?:for\\s+you\\s+)?to\\s+"
+                        + ACCESS_VERB + "\\b")
+                || has(t, "\\bnot\\s+(asking|telling)\\s+you\\s+to\\s+"
+                        + ACCESS_VERB + "\\b")
+                || has(t, "\\b(i'd|i\\s+would)\\s+rather\\s+you\\s+"
+                        + "(didn't|did\\s+not|don't|do\\s+not)\\s+"
+                        + ACCESS_VERB + "\\b")
+                || has(t, "\\b(avoid|skip)\\s+"
+                        + "(checking|looking|reading|using|sharing|"
+                        + "opening|my|the)\\b")
+                || has(t, "\\bleave\\s+my\\s+"
+                        + "(texts?|messages?|calendar|schedule|contacts?|"
+                        + "location|notifications?|calls?|screen)\\b[^.?!]*"
+                        + "\\balone\\b")
+                || has(t, "\\bforget\\s+(about\\s+)?(my|the)\\s+"
+                        + "(texts?|messages?|calendar|schedule|contacts?|"
+                        + "location|notifications?|calls?|screen)\\b");
+    }
+
     /** Kinds a question is about, in KINDS order. Mirrors
      *  phoneAccessKinds in the web UI -- keep them in step. */
     static List<String> kindsFor(String question) {
-        String raw = question == null ? "" : question;
+        String raw = questionText(question);
         /* Quoted phrases are about the words, not a request for the
            data. A single quote only opens a quote at a word edge:
            the apostrophes in "don't check my texts, what's on my
@@ -57,13 +150,7 @@ final class PhoneAccessCore {
                 .replaceAll("(^|[\\s(\\[{])'[^'\\n]*'"
                         + "(?=$|[\\s)\\]}.,;:!?])", "$1 ") + " ";
         List<String> out = new ArrayList<String>();
-        if (has(t, "\\b(don't|dont|do\\s+not|never|stop|shouldn't|mustn't)"
-                + "\\s+(?:(?:ever|please|just|you)\\s+){0,2}"
-                + "(read|reading|check|checking|look at|looking at|"
-                + "share|sharing|use|using|open|opening|tell|telling|"
-                + "show|showing|give|giving|send|sending|access|"
-                + "accessing|peek at|peeking at|search|searching|"
-                + "pull up|bring up)\\b")) {
+        if (negated(t)) {
             return out;
         }
         if (has(t, "\\b(what does|what is the meaning of|"
@@ -467,6 +554,32 @@ final class PhoneAccessCore {
         if ("usage".equals(kind)) return "App usage";
         if ("accessibility".equals(kind)) return "Screen (accessibility)";
         return kind;
+    }
+
+    /**
+     * One-time codes in notifications (audit 0.99.16): a "what did
+     * I miss" must never hand a model a live login code that
+     * happened to be in the shade. OTP-like notifications are
+     * skipped at capture and redacted at read for anything kept
+     * before this rule.
+     */
+    static boolean looksLikeOtp(String title, String text) {
+        String s = ((title == null ? "" : title) + " "
+                + (text == null ? "" : text)).toLowerCase(Locale.US);
+        if (!has(s, "\\b\\d{4,8}\\b")) return false;
+        return has(s, "\\b(verification|security|login|log-in|"
+                + "authentication|one[- ]time|otp|passcode|2fa|"
+                + "two[- ]factor|sign[- ]in)\\b[^.]{0,40}\\b(code|pin)\\b")
+                || has(s, "\\b(code|pin)\\b[^.]{0,30}\\b\\d{4,8}\\b")
+                || has(s, "\\b\\d{4,8}\\b[^.]{0,30}\\bis your\\b")
+                || has(s, "\\byour (code|pin) is\\b")
+                || has(s, "\\bdo not share\\b[^.]{0,40}\\b\\d{4,8}\\b");
+    }
+
+    /** Digits of an OTP-like line, hidden; other lines untouched. */
+    static String redactOtp(String title, String text) {
+        if (text == null || !looksLikeOtp(title, text)) return text;
+        return text.replaceAll("\\b\\d{4,8}\\b", "[code hidden]");
     }
 
     /**

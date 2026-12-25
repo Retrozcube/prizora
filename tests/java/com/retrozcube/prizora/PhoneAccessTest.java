@@ -99,7 +99,7 @@ public class PhoneAccessTest {
         // Audit 0.99.12: contraction apostrophes are not quotes.
         // The span between don't and what's used to be eaten as a
         // quoted phrase, deleting the negation with it.
-        String[] negated = {
+        String[] negatedAsks = {
             "don't check my texts, what's on my calendar",
             "do not tell me what's on my calendar",
             "never show my texts",
@@ -111,7 +111,7 @@ public class PhoneAccessTest {
             "don't look at my screen",
             "what does 'who called' mean",
         };
-        for (String q : negated) {
+        for (String q : negatedAsks) {
             ok(PhoneAccessCore.kindsFor(q).isEmpty(),
                     "negated/meta shares nothing: " + q + " -> "
                             + PhoneAccessCore.kindsFor(q));
@@ -220,6 +220,56 @@ public class PhoneAccessTest {
                 && PhoneAccessCore.addressMatchesName(
                         "sam.smith@example.com", "Sam"),
                 "Sam never matches Samsung");
+
+        // Audit 0.99.16: negation phrasings that used to share.
+        String[] negatedAsks2 = {
+            "I don't want you to read my texts",
+            "answer without checking my calendar",
+            "never mind my calendar, what's on it Friday?",
+            "no need to look at my texts",
+            "don't need to check my schedule",
+            "I'm not asking you to read my messages",
+            "I'd rather you didn't check my location",
+            "skip checking my notifications",
+            "leave my texts alone, who texted me?",
+            "without looking at my screen, tap Send",
+        };
+        for (String q : negatedAsks2) {
+            ok(PhoneAccessCore.kindsFor(q).isEmpty(),
+                    "negated ask shares nothing: " + q);
+        }
+        ok(PhoneAccessCore.kindsFor("who texted me?").contains("sms"),
+                "plain ask still shares");
+        // Pasted material: triggers inside the paste are not asks.
+        String paste = "Summarize this email:\n"
+                + "Hi team, a long update about the project and its "
+                + "many moving parts, deadlines, owners and risks.\n"
+                + "Someone asked: what's on my calendar Friday?\n"
+                + "Another line: who texted me yesterday?\n"
+                + "More detail follows here about budgets, hiring, "
+                + "travel, venues, catering and the long road ahead "
+                + "for everyone involved in this large programme.\n"
+                + "Please summarize the key points.";
+        ok(PhoneAccessCore.kindsFor(paste).isEmpty(),
+                "pasted triggers share nothing");
+        String pasteAsk = paste + "\nWhat's on my calendar Friday?";
+        ok(PhoneAccessCore.kindsFor(pasteAsk).contains("calendar")
+                && !PhoneAccessCore.kindsFor(pasteAsk).contains("sms"),
+                "closing ask after a paste shares only its kind");
+        ok(PhoneAccessCore.kindsFor(
+                "> what's on my calendar?\nExplain that quote")
+                .isEmpty(), "quoted trigger shares nothing");
+        // OTP notifications.
+        ok(PhoneAccessCore.looksLikeOtp("Messages",
+                "Your verification code is 123456. Do not share it.")
+                && PhoneAccessCore.looksLikeOtp("Bank",
+                        "123456 is your one-time passcode")
+                && !PhoneAccessCore.looksLikeOtp("Delivery",
+                        "Your parcel 123456 arrives at 5"),
+                "OTP-like notifications recognised, parcels are not");
+        ok(!PhoneAccessCore.redactOtp("Messages",
+                "Your code is 123456").contains("123456"),
+                "stored OTP digits redacted on read");
 
         System.out.println("PhoneAccess: " + n + " checks");
     }

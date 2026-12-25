@@ -64,6 +64,10 @@ final class AssistantCore {
         double voiceRate = 1.0;
         /** 0.11.1: the user's own voice server, or null for the phone. */
         VoiceServerCore.Config voiceServer;
+        /** A saved voice-server key that would not open: the
+         *  server is refused outright, never spoken to keyless
+         *  as if no key had ever been set (audit 0.99.16). */
+        boolean voiceServerKeyLocked;
         String defaultConnId;
         String defaultModel;
         String activeConnId;
@@ -287,14 +291,17 @@ final class AssistantCore {
                     Opened key = openSecret(
                             AssistantJson.stringOr(voice, "serverKey", ""),
                             opener);
-                    VoiceServerCore.Config server = VoiceServerCore.config(
-                            AssistantJson.stringOr(voice, "serverUrl", ""),
-                            key.locked ? "" : key.value,
-                            AssistantJson.stringOr(voice, "serverModel", ""),
-                            AssistantJson.stringOr(voice, "serverVoice", ""),
-                            config.voiceRate);
-                    if (server.usable()) {
-                        config.voiceServer = server;
+                    config.voiceServerKeyLocked = key.locked;
+                    if (!key.locked) {
+                        VoiceServerCore.Config server = VoiceServerCore.config(
+                                AssistantJson.stringOr(voice, "serverUrl", ""),
+                                key.value,
+                                AssistantJson.stringOr(voice, "serverModel", ""),
+                                AssistantJson.stringOr(voice, "serverVoice", ""),
+                                config.voiceRate);
+                        if (server.usable()) {
+                            config.voiceServer = server;
+                        }
                     }
                 }
             }
@@ -320,6 +327,11 @@ final class AssistantCore {
         boolean truncated;
         boolean pending;
         String image;   // a circled crop, data URL (0.10.0)
+        /* Who the crop was sent to (connection|model), and a
+           one-retry omission the user chose: a retry to a
+           different recipient asks first (audit 0.99.16). */
+        String imageSentTo;
+        boolean imageOmitted;
         final List<AssistantSearch.Source> sources =
                 new ArrayList<AssistantSearch.Source>();
         String searchLabel;
@@ -755,13 +767,23 @@ final class AssistantCore {
                     && phoneContext.length() > 0) {
                 content += "\n\n" + phoneContext;
             }
-            if (m.image != null && m.image.length() > 0
-                    && "user".equals(m.role)) {
-                // The circled crop rides its own turn on every request
-                // (0.10.0), so a follow-up is still about the thing
-                // circled -- these APIs remember nothing. Only the
-                // crop, never the screen it came from.
+            if (m.image != null && m.image.length() > 0 && !m.imageOmitted
+                    && "user".equals(m.role) && m == latestUser) {
+                // The circled crop rides only the turn it was
+                // circled for (audit 0.99.16): re-sending it on
+                // every later request -- possibly to a different
+                // provider after a model switch -- is a fresh
+                // disclosure the user never agreed to. A retry of
+                // that same latest turn is the one resend, and the
+                // session asks again if the recipient changed.
                 last = imageTurn(content, m.image);
+                lastRole = m.role;
+                messages.add(last);
+            } else if (m.image != null && m.image.length() > 0
+                    && "user".equals(m.role)) {
+                last = turn(m.role, content
+                        + "\n[The circled photo from this turn is not"
+                        + " re-sent.]");
                 lastRole = m.role;
                 messages.add(last);
             } else if (m.role.equals(lastRole) && last != null

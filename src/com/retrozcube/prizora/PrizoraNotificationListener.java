@@ -72,6 +72,38 @@ public class PrizoraNotificationListener
         }
     }
 
+    /**
+     * The shade as it already is (audit 0.99.16): when the
+     * listener (re)connects -- after a reboot, an update, Android
+     * rebinding it -- what is already sitting there counts, not
+     * only what posts next. Same gate, same filters, same cap.
+     */
+    @Override
+    public void onListenerConnected() {
+        try {
+            if (!PhoneAccess.enabled(this, "notifications")) {
+                purge(this);
+                return;
+            }
+            StatusBarNotification[] active = getActiveNotifications();
+            if (active == null) {
+                return;
+            }
+            java.util.Arrays.sort(active,
+                    new java.util.Comparator<StatusBarNotification>() {
+                        @Override public int compare(
+                                StatusBarNotification a,
+                                StatusBarNotification b) {
+                            long d = a.getPostTime() - b.getPostTime();
+                            return d < 0 ? -1 : d > 0 ? 1 : 0;
+                        }
+                    });
+            for (StatusBarNotification sbn : active) {
+                onNotificationPosted(sbn);
+            }
+        } catch (Exception ignored) { }
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         try {
@@ -103,6 +135,14 @@ public class PrizoraNotificationListener
             }
             String title = titleCs == null ? "" : titleCs.toString();
             String text = textCs == null ? "" : textCs.toString();
+            if (PhoneAccessCore.looksLikeOtp(title, text)) {
+                /* A live login code is never kept (audit 0.99.16):
+                   "what did I miss" must not hand one to a model.
+                   An update that turned into a code also removes
+                   whatever was kept under this key before. */
+                onNotificationRemoved(sbn);
+                return;
+            }
             if (title.trim().length() == 0 && text.trim().length() == 0) {
                 /* An update that emptied the notification must not
                    leave its earlier words kept as if current. */
@@ -203,8 +243,13 @@ public class PrizoraNotificationListener
                 out.append("- ")
                         .append(fmt.format(new Date(item.optLong("at"))))
                         .append(" ").append(item.optString("app"))
-                        .append(": ").append(item.optString("title"));
-                String text = item.optString("text");
+                        .append(": ").append(PhoneAccessCore.redactOtp(
+                                item.optString("title"),
+                                item.optString("title")));
+                /* Anything kept before the OTP rule is redacted
+                   on the way out, title and text alike. */
+                String text = PhoneAccessCore.redactOtp(
+                        item.optString("title"), item.optString("text"));
                 if (text.length() > 0) {
                     out.append(" -- ").append(text);
                 }

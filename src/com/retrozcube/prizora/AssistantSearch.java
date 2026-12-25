@@ -181,12 +181,19 @@ final class AssistantSearch {
     static AssistantCore.Request buildRequest(AssistantCore.Config c,
                                               String query) {
         String q = queryFrom(query);
+        /* Freshness parity with the app (audit 0.99.16): a
+           time-sensitive ask is limited to the past week on every
+           service, not just in the web UI. */
+        boolean fresh = Pattern.compile(
+                "\\b(latest|today|tonight|yesterday|news|score|price|"
+                + "current|update|weather|forecast)\\b",
+                Pattern.CASE_INSENSITIVE).matcher(q).find();
         AssistantCore.Request r = new AssistantCore.Request();
         r.body = "";
         if ("brave".equals(c.searchKind)) {
             r.method = "GET";
-            r.url = "https://api.search.brave.com/res/v1/web/search?count=" + MAX_SOURCES + "&q="
-                    + enc(q);
+            r.url = "https://api.search.brave.com/res/v1/web/search?count=" + MAX_SOURCES
+                    + (fresh ? "&freshness=pw" : "") + "&q=" + enc(q);
             r.headers.put("Accept", "application/json");
             r.headers.put("X-Subscription-Token", c.searchKey.trim());
         } else if ("serper".equals(c.searchKind)) {
@@ -197,6 +204,7 @@ final class AssistantSearch {
             Map<String, Object> b = new LinkedHashMap<String, Object>();
             b.put("q", q);
             b.put("num", Long.valueOf(MAX_SOURCES));
+            if (fresh) b.put("tbs", "qdr:w");
             r.body = AssistantJson.write(b);
         } else if ("searxng".equals(c.searchKind)) {
             String base = AssistantCore.orEmpty(c.searchUrl).trim()
@@ -230,7 +238,8 @@ final class AssistantSearch {
                 base += "/search";
             }
             r.method = "GET";
-            r.url = base + "?format=json&safesearch=1&q=" + enc(q);
+            r.url = base + "?format=json&safesearch=1"
+                    + (fresh ? "&time_range=week" : "") + "&q=" + enc(q);
             r.headers.put("Accept", "application/json");
         } else {
             r.method = "POST";
@@ -242,6 +251,7 @@ final class AssistantSearch {
             b.put("max_results", Long.valueOf(MAX_SOURCES));
             b.put("search_depth", "basic");
             b.put("include_answer", Boolean.FALSE);
+            if (fresh) b.put("time_range", "week");
             r.body = AssistantJson.write(b);
         }
         return r;
@@ -338,16 +348,76 @@ final class AssistantSearch {
             return out;
         }
         if (j == null) return out;
-        List<Object> rows;
+        List<Object> rows = new ArrayList<Object>();
         if ("brave".equals(kind)) {
+            /* Web + news, as in the app (audit 0.99.16): a score or
+               headline ask lives in the news block. */
             Map<String, Object> web = AssistantJson.object(j.get("web"));
-            rows = web == null ? null : AssistantJson.array(web.get("results"));
+            List<Object> webRows = web == null ? null
+                    : AssistantJson.array(web.get("results"));
+            if (webRows != null) rows.addAll(webRows);
+            Map<String, Object> news = AssistantJson.object(j.get("news"));
+            List<Object> newsRows = news == null ? null
+                    : AssistantJson.array(news.get("results"));
+            if (newsRows != null) rows.addAll(newsRows);
         } else if ("serper".equals(kind)) {
-            rows = AssistantJson.array(j.get("organic"));
+            List<Object> organic = AssistantJson.array(j.get("organic"));
+            if (organic != null) rows.addAll(organic);
+            List<Object> stories = AssistantJson.array(j.get("topStories"));
+            if (stories != null) rows.addAll(0, stories);
+            Map<String, Object> answer = AssistantJson.object(j.get("answerBox"));
+            if (answer != null && (AssistantJson.string(answer, "link") != null
+                    || AssistantJson.string(answer, "title") != null)) {
+                Map<String, Object> row = new LinkedHashMap<String, Object>();
+                String t = AssistantJson.string(answer, "title");
+                row.put("title", t == null ? "Answer" : t);
+                row.put("link", AssistantJson.stringOr(answer, "link", ""));
+                String snip = AssistantJson.string(answer, "snippet");
+                row.put("snippet", snip == null
+                        ? AssistantJson.stringOr(answer, "answer", "") : snip);
+                rows.add(0, row);
+            }
+            Map<String, Object> kg = AssistantJson.object(j.get("knowledgeGraph"));
+            if (kg != null && AssistantJson.string(kg, "title") != null) {
+                Map<String, Object> row = new LinkedHashMap<String, Object>();
+                row.put("title", AssistantJson.string(kg, "title"));
+                String link = AssistantJson.string(kg, "website");
+                row.put("link", link == null
+                        ? AssistantJson.stringOr(kg, "descriptionLink", "") : link);
+                row.put("snippet",
+                        AssistantJson.stringOr(kg, "description", ""));
+                rows.add(0, row);
+            }
         } else {
-            rows = AssistantJson.array(j.get("results"));
+            List<Object> results = AssistantJson.array(j.get("results"));
+            if (results != null) rows.addAll(results);
+            if ("searxng".equals(kind)) {
+                List<Object> answers = AssistantJson.array(j.get("answers"));
+                if (answers != null) {
+                    List<Object> head = new ArrayList<Object>();
+                    for (Object a : answers) {
+                        Map<String, Object> row =
+                                new LinkedHashMap<String, Object>();
+                        row.put("title", "Answer");
+                        if (a instanceof String) {
+                            row.put("url", "");
+                            row.put("content", a);
+                        } else {
+                            Map<String, Object> am = AssistantJson.object(a);
+                            if (am == null) continue;
+                            row.put("url",
+                                    AssistantJson.stringOr(am, "url", ""));
+                            String c = AssistantJson.string(am, "answer");
+                            row.put("content", c == null
+                                    ? AssistantJson.stringOr(am, "content", "")
+                                    : c);
+                        }
+                        head.add(row);
+                    }
+                    rows.addAll(0, head);
+                }
+            }
         }
-        if (rows == null) return out;
         java.util.Set<String> seen = new java.util.HashSet<String>();
         for (Object item : rows) {
             if (out.size() >= 200) break;   // filter first, cap after
@@ -463,17 +533,33 @@ final class AssistantSearch {
                 }
                 continue;
             }
-            String hay = (r.title + " " + r.snippet + " " + r.url)
-                    .toLowerCase(Locale.US);
-            boolean overlap = false;
+            /* Word boundaries and diacritics, as in the app
+               (audit 0.99.16): "cat" must not match "catalog",
+               and "doncic" must match the accented spelling.
+               Tokens are normalised the same way terms are. */
+            java.util.Set<String> hayTokens = new java.util.HashSet<String>();
+            String hay = java.text.Normalizer.normalize(
+                    (r.title + " " + r.snippet + " " + r.url)
+                            .toLowerCase(Locale.US),
+                    java.text.Normalizer.Form.NFKD)
+                    .replaceAll("\\p{M}+", "");
+            for (String w : hay.replaceAll("[^\\p{L}\\p{N}.]+", " ")
+                    .split("\\s+")) {
+                w = w.replaceAll("^\\.+|\\.+$", "");
+                if (w.length() > 0) hayTokens.add(w);
+            }
+            int hits = 0;
             for (String t : terms) {
-                if (hay.contains(t)
-                        || hay.contains(t.replaceAll("s$", ""))) {
-                    overlap = true;
-                    break;
+                if (hayTokens.contains(t)
+                        || hayTokens.contains(t + "s")
+                        || (t.endsWith("s") && hayTokens.contains(
+                                t.substring(0, t.length() - 1)))) {
+                    hits++;
                 }
             }
-            if (overlap || (score != null && score.doubleValue() >= 0.5)
+            if ((score != null ? hits >= 1
+                        : hits >= (terms.size() >= 4 ? 2 : 1))
+                    || (score != null && score.doubleValue() >= 0.5)
                     || (score == null && terms.size() < 3)) {
                 out.add(r);
             }
@@ -502,6 +588,7 @@ final class AssistantSearch {
         String[] words = t.split("\\s+");
         String rest = t.replaceFirst("^\\S+", "");
         return words.length <= 8 && !t.matches(".*\\d.*")
+                && distinctiveTerms(t).size() < 2
                 && !rest.matches(".*\\s[A-Z][a-z].*");
     }
 
@@ -536,19 +623,25 @@ final class AssistantSearch {
     }
 
     static String cleanRewrite(String raw, String fallback) {
-        String line = "";
-        for (String part : AssistantCore.orEmpty(raw).split("\n")) {
-            if (part.trim().length() > 0) {
-                line = part.trim();
-                break;
-            }
+        String text = AssistantCore.orEmpty(raw)
+                .replaceAll("(?is)<think>.*?(</think>|$)", " ");
+        List<String> lines = new ArrayList<String>();
+        for (String part : text.split("\n")) {
+            if (part.trim().length() > 0) lines.add(part.trim());
         }
-        line = line.replaceFirst("(?i)^(search query|query)\\s*:\\s*", "")
+        if (lines.size() > 3) return fallback;
+        String line = lines.isEmpty() ? "" : lines.get(0);
+        line = line.replaceFirst(
+                        "(?i)^(search query|query|here(?:'s| is)(?: the)?"
+                        + "(?: search)? query)\\s*:\\s*", "")
+                .replaceFirst("^[-*\\d.)\\s]+", "")
                 .replaceAll("^[\"'`]+|[\"'`]+$", "")
                 .replaceAll("\\?+$", "").trim();
-        if (line.matches("(?i)^(i can'?t|i cannot|sorry|as an ai)\\b.*")) {
+        if (line.matches("(?i)^(i can'?t|i cannot|sorry|as an ai|"
+                + "i don'?t|the user|based on)\\b.*")) {
             return fallback;
         }
+        if (line.split("\\s+").length > 16) return fallback;
         String q = queryFrom(line);
         if (q.length() < 3 || q.split("\\s+").length < 2) return fallback;
         return q;
@@ -590,6 +683,20 @@ final class AssistantSearch {
             }
             text = b.toString();
             if (text.length() <= CONTEXT_MAX) break;
+        }
+        if (text.length() > CONTEXT_MAX) {
+            /* Long URLs/titles alone can bust the budget: drop
+               whole sources from the tail, never slice mid-URL
+               (audit 0.99.16, the app's rule). */
+            List<Source> kept = new ArrayList<Source>(results);
+            while (kept.size() > 1 && text.length() > CONTEXT_MAX) {
+                kept.remove(kept.size() - 1);
+                text = contextText(query, kept, label);
+                if (kept.size() == 1) break;
+            }
+            if (text.length() > CONTEXT_MAX) {
+                text = text.substring(0, CONTEXT_MAX);
+            }
         }
         return text;
     }

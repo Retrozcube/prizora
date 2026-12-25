@@ -241,6 +241,13 @@ public class MainActivity extends Activity {
     private static final String NOTIFICATION_CHANNEL_ID = "prizora_replies";
 
     private WebView webView;
+    /* WebView media gesture tokens + serialized permission asks
+       (audit 0.99.16). UI thread only. */
+    private final java.util.Map<String, Long> mediaGestures =
+            new java.util.HashMap<String, Long>();
+    private String permissionAsking;
+    private final java.util.ArrayDeque<String> permissionQueue =
+            new java.util.ArrayDeque<String>();
     private ValueCallback<Uri[]> fileChooserCallback;
     private final HttpBridge bridge = new HttpBridge();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -434,21 +441,29 @@ public class MainActivity extends Activity {
                     request.deny();
                     return;
                 }
-                // getUserMedia (camera preview/snapshot, mic). The WebView
-                // only ever loads the bundled asset -- external links go to
-                // the browser -- so the gate that matters is the Android
-                // runtime permission: grant each capture resource only if
-                // the user has already granted it (JS asks first through
-                // requestPermission), deny everything else outright.
+                // getUserMedia (camera preview/snapshot, mic).
+                // Three gates (audit 0.99.16): the bundled asset
+                // origin only, a fresh media gesture the UI just
+                // recorded for that resource, and the Android
+                // runtime permission already granted. Anything
+                // else -- another origin, a stray script ask with
+                // no tap behind it -- is denied outright.
+                String origin = request.getOrigin() == null ? ""
+                        : request.getOrigin().toString();
+                boolean ownOrigin = origin.startsWith(
+                        "file:///android_asset")
+                        || "file://".equals(origin);
                 List<String> granted = new ArrayList<String>();
                 String[] wanted = request.getResources();
-                if (wanted != null) {
+                if (ownOrigin && wanted != null) {
                     for (String resource : wanted) {
                         if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
-                                && hasNamedPermission("camera")) {
+                                && hasNamedPermission("camera")
+                                && consumeMediaGesture("camera")) {
                             granted.add(resource);
                         } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
-                                && hasNamedPermission("audio")) {
+                                && hasNamedPermission("audio")
+                                && consumeMediaGesture("audio")) {
                             granted.add(resource);
                         }
                         // Protected media id, MIDI, anything future: not granted.
@@ -603,8 +618,12 @@ public class MainActivity extends Activity {
         // An empty grantResults means the request was interrupted: not granted.
         boolean granted = grantResults != null && grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (name.equals(permissionAsking)) {
+            permissionAsking = null;
+        }
         emitNative("permission", "result",
                 put(put(new JSONObject(), "name", name), "granted", granted));
+        pumpPermissionQueue();
     }
 
     @Override
@@ -780,7 +799,19 @@ public class MainActivity extends Activity {
                 && checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** UI thread. Always answers with a permission/result event. */
+    private boolean consumeMediaGesture(String name) {
+        Long at = mediaGestures.remove(name);
+        return at != null && android.os.SystemClock.elapsedRealtime()
+                - at.longValue() <= 15000;
+    }
+
+    /**
+     * UI thread. Always answers with a permission/result event.
+     * One Android dialog at a time across every name (audit
+     * 0.99.16): parallel asks used to stack dialogs and resolve
+     * each other's waiters. A repeat ask for the name already
+     * being asked joins it -- its result resolves every waiter.
+     */
     private void requestNamedPermission(String name) {
         String permission = androidPermission(name);
         if (permission == null || hasNamedPermission(name)) {
@@ -791,14 +822,32 @@ public class MainActivity extends Activity {
                             "granted", permission != null));
             return;
         }
+        if (name.equals(permissionAsking)
+                || permissionQueue.contains(name)) {
+            return;
+        }
+        if (permissionAsking != null) {
+            permissionQueue.add(name);
+            return;
+        }
+        permissionAsking = name;
         int code = "audio".equals(name) ? REQUEST_PERMISSION_AUDIO
                 : "camera".equals(name) ? REQUEST_PERMISSION_CAMERA
                 : REQUEST_PERMISSION_NOTIFICATIONS;
         try {
             requestPermissions(new String[]{permission}, code);
         } catch (Exception e) {
+            permissionAsking = null;
             emitNative("permission", "result",
                     put(put(new JSONObject(), "name", name), "granted", false));
+            pumpPermissionQueue();
+        }
+    }
+
+    private void pumpPermissionQueue() {
+        String next = permissionQueue.poll();
+        if (next != null) {
+            requestNamedPermission(next);
         }
     }
 
@@ -968,6 +1017,8 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,
                 locale.toLanguageTag());
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        /* Prefer on-device recognition (audit 0.99.16). */
+        intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
         // Silence timeouts are left to the speech service: the extras for
@@ -3854,6 +3905,21 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** The UI is about to ask getUserMedia for this resource,
+         *  from a user tap: the one fresh gesture the WebView
+         *  permission gate will honour (audit 0.99.16). */
+        @JavascriptInterface
+        public void mediaGesture(final String name) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if ("camera".equals(name) || "audio".equals(name)) {
+                        mediaGestures.put(name,
+                                android.os.SystemClock.elapsedRealtime());
+                    }
+                }
+            });
+        }
+
         // ---- Phone access (0.11.14). Status and context are reads;
         // request is the one place an Android permission prompt or
         // special-access screen is opened, and only from the
@@ -3871,12 +3937,21 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** Switch turned off: forget anything that kind kept. */
+        /**
+         * Switch turned off (audit 0.99.16): record the no
+         * natively first and say whether it stuck, so the UI
+         * only claims "off" when the deny or its own verified
+         * save makes that true. Also forgets anything kept.
+         */
         @JavascriptInterface
-        public void phoneOff(final String kind) {
-            if ("notifications".equals(kind)) {
-                PrizoraNotificationListener.purge(MainActivity.this);
-            }
+        public boolean phoneOff(final String kind) {
+            return PhoneAccess.deny(MainActivity.this, kind);
+        }
+
+        /** Switch turned on and saved: clear the native no. */
+        @JavascriptInterface
+        public boolean phoneOn(final String kind) {
+            return PhoneAccess.allow(MainActivity.this, kind);
         }
 
         @JavascriptInterface
@@ -4028,6 +4103,36 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String appAction(final String actionJson) {
             return AppActions.run(MainActivity.this, actionJson);
+        }
+
+        /**
+         * Bind a screen card to the app the model saw (audit
+         * 0.99.16): {token,label,expiresAt} or "" when there is
+         * no fresh look to bind to. The card names the label;
+         * the run consumes the token once, in that app, in time.
+         */
+        @JavascriptInterface
+        public String screenActionBind(final String actionJson) {
+            try {
+                java.util.Map<String, Object> raw = AssistantJson.object(
+                        AssistantJson.parse(actionJson));
+                java.util.Map<String, Object> a =
+                        AppActionCore.validate(raw);
+                AppActionCore.ScreenBinding b = a == null ? null
+                        : AppActionCore.bindScreenAction(a,
+                                System.currentTimeMillis());
+                if (b == null) {
+                    return "";
+                }
+                java.util.Map<String, Object> out =
+                        new java.util.LinkedHashMap<String, Object>();
+                out.put("token", b.token);
+                out.put("label", b.label);
+                out.put("expiresAt", Long.valueOf(b.expiresAt));
+                return AssistantJson.write(out);
+            } catch (Exception e) {
+                return "";
+            }
         }
 
         @JavascriptInterface

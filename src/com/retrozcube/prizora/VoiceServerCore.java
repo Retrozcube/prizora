@@ -65,6 +65,33 @@ final class VoiceServerCore {
         boolean usable() {
             return baseUrl != null && baseUrl.trim().length() > 0;
         }
+
+        /** Plain http to a public host (audit 0.99.16): the key
+         *  must not travel unencrypted across the internet. A
+         *  private/LAN/Tailscale address is the user's own network
+         *  and is exactly where Kokoro lives. */
+        boolean cleartextPublic() {
+            if (baseUrl == null
+                    || !baseUrl.toLowerCase(Locale.US).startsWith("http://")) {
+                return false;
+            }
+            String authority = baseUrl.substring(7).split("/")[0];
+            int at = authority.lastIndexOf('@');
+            if (at >= 0) authority = authority.substring(at + 1);
+            String host = authority;
+            if (authority.startsWith("[")) {
+                int end = authority.indexOf(']');
+                host = end >= 0 ? authority.substring(1, end) : authority;
+            } else if (authority.contains(":")) {
+                host = authority.substring(0, authority.lastIndexOf(':'));
+            }
+            return !HostGuard.isPrivateHost(host);
+        }
+
+        boolean keyBlocked() {
+            return cleartextPublic() && apiKey != null
+                    && apiKey.trim().length() > 0;
+        }
     }
 
     static Config config(String url, String apiKey, String model,
@@ -172,7 +199,8 @@ final class VoiceServerCore {
         Map<String, String> h = new LinkedHashMap<String, String>();
         h.put("Content-Type", "application/json");
         h.put("Accept", "audio/mpeg, audio/*, application/json");
-        if (c.apiKey != null && c.apiKey.length() > 0) {
+        if (c.apiKey != null && c.apiKey.length() > 0
+                && !c.cleartextPublic()) {
             h.put("Authorization", "Bearer " + c.apiKey);
         }
         return h;

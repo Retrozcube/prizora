@@ -166,18 +166,103 @@ final class PhoneAccess {
      * assistant dialog and this check agree, and so a toggle the
      * UI turned off stops sharing even if a caller asks.
      */
+    /* The saved toggles, cached by core.json's stamp (audit
+       0.99.16): the notification listener asked on every post,
+       and each ask re-read and re-parsed the whole core. The
+       deny list below is never cached -- turning a switch off
+       must stop sharing at once, stamp or no stamp. */
+    private static volatile List<String> cachedKinds;
+    private static volatile String cachedStamp;
+
     static List<String> enabledKinds(Context context) {
+        List<String> kinds;
         try {
-            AssistantStore store =
-                    new AssistantStore(context.getFilesDir());
-            Map<String, Object> core = store.coreMap();
-            if (core == null) {
-                return new ArrayList<String>();
+            File dir = new File(context.getFilesDir(), "prizora-data");
+            File coreFile = new File(dir, "core.json");
+            File bakFile = new File(dir, "core.json.bak");
+            String stamp = coreFile.lastModified() + ":" + coreFile.length()
+                    + ":" + bakFile.lastModified() + ":" + bakFile.length();
+            kinds = cachedKinds;
+            if (kinds == null || !stamp.equals(cachedStamp)) {
+                AssistantStore store =
+                        new AssistantStore(context.getFilesDir());
+                Map<String, Object> core = store.coreMap();
+                kinds = core == null ? new ArrayList<String>()
+                        : PhoneAccessCore.enabledKinds(
+                                AssistantJson.object(core.get("settings")));
+                cachedKinds = kinds;
+                cachedStamp = stamp;
             }
-            return PhoneAccessCore.enabledKinds(
-                    AssistantJson.object(core.get("settings")));
         } catch (Exception e) {
-            return new ArrayList<String>();
+            kinds = new ArrayList<String>();
+        }
+        java.util.Set<String> denied = deniedKinds(context);
+        if (denied.isEmpty()) {
+            return new ArrayList<String>(kinds);
+        }
+        List<String> out = new ArrayList<String>();
+        for (String kind : kinds) {
+            if (!denied.contains(kind)) {
+                out.add(kind);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The native deny list (audit 0.99.16): turning a switch off
+     * records the no here, in native storage, before the UI may
+     * say "off". Even if the web save then fails, or core.json is
+     * damaged and an older .bak still says on, the kind stays
+     * denied until the user turns it on again and that save is
+     * verified. Fail closed, in that order.
+     */
+    private static android.content.SharedPreferences denyPrefs(
+            Context context) {
+        return context.getSharedPreferences("phone-access-deny",
+                Context.MODE_PRIVATE);
+    }
+
+    static java.util.Set<String> deniedKinds(Context context) {
+        try {
+            return new java.util.HashSet<String>(denyPrefs(context)
+                    .getStringSet("kinds",
+                            new java.util.HashSet<String>()));
+        } catch (Exception e) {
+            return new java.util.HashSet<String>();
+        }
+    }
+
+    /** Record a no. True only when it is durably recorded. */
+    static boolean deny(Context context, String kind) {
+        if (kind == null) return false;
+        try {
+            java.util.Set<String> kinds = deniedKinds(context);
+            kinds.add(kind);
+            boolean ok = denyPrefs(context).edit()
+                    .putStringSet("kinds", kinds).commit();
+            if ("location".equals(kind)) {
+                clearLocation();
+            }
+            if ("notifications".equals(kind)) {
+                PrizoraNotificationListener.purge(context);
+            }
+            return ok;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Clear a no, only after a verified saved yes. */
+    static boolean allow(Context context, String kind) {
+        if (kind == null) return false;
+        try {
+            java.util.Set<String> kinds = deniedKinds(context);
+            kinds.remove(kind);
+            return denyPrefs(context).edit()
+                    .putStringSet("kinds", kinds).commit();
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -489,21 +574,71 @@ final class PhoneAccess {
 
     private static volatile Location lastFix;
     private static volatile boolean warming;
+    private static volatile int warmGeneration;
+    private static volatile LocationListener warmListener;
+    private static volatile LocationManager warmManager;
+
+    static boolean hasFineLocation(Context context) {
+        try {
+            return context.checkSelfPermission(
+                    Manifest.permission.ACCESS_FINE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Coarse-only means no GPS provider, ever (audit 0.99.16):
+     *  asking GPS with only approximate permission either fails
+     *  or quietly upgrades precision the user did not grant. */
+    static String chooseLocationProvider(boolean fine, boolean gps,
+                                         boolean network,
+                                         boolean passive) {
+        if (fine && gps) return LocationManager.GPS_PROVIDER;
+        if (network) return LocationManager.NETWORK_PROVIDER;
+        if (passive) return LocationManager.PASSIVE_PROVIDER;
+        return fine && gps ? LocationManager.GPS_PROVIDER : null;
+    }
+
+    /** Switch off means forget the fix and stop warming. */
+    static void clearLocation() {
+        lastFix = null;
+        warmGeneration++;
+        warming = false;
+        try {
+            if (warmManager != null && warmListener != null) {
+                warmManager.removeUpdates(warmListener);
+            }
+        } catch (Exception ignored) { }
+        warmListener = null;
+        warmManager = null;
+    }
 
     /** Ask for one fix in the background, for the next question.
      *  Single-flight: repeated asks must not stack listeners. */
     static void warmLocation(final Context context) {
-        if (warming || !granted(context, "location")) {
+        /* The toggle, not only the Android grant (audit 0.99.16):
+           warming kept a fresh fix ready for a switch that was
+           off, and the next read could use it. */
+        if (warming || !enabled(context, "location")
+                || !granted(context, "location")) {
             return;
         }
         warming = true;
+        final int generation = ++warmGeneration;
         try {
             final LocationManager lm = (LocationManager) context
                     .getSystemService(Context.LOCATION_SERVICE);
             LocationListener listener = new LocationListener() {
                 @Override public void onLocationChanged(Location l) {
-                    lastFix = l;
-                    warming = false;
+                    /* A fix landing after switch-off is dropped. */
+                    if (generation == warmGeneration
+                            && enabled(context, "location")) {
+                        lastFix = l;
+                    }
+                    if (generation == warmGeneration) {
+                        warming = false;
+                    }
                     try { lm.removeUpdates(this); } catch (Exception ignored) { }
                 }
                 @Override public void onStatusChanged(String p, int s,
@@ -511,16 +646,25 @@ final class PhoneAccess {
                 @Override public void onProviderEnabled(String p) { }
                 @Override public void onProviderDisabled(String p) { }
             };
-            String provider = lm.isProviderEnabled(
-                    LocationManager.GPS_PROVIDER)
-                    ? LocationManager.GPS_PROVIDER
-                    : LocationManager.NETWORK_PROVIDER;
+            String provider = chooseLocationProvider(
+                    hasFineLocation(context),
+                    lm.isProviderEnabled(LocationManager.GPS_PROVIDER),
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER),
+                    lm.isProviderEnabled(LocationManager.PASSIVE_PROVIDER));
+            if (provider == null) {
+                warming = false;
+                return;
+            }
+            warmManager = lm;
+            warmListener = listener;
             lm.requestLocationUpdates(provider, 0, 0, listener,
                     Looper.getMainLooper());
             new Handler(Looper.getMainLooper()).postDelayed(
                     new Runnable() {
                         @Override public void run() {
-                            warming = false;
+                            if (generation == warmGeneration) {
+                                warming = false;
+                            }
                             try { lm.removeUpdates(listener); }
                             catch (Exception ignored) { }
                         }
@@ -531,11 +675,20 @@ final class PhoneAccess {
     }
 
     private static String location(Context context) {
+        boolean fine = hasFineLocation(context);
         Location best = lastFix;
+        if (best != null && !fine && LocationManager.GPS_PROVIDER
+                .equals(best.getProvider())) {
+            best = null;
+            lastFix = null;
+        }
         try {
             LocationManager lm = (LocationManager) context
                     .getSystemService(Context.LOCATION_SERVICE);
             for (String provider : lm.getProviders(true)) {
+                if (!fine && LocationManager.GPS_PROVIDER.equals(provider)) {
+                    continue;
+                }
                 Location l = lm.getLastKnownLocation(provider);
                 if (l != null && (best == null
                         || l.getTime() > best.getTime())) {
@@ -556,12 +709,16 @@ final class PhoneAccess {
                     + "A fresh fix was requested; ask again shortly.";
         }
         /* Three decimals is about 100 m -- plenty for "near me",
-           without handing the model a doorstep (audit 0.99.4). */
+           without handing the model a doorstep (audit 0.99.4).
+           Coarse-only permission gets two decimals, about a
+           kilometre, matching what was actually granted. */
         String accuracy = best.hasAccuracy() && best.getAccuracy() > 0
                 ? "about " + Math.round(best.getAccuracy())
                         + " m accurate, " : "";
         return String.format(Locale.US,
-                "Latitude %.3f, longitude %.3f (%sfix %d minutes old).",
+                fine ? "Latitude %.3f, longitude %.3f (%sfix %d minutes old)."
+                        : "Approximate latitude %.2f, longitude %.2f "
+                                + "(%sfix %d minutes old).",
                 best.getLatitude(), best.getLongitude(),
                 accuracy, ageMin);
     }

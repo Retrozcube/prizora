@@ -188,6 +188,50 @@ public class AppActionTest {
                         alarm.get(0), true, false)),
                 "ordinary card: one-use, no latest-reply expiry");
 
+        // Audit 0.99.16: screen binding package+time+one-use.
+        AppActionCore.clearScreenBindings();
+        ok(AppActionCore.bindScreenAction(tap.get(0), 1000) == null,
+                "no fresh look, no binding");
+        AppActionCore.noteScreenSummary(
+                AppActionCore.OWN_PACKAGE, "Prizora", 1000);
+        ok(AppActionCore.bindScreenAction(tap.get(0), 1000) == null,
+                "Prizora's own window never binds");
+        AppActionCore.noteScreenSummary(
+                "com.example.messages", "Messages", 1000);
+        AppActionCore.ScreenBinding binding =
+                AppActionCore.bindScreenAction(tap.get(0), 2000);
+        ok(binding != null && "Messages".equals(binding.label)
+                && AppActionCore.detail(tap.get(0), binding.label)
+                        .contains("in Messages"),
+                "card binds and names its target app");
+        ok(AppActionCore.bindScreenAction(tap.get(0), 3000) == binding,
+                "re-drawing reuses, never extends, the binding");
+        ok(AppActionCore.consumeScreenBinding(binding.token,
+                tap.get(0), "com.example.other", 4000) != null,
+                "a different app in front refuses");
+        AppActionCore.noteScreenSummary(
+                "com.example.messages", "Messages", 10000);
+        AppActionCore.ScreenBinding second =
+                AppActionCore.bindScreenAction(tap.get(0), 11000);
+        ok(second != null && second != binding
+                && AppActionCore.consumeScreenBinding(second.token,
+                        tap.get(0), "com.example.messages", 12000) == null
+                && AppActionCore.consumeScreenBinding(second.token,
+                        tap.get(0), "com.example.messages", 13000) != null,
+                "bound run goes once, replay refuses");
+        AppActionCore.noteScreenSummary(
+                "com.example.messages", "Messages", 20000);
+        java.util.List<java.util.Map<String, Object>> scroll =
+                AppActionCore.parseActions(fence(
+                        "{\"type\":\"screen_scroll\",\"direction\":\"down\"}"));
+        AppActionCore.ScreenBinding stale =
+                AppActionCore.bindScreenAction(scroll.get(0), 21000);
+        ok(stale != null && AppActionCore.consumeScreenBinding(
+                stale.token, scroll.get(0), "com.example.messages",
+                20000 + AppActionCore.SCREEN_BINDING_MS + 1) != null,
+                "expired binding refuses");
+        AppActionCore.clearScreenBindings();
+
         System.out.println("AppAction: " + checks + " checks");
     }
 }

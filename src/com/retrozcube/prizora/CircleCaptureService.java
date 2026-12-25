@@ -39,6 +39,7 @@ public class CircleCaptureService extends Service {
     private ImageReader reader;
     private boolean done;
     private int generation;
+    private int captureGeneration = -1;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -86,6 +87,12 @@ public class CircleCaptureService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        captureGeneration = intent.getIntExtra("captureGeneration", -1);
+        if (!ScreenCapture.isCurrent(captureGeneration)) {
+            notifyFailure();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         final int result = intent.getIntExtra("result", 0);
         final Intent data = intent.getParcelableExtra("data");
         final int mine = generation;
@@ -104,8 +111,12 @@ public class CircleCaptureService extends Service {
     }
 
     private void notifyFailure() {
-        boolean wanted = ScreenCapture.wantCircle;
-        ScreenCapture.wantCircle = false;
+        /* Only the current request may cancel itself: a stale
+           service must not kill a newer request (0.99.16). */
+        boolean wanted = ScreenCapture.isCurrent(captureGeneration);
+        if (wanted) {
+            ScreenCapture.cancelRequest();
+        }
         if (!wanted) {
             return;   // screen off / dismissed: do not raise the pill
         }
@@ -226,7 +237,7 @@ public class CircleCaptureService extends Service {
         handler.removeCallbacksAndMessages(null);
         releaseCapture();
         if (bmp != null) {
-            ScreenCapture.deliver(bmp);
+            ScreenCapture.deliver(bmp, captureGeneration);
         } else {
             notifyFailure();
         }

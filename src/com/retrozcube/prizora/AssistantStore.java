@@ -95,7 +95,7 @@ final class AssistantStore {
      * Prizora was never set up, and the dialog says that instead.
      */
     AssistantCore.Config load() {
-        Map<String, Object> core = readJsonWithBak(new File(root, "core.json"));
+        Map<String, Object> core = coreMap();
         if (core == null) {
             AssistantCore.Config config = new AssistantCore.Config();
             if (new File(root, "core.json").isFile()
@@ -146,9 +146,44 @@ final class AssistantStore {
         } catch (Exception ignored) { }
     }
 
-    /** core.json as a map, or null. Phone access reads its toggles. */
+    /**
+     * core.json as a map, or null. Phone access reads its toggles.
+     * Consent is never read from the .bak (audit 0.99.16): a
+     * toggle the user turned off in the newest save must not
+     * resurrect because that save was damaged and the previous
+     * one still said on. A recovered core keeps its chats and
+     * connections; every phone-access switch comes back off and
+     * is the user's to turn on again.
+     */
     Map<String, Object> coreMap() {
-        return readJsonWithBak(new File(root, "core.json"));
+        File core = new File(root, "core.json");
+        Map<String, Object> value = readJson(core);
+        if (value != null) {
+            return value;
+        }
+        Map<String, Object> bak = readJson(new File(core.getPath() + ".bak"));
+        if (bak != null) {
+            stripPhoneConsent(bak);
+        }
+        return bak;
+    }
+
+    static void stripPhoneConsent(Map<String, Object> core) {
+        Map<String, Object> settings =
+                AssistantJson.object(core.get("settings"));
+        if (settings == null) {
+            return;
+        }
+        Map<String, Object> access =
+                AssistantJson.object(settings.get("phoneAccess"));
+        if (access == null) {
+            access = new LinkedHashMap<String, Object>();
+            settings.put("phoneAccess", access);
+        }
+        for (String kind : PhoneAccessCore.KINDS) {
+            access.put(kind, Boolean.FALSE);
+        }
+        access.put("photos", Boolean.FALSE);
     }
 
     /**

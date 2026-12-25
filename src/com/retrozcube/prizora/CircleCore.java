@@ -22,6 +22,22 @@ final class CircleCore {
         return consent && !locked;
     }
 
+    /** A screenshot is for the minute it was taken (audit
+     *  0.99.16): circling a stale screen asks about a place the
+     *  user may have left. */
+    static final long SCREENSHOT_MAX_AGE_MS = 60000L;
+
+    static boolean screenshotFresh(long at, long now) {
+        return at > 0 && now >= at && now - at <= SCREENSHOT_MAX_AGE_MS;
+    }
+
+    /** A crop data URL worth decoding at all (audit 0.99.16). */
+    static boolean cropDataUrlOk(String url) {
+        return url != null && url.length() <= 2500000
+                && url.startsWith("data:image/")
+                && url.indexOf(',') > 0;
+    }
+
     /** A drawn loop, bounded (audit 0.99.13): touch moves arrive far
      *  faster than a loop needs, and a long scribble used to grow the
      *  point list (and the path) without limit. Keep a point only

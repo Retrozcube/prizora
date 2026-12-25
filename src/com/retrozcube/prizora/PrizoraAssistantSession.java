@@ -178,6 +178,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private LinearLayout circlePanel;
     private ImageView circlePreview;
     private Bitmap chosenCrop;
+    private int cropEncodeSeq;
     private LinearLayout cropRow;
     private ImageView cropThumb;
     private TextView cropText;
@@ -240,6 +241,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private boolean listening;
     private boolean doneRequested;
     private String partial = "";
+    /* Typed draft the mic must not eat (audit 0.99.16). */
+    private String dictationBase = "";
     private long speechDestroyedAt;
     private float rmsLevel;
     private int liveFaults;
@@ -251,8 +254,18 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private boolean ttsReady;
     private boolean ttsFailed;
     private final List<String> pendingClauses = new ArrayList<String>();
+    private int pendingGeneration;
     private int utterancesOut;
     private int utteranceSeq;
+    /* Generation token for every TTS callback (audit 0.99.16):
+       stopTts bumps it, utterance ids carry it, and a callback
+       settles only an id still outstanding in this generation.
+       A late onDone from interrupted speech can no longer eat
+       the count of the speech that replaced it. */
+    private int ttsGeneration;
+    private final java.util.Set<String> phoneUtterances =
+            java.util.Collections.synchronizedSet(
+                    new java.util.HashSet<String>());
     private long lastTtsProgressAt;
     // The user's own voice server (0.11.1), and this call's fallback.
     private VoiceServer voiceServer;
@@ -284,7 +297,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // screen went off was still up at the next press.
         screenOff = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
-                ScreenCapture.wantCircle = false;
+                ScreenCapture.cancelRequest();
                 ScreenCapture.discard();
                 clearCircle();
                 if (shown) {
@@ -342,11 +355,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         // The keyguard itself, not a field a previous invocation set:
         // this can arrive before onShow updates anything.
-        KeyguardManager kg = (KeyguardManager)
-                getContext().getSystemService(Context.KEYGUARD_SERVICE);
         if (screenshot == null || !CircleCore.mayKeepScreenshot(
                 ScreenConsent.circleToAsk(getContext()),
-                kg != null && kg.isKeyguardLocked())) {
+                isLockedNow())) {
             if (screenshot == null) {
                 maybeAutoCircle();   // straight to Android's dialog
             }
@@ -438,10 +449,29 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
     }
 
+    /** Keyguard, fail closed (audit 0.99.16): no manager means
+     *  locked, everywhere, not only where a field remembered. */
+    private boolean isLockedNow() {
+        try {
+            KeyguardManager kg = (KeyguardManager)
+                    getContext().getSystemService(
+                            Context.KEYGUARD_SERVICE);
+            return kg == null || kg.isKeyguardLocked();
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private boolean screenshotFresh() {
+        return screenShot != null && CircleCore.screenshotFresh(
+                screenShotAt, System.currentTimeMillis());
+    }
+
     private boolean mayDrawCircle() {
-        return shown && !locked && turn == null && !listening
+        return shown && !locked && !isLockedNow() && turn == null
+                && !listening
                 && mode != MODE_LIVE && !circleVisible()
-                && screenShot != null
+                && screenshotFresh()
                 && ScreenConsent.circleToAsk(getContext())
                 && !CircleCore.looksProtected(samplePixels(screenShot));
     }
@@ -464,7 +494,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
      *  own capture dialog -- that consent cannot be bypassed by any
      *  app, but there is no Prizora button in front of it either. */
     private void maybeAutoCircle() {
-        if (!shown || locked || turn != null || circleDismissed
+        if (!shown || locked || isLockedNow() || turn != null
+                || circleDismissed
                 || !ScreenConsent.circleToAsk(getContext())
                 || !ScreenConsent.circleOnOpen(getContext())
                 || (input != null && input.getText().length() > 0)
@@ -501,15 +532,32 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void startCapture() {
-        ScreenCapture.wantCircle = true;
+        if (isLockedNow() || !ScreenConsent.circleToAsk(getContext())) {
+            showNotice("Circle to Ask needs the phone unlocked and "
+                    + "its consent on. Nothing was captured.",
+                    null, null);
+            return;
+        }
+        int captureGeneration = ScreenCapture.beginRequest();
         ScreenCapture.session = new java.lang.ref.WeakReference<
                 PrizoraAssistantSession>(PrizoraAssistantSession.this);
         Intent intent = new Intent(getContext(), CircleCaptureActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.putExtra("captureGeneration", captureGeneration);
         try {
             startAssistantActivity(intent);
         } catch (Exception e) {
-            getContext().startActivity(intent);
+            try {
+                getContext().startActivity(intent);
+            } catch (Exception e2) {
+                /* Both doors shut: no request left dangling, and
+                   the pill stays up to say so (audit 0.99.16). */
+                ScreenCapture.cancelRequest();
+                showNotice("Android would not open its capture "
+                        + "dialog, so nothing was captured. Try "
+                        + "again in a moment.", null, null);
+                return;
+            }
         }
         hide();   // the pill is not in the picture
     }
@@ -545,10 +593,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (circleDraw != null) {
             circleDraw.clearLoop();
         }
-        if (circlePreview != null) {
-            circlePreview.setImageBitmap(null);
-        }
-        chosenCrop = null;
+        clearChosenCrop();
         if (pill != null) {
             pill.setVisibility(View.VISIBLE);
         }
@@ -559,11 +604,40 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
      *  delivered for that invocation. ScreenCapture.wantCircle is
      *  left alone here -- the capture flow hides the session on
      *  purpose and expects to circle when it comes back. */
+    /** Crop bitmaps are recycled, views cleared first (audit
+     *  0.99.16): a replaced or discarded crop must not leak, and
+     *  no view may go on holding a recycled picture. */
+    private void clearChosenCrop() {
+        if (circlePreview != null) {
+            circlePreview.setImageBitmap(null);
+        }
+        if (chosenCrop != null && chosenCrop != pendingCrop
+                && chosenCrop != screenShot) {
+            chosenCrop.recycle();
+        }
+        chosenCrop = null;
+    }
+
+    private void clearPendingCropBitmap() {
+        if (cropThumb != null) {
+            cropThumb.setImageBitmap(null);
+        }
+        if (pendingCrop != null && pendingCrop != chosenCrop
+                && pendingCrop != screenShot) {
+            pendingCrop.recycle();
+        }
+        pendingCrop = null;
+    }
+
+    private void clearPendingCrop() {
+        clearPendingCropBitmap();
+        pendingCropUrl = null;
+    }
+
     private void clearCircle() {
         resetCircleLayer();
         discardScreenshot();
-        pendingCrop = null;
-        pendingCropUrl = null;
+        clearPendingCrop();
         /* The thumbnail row too (audit 0.99.4): clearing the data
            but leaving the picture up showed a discarded crop --
            screen content -- at the next invocation. */
@@ -1367,9 +1441,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         } else if (chat != null) {
             AssistantStore.markDone(chat.id);
         }
-        pendingCrop = null;
-        pendingCropUrl = null;
-        chosenCrop = null;
+        clearPendingCrop();
+        clearChosenCrop();
         if (cropRow != null) {
             cropRow.setVisibility(View.GONE);
         }
@@ -1536,7 +1609,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             maybeAutoCircle();
         }
         if (!locked && ScreenCapture.wantCircle && screenShot != null) {
-            ScreenCapture.wantCircle = false;
+            ScreenCapture.cancelRequest();
             final int mine = invocation;
             ui.post(new Runnable() {
                 @Override public void run() {
@@ -1585,9 +1658,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 if (mine != invocation || !shown || !locked) {
                     return;
                 }
-                KeyguardManager keyguard = (KeyguardManager)
-                        getContext().getSystemService(Context.KEYGUARD_SERVICE);
-                if (keyguard != null && keyguard.isKeyguardLocked()) {
+                if (isLockedNow()) {
                     watchUnlock(mine);
                     return;
                 }
@@ -1685,7 +1756,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             // A frozen screen is screen content, like a chat: it
             // never survives into the lock screen, and neither does
             // the session that was showing it (0.10.3).
-            ScreenCapture.wantCircle = false;
+            ScreenCapture.cancelRequest();
             ScreenCapture.discard();
             clearCircle();
             hide();
@@ -1745,8 +1816,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         stopListening(true);
         stopTts();
         chat = null;
-        pendingCrop = null;
-        pendingCropUrl = null;
+        clearPendingCrop();
         syncCropRow();
         webSearchOverride = null;
         syncWebButton();
@@ -2014,7 +2084,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         actions.setVisibility(View.GONE);
         hideNotice();
         ensureChat();
-        addUserMessage(text);
+        addUserMessage(text, true);
         awaitingAnswer = true;
         pinnedToBottom = true;
         renderMode(wasPill);
@@ -2035,12 +2105,12 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         });
     }
 
-    private void addUserMessage(String text) {
+    private void addUserMessage(String text, boolean consumeCrop) {
         AssistantCore.Message msg = new AssistantCore.Message("user", text);
-        if (pendingCropUrl != null) {
+        if (consumeCrop && pendingCropUrl != null) {
             msg.image = pendingCropUrl;
             pendingCropUrl = null;
-            pendingCrop = null;
+            clearPendingCropBitmap();
             syncCropRow();
         }
         chat.messages.add(msg);
@@ -2162,6 +2232,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 }
             }
         };
+        AssistantCore.Message cropTurn = chat.lastUser();
+        if (cropTurn != null && cropTurn.image != null
+                && !cropTurn.imageOmitted) {
+            cropTurn.imageSentTo = chat.connId + "|" + chat.model;
+        }
         chat.messages.add(t.msg);
         turn = t;
         if (mode == MODE_CHAT) {
@@ -2199,7 +2274,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                             shared.append(PhoneAccessCore.label(
                                     items.get(i)[0]));
                         }
-                        t.msg.note = shared.toString();
+                        appendNote(t.msg, shared.toString());
                     }
                 } catch (Exception ignored) { }
                 final AssistantModelClient.Result result = t.client.send(
@@ -2287,21 +2362,32 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         return s.length() <= max ? s : "\u2026" + s.substring(s.length() - max);
     }
 
+    /** Notes accumulate (audit 0.99.16): the shared-data note
+     *  must survive a stop, a result note and a failed card. */
+    private static void appendNote(AssistantCore.Message msg,
+                                   String text) {
+        if (msg == null || text == null || text.length() == 0) {
+            return;
+        }
+        if (msg.note == null || msg.note.length() == 0) {
+            msg.note = text;
+        } else if (!msg.note.contains(text)) {
+            msg.note = msg.note + " " + text;
+        }
+    }
+
     private void finishTurn(final Turn t, AssistantModelClient.Result result) {
         t.msg.pending = false;
         if (result.cancelled) {
             t.msg.interrupted = true;
-            t.msg.note = t.msg.content.length() > 0
+            appendNote(t.msg, t.msg.content.length() > 0
                     ? "Stopped \u2014 this is the reply so far."
-                    : "Stopped before the reply started.";
+                    : "Stopped before the reply started.");
         }
         if (result.error != null) {
             t.msg.error = result.error;
         }
-        if (result.note != null) {
-            t.msg.note = t.msg.note == null
-                    ? result.note : t.msg.note + " " + result.note;
-        }
+        appendNote(t.msg, result.note);
         t.chat.updated = System.currentTimeMillis();
         store.save(t.chat);
         boolean wasCurrent = turn == t;
@@ -2554,10 +2640,29 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                             msg.actionsUsed.contains(
                                     Integer.valueOf(index)),
                             isLatestReply(msg));
+                    /* Bound to the app the model saw, named on
+                       the card (audit 0.99.16). */
+                    AppActionCore.ScreenBinding binding =
+                            "live".equals(state)
+                                    ? AppActionCore.bindScreenAction(
+                                            action,
+                                            System.currentTimeMillis())
+                                    : null;
+                    boolean screenCard = String.valueOf(
+                            action.get("type")).startsWith("screen_");
+                    if (screenCard && "live".equals(state)
+                            && binding == null) {
+                        state = "expired";
+                    }
+                    if (binding != null) {
+                        action.put("screenToken", binding.token);
+                    }
                     boolean dead = !"live".equals(state);
                     TextView card = new TextView(getContext());
                     card.setText(AppActionCore.title(action) + "\n"
-                            + AppActionCore.detail(action)
+                            + AppActionCore.detail(action,
+                                    binding == null ? null
+                                            : binding.label)
                             + ("used".equals(state) ? " \u00b7 Done"
                                     : "expired".equals(state)
                                             ? " \u00b7 expired -- ask"
@@ -2593,7 +2698,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                                             Integer.valueOf(index));
                                     saveChat();
                                 } else {
-                                    msg.note = result;
+                                    appendNote(msg, result);
                                 }
                                 updateMessage(msg);
                             }
@@ -2633,7 +2738,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             });
             holder.actions.addView(copy);
         }
-        if (msg.error != null) {
+        if (msg.error != null && chat != null && !chat.messages.isEmpty()
+                && chat.messages.get(chat.messages.size() - 1) == msg) {
             if (holder.actions.getChildCount() > 0) {
                 holder.actions.addView(gap(getContext()));
             }
@@ -2653,9 +2759,72 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
     }
 
-    private void retry(AssistantCore.Message failed) {
+    private void retry(final AssistantCore.Message failed) {
+        /* Latest error only (audit 0.99.16): retrying an old
+           failure answered the newest question again and threw
+           the old reply away. */
         if (turn != null || awaitingAnswer || locked || !shown
-                || chat == null || chat.lastUser() == null) {
+                || chat == null || chat.messages.isEmpty()
+                || chat.messages.get(chat.messages.size() - 1) != failed
+                || failed.error == null || chat.lastUser() == null) {
+            return;
+        }
+        withConfig(new Runnable() {
+            @Override public void run() {
+                if (!shown || locked || turn != null || awaitingAnswer
+                        || chat == null || chat.messages.isEmpty()
+                        || chat.messages.get(
+                                chat.messages.size() - 1) != failed) {
+                    return;
+                }
+                applySelection();
+                final AssistantCore.Message last = chat.lastUser();
+                String recipient = chat.connId + "|" + chat.model;
+                if (last != null && last.image != null
+                        && last.imageSentTo != null
+                        && !last.imageSentTo.equals(recipient)) {
+                    /* Fresh consent for a new recipient: the crop
+                       was circled for the old model, not this one. */
+                    showNotice("That question included your circled "
+                            + "photo, sent to the model you had "
+                            + "chosen then. Send the photo to "
+                            + chat.model + " too?",
+                            new String[]{"Send photo", "Retry without",
+                                    "Cancel"},
+                            new View.OnClickListener[]{
+                                    new View.OnClickListener() {
+                                        @Override public void onClick(
+                                                View v) {
+                                            hideNotice();
+                                            last.imageOmitted = false;
+                                            proceedRetry(failed);
+                                        }
+                                    },
+                                    new View.OnClickListener() {
+                                        @Override public void onClick(
+                                                View v) {
+                                            hideNotice();
+                                            last.imageOmitted = true;
+                                            proceedRetry(failed);
+                                        }
+                                    },
+                                    new View.OnClickListener() {
+                                        @Override public void onClick(
+                                                View v) {
+                                            hideNotice();
+                                        }
+                                    }});
+                    return;
+                }
+                proceedRetry(failed);
+            }
+        });
+    }
+
+    private void proceedRetry(AssistantCore.Message failed) {
+        if (turn != null || awaitingAnswer || locked || !shown
+                || chat == null || chat.messages.isEmpty()
+                || chat.messages.get(chat.messages.size() - 1) != failed) {
             return;
         }
         chat.messages.remove(failed);
@@ -2800,7 +2969,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void micTapped() {
-        if (locked || turn != null) {
+        if (locked || turn != null || awaitingAnswer) {
+            if (awaitingAnswer) {
+                showNotice("Wait for this reply first -- then the "
+                        + "mic is yours.", null, null);
+            }
             return;
         }
         if (listening && speechPurpose == SPEECH_MIC) {
@@ -2822,6 +2995,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         hideNotice();
         hideKeyboard();
+        dictationBase = input == null ? ""
+                : String.valueOf(input.getText());
         input.setHint("Listening\u2026");
         startListening(SPEECH_MIC, 0);
     }
@@ -2910,7 +3085,18 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     return;
                 }
                 if (purpose == SPEECH_LIVE) {
-                    liveSpeechError(error);
+                    if (heard.trim().length() > 0) {
+                        /* Words heard are not lost to a recognizer
+                           error (audit 0.99.16). */
+                        heardText(purpose, heard);
+                    } else {
+                        liveSpeechError(error);
+                    }
+                } else if (heard.trim().length() > 0) {
+                    insertDictation(heard);
+                    showNotice("The microphone stopped, so those "
+                            + "words are in the box for you to check.",
+                            null, null);
                 } else {
                     input.setHint(mode == MODE_CHAT
                             ? "Reply to Prizora" : "Ask Prizora");
@@ -2957,7 +3143,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 if (purpose == SPEECH_LIVE) {
                     userCaption.setText(text);
                 } else {
-                    input.setText(text);
+                    input.setText(joinDraft(dictationBase, text));
                     input.setSelection(input.getText().length());
                 }
             }
@@ -2975,6 +3161,10 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,
                 locale.toLanguageTag());
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        /* Prefer on-device recognition where the phone has it
+           (audit 0.99.16); a preference, not a demand, so a
+           phone without the language pack still hears. */
+        intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE,
                 getContext().getPackageName());
@@ -3024,6 +3214,28 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 AssistantCore.speechRestartDelay(kind, liveFaults));
     }
 
+    private static String joinDraft(String base, String heard) {
+        String b = base == null ? "" : base;
+        String h = heard == null ? "" : heard.trim();
+        if (b.trim().length() == 0) return h;
+        if (h.length() == 0) return b;
+        return b.endsWith(" ") || b.endsWith("\n") ? b + h : b + " " + h;
+    }
+
+    /** Dictation lands in the draft for review, like the main
+     *  app (audit 0.99.16) -- never auto-sent. */
+    private void insertDictation(String heard) {
+        if (input == null) {
+            return;
+        }
+        input.setText(joinDraft(dictationBase, heard));
+        input.setSelection(input.getText().length());
+        input.setHint(mode == MODE_CHAT ? "Reply to Prizora"
+                : "Ask Prizora");
+        dictationBase = "";
+        syncButtons();
+    }
+
     private void heardText(int purpose, String text) {
         if (!shown || locked) {
             return;
@@ -3038,8 +3250,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             liveFaults = 0;
             liveTurn(clean);
         } else {
-            input.setText("");
-            submit(clean, false);
+            insertDictation(clean);
         }
     }
 
@@ -3164,7 +3375,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     // Live talk in the dialog
 
     private void startLive() {
-        if (locked || turn != null) {
+        if (locked || turn != null || awaitingAnswer) {
+            if (awaitingAnswer) {
+                showNotice("Wait for this reply first -- then live "
+                        + "talk can start.", null, null);
+            }
             return;
         }
         stopListening(true);
@@ -3229,13 +3444,31 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void liveTurn(final String text) {
-        if (turn != null || mode != MODE_LIVE) {
+        if (turn != null || awaitingAnswer || mode != MODE_LIVE) {
+            /* Words are kept, not dropped (audit 0.99.16): they
+               land in the reply box for a typed send. */
+            if (input != null) {
+                dictationBase = String.valueOf(input.getText());
+                insertDictation(text);
+            }
+            liveNote = "Those words are kept in the reply box -- "
+                    + "the last reply was still on its way.";
+            if (mode == MODE_LIVE) {
+                renderLive();
+            }
             return;
         }
         ensureChat();
         userCaption.setText(text);
         modelCaption.setText("");
-        addUserMessage(text);
+        /* A circled crop is never silently consumed by a live
+           utterance (audit 0.99.16): it stays for a typed send. */
+        boolean cropKept = pendingCropUrl != null;
+        addUserMessage(text, false);
+        if (cropKept) {
+            liveNote = "Your circled photo is still waiting for a "
+                    + "typed send; it was not sent with that.";
+        }
         awaitingAnswer = true;
         saveChat();
         livePhase = LIVE_THINKING;
@@ -3401,11 +3634,18 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             return;
         }
         try {
-            tts = new TextToSpeech(getContext(),
+            final int generation = ttsGeneration;
+            final TextToSpeech[] engine = new TextToSpeech[1];
+            engine[0] = new TextToSpeech(getContext(),
                     new TextToSpeech.OnInitListener() {
                         @Override public void onInit(final int status) {
                             ui.post(new Runnable() {
                                 @Override public void run() {
+                                    /* A replaced engine's init says
+                                       nothing about this one. */
+                                    if (tts != engine[0]) {
+                                        return;
+                                    }
                                     if (status != TextToSpeech.SUCCESS
                                             || tts == null) {
                                         ttsFailed = true;
@@ -3426,8 +3666,17 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                                     }
                                     ttsReady = true;
                                     applyVoice();
-                                    List<String> queued = new ArrayList<String>(
-                                            pendingClauses);
+                                    /* Flush only clauses queued in
+                                       the current generation: an
+                                       interrupt since init started
+                                       must not resurrect its
+                                       speech, and clauses queued
+                                       after it must not stick. */
+                                    List<String> queued =
+                                            pendingGeneration == ttsGeneration
+                                                    ? new ArrayList<String>(
+                                                            pendingClauses)
+                                                    : new ArrayList<String>();
                                     pendingClauses.clear();
                                     for (String clause : queued) {
                                         speakPhoneClause(clause);
@@ -3436,17 +3685,24 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                             });
                         }
                     });
+            tts = engine[0];
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) {
-                    lastTtsProgressAt = SystemClock.elapsedRealtime();
+                    if (phoneUtterances.contains(id)) {
+                        lastTtsProgressAt = SystemClock.elapsedRealtime();
+                    }
                 }
 
                 @Override public void onDone(String id) {
-                    utteranceSettled();
+                    if (phoneUtterances.remove(id)) {
+                        utteranceSettled();
+                    }
                 }
 
                 @Override public void onError(String id) {
-                    utteranceSettled();
+                    if (phoneUtterances.remove(id)) {
+                        utteranceSettled();
+                    }
                 }
 
                 @Override public void onStop(String id, boolean interrupted) {
@@ -3501,17 +3757,28 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             liveNote = voiceNote;
             return;
         }
+        if (!voiceFallback && config != null
+                && config.voiceServerKeyLocked) {
+            /* Refused, not keyless (audit 0.99.16). */
+            voiceNote = "Your saved voice-server key would not open, "
+                    + "so this call is using the phone's voice. "
+                    + "Unlock or re-enter it in Settings.";
+            liveNote = voiceNote;
+            voiceFallback = true;
+        }
         if (!voiceFallback && config != null && config.voiceServer != null) {
             if (voiceServer == null) {
                 voiceServer = new VoiceServer(
                         AudioAttributes.USAGE_ASSISTANT,
                         new VoiceServerCore.Events() {
                             @Override public void onStart(final String id) {
-                                lastTtsProgressAt =
-                                        SystemClock.elapsedRealtime();
                                 ui.post(new Runnable() {
                                     @Override public void run() {
-                                        startedServerClauses.add(id);
+                                        if (serverClauses.containsKey(id)) {
+                                            startedServerClauses.add(id);
+                                            lastTtsProgressAt =
+                                                    SystemClock.elapsedRealtime();
+                                        }
                                     }
                                 });
                             }
@@ -3519,30 +3786,49 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                             @Override public void onDone(final String id) {
                                 ui.post(new Runnable() {
                                     @Override public void run() {
-                                        serverClauses.remove(id);
+                                        /* Settle only a clause still
+                                           outstanding: a stale done
+                                           must not eat a newer
+                                           clause's count. */
+                                        if (serverClauses.remove(id)
+                                                != null) {
+                                            startedServerClauses.remove(id);
+                                            utteranceSettled();
+                                        }
                                     }
                                 });
-                                utteranceSettled();
                             }
 
-                            @Override public void onError(String id,
+                            @Override public void onError(
+                                    final String id,
                                     final String message) {
                                 ui.post(new Runnable() {
                                     @Override public void run() {
-                                        voiceServerFailed(message);
+                                        if (serverClauses.containsKey(id)) {
+                                            voiceServerFailed(message);
+                                        }
                                     }
                                 });
                             }
                         });
             }
             requestFocus();
-            String id = "prizora-voice-" + (++utteranceSeq);
+            String id = "prizora-voice-" + ttsGeneration + "-"
+                    + (++utteranceSeq);
             serverClauses.put(id, clause);
             utterancesOut++;
             lastTtsProgressAt = SystemClock.elapsedRealtime();
+            if (config.voiceServer.keyBlocked()) {
+                voiceNote = "Your voice server address is plain http "
+                        + "to a public host, so your key was not sent "
+                        + "to it. Use https, or your own Wi-Fi/Tailscale "
+                        + "address.";
+                liveNote = voiceNote;
+            }
             if (!voiceServer.speak(id, config.voiceServer, clause)) {
-                serverClauses.remove(id);
-                utterancesOut = Math.max(0, utterancesOut - 1);
+                /* Rejected is not lost (audit 0.99.16): the clause
+                   stays in serverClauses, so the phone fallback
+                   re-speaks it in order with the rest waiting. */
                 voiceServerFailed("Too much speech was already waiting.");
             }
             return;
@@ -3594,12 +3880,17 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         initTts();
         if (!ttsReady || tts == null) {
             if (!ttsFailed) {
+                if (pendingClauses.isEmpty()) {
+                    pendingGeneration = ttsGeneration;
+                }
                 pendingClauses.add(clause);
             }
             return;
         }
         requestFocus();
-        String id = "prizora-assistant-" + (++utteranceSeq);
+        String id = "prizora-assistant-" + ttsGeneration + "-"
+                + (++utteranceSeq);
+        phoneUtterances.add(id);
         utterancesOut++;
         lastTtsProgressAt = SystemClock.elapsedRealtime();
         int said;
@@ -3609,6 +3900,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             said = TextToSpeech.ERROR;
         }
         if (said == TextToSpeech.ERROR) {
+            phoneUtterances.remove(id);
             utterancesOut = Math.max(0, utterancesOut - 1);
         }
     }
@@ -3656,6 +3948,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void stopTts() {
+        ttsGeneration++;
+        phoneUtterances.clear();
         if (voiceServer != null) {
             voiceServer.stop(); // playback and anything still being made
         }
@@ -3846,8 +4140,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         x.setContentDescription("Remove the circled photo");
         x.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                pendingCrop = null;
-                pendingCropUrl = null;
+                clearPendingCrop();
                 syncCropRow();
                 syncButtons();
                 if (input != null) {
@@ -3881,8 +4174,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void circleTapped() {
-        if (locked || turn != null) {
+        if (locked || isLockedNow() || turn != null) {
             return;
+        }
+        if (screenShot != null && !screenshotFresh()) {
+            discardScreenshot();   // stale: capture again below
         }
         actions.setVisibility(View.GONE);
         if (!ScreenConsent.circleToAsk(getContext())) {
@@ -3961,6 +4257,18 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (screenShot == null || root == null) {
             return;
         }
+        /* Rechecked at the door (audit 0.99.16): locked, consent
+           gone, or a stale picture all fail closed. */
+        if (isLockedNow() || !ScreenConsent.circleToAsk(getContext())
+                || !screenshotFresh()) {
+            clearCircle();
+            if (shown) {
+                showNotice("That screen picture is no longer "
+                        + "available to circle. Call Prizora up "
+                        + "again on the screen you mean.", null, null);
+            }
+            return;
+        }
         Context context = getContext();
         if (circleLayer == null) {
             buildCircleLayer(context);
@@ -3970,7 +4278,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         ImageView frozen = (ImageView) circleLayer.getChildAt(0);
         frozen.setImageBitmap(screenShot);
-        chosenCrop = null;
+        clearChosenCrop();
         circlePanel.setVisibility(View.GONE);
         circleDraw.clearLoop();
         circleLayer.setVisibility(View.VISIBLE);
@@ -4020,7 +4328,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(chip(context, "Cancel", false, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                chosenCrop = null;      // cancel discards, always
+                clearChosenCrop();      // cancel discards, always
                 exitCircle();
             }
         }));
@@ -4053,7 +4361,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.addView(chip(context, "Redo", false, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                chosenCrop = null;
+                clearChosenCrop();
                 circlePanel.setVisibility(View.GONE);
                 circleDraw.clearLoop();
             }
@@ -4076,7 +4384,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void selectionDone(List<Float> points) {
-        if (screenShot == null || circleDraw == null) {
+        if (screenShot == null || circleDraw == null
+                || isLockedNow()
+                || !ScreenConsent.circleToAsk(getContext())
+                || !screenshotFresh()) {
+            clearCircle();
             return;
         }
         int[] b = CircleCore.cropBounds(points,
@@ -4088,9 +4400,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (b == null) {
             return;
         }
+        clearChosenCrop();
         try {
             chosenCrop = Bitmap.createBitmap(screenShot, b[0], b[1], b[2], b[3]);
         } catch (Exception e) {
+            chosenCrop = null;
+            return;
+        } catch (OutOfMemoryError e) {
             chosenCrop = null;
             return;
         }
@@ -4102,35 +4418,81 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (chosenCrop == null) {
             return;
         }
-        pendingCrop = chosenCrop;
-        chosenCrop = null;
-        pendingCropUrl = encodeCrop(pendingCrop);
-        if (pendingCropUrl == null) {
-            pendingCrop = null;
-            exitCircle();
-            showNotice("That crop could not be prepared. Circle it again, "
-                    + "a little smaller.", new String[]{"OK"},
-                    new View.OnClickListener[]{new View.OnClickListener() {
-                        @Override public void onClick(View v) { hideNotice(); }
-                    }});
+        /* Rechecked at use (audit 0.99.16), then encoded off the
+           UI thread: a big crop used to freeze the pill while it
+           compressed. The result lands only if this invocation,
+           unlocked and consented, is still the one waiting. */
+        if (isLockedNow() || !ScreenConsent.circleToAsk(getContext())
+                || !screenshotFresh()) {
+            clearCircle();
+            if (shown) {
+                showNotice("That circled photo is no longer "
+                        + "available. Circle it again on the screen "
+                        + "you mean.", null, null);
+            }
             return;
         }
+        clearPendingCrop();
+        final Bitmap crop = chosenCrop;
+        chosenCrop = null;   // ownership moves, not a discard
+        pendingCrop = crop;
+        pendingCropUrl = null;
+        final int seq = ++cropEncodeSeq;
+        final int mine = invocation;
         exitCircle();
         ensureChat();
-        withConfig(new Runnable() {
-            @Override public void run() { syncCropRow(); }
-        });
         syncCropRow();
         syncButtons();
-        input.setHint("Ask about this\u2026");
-        input.requestFocus();
-        showKeyboard();
+        input.setHint("Preparing circled photo\u2026");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String url = encodeCrop(crop);
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (seq != cropEncodeSeq || mine != invocation
+                                || !shown || pendingCrop != crop) {
+                            return;   // superseded; owner cleared it
+                        }
+                        if (url == null || isLockedNow()
+                                || !ScreenConsent.circleToAsk(
+                                        getContext())) {
+                            clearPendingCrop();
+                            syncCropRow();
+                            syncButtons();
+                            showNotice("That crop could not be "
+                                    + "prepared. Circle it again, a "
+                                    + "little smaller.",
+                                    new String[]{"OK"},
+                                    new View.OnClickListener[]{
+                                            new View.OnClickListener() {
+                                                @Override public void
+                                                        onClick(View v) {
+                                                    hideNotice();
+                                                }
+                                            }});
+                            return;
+                        }
+                        pendingCropUrl = url;
+                        withConfig(new Runnable() {
+                            @Override public void run() {
+                                syncCropRow();
+                            }
+                        });
+                        syncCropRow();
+                        syncButtons();
+                        input.setHint("Ask about this\u2026");
+                        input.requestFocus();
+                        showKeyboard();
+                    }
+                });
+            }
+        }, "prizora-crop-encode").start();
     }
 
     /** A crop at a size a vision model can read, JPEG, bounded. */
     private static String encodeCrop(Bitmap bmp) {
+        Bitmap out = bmp;
         try {
-            Bitmap out = bmp;
             int biggest = Math.max(bmp.getWidth(), bmp.getHeight());
             if (biggest > 1280) {
                 float f = 1280f / biggest;
@@ -4153,16 +4515,46 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             return null;
         } catch (OutOfMemoryError e) {
             return null;
+        } finally {
+            if (out != null && out != bmp) {
+                out.recycle();   // the scaled copy, not the crop
+            }
         }
     }
 
     private static Bitmap decodeDataUrl(String url) {
+        /* Capped and sampled (audit 0.99.16): a hostile or corrupt
+           data URL must not allocate without limit for a
+           thumbnail, and OOM is a no, not a crash. */
+        if (!CircleCore.cropDataUrlOk(url)) {
+            return null;
+        }
         try {
             int comma = url.indexOf(',');
-            byte[] bytes = Base64.decode(url.substring(comma + 1), Base64.NO_WRAP);
+            byte[] bytes = Base64.decode(url.substring(comma + 1),
+                    Base64.NO_WRAP);
+            android.graphics.BitmapFactory.Options bounds =
+                    new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0
+                    || (long) bounds.outWidth * bounds.outHeight
+                            > 16000000L) {
+                return null;
+            }
+            android.graphics.BitmapFactory.Options opts =
+                    new android.graphics.BitmapFactory.Options();
+            opts.inSampleSize = 1;
+            while (bounds.outWidth / opts.inSampleSize > 512
+                    || bounds.outHeight / opts.inSampleSize > 512) {
+                opts.inSampleSize *= 2;
+            }
             return android.graphics.BitmapFactory.decodeByteArray(
-                    bytes, 0, bytes.length);
+                    bytes, 0, bytes.length, opts);
         } catch (Exception e) {
+            return null;
+        } catch (OutOfMemoryError e) {
             return null;
         }
     }

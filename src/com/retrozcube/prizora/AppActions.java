@@ -55,6 +55,19 @@ final class AppActions {
                 return "Screen access is off. Turn it on in "
                         + "Settings -> Permissions first.";
             }
+            /* Bound to package + timestamp + one use (audit
+               0.99.16): the token minted when the card was drawn
+               must still match this action, this app in front,
+               and its two-minute window. */
+            String token = raw == null || raw.get("screenToken") == null
+                    ? null : String.valueOf(raw.get("screenToken"));
+            String front =
+                    PrizoraAccessibilityService.foregroundPackage();
+            String refused = AppActionCore.consumeScreenBinding(
+                    token, a, front, System.currentTimeMillis());
+            if (refused != null) {
+                return refused;
+            }
             if ("screen_tap".equals(type)) {
                 Double x = a.get("x") instanceof Number
                         ? ((Number) a.get("x")).doubleValue() : null;
@@ -62,14 +75,16 @@ final class AppActions {
                         ? ((Number) a.get("y")).doubleValue() : null;
                 return PrizoraAccessibilityService.tap(
                         a.get("text") == null ? null
-                                : String.valueOf(a.get("text")), x, y);
+                                : String.valueOf(a.get("text")), x, y,
+                        front);
             }
             if ("screen_scroll".equals(type)) {
                 return PrizoraAccessibilityService.scroll(
-                        "down".equals(String.valueOf(a.get("direction"))));
+                        "down".equals(String.valueOf(a.get("direction"))),
+                        front);
             }
             return PrizoraAccessibilityService.globalAction(
-                    "screen_home".equals(type) ? "home" : "back");
+                    "screen_home".equals(type) ? "home" : "back", front);
         }
         try {
             Intent intent = intentFor(context, a);

@@ -53,6 +53,36 @@ public class PrizoraAccessibilityService extends AccessibilityService {
         return instance != null;
     }
 
+    /** Package in front right now, or null. */
+    static String foregroundPackage() {
+        PrizoraAccessibilityService service = instance;
+        if (service == null) {
+            return null;
+        }
+        AccessibilityNodeInfo root = null;
+        try {
+            root = service.getRootInActiveWindow();
+            return root == null || root.getPackageName() == null ? null
+                    : root.getPackageName().toString();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (root != null) {
+                try { root.recycle(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    private String appLabel(String pkg) {
+        try {
+            return String.valueOf(getPackageManager()
+                    .getApplicationLabel(getPackageManager()
+                            .getApplicationInfo(pkg, 0)));
+        } catch (Exception e) {
+            return pkg;
+        }
+    }
+
     /** The words on screen, capped, password fields skipped. */
     static String screenSummary() {
         PrizoraAccessibilityService service = instance;
@@ -68,6 +98,18 @@ public class PrizoraAccessibilityService extends AccessibilityService {
             }
             String app = root.getPackageName() == null ? ""
                     : root.getPackageName().toString();
+            if (service.getPackageName().equals(app)) {
+                /* Prizora's own window is never read or bound
+                   (audit 0.99.16): the model must not summarise
+                   -- or later tap -- Prizora itself. */
+                AppActionCore.noteScreenSummary(null, null, 0);
+                return "Prizora itself is in front, so there is no "
+                        + "other app's screen to read. Bring the app "
+                        + "you mean to the front and ask again.";
+            }
+            String label = service.appLabel(app);
+            AppActionCore.noteScreenSummary(app, label,
+                    System.currentTimeMillis());
             List<String> lines = new ArrayList<String>();
             java.util.Set<String> seenLines =
                     new java.util.HashSet<String>();
@@ -109,11 +151,11 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                 }
             }
             if (lines.isEmpty()) {
-                return "The screen in front (" + app
+                return "The screen in front (" + label
                         + ") has no readable words.";
             }
             StringBuilder out = new StringBuilder(
-                    "Words on the current screen (" + app + "):\n");
+                    "Words on the current screen (" + label + "):\n");
             for (String line : lines) {
                 out.append("- ").append(line).append("\n");
             }
@@ -137,12 +179,24 @@ public class PrizoraAccessibilityService extends AccessibilityService {
      * position as a percentage of the screen.
      */
     static String tap(String text, Double xPct, Double yPct) {
+        return tap(text, xPct, yPct, null);
+    }
+
+    static String tap(String text, Double xPct, Double yPct,
+                      String expectedPkg) {
         PrizoraAccessibilityService service = instance;
         if (service == null) {
             return "Screen access is not running. Check Settings "
                     + "-> Permissions -> Screen access.";
         }
         try {
+            String front = foregroundPackage();
+            if (front == null || service.getPackageName().equals(front)
+                    || (expectedPkg != null
+                            && !expectedPkg.equals(front))) {
+                return "The app that card was for is no longer in "
+                        + "front, so nothing was tapped.";
+            }
             if (text != null && text.trim().length() > 0) {
                 AccessibilityNodeInfo root =
                         service.getRootInActiveWindow();
@@ -273,9 +327,19 @@ public class PrizoraAccessibilityService extends AccessibilityService {
     }
 
     static String scroll(boolean down) {
+        return scroll(down, null);
+    }
+
+    static String scroll(boolean down, String expectedPkg) {
         PrizoraAccessibilityService service = instance;
         if (service == null) {
             return "Screen access is not running.";
+        }
+        String front = foregroundPackage();
+        if (front == null || service.getPackageName().equals(front)
+                || (expectedPkg != null && !expectedPkg.equals(front))) {
+            return "The app that card was for is no longer in "
+                    + "front, so nothing was scrolled.";
         }
         try {
             android.util.DisplayMetrics dm = service.getResources()
@@ -298,9 +362,19 @@ public class PrizoraAccessibilityService extends AccessibilityService {
     }
 
     static String globalAction(String which) {
+        return globalAction(which, null);
+    }
+
+    static String globalAction(String which, String expectedPkg) {
         PrizoraAccessibilityService service = instance;
         if (service == null) {
             return "Screen access is not running.";
+        }
+        String front = foregroundPackage();
+        if (front == null || service.getPackageName().equals(front)
+                || (expectedPkg != null && !expectedPkg.equals(front))) {
+            return "The app that card was for is no longer in "
+                    + "front, so nothing was done.";
         }
         int action = "home".equals(which) ? GLOBAL_ACTION_HOME
                 : GLOBAL_ACTION_BACK;

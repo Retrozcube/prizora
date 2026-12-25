@@ -14,12 +14,31 @@ final class ScreenCapture {
     static Bitmap bitmap;
     static long at;
     static boolean wantCircle;
+    /* Request generation (audit 0.99.16): a frame from an
+       earlier, abandoned request must never satisfy a newer
+       one. Every begin/cancel bumps it; delivery must match. */
+    static int generation;
     static WeakReference<PrizoraAssistantSession> session;
 
     private ScreenCapture() { }
 
-    static void deliver(Bitmap bmp) {
-        if (!wantCircle) {
+    static int beginRequest() {
+        generation++;
+        wantCircle = true;
+        return generation;
+    }
+
+    static void cancelRequest() {
+        generation++;
+        wantCircle = false;
+    }
+
+    static boolean isCurrent(int requestGeneration) {
+        return wantCircle && requestGeneration == generation;
+    }
+
+    static void deliver(Bitmap bmp, int requestGeneration) {
+        if (!isCurrent(requestGeneration)) {
             /* Nobody is waiting for this any more -- the screen went
                off, the pill was dismissed, consent went away while
                capture ran (audit 0.99.13). A frame nobody asked for
@@ -42,6 +61,7 @@ final class ScreenCapture {
     }
 
     static void discard() {
+        generation++;
         if (bitmap != null) {
             bitmap.recycle();
             bitmap = null;

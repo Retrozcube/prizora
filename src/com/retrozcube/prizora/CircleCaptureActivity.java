@@ -28,7 +28,9 @@ public class CircleCaptureActivity extends Activity {
                another. Wait for the answer already asked for. */
             return;
         }
-        if (!ScreenConsent.circleToAsk(this)) {
+        if (!ScreenConsent.circleToAsk(this) || keyguardLocked()
+                || !ScreenCapture.isCurrent(
+                        getIntent().getIntExtra("captureGeneration", -1))) {
             finish();
             return;
         }
@@ -45,15 +47,24 @@ public class CircleCaptureActivity extends Activity {
         }
     }
 
+    private boolean keyguardLocked() {
+        android.app.KeyguardManager kg = (android.app.KeyguardManager)
+                getSystemService(KEYGUARD_SERVICE);
+        return kg == null || kg.isKeyguardLocked();
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        int captureGeneration = getIntent()
+                .getIntExtra("captureGeneration", -1);
         if (request == REQUEST && result == RESULT_OK && data != null
-                && ScreenConsent.circleToAsk(this)
-                && ScreenCapture.wantCircle) {
+                && ScreenConsent.circleToAsk(this) && !keyguardLocked()
+                && ScreenCapture.isCurrent(captureGeneration)) {
             Intent service = new Intent(this, CircleCaptureService.class);
             service.putExtra("result", result);
             service.putExtra("data", data);
+            service.putExtra("captureGeneration", captureGeneration);
             try {
                 if (Build.VERSION.SDK_INT >= 26) {
                     startForegroundService(service);
@@ -64,7 +75,7 @@ public class CircleCaptureActivity extends Activity {
                 /* The service never started: say so through the same
                    path a refusal takes, instead of leaving
                    wantCircle set for a later invocation to trip on. */
-                ScreenCapture.wantCircle = false;
+                ScreenCapture.cancelRequest();
                 PrizoraAssistantSession s = ScreenCapture.session == null
                         ? null : ScreenCapture.session.get();
                 if (s != null) {
@@ -72,8 +83,10 @@ public class CircleCaptureActivity extends Activity {
                 }
             }
         } else {
-            boolean wanted = ScreenCapture.wantCircle;
-            ScreenCapture.wantCircle = false;
+            boolean wanted = ScreenCapture.isCurrent(captureGeneration);
+            if (wanted) {
+                ScreenCapture.cancelRequest();
+            }
             // Refused (0.10.2): bring the pill back rather than
             // leaving the user with nothing -- unless nobody is
             // waiting any more (screen off meanwhile).

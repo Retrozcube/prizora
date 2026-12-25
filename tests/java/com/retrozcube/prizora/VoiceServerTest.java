@@ -422,9 +422,28 @@ public class VoiceServerTest {
                 && "voice-secret-1".equals(cfg.voiceServer.apiKey),
                 "the assistant gets the server, key opened by the keystore");
         AssistantCore.Config locked = AssistantCore.configFrom(map, null, null);
-        ok(locked.voiceServer != null
-                && locked.voiceServer.apiKey.length() == 0,
-                "a locked key is blank, never ciphertext sent as a key");
+        ok(locked.voiceServer == null && locked.voiceServerKeyLocked,
+                "a locked key refuses the server, never keyless");
+        // Audit 0.99.16: cleartext public host blocks the key;
+        // the user's own network does not.
+        VoiceServerCore.Config pub = VoiceServerCore.config(
+                "http://voice.example.com:8880", "secret-key",
+                "kokoro", "af_heart", 1.0);
+        ok(pub.cleartextPublic() && pub.keyBlocked()
+                && !VoiceServerCore.headers(pub)
+                        .containsKey("Authorization"),
+                "key never travels plain http to a public host");
+        VoiceServerCore.Config lan = VoiceServerCore.config(
+                "http://192.168.1.20:8880", "secret-key",
+                "kokoro", "af_heart", 1.0);
+        ok(!lan.cleartextPublic()
+                && VoiceServerCore.headers(lan)
+                        .containsKey("Authorization"),
+                "LAN voice server keeps its key");
+        VoiceServerCore.Config tail = VoiceServerCore.config(
+                "http://my-pc.tail1234.ts.net:8880", "secret-key",
+                "kokoro", "af_heart", 1.0);
+        ok(!tail.cleartextPublic(), "Tailscale voice server is private");
         AssistantCore.Config phone = AssistantCore.configFrom(
                 AssistantJson.object(AssistantJson.parse(
                         "{\"settings\":{\"voice\":{\"source\":\"phone\","
