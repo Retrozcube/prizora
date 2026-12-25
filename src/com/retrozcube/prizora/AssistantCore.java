@@ -1610,7 +1610,8 @@ final class AssistantCore {
                 consumed = clean.length();
             }
             int guard = 0;
-            while (guard++ < 60) {
+            int limit = fin ? 500 : 60;
+            while (guard++ < limit) {
                 String rest = clean.substring(consumed);
                 String[] got = extractClause(rest, first, fin);
                 if (got == null || got[0].length() == 0) {
@@ -1620,9 +1621,6 @@ final class AssistantCore {
                 first = false;
                 emitted++;
                 out.add(got[0]);
-                if (fin) {
-                    break;
-                }
             }
             return out;
         }
@@ -1635,7 +1633,11 @@ final class AssistantCore {
             return null;
         }
         if (fin) {
-            return new String[]{s.trim(), ""};
+            /* The tail is bounded like every other clause (audit
+               0.99.13): a reply that arrived in one chunk used to
+               hand the whole remainder to TTS / the voice server
+               as one utterance, which the phone voice rejects. */
+            return cappedClause(s, s.trim().length());
         }
         Matcher sentence = Pattern.compile(
                 "^[\\s\\S]{12,}?[.!?\u2026]+[\"')\\]]*(?=\\s)").matcher(s);
@@ -1655,10 +1657,10 @@ final class AssistantCore {
                     return clause(s, cut);
                 }
             }
-            return found == null ? null : clause(s, found.length());
+            return found == null ? null : cappedClause(s, found.length());
         }
         if (found != null) {
-            return clause(s, found.length());
+            return cappedClause(s, found.length());
         }
         if (s.length() >= 190) {
             int cut = -1;
@@ -1680,6 +1682,26 @@ final class AssistantCore {
             }
         }
         return null;
+    }
+
+    static final int MAX_CLAUSE_CHARS = 280;
+
+    /** A clause no voice is asked to swallow whole: cut at a word
+     *  boundary inside the cap, hard-cut only a word longer than it. */
+    private static String[] cappedClause(String s, int length) {
+        if (length <= MAX_CLAUSE_CHARS) {
+            return clause(s, length);
+        }
+        int cut = -1;
+        for (int i = Math.min(MAX_CLAUSE_CHARS, s.length() - 1);
+                i >= 60; i--) {
+            char c = s.charAt(i);
+            if (Character.isWhitespace(c) || c == ',' || c == ';') {
+                cut = i;
+                break;
+            }
+        }
+        return clause(s, cut > 0 ? cut : MAX_CLAUSE_CHARS);
     }
 
     private static String[] clause(String s, int length) {

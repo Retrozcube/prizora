@@ -104,7 +104,11 @@ public class CircleCaptureService extends Service {
     }
 
     private void notifyFailure() {
+        boolean wanted = ScreenCapture.wantCircle;
         ScreenCapture.wantCircle = false;
+        if (!wanted) {
+            return;   // screen off / dismissed: do not raise the pill
+        }
         PrizoraAssistantSession s = ScreenCapture.session == null
                 ? null : ScreenCapture.session.get();
         if (s != null) s.captureReady();
@@ -129,7 +133,7 @@ public class CircleCaptureService extends Service {
                     getSystemService(MEDIA_PROJECTION_SERVICE);
             projection = manager.getMediaProjection(result, data);
             if (projection == null) {
-                stopSelf();
+                finish(null);   // settles done + failure, not an orphan
                 return;
             }
             projection.registerCallback(new MediaProjection.Callback() {
@@ -138,7 +142,13 @@ public class CircleCaptureService extends Service {
             DisplayMetrics metrics = new DisplayMetrics();
             WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
             wm.getDefaultDisplay().getRealMetrics(metrics);
-            final int w = metrics.widthPixels, h = metrics.heightPixels;
+            int[] size = CircleCore.captureSize(metrics.widthPixels,
+                    metrics.heightPixels, 1600);
+            final int w = size[0], h = size[1];
+            if (w <= 0 || h <= 0) {
+                finish(null);
+                return;
+            }
             reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2);
             display = projection.createVirtualDisplay("prizora-circle",
                     w, h, metrics.densityDpi,
@@ -198,11 +208,18 @@ public class CircleCaptureService extends Service {
         } finally {
             image.close();
         }
-        finish(bmp);
+        finish(bmp, mine);
     }
 
     private void finish(Bitmap bmp) {
-        if (done) {
+        finish(bmp, generation);
+    }
+
+    private void finish(Bitmap bmp, int mine) {
+        if (done || mine != generation) {
+            if (bmp != null) {
+                bmp.recycle();
+            }
             return;
         }
         done = true;

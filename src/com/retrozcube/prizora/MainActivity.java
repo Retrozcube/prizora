@@ -429,6 +429,10 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPermissionRequest(PermissionRequest request) {
+                if (isFinishing() || isDestroyed()) {
+                    request.deny();
+                    return;
+                }
                 // getUserMedia (camera preview/snapshot, mic). The WebView
                 // only ever loads the bundled asset -- external links go to
                 // the browser -- so the gate that matters is the Android
@@ -788,6 +792,9 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------
 
     private void startSpeech(String sessionId) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         destroySpeechRecognizer(true); // a previous session ends silently
         final int generation = ++speechGeneration;
         final String session = orEmpty(sessionId);
@@ -836,6 +843,15 @@ public class MainActivity extends Activity {
     }
 
     private void beginSpeech(final int generation, final String session) {
+        if (isFinishing() || isDestroyed()
+                || !hasNamedPermission("audio")) {
+            /* Permission can go away during the settle delay. */
+            speechFinished = true;
+            emitSpeechError(session,
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+                    "Microphone permission is not granted.", false);
+            return;
+        }
         try {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
         } catch (Exception e) {
@@ -997,8 +1013,10 @@ public class MainActivity extends Activity {
         // when stopListening() ends in no-match instead of a final.
         String unstable = firstNonEmpty(
                 results.getStringArrayList("android.speech.extra.UNSTABLE_TEXT"));
-        if (unstable.length() == 0 || stable.endsWith(unstable)) return stable;
-        return (stable + " " + unstable).trim();
+        String joined = unstable.length() == 0
+                || stable.endsWith(unstable)
+                ? stable : (stable + " " + unstable).trim();
+        return joined.length() > 8000 ? joined.substring(0, 8000) : joined;
     }
 
     private static String firstNonEmpty(ArrayList<String> list) {
@@ -1066,6 +1084,9 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------
 
     private void initTts(boolean emitIfReady) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         if (ttsReady) {
             if (emitIfReady) {
                 emitTtsVoices();
@@ -1157,20 +1178,18 @@ public class MainActivity extends Activity {
             }
 
             private void handleError(String utteranceId) {
-                Utterance u = ttsUtterances.remove(utteranceId);
+                Utterance u = ttsUtterances.get(utteranceId);
                 if (u == null) {
                     return;
                 }
-                // One error per ttsSpeak: forget its remaining chunks so a
-                // later "done" cannot contradict the error JS just saw.
-                Iterator<Map.Entry<String, Utterance>> it =
-                        ttsUtterances.entrySet().iterator();
-                while (it.hasNext()) {
-                    if (u.groupId.equals(it.next().getValue().groupId)) {
-                        it.remove();
-                    }
-                }
-                emitTtsError(u.publicId, "The voice could not speak that text.");
+                /* Android TTS cannot drop one group from its queue,
+                   so an error stops the engine (audit 0.99.13):
+                   the failed group's remaining chunks must not
+                   speak over whatever JS does next, and every other
+                   queued group is settled with its own error
+                   instead of being flushed silently and leaving
+                   live talk waiting for a done that never comes. */
+                failAllTts(u.publicId);
             }
 
             @Override
@@ -1191,6 +1210,9 @@ public class MainActivity extends Activity {
     }
 
     private void speakTts(String id, String text, double rate, String voiceName) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         id = orEmpty(id);
         text = orEmpty(text);
         if (text.trim().length() == 0) {
@@ -1229,6 +1251,12 @@ public class MainActivity extends Activity {
             // Engines reject very long input outright, so a whole read-aloud
             // message is split here; JS still sees one start and one done.
             List<String> chunks = splitSpeech(text);
+            if (ttsUtterances.size() + chunks.size() > 300) {
+                /* Bounded like every other speech queue: the
+                   ready-engine path used to queue without limit. */
+                emitTtsError(id, "Too much speech is already waiting.");
+                return;
+            }
             String groupId = "prizora-" + ttsCounter.incrementAndGet();
             for (int i = 0; i < chunks.size(); i++) {
                 String utteranceId = groupId + "-" + i;
@@ -1238,20 +1266,35 @@ public class MainActivity extends Activity {
                         null, utteranceId);
                 if (result == TextToSpeech.ERROR) {
                     /* Earlier chunks must not keep speaking over
-                       whatever JS does next with the error. */
-                    try { tts.stop(); } catch (Exception ignored) { }
-                    Iterator<Map.Entry<String, Utterance>> it =
-                            ttsUtterances.entrySet().iterator();
-                    while (it.hasNext()) {
-                        if (groupId.equals(it.next().getValue().groupId)) {
-                            it.remove();
-                        }
-                    }
-                    emitTtsError(id, "The voice could not speak that text.");
+                       whatever JS does next with the error, and
+                       other groups flushed by the stop are settled
+                       with errors of their own, not silence. */
+                    failAllTts(id);
                     return;
                 }
             }
         } catch (Exception e) {
+            emitTtsError(id, "The voice could not speak that text.");
+        }
+    }
+
+    /** Stop the engine and settle every queued ttsSpeak with an
+     *  error, the named one first. Caller is on the UI thread or an
+     *  utterance callback; the map is concurrent either way. */
+    private void failAllTts(String firstId) {
+        java.util.LinkedHashSet<String> ids =
+                new java.util.LinkedHashSet<String>();
+        if (firstId != null) {
+            ids.add(firstId);
+        }
+        for (Utterance u : ttsUtterances.values()) {
+            ids.add(u.publicId);
+        }
+        ttsUtterances.clear();
+        if (tts != null) {
+            try { tts.stop(); } catch (Exception ignored) { }
+        }
+        for (String id : ids) {
             emitTtsError(id, "The voice could not speak that text.");
         }
     }
@@ -1319,6 +1362,9 @@ public class MainActivity extends Activity {
      * in it goes to that server and nowhere else.
      */
     private void speakVoiceServer(String id, String text, String configJson) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         id = orEmpty(id);
         text = orEmpty(text);
         if (text.trim().length() == 0) {
@@ -2091,7 +2137,8 @@ public class MainActivity extends Activity {
 
     /** Silently does nothing without notification permission. */
     private void notifyNative(String title, String body) {
-        if (!hasNamedPermission("notifications")) {
+        if (isFinishing() || isDestroyed()
+                || !hasNamedPermission("notifications")) {
             return;
         }
         try {
@@ -2114,11 +2161,19 @@ public class MainActivity extends Activity {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
             String text = orEmpty(body);
+            if (text.length() > 500) {
+                text = text.substring(0, 500);
+            }
+            String heading = title == null || title.length() == 0
+                    ? "Prizora" : title;
+            if (heading.length() > 120) {
+                heading = heading.substring(0, 120);
+            }
             Notification.Builder builder =
                     new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
                             .setSmallIcon(R.drawable.ic_stat_prizora)
-                            .setContentTitle(title == null || title.length() == 0
-                                    ? "Prizora" : title)
+                            .setContentTitle(heading)
+                            .setTimeoutAfter(24L * 3600 * 1000)
                             .setContentText(text)
                             .setContentIntent(tap)
                             .setAutoCancel(true)

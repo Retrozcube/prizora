@@ -4819,8 +4819,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="71"/.test(manifest) && /versionName="0\.99\.12"/.test(manifest),
-     "0.99.12, versionCode 71");
+  ok(/versionCode="72"/.test(manifest) && /versionName="0\.99\.13"/.test(manifest),
+     "0.99.13, versionCode 72");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent, false\)/.test(main) && /allowFile/.test(main),
      "shares are content-only and extraction is one bounded queue");
@@ -7150,6 +7150,92 @@ console.log("Deep audit 0.99.12 regressions");
      "native export single-flight with terminal results");
   ok(/exportFile\(final String kind, final String action,\s*final String titleHint,\s*final String markdown,\s*final String exportId\)/.test(main12.replace(/\n\s*/g," ")),
      "export id echoed so stale results cannot clear the guard");
+}
+
+console.log("Deep audit 0.99.13 regressions");
+{
+  /* Speech clauses bounded in the app, mirroring the dialog. */
+  const clauses=[]; const st=P.createSpeechStreamer(c=>clauses.push(c));
+  let longReply="";
+  for(let i=0;i<120;i++)
+    longReply+="This sentence number "+i+" keeps talking about prisms and light. ";
+  st.update(longReply, true);
+  ok(clauses.length>10 && clauses.every(c=>c.length<=280)
+     && clauses[clauses.length-1].includes("number 119"),
+     "a one-chunk reply speaks in bounded clauses, whole: "+clauses.length);
+  const tail=[]; const st2=P.createSpeechStreamer(c=>tail.push(c));
+  st2.update("word ".repeat(400), true);
+  ok(tail.length>3 && tail.every(c=>c.length<=280),
+     "an unpunctuated tail is bounded too");
+  ok(P.extractClause("x".repeat(900)+". Next.",{final:true}).clause.length<=280,
+     "final extraction never hands over a whole reply");
+
+  const read=f=>fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/"+f),"utf8");
+  const session=read("PrizoraAssistantSession.java");
+  const show=session.slice(session.indexOf("public void onShow"),
+                           session.indexOf("void captureReady"));
+  ok(/endPreviousInvocation\(\)/.test(show)
+     && /stopListening\(true\)/.test(session)
+     && /pendingCropUrl = null/.test(session)
+     && /cropThumb\.setImageBitmap\(null\)/.test(session)
+     && /circlePreview\.setImageBitmap\(null\)/.test(session)
+     && /voiceFallback = false/.test(session)
+     && /AssistantStore\.markDone\(chat\.id\)/.test(session),
+     "re-showing the pill ends the last invocation: mic, voice, "
+     +"turn, crop, thumbnail, fallback, chat ownership");
+  ok(/awaitingAnswer = false;\s*\n\s*whenConfig\.clear\(\)/.test(session)
+     && /turn != null \|\| !awaitingAnswer/.test(session)
+     && /shown && awaitingAnswer/.test(session),
+     "hidden setup callbacks start no turn; one question, one turn");
+  ok(/boolean deltaQueued/.test(session)
+     && /turn != t \|\| !shown/.test(session)
+     && /!t\.interrupt/.test(session),
+     "delta coalescing is per-turn; interrupted speech stays stopped");
+  ok(/utterancesOut \+ pendingClauses\.size\(\) >= 100/.test(session)
+     && /ttsFailed = false/.test(session),
+     "pill speech queue bounded; a failed voice engine retries");
+  ok(/CircleCore\.keepPoint/.test(session)
+     && /holders\.clear\(\)/.test(session)
+     && /messagesLayout\.addView\(messageView\(msg\)\)/.test(session),
+     "loop points decimated; recreated pill rebuilds its chat");
+
+  const main=read("MainActivity.java");
+  ok(/failAllTts/.test(main)
+     && /ttsUtterances\.size\(\) \+ chunks\.size\(\) > 300/.test(main)
+     && /setTimeoutAfter/.test(main)
+     && /isFinishing\(\) \|\| isDestroyed\(\)/.test(main),
+     "phone TTS bounded, flushed groups settled, notifications "
+     +"expire, destroyed activity starts nothing");
+
+  const capture=read("ScreenCapture.java");
+  const service=read("CircleCaptureService.java");
+  const activity=read("CircleCaptureActivity.java");
+  ok(/if \(!wantCircle\)/.test(capture)
+     && /bitmap\.recycle\(\)/.test(capture)
+     && /CircleCore\.captureSize/.test(service)
+     && /boolean wanted = ScreenCapture\.wantCircle/.test(service)
+     && /saved != null/.test(activity),
+     "unwanted frames discarded, capture bounded, no stacked "
+     +"consent dialog, failure raises no pill nobody waits for");
+
+  const listener=read("PrizoraNotificationListener.java");
+  ok(/onNotificationRemoved\(sbn\)/.test(listener)
+     && /Math\.min\(sbn\.getPostTime\(\)/.test(listener),
+     "emptied notifications leave nothing stale; post times clamped");
+
+  ok(/var first=!waiting\.length/.test(html)
+     && /list\.splice\(at,1\)/.test(html)
+     && /dictationPending/.test(html)
+     && /L!==call/.test(html)
+     && /L\.ttsPending\.size>=100/.test(html),
+     "one permission ask at a time, waiters leave, late grants "
+     +"open no mic, clause queue bounded");
+  ok(/!msg\.error && !r\.cancelled/.test(html)
+     && /L\.state\.camera \|\| L\.cameraBusy/.test(html)
+     && /track\.muted/.test(html),
+     "only real replies notify; camera tap while opening turns "
+     +"it off; no muted frame sent as live");
 }
 
 console.log(`\n${n} checks passed`);

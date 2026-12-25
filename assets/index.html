@@ -3359,11 +3359,28 @@ function stripForSpeech(text){
    for more stream. The FIRST clause is deliberately short (a comma or
    ~50 chars) so the voice starts fast; later ones prefer whole
    sentences and only force a cut when the buffer gets long. */
+var MAX_CLAUSE_CHARS = 280;
+/* A clause no voice is asked to swallow whole (audit 0.99.13): a
+   reply arriving in one chunk used to hand the whole remainder to
+   TTS / the voice server as one utterance. Cut at a word boundary
+   inside the cap; hard-cut only a word longer than it. Mirrors
+   AssistantCore.cappedClause. */
+function cappedClause(s, length){
+  if(length<=MAX_CLAUSE_CHARS)
+    return {clause:s.slice(0,length).trim(), rest:s.slice(length)};
+  var cut=-1;
+  for(var i=Math.min(MAX_CLAUSE_CHARS,s.length-1); i>=60; i--){
+    var c=s.charAt(i);
+    if(/\s/.test(c) || c==="," || c===";"){ cut=i; break; }
+  }
+  var at=cut>0?cut:MAX_CLAUSE_CHARS;
+  return {clause:s.slice(0,at).trim(), rest:s.slice(at)};
+}
 function extractClause(text, o){
   o=o||{};
   var s = String(text||"").replace(/^\s+/,"");
   if(!s) return null;
-  if(o.final) return {clause:s.trim(), rest:""};
+  if(o.final) return cappedClause(s, s.trim().length);
   var sentence = s.match(/^[\s\S]{12,}?[.!?…]+["')\]]*(?=\s)/);
   if(o.first){
     if(sentence && sentence[0].length<=90)
@@ -3374,10 +3391,10 @@ function extractClause(text, o){
       var cut = s.lastIndexOf(" ", 56);
       if(cut>=24) return {clause:s.slice(0,cut).trim(), rest:s.slice(cut)};
     }
-    if(sentence) return {clause:sentence[0].trim(), rest:s.slice(sentence[0].length)};
+    if(sentence) return cappedClause(s, sentence[0].length);
     return null;
   }
-  if(sentence) return {clause:sentence[0].trim(), rest:s.slice(sentence[0].length)};
+  if(sentence) return cappedClause(s, sentence[0].length);
   if(s.length>=190){
     var c2 = s.slice(0,175).match(/^[\s\S]{40,}?[,;:—](?=\s)(?![\s\S]*[,;:—]\s)/);
     if(c2) return {clause:c2[0].trim(), rest:s.slice(c2[0].length)};
@@ -3394,15 +3411,14 @@ function createSpeechStreamer(onClause){
   function update(raw, final){
     var clean = stripForSpeech(raw);
     if(consumed>clean.length) consumed=clean.length;
-    var guard=0;
-    while(guard++<60){
+    var guard=0, limit=final?500:60;
+    while(guard++<limit){
       var rest = clean.slice(consumed);
       var got = extractClause(rest, {first:first, final:!!final});
       if(!got || !got.clause) break;
       consumed = clean.length - got.rest.length;
       first=false; emitted++;
       onClause(got.clause, emitted);
-      if(final) break;
     }
     return emitted;
   }
@@ -6822,7 +6838,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.12";
+var VERSION = "0.99.13";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -7405,6 +7421,7 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
   } else if(channel==="tts"){
     if(type==="voices"){
       ttsState.ready = !!p.ready; ttsState.voices = Array.isArray(p.voices)?p.voices:[];
+      if(!p.ready) ttsState.failedAt = Date.now();
       if(screen==="settings" && settingsSection==="voice") renderSettings();
     }
     if(voiceTest && p.id===voiceTest.id) handleVoiceTestEvent(type, p);
@@ -7468,15 +7485,34 @@ function ensurePermission(name){
   if(nativeCall("hasPermission", name)) return Promise.resolve(true);
   return new Promise(resolve=>{
     var done=false;
-    var finish=v=>{ if(!done){ done=true; resolve(v); } };
-    (permissionWaiters[name] = permissionWaiters[name]||[]).push(finish);
-    nativeCall("requestPermission", name);
+    var finish=v=>{
+      if(done) return;
+      done=true;
+      /* A timed-out waiter leaves the list (audit 0.99.13): it
+         used to linger for ever, and a later grant resolved
+         callers who had already given up. */
+      var list=permissionWaiters[name]||[];
+      var at=list.indexOf(finish);
+      if(at>=0) list.splice(at,1);
+      resolve(v);
+    };
+    var waiting=permissionWaiters[name] = permissionWaiters[name]||[];
+    var first=!waiting.length;
+    waiting.push(finish);
+    /* One Android ask at a time per permission: parallel asks
+       resolved each other's waiters with the wrong answer. */
+    if(first) nativeCall("requestPermission", name);
     setTimeout(()=>finish(!!nativeCall("hasPermission", name)), 25000);
   });
 }
 function initTTS(){
-  if(ttsState.asked || !nativeHas("ttsInit")) return;
-  ttsState.asked = true; nativeCall("ttsInit");
+  if(!nativeHas("ttsInit")) return;
+  /* A failed engine is retried, at most once a minute, instead
+     of never again for the life of the page (audit 0.99.13). */
+  if(ttsState.asked && !(ttsState.failedAt
+      && Date.now()-ttsState.failedAt>60000)) return;
+  ttsState.asked = true; ttsState.failedAt = 0;
+  nativeCall("ttsInit");
 }
 /* One clause, whichever voice is chosen (0.11.1). Returns "server",
    "phone" or false, so a call knows exactly what it is waiting on
@@ -9041,7 +9077,8 @@ async function generate(c, opts){
       if(stats) msg.stats = stats;
     }
     save();
-    if(notificationsOn() && document.hidden && nativeHas("notify") && msg.content)
+    if(notificationsOn() && document.hidden && nativeHas("notify")
+       && msg.content && !msg.error && !r.cancelled)
       nativeCall("notify", "Prizora — "+modelDisplayName(connById(c.connId), c.model||"reply"),
                  stripForSpeech(msg.content).slice(0,140));
     if(screen==="chat" && activeChat()===c){
@@ -13828,8 +13865,9 @@ function startCall(){
   screen="live"; overlay=null;
   buildLiveDom();
   nativeCall("keepAwake", true);
+  var call=L;
   ensurePermission("audio").then(granted=>{
-    if(!L) return;
+    if(L!==call) return;   /* ended, or a newer call owns the mic */
     if(!granted){
       L.state=callTransition(L.state,{type:"permissionDenied"});
       L.deniedReason="Prizora needs the microphone to hear you. Nothing is recorded or kept — "+
@@ -14175,6 +14213,14 @@ async function handleLiveTurn(text){
 }
 function queueClause(clause, turn){
   if(!L || turn!==L.turnId || !String(clause||"").trim()) return;
+  if(L.ttsPending.size>=100){
+    /* Bounded (audit 0.99.13): a model outrunning the voice by a
+       hundred clauses is writing, not talking. The reply stands
+       on screen; later clauses speak once the queue drains. */
+    L.voiceNote="That reply was long, so part of it was not read "+
+      "aloud. It is all on screen and in the chat.";
+    return;
+  }
   var id=uid();
   L.ttsPending.add(id);
   (L.ttsChars = L.ttsChars||{})[id]=String(clause).length;
@@ -14431,6 +14477,9 @@ function wireCameraPinch(){
 function cameraSnapshot(){
   var v=el("camvideo"), wrap=el("camwrap");
   if(!v || !v.videoWidth) return null;
+  var track=L && L.videoStream ? L.videoStream.getTracks()[0] : null;
+  if(track && ((track.readyState && track.readyState!=="live")
+      || track.muted)) return null;   /* no stale frame as "live" */
   var crop=visibleCameraCrop(v.videoWidth, v.videoHeight,
     wrap ? wrap.clientWidth : 0, wrap ? wrap.clientHeight : 0,
     (L && !L.camRange.track) ? L.camZoom : 1);
@@ -14572,7 +14621,11 @@ async function startCamera(){
       v.style.transform=cameraVideoTransform();
       try{ await v.play(); }catch(e){} }
     applyCameraZoom(false);             /* a known 1x, track included */
-    if(L!==call || op!==L.cameraOp) return;
+    if(L!==call || op!==L.cameraOp){
+      ms.getTracks().forEach(t=>t.stop());
+      if(L===call && L.videoStream===ms) L.videoStream=null;
+      return;
+    }
     L.state=callTransition(L.state,{type:"camera", on:true});
     L.cameraNote = (wasOn && L.facing!==wanted)
       ? "That camera wouldn't open, so you're back on the other one."
@@ -14614,6 +14667,7 @@ document.addEventListener("visibilitychange", ()=>{
      allowed to finish into the chat (and notify), just not aloud. */
   if(document.hidden && L) endCall({keepStream:true});
   if(document.hidden && dictation) stopDictation(true);
+  if(document.hidden) dictationPending=null;
   if(document.hidden) save();          /* drafts, always */
   else {
     if(secretStatus==="unavailable") initSecrets();
@@ -14630,6 +14684,7 @@ document.addEventListener("visibilitychange", ()=>{
 });
 
 /* ---------------- dictation ---------------- */
+var dictationPending = null;   /* token while permission is asked */
 async function toggleDictation(autoSend){
   var c=ensureChat();
   if(dictation){
@@ -14644,8 +14699,23 @@ async function toggleDictation(autoSend){
       msg:"Dictation needs the Prizora Android app and your phone's speech recognizer."};
     return renderOverlay();
   }
+  if(dictationPending){
+    /* A second tap while Android is being asked cancels the
+       pending dictation instead of starting a second one. */
+    dictationPending=null;
+    return;
+  }
+  var pending={};
+  dictationPending=pending;
   var granted=await ensurePermission("audio");
+  if(dictationPending!==pending) return;
+  dictationPending=null;
   if(!granted){ toast("Microphone permission was declined."); return; }
+  /* The world may have moved while the dialog was up (audit
+     0.99.13): backgrounded, live talk started, or the chat went
+     away -- a late grant must not open the microphone into any
+     of those, or steal live talk's speech handler. */
+  if(document.hidden || L || !chatById(c.id)) return;
   dictation={session:uid(), base:(c.draft||"").replace(/\s+$/,""), chatId:c.id, autoSend:!!autoSend};
   speechHandler=(type,p)=>{
     if(!dictation || (p.session && p.session!==dictation.session)) return;
@@ -15080,6 +15150,14 @@ document.addEventListener("click", function(e){
       voiceTest={id:testId, busy:true, ok:false,
         msg:"Asking your voice server… the first sentence can take a while while it loads."};
       renderSettings();
+      setTimeout(function(){
+        if(voiceTest && voiceTest.id===testId && voiceTest.busy){
+          voiceTest={id:null, busy:false, ok:false,
+            msg:"Your voice server did not answer in time. Check the computer is on and Kokoro is running, then test again."};
+          if(screen==="settings" && settingsSection==="voice")
+            renderSettings();
+        }
+      }, 45000);
       if(!speakText(testId,
           "Hi, I'm Prizora. This is your own voice server speaking.", {server:true})){
         voiceTest={id:null, busy:false, ok:false,
@@ -15603,15 +15681,16 @@ document.addEventListener("click", function(e){
       break;
     case "live-interrupt": interruptCall(); break;
     case "live-done": pressDoneTalking(); break;
-    case "live-retry-perm":
+    case "live-retry-perm": {
+      var retryCall=L;
       ensurePermission("audio").then(granted=>{
-        if(!L) return;
+        if(L!==retryCall) return;
         if(granted){
           L.state=callTransition(L.state,{type:"permissionGranted"});
           L.deniedReason=""; L.note=""; updateLive(); startListening();
         } else { L.note="Still declined. Android Settings → Apps → Prizora → Permissions can switch it on."; updateLive(); }
       });
-      break;
+      break; }
     case "live-mute":
       if(!L) break;
       if(L.state.muted){
@@ -15637,7 +15716,7 @@ document.addEventListener("click", function(e){
       lc.search=L.state.search; save(); updateLive(); break; }
     case "live-camera":
       if(!L) break;
-      if(L.state.camera){
+      if(L.state.camera || L.cameraBusy){
         L.cameraOp++;                    /* a pending flip/start must not revive it */
         stopCamera(); clearCameraFreeze(); resetCameraZoom(false);
         L.state=callTransition(L.state,{type:"camera", on:false});

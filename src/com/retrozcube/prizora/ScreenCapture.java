@@ -19,6 +19,20 @@ final class ScreenCapture {
     private ScreenCapture() { }
 
     static void deliver(Bitmap bmp) {
+        if (!wantCircle) {
+            /* Nobody is waiting for this any more -- the screen went
+               off, the pill was dismissed, consent went away while
+               capture ran (audit 0.99.13). A frame nobody asked for
+               is discarded, never stored for the next invocation
+               and never raises the pill by itself. */
+            if (bmp != null) {
+                bmp.recycle();
+            }
+            return;
+        }
+        if (bitmap != null && bitmap != bmp) {
+            bitmap.recycle();   // a replaced frame is not leaked
+        }
         bitmap = bmp;
         at = System.currentTimeMillis();
         PrizoraAssistantSession s = session == null ? null : session.get();
@@ -38,7 +52,9 @@ final class ScreenCapture {
     static Bitmap takeFresh() {
         Bitmap bmp = bitmap;
         bitmap = null;
-        if (bmp == null || System.currentTimeMillis() - at > 60000) {
+        long deliveredAt = at;
+        at = 0;
+        if (bmp == null || System.currentTimeMillis() - deliveredAt > 60000) {
             if (bmp != null) {
                 bmp.recycle();
             }

@@ -382,6 +382,36 @@ public class AssistantDialogTest {
                 + "That is the whole of it.", true);
         ok(!rest.isEmpty() && rest.get(rest.size() - 1).endsWith("whole of it."),
                 "and the end is spoken exactly once");
+        // Audit 0.99.13: a reply in one chunk, final tail bounded.
+        AssistantCore.SpeechStreamer big =
+                new AssistantCore.SpeechStreamer();
+        StringBuilder longReply = new StringBuilder();
+        for (int i = 0; i < 120; i++) {
+            longReply.append("This sentence number ").append(i)
+                    .append(" keeps talking about prisms and light. ");
+        }
+        List<String> spoken = big.update(longReply.toString(), true);
+        boolean bounded = spoken.size() > 10;
+        for (String clause : spoken) {
+            bounded = bounded
+                    && clause.length() <= AssistantCore.MAX_CLAUSE_CHARS;
+        }
+        ok(bounded && spoken.get(spoken.size() - 1)
+                        .contains("number 119"),
+                "a one-chunk reply speaks in bounded clauses, whole: "
+                        + spoken.size());
+        StringBuilder noStops = new StringBuilder();
+        for (int i = 0; i < 400; i++) {
+            noStops.append("word ");
+        }
+        List<String> tail = new AssistantCore.SpeechStreamer()
+                .update(noStops.toString(), true);
+        boolean tailBounded = tail.size() > 3;
+        for (String clause : tail) {
+            tailBounded = tailBounded
+                    && clause.length() <= AssistantCore.MAX_CLAUSE_CHARS;
+        }
+        ok(tailBounded, "an unpunctuated tail is bounded too");
         ok("silence".equals(AssistantCore.speechErrorKind(7))
                 && AssistantCore.speechRestartDelay("silence", 9) == 350
                 && AssistantCore.ttsWatchdogMs(100, 1) > 12000,
@@ -697,6 +727,26 @@ public class AssistantDialogTest {
                 "a whole-screen loop never leaves the picture");
         ok(CircleCore.cropBounds(null, 1, 1, 1, 1, 10) == null,
                 "no points, no crop");
+        java.util.List<Float> loopPoints =
+                new java.util.ArrayList<Float>();
+        loopPoints.add(0f); loopPoints.add(0f);
+        ok(!CircleCore.keepPoint(loopPoints, 1f, 1f, 4f)
+                && CircleCore.keepPoint(loopPoints, 10f, 0f, 4f)
+                && !CircleCore.keepPoint(loopPoints,
+                        Float.NaN, 0f, 4f),
+                "loop points are decimated, nonsense refused");
+        java.util.List<Float> many = new java.util.ArrayList<Float>();
+        for (int i = 0; i < CircleCore.MAX_LOOP_POINTS * 2; i++) {
+            many.add((float) i);
+        }
+        ok(!CircleCore.keepPoint(many, 9999f, 9999f, 1f),
+                "a long scribble cannot grow the loop without limit");
+        int[] capped = CircleCore.captureSize(3200, 1600, 1600);
+        int[] plain = CircleCore.captureSize(800, 600, 1600);
+        ok(capped[0] == 1600 && capped[1] == 800
+                && plain[0] == 800 && plain[1] == 600
+                && CircleCore.captureSize(0, 10, 1600)[0] == 0,
+                "capture size bounded, aspect kept");
         ok(CircleCore.mayKeepScreenshot(true, false)
                 && !CircleCore.mayKeepScreenshot(false, false)
                 && !CircleCore.mayKeepScreenshot(true, true),

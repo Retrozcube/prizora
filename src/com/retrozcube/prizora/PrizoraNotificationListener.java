@@ -50,6 +50,10 @@ public class PrizoraNotificationListener
             return;
         }
         synchronized (LOCK) {
+            if (!PhoneAccess.enabled(this, "notifications")) {
+                purge(this);   // never resurrect a purged list
+                return;
+            }
             try {
                 SharedPreferences prefs =
                         getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -100,6 +104,9 @@ public class PrizoraNotificationListener
             String title = titleCs == null ? "" : titleCs.toString();
             String text = textCs == null ? "" : textCs.toString();
             if (title.trim().length() == 0 && text.trim().length() == 0) {
+                /* An update that emptied the notification must not
+                   leave its earlier words kept as if current. */
+                onNotificationRemoved(sbn);
                 return;
             }
             String app = sbn.getPackageName();
@@ -127,7 +134,8 @@ public class PrizoraNotificationListener
                 item.put("app", app);
                 item.put("title", cap(title.trim(), 200));
                 item.put("text", cap(text.trim(), 300));
-                item.put("at", sbn.getPostTime());
+                item.put("at", Math.min(sbn.getPostTime(),
+                        System.currentTimeMillis()));
                 next.put(item);
                 long cutoff = System.currentTimeMillis() - MAX_AGE_MS;
                 for (int i = 0; i < list.length()

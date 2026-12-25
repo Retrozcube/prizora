@@ -1,5 +1,27 @@
 # Prizora changelog
 
+## 0.99.13 (versionCode 72)
+Deep-audit round 2, voice and pill lifecycle: re-showing the pill
+now ends the previous invocation first -- microphone, voice, a
+streaming turn, a circled crop and its thumbnail, a half-drawn
+loop, the voice-server fallback and chat ownership -- instead of
+leaving them live in the fresh pill, and a recreated pill rebuilds
+its conversation. Setup callbacks landing after the pill hid no
+longer answer or speak while hidden, and one question cannot start
+two turns while the setup loads. Speech clauses are bounded in app
+and dialog (a one-chunk reply no longer hands TTS or a voice
+server the whole remainder as one utterance), speech queues are
+capped, flushed phone-TTS groups are settled with errors instead
+of silence, and a failed voice engine is retried. Permission asks
+are one at a time with waiters that leave on timeout; late grants
+open no microphone after backgrounding, ending a call or starting
+live talk, and a second dictation tap cancels a pending one.
+Circle capture discards frames nobody waits for, bounds its size
+and loop points, stacks no second consent dialog, and raises no
+pill on failure nobody asked for. Only real replies notify,
+notifications expire, emptied notifications leave nothing stale,
+and a muted camera frame is never sent as live.
+
 ## 0.99.12 (versionCode 71)
 Deep-audit round 2, phone data and files: contraction
 apostrophes are no longer eaten as quotes, so "don't check my

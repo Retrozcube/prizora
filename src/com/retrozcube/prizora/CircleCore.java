@@ -22,6 +22,49 @@ final class CircleCore {
         return consent && !locked;
     }
 
+    /** A drawn loop, bounded (audit 0.99.13): touch moves arrive far
+     *  faster than a loop needs, and a long scribble used to grow the
+     *  point list (and the path) without limit. Keep a point only
+     *  once the finger has really moved, and never past the cap --
+     *  the bounds a crop needs survive decimation. */
+    static final int MAX_LOOP_POINTS = 512;
+
+    static boolean keepPoint(List<Float> points, float x, float y,
+                             float minDistance) {
+        if (points == null || Float.isNaN(x) || Float.isNaN(y)
+                || Float.isInfinite(x) || Float.isInfinite(y)) {
+            return false;
+        }
+        if (points.size() >= MAX_LOOP_POINTS * 2) {
+            return false;
+        }
+        if (points.size() >= 2 && minDistance > 0) {
+            float dx = x - points.get(points.size() - 2);
+            float dy = y - points.get(points.size() - 1);
+            if (dx * dx + dy * dy < minDistance * minDistance) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Capture size, bounded: a huge display must not allocate two
+     *  full-resolution bitmaps for one frozen frame. Aspect kept;
+     *  the crop maths maps view to bitmap either way. */
+    static int[] captureSize(int width, int height, int maxSide) {
+        if (width <= 0 || height <= 0) {
+            return new int[]{0, 0};
+        }
+        int cap = maxSide > 0 ? maxSide : 1600;
+        int biggest = Math.max(width, height);
+        if (biggest <= cap) {
+            return new int[]{width, height};
+        }
+        float f = cap / (float) biggest;
+        return new int[]{Math.max(1, Math.round(width * f)),
+                Math.max(1, Math.round(height * f))};
+    }
+
     /**
      * Points (x,y,x,y...) in view pixels to a crop in bitmap pixels:
      * the loop's bounds, a little breathing room so a tight circle

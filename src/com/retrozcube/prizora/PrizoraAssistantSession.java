@@ -228,10 +228,10 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         long lastSaveAt;
         AssistantCore.SpeechStreamer speech;
         AssistantModelClient client;
+        boolean deltaQueued;   // this turn's, never another turn's
     }
 
     private Turn turn;
-    private boolean deltaQueued;
 
     // Speech recognition, UI thread, one session at a time.
     private SpeechRecognizer recognizer;
@@ -385,8 +385,10 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     forwardToCircle(e, MotionEvent.ACTION_MOVE, x, y);
                     return true;
                 }
-                gesturePoints.add(x);
-                gesturePoints.add(y);
+                if (CircleCore.keepPoint(gesturePoints, x, y, dp(2))) {
+                    gesturePoints.add(x);
+                    gesturePoints.add(y);
+                }
                 float dx = x - gestureDownX, dy = y - gestureDownY;
                 if (!gestureRefused
                         && dx * dx + dy * dy > dp(16) * dp(16)) {
@@ -543,6 +545,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (circleDraw != null) {
             circleDraw.clearLoop();
         }
+        if (circlePreview != null) {
+            circlePreview.setImageBitmap(null);
+        }
         chosenCrop = null;
         if (pill != null) {
             pill.setVisibility(View.VISIBLE);
@@ -681,9 +686,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     @Override
     public View onCreateContentView() {
         Context context = getContext();
+        String typed = input == null ? ""
+                : String.valueOf(input.getText());
         circleLayer = null;   // any old layer belongs to an old root
         circleDraw = null;
         circlePanel = null;
+        circlePreview = null;
+        holders.clear();      // old holders point at a detached root
         root = new FrameLayout(context);
         // A whisper of shade so the pill reads over a white app, and
         // a tap anywhere else puts it away and gives the app back.
@@ -849,6 +858,24 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             // included, instead of a blank pill nobody set up.
             input.setEnabled(!locked);
             input.setHint(locked ? "Unlock to ask Prizora" : "Ask Prizora");
+            if (typed.length() > 0 && !locked) {
+                input.setText(typed);
+            }
+            /* The conversation and the crop row are rebuilt on the
+               new root, not left on the detached one (audit
+               0.99.13): a recreated content view used to show an
+               empty pill over a chat that was still there. */
+            if (chat != null && mode == MODE_CHAT) {
+                for (AssistantCore.Message msg : chat.messages) {
+                    messagesLayout.addView(messageView(msg));
+                }
+                refreshActionCards();
+            }
+            syncCropRow();
+            syncWebButton();
+            if (mode == MODE_LIVE) {
+                renderLive();
+            }
             renderMode(false);
             syncButtons();
         }
@@ -1317,10 +1344,65 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         } catch (Exception ignored) { }
     }
 
+    /** A re-show is a new invocation, whatever the last one left
+     *  running (audit 0.99.13, the stale-pill lead): the microphone,
+     *  the voice, a streaming turn, a circled crop and its thumbnail,
+     *  a half-drawn loop and a voice-server fallback all belong to
+     *  the invocation that made them. resetDialog alone left every
+     *  one of those live in the fresh pill -- a recognizer still
+     *  listening, speech still playing, an old crop still attached
+     *  to the next question, and the old chat marked active for
+     *  ever so the app never adopted it. The screenshot Android
+     *  just delivered for THIS invocation is not touched here;
+     *  onShow judges it by age below. */
+    private void endPreviousInvocation() {
+        stopListening(true);
+        stopTts();
+        if (turn != null) {
+            turn.uiLive = false;
+            if (turn.client != null) {
+                turn.client.cancel();
+            }
+            turn = null;   // finishTurn marks its chat done
+        } else if (chat != null) {
+            AssistantStore.markDone(chat.id);
+        }
+        pendingCrop = null;
+        pendingCropUrl = null;
+        chosenCrop = null;
+        if (cropRow != null) {
+            cropRow.setVisibility(View.GONE);
+        }
+        if (cropThumb != null) {
+            cropThumb.setImageBitmap(null);
+        }
+        if (circlePreview != null) {
+            circlePreview.setImageBitmap(null);
+        }
+        gesturePoints.clear();
+        gestureDrawing = false;
+        gestureRefused = false;
+        voiceFallback = false;
+        voiceNote = "";
+        awaitingAnswer = false;
+        whenConfig.clear();
+        if (ttsFailed) {
+            /* A voice engine that failed once is retried next
+               invocation, not written off for the session's life. */
+            if (tts != null) {
+                try { tts.shutdown(); } catch (Exception ignored) { }
+                tts = null;
+            }
+            ttsReady = false;
+            ttsFailed = false;
+        }
+    }
+
     @Override
     public void onShow(Bundle args, int showFlags) {
         super.onShow(args, showFlags);
         boolean wasShown = shown;
+        endPreviousInvocation();
         invocation++;
         shown = true;
         autoCaptureTried = false;
@@ -1537,6 +1619,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         stopListening(true);
         stopTts();
         clearCircle();
+        /* Nothing queued for the setup may start a turn after the
+           window went away (audit 0.99.13): the config landing
+           later used to answer -- and speak -- while hidden. */
+        awaitingAnswer = false;
+        whenConfig.clear();
         if (turn != null) {
             turn.uiLive = false;
             if (turn.client != null) {
@@ -1554,6 +1641,16 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
     @Override
     public void onDestroy() {
+        shown = false;
+        awaitingAnswer = false;
+        whenConfig.clear();
+        if (turn != null) {
+            turn.uiLive = false;
+            if (turn.client != null) {
+                turn.client.cancel();
+            }
+            turn = null;
+        }
         clearCircle();
         if (screenOff != null) {
             try {
@@ -1648,6 +1745,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         stopListening(true);
         stopTts();
         chat = null;
+        pendingCrop = null;
+        pendingCropUrl = null;
+        syncCropRow();
         webSearchOverride = null;
         syncWebButton();
         awaitingAnswer = false;
@@ -1796,13 +1896,24 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         final int mine = invocation;
         new Thread(new Runnable() {
             @Override public void run() {
-                final AssistantCore.Config loaded = store.load();
+                AssistantCore.Config loaded;
+                try {
+                    loaded = store.load();
+                } catch (Throwable e) {
+                    loaded = new AssistantCore.Config();
+                    loaded.problem = "Prizora's storage could not be "
+                            + "read from here, so the dialog does not "
+                            + "know your connections. Nothing was "
+                            + "changed \u2014 open Prizora, where the "
+                            + "recovery tools are.";
+                }
+                final AssistantCore.Config ready = loaded;
                 ui.post(new Runnable() {
                     @Override public void run() {
                         if (mine != invocation) {
                             return; // a later invocation reads its own
                         }
-                        config = loaded;
+                        config = ready;
                         configLoading = false;
                         syncWebButton();
                         if (chat != null) {
@@ -1877,7 +1988,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     // Asking
 
     private void ask() {
-        if (locked || input == null || turn != null) {
+        if (locked || input == null || turn != null || awaitingAnswer) {
             return;
         }
         String text = AssistantHandoff.capText(String.valueOf(input.getText()));
@@ -1894,7 +2005,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
     /** A question in the dialog, typed or spoken into the mic. */
     private void submit(String text, final boolean voice) {
-        if (locked || turn != null) {
+        if (locked || turn != null || awaitingAnswer) {
             return;
         }
         boolean wasPill = mode == MODE_PILL;
@@ -1917,7 +2028,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         withConfig(new Runnable() {
             @Override public void run() {
-                if (awaitingAnswer && mode == MODE_CHAT) {
+                if (shown && awaitingAnswer && mode == MODE_CHAT) {
                     answerIfReady(voice, false);
                 }
             }
@@ -1949,6 +2060,13 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
      * same chat and nothing typed is ever thrown away.
      */
     private boolean answerIfReady(boolean voice, boolean live) {
+        /* One question, one turn (audit 0.99.13): two queued
+           setup callbacks -- a second send, or fresh chat and
+           send again, while the setup loaded -- each used to
+           start a reply to the same question. */
+        if (turn != null || !awaitingAnswer || !shown || locked) {
+            return false;
+        }
         applySelection();
         updateModelChip();
         if (config.problem != null) {
@@ -2125,14 +2243,14 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void deltaArrived(final Turn t) {
-        if (deltaQueued) {
+        if (t.deltaQueued) {
             return;
         }
-        deltaQueued = true;
+        t.deltaQueued = true;
         ui.postDelayed(new Runnable() {
             @Override public void run() {
-                deltaQueued = false;
-                if (!t.uiLive) {
+                t.deltaQueued = false;
+                if (!t.uiLive || turn != t || !shown) {
                     return;
                 }
                 if (SystemClock.elapsedRealtime() - t.lastSaveAt > 1500) {
@@ -2141,8 +2259,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 }
                 if (t.live) {
                     String content = t.msg.content;
-                    for (String clause : t.speech.update(content, false)) {
-                        speakClause(clause);
+                    if (!t.interrupt) {
+                        for (String clause
+                                : t.speech.update(content, false)) {
+                            speakClause(clause);
+                        }
                     }
                     if (content.length() > 0) {
                         liveNote = voiceNote;
@@ -2533,7 +2654,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void retry(AssistantCore.Message failed) {
-        if (turn != null || chat == null || chat.lastUser() == null) {
+        if (turn != null || awaitingAnswer || locked || !shown
+                || chat == null || chat.lastUser() == null) {
             return;
         }
         chat.messages.remove(failed);
@@ -2545,7 +2667,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         saveChat();
         withConfig(new Runnable() {
             @Override public void run() {
-                if (awaitingAnswer) {
+                if (shown && awaitingAnswer) {
                     answerIfReady(false, false);
                 }
             }
@@ -2589,6 +2711,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void openSwitch() {
+        if (!shown || locked || config == null) {
+            return;
+        }
         if (mode == MODE_LIVE && listening) {
             // Picking a model is not a turn: the microphone waits,
             // and opens again on the model chosen.
@@ -2728,6 +2853,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void beginListening(final int generation, final int purpose) {
+        if (!shown || locked || generation != speechGeneration) {
+            return;
+        }
         boolean available;
         try {
             available = SpeechRecognizer.isRecognitionAvailable(getContext());
@@ -2897,6 +3025,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void heardText(int purpose, String text) {
+        if (!shown || locked) {
+            return;
+        }
         String clean = AssistantHandoff.capText(text);
         partial = "";
         doneRequested = false;
@@ -2981,10 +3112,14 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // back on when stopListening ends in no-match.
         String unstable = firstNonEmpty(
                 results.getStringArrayList("android.speech.extra.UNSTABLE_TEXT"));
-        if (unstable.length() == 0 || stable.endsWith(unstable)) {
-            return stable;
-        }
-        return (stable + " " + unstable).trim();
+        String joined = unstable.length() == 0
+                || stable.endsWith(unstable)
+                ? stable : (stable + " " + unstable).trim();
+        /* A recognizer's words are bounded like typed words: a
+           hostile or broken service must not grow the partial,
+           the input or the caption without limit. */
+        return joined.length() > AssistantHandoff.MAX_TEXT
+                ? joined.substring(0, AssistantHandoff.MAX_TEXT) : joined;
     }
 
     private static String firstNonEmpty(ArrayList<String> list) {
@@ -3107,7 +3242,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         renderLive();
         withConfig(new Runnable() {
             @Override public void run() {
-                if (awaitingAnswer && mode == MODE_LIVE) {
+                if (shown && awaitingAnswer && mode == MODE_LIVE) {
                     answerIfReady(true, true);
                 }
             }
@@ -3275,6 +3410,18 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                                             || tts == null) {
                                         ttsFailed = true;
                                         pendingClauses.clear();
+                                        if (shown && mode == MODE_LIVE
+                                                && turn == null
+                                                && livePhase
+                                                        == LIVE_SPEAKING
+                                                && utterancesOut == 0) {
+                                            liveNote = "The phone's voice "
+                                                    + "is not available, so "
+                                                    + "replies are captions "
+                                                    + "for this call.";
+                                            startListening(
+                                                    SPEECH_LIVE, 300);
+                                        }
                                         return;
                                     }
                                     ttsReady = true;
@@ -3340,7 +3487,18 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
      * and live talk never hangs on a computer that went to sleep.
      */
     private void speakClause(String clause) {
-        if (clause == null || clause.trim().length() == 0) {
+        if (clause == null || clause.trim().length() == 0
+                || !shown || locked) {
+            return;
+        }
+        if (utterancesOut + pendingClauses.size() >= 100) {
+            /* Bounded like the app (audit 0.99.13): a model that
+               outruns the voice by a hundred clauses is writing,
+               not talking; the reply stands on screen and later
+               clauses are spoken again once the queue drains. */
+            voiceNote = "That reply was long, so part of it was "
+                    + "not read aloud. It is all on screen.";
+            liveNote = voiceNote;
             return;
         }
         if (!voiceFallback && config != null && config.voiceServer != null) {
@@ -3587,6 +3745,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             // No longer owned here, so the app may adopt it at once.
             AssistantStore.markDone(chatId);
         }
+        if (chat != null) {
+            AssistantStore.markDone(chat.id);
+        }
         chat = null;
         Intent intent = new Intent(getContext(), MainActivity.class);
         intent.setAction(AssistantHandoff.ACTION);
@@ -3711,9 +3872,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             return;
         }
         cropRow.setVisibility(pendingCropUrl == null ? View.GONE : View.VISIBLE);
-        if (pendingCrop != null) {
-            cropThumb.setImageBitmap(pendingCrop);
-        }
+        cropThumb.setImageBitmap(pendingCrop);
         String model = chat == null ? null : chat.model;
         cropText.setText(model != null && !CircleCore.looksVisionCapable(model)
                 ? "Circled. This model may not see photos \u2014 a vision model "
@@ -4070,14 +4229,18 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    path.lineTo(x, y);
-                    points.add(x);
-                    points.add(y);
+                    if (CircleCore.keepPoint(points, x, y, dp(2))) {
+                        path.lineTo(x, y);
+                        points.add(x);
+                        points.add(y);
+                    }
                     invalidate();
                     return true;
                 case MotionEvent.ACTION_UP:
-                    points.add(x);
-                    points.add(y);
+                    if (CircleCore.keepPoint(points, x, y, 0)) {
+                        points.add(x);
+                        points.add(y);
+                    }
                     path.close();
                     invalidate();
                     selectionDone(new ArrayList<Float>(points));

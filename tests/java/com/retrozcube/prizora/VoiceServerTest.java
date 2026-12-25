@@ -116,6 +116,7 @@ public class VoiceServerTest {
         queueHaltsOnce();
         queueStopIsSilent();
         queueFetchAheadBounded();
+        queueBoundsAndStaleConnection();
         assistantReadsIt();
 
         System.out.println("VoiceServer: " + checks + " checks");
@@ -335,6 +336,66 @@ public class VoiceServerTest {
         });
         ok(true, "fetching resumes as clauses finish");
         q.stop();
+    }
+
+    private static final class MockConn extends HttpURLConnection {
+        volatile boolean disconnected;
+        MockConn() throws Exception {
+            super(new URL("http://example.invalid/"));
+        }
+        @Override public void disconnect() { disconnected = true; }
+        @Override public boolean usingProxy() { return false; }
+        @Override public void connect() { }
+    }
+
+    /** Audit 0.99.13: oversized clauses refused; a stopped
+     *  generation's late connection cannot replace the live one. */
+    private static void queueBoundsAndStaleConnection()
+            throws Exception {
+        final CountDownLatch release = new CountDownLatch(1);
+        final MockConn stale = new MockConn();
+        final MockConn live = new MockConn();
+        Events events = new Events();
+        final ManualPlayer player = new ManualPlayer();
+        VoiceServerCore.SpeechQueue q = new VoiceServerCore.SpeechQueue(
+                new VoiceServerCore.Fetcher() {
+                    @Override public byte[] fetch(VoiceServerCore.Config c,
+                            String text, HttpRedirects.Listener l)
+                            throws Exception {
+                        if ("first".equals(text)) {
+                            release.await(5, TimeUnit.SECONDS);
+                            l.opened(stale);   // a late redirect hop
+                            return "audio:first".getBytes(UTF8);
+                        }
+                        l.opened(live);
+                        return ("audio:" + text).getBytes(UTF8);
+                    }
+                }, player, events);
+        VoiceServerCore.Config cfg =
+                VoiceServerCore.config("my-pc:8880", "", "", "", 1);
+        StringBuilder huge = new StringBuilder();
+        for (int i = 0; i < VoiceServerCore.MAX_CLAUSE_CHARS + 1; i++) {
+            huge.append('x');
+        }
+        ok(!q.enqueue("huge", cfg, huge.toString()),
+                "an oversized clause is refused, not posted");
+        q.enqueue("a", cfg, "first");
+        Thread.sleep(60);
+        q.stop();
+        q.enqueue("b", cfg, "second");
+        waitFor("second playing", new Check() {
+            @Override public boolean done() {
+                return player.played.size() == 1;
+            }
+        });
+        release.countDown();
+        Thread.sleep(150);
+        ok(stale.disconnected && !live.disconnected,
+                "the stopped generation's connection is hung up, "
+                        + "the live one untouched");
+        q.stop();
+        ok(live.disconnected,
+                "stop still hangs up the live connection");
     }
 
     /** The dialog reads the same settings, key decrypted, locked never sent. */

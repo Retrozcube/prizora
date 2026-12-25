@@ -42,6 +42,10 @@ final class VoiceServerCore {
     static final int READ_MS = 30000;
     static final int MAX_AUDIO_BYTES = 16 * 1024 * 1024;
     static final int MAX_CLAUSES = 100;
+    /** One clause, bounded: speech clauses are capped far below
+     *  this upstream; anything bigger is a bug, not a sentence to
+     *  post to someone's server. */
+    static final int MAX_CLAUSE_CHARS = 2000;
     /** Fetch-ahead bounds: a hostile/broken server answering every
      *  clause at the 16MB cap must not fill memory while clause one
      *  plays. Three clauses (playing + two ready) and 24MB held is
@@ -401,7 +405,8 @@ final class VoiceServerCore {
         }
 
         synchronized boolean enqueue(String id, Config config, String text) {
-            if (items.size() >= MAX_CLAUSES) {
+            if (items.size() >= MAX_CLAUSES || text == null
+                    || text.length() > MAX_CLAUSE_CHARS) {
                 return false;
             }
             items.add(new Item(id, config, text));
@@ -480,13 +485,33 @@ final class VoiceServerCore {
                                     }
                                     @Override public void opened(
                                             HttpURLConnection c) {
-                                        live = c;
+                                        synchronized (SpeechQueue.this) {
+                                            if (gen == generation) {
+                                                live = c;
+                                                return;
+                                            }
+                                        }
+                                        /* A redirect hop from a stopped
+                                           generation (audit 0.99.13):
+                                           it must not replace the live
+                                           connection stop() will hang
+                                           up, and it is hung up itself
+                                           instead of posting speech the
+                                           user already stopped. */
+                                        try { c.disconnect(); }
+                                        catch (Exception ignored) { }
                                     }
                                 });
-                    } catch (Exception e) {
-                        error = e.getMessage() == null
-                                || e.getMessage().length() == 0
-                                ? plainNetworkError(e) : e.getMessage();
+                    } catch (Throwable e) {
+                        /* Even an Error (OOM on a huge answer) must
+                           settle the clause: a dead fetch thread left
+                           the head item fetching for ever and live
+                           talk hung on Speaking (audit 0.99.13). */
+                        error = e instanceof Exception
+                                && e.getMessage() != null
+                                && e.getMessage().length() > 0
+                                ? e.getMessage()
+                                : "Your voice server could not be reached.";
                     }
                     synchronized (this) {
                         if (gen != generation) {
@@ -554,7 +579,10 @@ final class VoiceServerCore {
             }
             playing = head;
             final int gen = generation;
-            events.onStart(head.id);
+            try {
+                events.onStart(head.id);
+            } catch (Throwable ignored) { }
+            try {
             player.play(head.audio, new Runnable() {
                 @Override public void run() {
                     synchronized (SpeechQueue.this) {
@@ -563,7 +591,8 @@ final class VoiceServerCore {
                         }
                         items.remove(head);
                         playing = null;
-                        events.onDone(head.id);
+                        try { events.onDone(head.id); }
+                        catch (Throwable ignored) { }
                         pumpPlay();
                         pumpFetch(); // fetch-ahead room freed
                     }
@@ -578,6 +607,11 @@ final class VoiceServerCore {
                     }
                 }
             });
+            } catch (Throwable e) {
+                halt(head.id,
+                        "Your voice server sent audio this phone could "
+                                + "not play.");
+            }
         }
 
         /**
@@ -594,8 +628,9 @@ final class VoiceServerCore {
             if (conn != null) {
                 try { conn.disconnect(); } catch (Exception ignored) { }
             }
-            player.stop();
-            events.onError(id, message);
+            try { player.stop(); } catch (Throwable ignored) { }
+            try { events.onError(id, message); }
+            catch (Throwable ignored) { }
         }
     }
 }
