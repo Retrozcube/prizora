@@ -2154,11 +2154,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         t.speech = new AssistantCore.SpeechStreamer();
         t.client = new AssistantModelClient();
         final AssistantStore storeForCount = store;
-        final AssistantCore.Config configForCount = config;
-        t.client.tavilyCounter = new Runnable() {
-            @Override public void run() {
-                if (storeForCount != null && configForCount != null) {
-                    storeForCount.noteTavilyPending(configForCount.searchKey);
+        t.client.tavilyCounter =
+                new AssistantModelClient.TavilyCounter() {
+            @Override public void count(String key) {
+                if (storeForCount != null) {
+                    storeForCount.noteTavilyPending(key);
                 }
             }
         };

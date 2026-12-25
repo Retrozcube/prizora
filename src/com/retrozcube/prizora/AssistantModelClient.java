@@ -56,8 +56,10 @@ final class AssistantModelClient {
     private volatile HttpURLConnection live;
     /** Tests substitute simulated servers; the phone never does. */
     HttpRedirects.Opener opener;
-    /** Counts a pill Tavily search toward the app's usage total. */
-    Runnable tavilyCounter;
+    /** Counts a pill Tavily search toward the app's usage total,
+     *  with the key the search actually used. */
+    interface TavilyCounter { void count(String key); }
+    TavilyCounter tavilyCounter;
 
     void cancel() {
         cancelled.set(true);
@@ -94,6 +96,16 @@ final class AssistantModelClient {
                 boolean voice, boolean searchOn, String phoneContext,
                 Listener listener) {
         Result result = new Result();
+        // Search config frozen at entry (0.99.14): kind, key and
+        // address as they were when the reply started. Parsing and
+        // counting answer to the snapshot, never to a config that
+        // changed mid-flight.
+        final AssistantCore.Config searchConfig =
+                new AssistantCore.Config();
+        searchConfig.searchKind = config.searchKind;
+        searchConfig.searchKey = config.searchKey;
+        searchConfig.searchUrl = config.searchUrl;
+        searchConfig.searchMode = config.searchMode;
         // Web (0.10.3), the app's routing: the provider's own search,
         // the user's service first and its snippets on the turn, or a
         // plain note and the model alone. Never a pretend search.
@@ -106,7 +118,7 @@ final class AssistantModelClient {
                 new java.util.HashSet<String>();
         if (searchOn) {
             String provider = AssistantCore.detectProvider(conn, chat.model);
-            route = AssistantSearch.route(config, provider);
+            route = AssistantSearch.route(searchConfig, provider);
             AssistantCore.Message last = chat.lastUser();
             String query = AssistantSearch.queryFrom(
                     last == null ? "" : last.content);
@@ -160,7 +172,7 @@ final class AssistantModelClient {
                 }
                 try {
                     java.util.List<AssistantSearch.Source> found =
-                            runSearchService(config, query);
+                            runSearchService(searchConfig, query);
                     if (cancelled.get()) {
                         result.cancelled = true;
                         return result;
@@ -183,6 +195,13 @@ final class AssistantModelClient {
                         result.cancelled = true;
                         return result;
                     }
+                    // A failed first search still counts toward
+                    // the cap (0.99.14): it may have spent the
+                    // credit, and five more would break the limit.
+                    searchRounds = 1;
+                    msg.searches = 1;
+                    searchedQueries.add(query.toLowerCase(
+                            java.util.Locale.US).replaceAll("[^\\p{L}\\p{N}]+", " ").trim());
                     searchNote = "Web search failed ("
                             + AssistantCore.redactSecrets(
                                     String.valueOf(e.getMessage()), 200)
@@ -380,7 +399,7 @@ final class AssistantModelClient {
                             }
                             try {
                                 java.util.List<AssistantSearch.Source> found =
-                                        runSearchService(config, q);
+                                        runSearchService(searchConfig, q);
                                 if (cancelled.get()) {
                                     result.cancelled = true;
                                     return result;
@@ -622,9 +641,15 @@ final class AssistantModelClient {
             if (ok && !attempt.cancelled) {
                 apply(parser.flush(), attempt, msg, listener);
                 attempt.toolCalls = parser.toolCalls();
-                if (!attempt.sawDelta) {
+                // A streamed tool-only reply has no text delta, so
+                // sawDelta is false -- but its tool calls are real.
+                // Only fall back to the whole-JSON shape when the
+                // stream gave none (0.99.14), or web_search is lost.
+                if (attempt.toolCalls.isEmpty()) {
                     attempt.toolCalls =
                             AssistantCore.nonStreamToolCalls(attempt.text);
+                }
+                if (!attempt.sawDelta) {
                     String[] reply = AssistantCore.nonStreamReply(attempt.text);
                     if (reply[0].length() > 0 || reply[1].length() > 0) {
                         msg.content += cap(reply[0],
@@ -796,9 +821,9 @@ final class AssistantModelClient {
 
     private java.util.List<AssistantSearch.Source> runSearchService(
             AssistantCore.Config config, String query) throws Exception {
-        if ("tavily".equals(config.searchKind) && tavilyCounter != null) {
-            try { tavilyCounter.run(); } catch (Exception ignored) { }
-        }
+        // The Tavily counter runs in runSearchServiceOnce, only
+        // after a 2xx answer (0.99.14): a refused or rate-limited
+        // search spent no credit and must not count.
         // One retry on a rate-limit or busy answer (0.99.2):
         // transient and uncharged, unlike a timeout.
         for (int attempt = 0; ; attempt++) {
@@ -863,6 +888,17 @@ final class AssistantModelClient {
                 throw new SearchHttpException(status,
                         AssistantCore.friendlyHttpError(
                                 status, whole.toString()));
+            }
+            if ("tavily".equals(config.searchKind)
+                    && tavilyCounter != null) {
+                try {
+                    tavilyCounter.count(config.searchKey);
+                } catch (Exception ignored) { }
+            }
+            if (whole.length() >= 1000000) {
+                throw new SearchHttpException(status,
+                        "the search service answered with more than "
+                                + "Prizora will read");
             }
             return AssistantSearch.parse(
                     config.searchKind, whole.toString(), query);

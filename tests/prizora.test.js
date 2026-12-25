@@ -4819,8 +4819,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="72"/.test(manifest) && /versionName="0\.99\.13"/.test(manifest),
-     "0.99.13, versionCode 72");
+  ok(/versionCode="73"/.test(manifest) && /versionName="0\.99\.14"/.test(manifest),
+     "0.99.14, versionCode 73");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent, false\)/.test(main) && /allowFile/.test(main),
      "shares are content-only and extraction is one bounded queue");
@@ -7236,6 +7236,280 @@ console.log("Deep audit 0.99.13 regressions");
      && /track\.muted/.test(html),
      "only real replies notify; camera tap while opening turns "
      +"it off; no muted frame sent as live");
+}
+
+console.log("Deep audit 0.99.14 regressions");
+{
+  const fakeCodec={
+    encrypt:v=>P.SECRET_PREFIX+Buffer.alloc(12,1).toString("base64")+"."+
+      Buffer.concat([Buffer.from(v),Buffer.alloc(17,7)]).toString("base64"),
+    decrypt:v=>{ if(!P.isEncryptedSecret(v)) return null;
+      const body=Buffer.from(v.split(".")[1],"base64");
+      return body.slice(0,body.length-17).toString(); }};
+  const mkBackend=()=>{
+    const files=new Map();
+    return {files,
+      read:p=>files.has(p)?files.get(p):null,
+      write:(p,t)=>{ if(files.has(p)) files.set(p+".bak",files.get(p));
+                     files.set(p,String(t)); return true; },
+      del:p=>{ files.delete(p); return true; },
+      list:d=>[...files.keys()].filter(p=>p.startsWith(d+"/")&&
+        !p.slice(d.length+1).includes("/")).map(p=>p.slice(d.length+1)),
+      readB64:p=>files.has(p)?files.get(p):null,
+      writeB64:(p,t)=>{ files.set(p,String(t)); return true; },
+      size:p=>files.has(p)?Buffer.byteLength(files.get(p)):-1};
+  };
+  const connDb=(url,key)=>P.migrateDB({connections:[{id:"c1",
+    provider:"custom",name:"Home",baseUrl:url,apiKey:key}],
+    chats:[],settings:{}});
+
+  /* 1. Locked secrets are bound to their address. */
+  {
+    const enc=fakeCodec.encrypt("sk-bound-secret");
+    const db=connDb("https://a.example/v1",enc);
+    const vault=P.createSecretVault(null);   /* key will not open */
+    vault.decryptDb(db);
+    eq(db.connections[0].apiKey,"","locked key is blank in memory");
+    eq(vault.encryptedCopy(db).connections[0].apiKey,enc,
+       "locked key preserved at its own address");
+    db.connections[0].baseUrl="https://b.example/v1";
+    eq(vault.encryptedCopy(db).connections[0].apiKey,"",
+       "editing the URL while locked drops the ciphertext");
+    ok(!vault.hasLocked(),"and the vault forgets it");
+    /* Delete, then a new record reusing the id elsewhere. */
+    const db2=connDb("https://a.example/v1",enc);
+    const v2=P.createSecretVault(null); v2.decryptDb(db2);
+    db2.connections=[];
+    v2.encryptedCopy(db2);
+    ok(!v2.hasLocked(),"deleting the record forgets its locked key");
+    const db3=connDb("https://b.example/v1","");
+    eq(v2.encryptedCopy(db3).connections[0].apiKey,"",
+       "a reused id at a new address inherits nothing");
+    /* Imported ciphertext: same address opens, different refused. */
+    const current=connDb("https://a.example/v1","sk-current");
+    const same=connDb("https://a.example/v1",enc);
+    eq(P.openImportedSecrets(same,current,fakeCodec,false),0,
+       "backup ciphertext for the same address opens");
+    eq(same.connections[0].apiKey,"sk-bound-secret","and yields the key");
+    const moved=connDb("https://b.example/v1",enc);
+    eq(P.openImportedSecrets(moved,current,fakeCodec,false),1,
+       "backup ciphertext for a different address is refused");
+    eq(moved.connections[0].apiKey,"","and blanked, never decrypted there");
+    const unknown=connDb("https://a.example/v1",enc);
+    unknown.connections[0].id="c-new";
+    eq(P.openImportedSecrets(unknown,current,fakeCodec,false),1,
+       "unbound ciphertext with no matching record is refused");
+    const own=connDb("https://b.example/v1",enc);
+    eq(P.openImportedSecrets(own,current,fakeCodec,true),0,
+       "the phone's own safety copy still opens");
+  }
+
+  /* 2. Recovery: missing/corrupt-shape files are never swept. */
+  {
+    const be=mkBackend();
+    const core={connections:[],settings:{},chatOrder:["a1","b1"],
+      storageSchema:2};
+    be.files.set("core.json",JSON.stringify(core));
+    be.files.set("chats/a1.json",JSON.stringify(
+      {id:"a1",title:"A",messages:[]}));
+    be.files.set("chats/b1.json","{corrupt");
+    be.files.set("chats/b1.json.bak","{also corrupt");
+    const got=P.readDbFiles(be,null);
+    eq(got.missingChats,1,"one unreadable chat is reported missing");
+    const db=P.migrateDB(got.db);
+    ok(P.writeDbFiles(be,db,{hashes:{}},
+      {preserveUnnamed:P.unnamedChatFiles(be,db)}).ok,
+      "first save after recovery lands");
+    ok(be.files.has("chats/b1.json") && be.files.has("chats/b1.json.bak"),
+       "and does not delete the unreadable chat or its .bak");
+    /* Semantic corruption: {} core, whole .bak. */
+    const be2=mkBackend();
+    be2.files.set("core.json","{}");
+    be2.files.set("core.json.bak",JSON.stringify(core));
+    be2.files.set("chats/a1.json",JSON.stringify(
+      {id:"a1",title:"A",messages:[]}));
+    be2.files.set("chats/b1.json",JSON.stringify(
+      {id:"b1",title:"B",messages:[]}));
+    const got2=P.readDbFiles(be2,null);
+    ok(got2.db && got2.recovered.includes("core")
+       && got2.db.chats.length===2,
+       "a {} core consults its .bak instead of starting empty");
+    eq(got2.invalidCoreText,"{}","the wrong-shape core is reported");
+    /* {} everywhere: chats rescued, core text kept for recovery. */
+    const be3=mkBackend();
+    be3.files.set("core.json","{}");
+    be3.files.set("core.json.bak","[]");
+    be3.files.set("chats/a1.json",JSON.stringify(
+      {id:"a1",title:"A",messages:[]}));
+    const got3=P.readDbFiles(be3,null);
+    ok(got3.db && got3.recovered.includes("core-corrupt")
+       && got3.db.chats.length===1,
+       "semantic-corrupt core still rescues its chats");
+    ok(P.preserveRecoveryCore(be3,got3.invalidCoreText)
+       && be3.files.get("recovery/core-corrupt.json")==="{}",
+       "parseable-invalid core gets a recovery copy");
+    ok(P.preserveRecoveryCore(be3,"{\"other\":1}")
+       && be3.files.get("recovery/core-corrupt.json")==="{}",
+       "a second bad core never overwrites the first kept copy");
+    /* Chat primary wrong shape, .bak whole. */
+    const be4=mkBackend();
+    be4.files.set("core.json",JSON.stringify(
+      {connections:[],settings:{},chatOrder:["a1"],storageSchema:2}));
+    be4.files.set("chats/a1.json","{}");
+    be4.files.set("chats/a1.json.bak",JSON.stringify(
+      {id:"a1",title:"Kept",messages:[]}));
+    const got4=P.readDbFiles(be4,null);
+    eq([got4.missingChats,got4.db.chats[0].title],[0,"Kept"],
+       "a wrong-shape chat file consults its .bak");
+  }
+
+  /* 3. storage-rebuild never deletes a core it did not create. */
+  ok(/priorCore!=null\) storageBackend\.write\("core\.json", priorCore\)/
+       .test(html)
+     && /Move and delete them/.test(html)
+     && /unnamedChatFiles\(storageBackend, DB\)/.test(html),
+     "rebuild restores the prior core and confirms before sweeping");
+  ok(/preserveChatFiles/.test(html)
+     && /missingChats \|\|/.test(html),
+     "recovery loads preserve unnamed chat files on save");
+
+  /* 4. Import preview, includesKeys from fields, phone access. */
+  {
+    const current=P.migrateDB({connections:[],chats:[],settings:{
+      webSearch:false,pluginPermissions:"ask",
+      phoneAccess:{calendar:false,sms:false,photos:true}}});
+    const incoming=P.migrateDB({connections:[{id:"c9",provider:"custom",
+        name:"Other PC",baseUrl:"https://other.example/v1",apiKey:"sk-x"}],
+      plugins:[{id:"p9",name:"Docs",url:"https://mcp.example/mcp",
+        token:"tok",headersText:"",enabled:true,tools:[]}],
+      chats:[],settings:{webSearch:true,pluginPermissions:"chat",
+        searchOnByDefaultMigrated:true,searchOffByDefaultMigrated:true,
+        searchService:{kind:"brave",keys:{brave:"k"}},
+        phoneAccess:{calendar:true,sms:true,photos:false}}});
+    const lines=P.importPreviewLines(current,
+      {data:incoming,refusedSecrets:1},"replace").join("\n");
+    ok(lines.includes("Other PC") && lines.includes("https://other.example/v1")
+       && lines.includes("Docs") && lines.includes("https://mcp.example/mcp"),
+       "preview names every connection and plugin with its address");
+    ok(/Phone access.*calendar, sms/.test(lines)
+       && /will NOT turn on/.test(lines),
+       "preview shows phone access and that it stays off");
+    ok(/Web search: on \(here: off\)/.test(lines)
+       && /service brave/.test(lines)
+       && /Plugin permissions: ask once/.test(lines),
+       "preview shows web-search and plugin-permission diffs");
+    ok(/1 locked key was left blank/.test(lines),
+       "preview says refused locked keys were blanked");
+    const lying=P.validateBackup({format:"prizora-backup",version:1,
+      includesKeys:false,data:incoming,media:{},files:{}});
+    ok(lying.ok && lying.backup.includesKeys===true,
+       "includesKeys computed from fields, not the file's claim");
+    const empty=P.validateBackup({format:"prizora-backup",version:1,
+      includesKeys:true,data:P.migrateDB({connections:[],chats:[],
+        settings:{}}),media:{},files:{}});
+    ok(empty.ok && empty.backup.includesKeys===false,
+       "a keyless file claiming keys is corrected too");
+    ok(/DB\.settings\.phoneAccess\[k\] = false/.test(html)
+       && /mode!=="merge" && !skipSnapshot/.test(html),
+       "replace import forces phone access off; undo keeps its own");
+  }
+
+  /* 5. mergePendingTavily: called, race-safe, no double count. */
+  {
+    const settings={searchService:{kind:"tavily",apiKey:"tvly-k",
+      keys:{tavily:"tvly-k"}}};
+    P.noteTavilySearch(settings,"tvly-k");
+    const tag=settings.tavilyCount.keyTag,
+          month=settings.tavilyCount.month;
+    const be=mkBackend();
+    be.files.set("assistant/tavily-pending.json",
+      JSON.stringify({keyTag:tag,month:month,count:3}));
+    eq(P.mergePendingTavily(be,{settings},()=>true),3,
+       "pending pill searches merge into the app count");
+    eq(settings.tavilyCount.local,4,"count includes the merged three");
+    ok(!be.files.has("assistant/tavily-pending.json"),
+       "merged pending file is deleted");
+    /* The pill counts more between read and delete: merge the rest. */
+    const be2=mkBackend();
+    let reads=0;
+    const raw3=JSON.stringify({keyTag:tag,month:month,count:3});
+    const raw5=JSON.stringify({keyTag:tag,month:month,count:5});
+    be2.read=p=>{ if(p==="assistant/tavily-pending.json"){
+        reads++; return reads===1?raw3:raw5; } return null; };
+    be2.files.set("assistant/tavily-pending.json",raw5);
+    eq(P.mergePendingTavily(be2,{settings},()=>true),5,
+       "a count added mid-merge is merged, not deleted");
+    /* A failed save keeps the file and never double-counts. */
+    const be3=mkBackend();
+    be3.files.set("assistant/tavily-pending.json",
+      JSON.stringify({keyTag:tag,month:month,count:2}));
+    const before=settings.tavilyCount.local;
+    P.mergePendingTavily(be3,{settings},()=>false);
+    ok(be3.files.has("assistant/tavily-pending.json"),
+       "failed save keeps the pending file for the next resume");
+    P.mergePendingTavily(be3,{settings},()=>true);
+    eq(settings.tavilyCount.local,before+2,
+       "retry after a failed save counts once, not twice");
+    ok((html.match(/mergePendingTavily\(storageBackend, DB, save\)/g)||[])
+         .length>=3,
+       "merge runs on load, resume and assistant-sync");
+    ok(!/\bstorage\.read\("assistant\/tavily-pending/.test(html),
+       "no undefined storage variable remains");
+  }
+
+  /* 6-9. Pill/tool search, caps, snapshot, failed-first cap. */
+  {
+    const client=fs.readFileSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora/AssistantModelClient.java"),"utf8");
+    ok(/attempt\.toolCalls\.isEmpty\(\)/.test(client)
+       && client.indexOf("attempt.toolCalls.isEmpty()")
+          < client.indexOf("nonStreamToolCalls(attempt.text)"),
+       "streamed tool calls survive; JSON fallback only when empty");
+    ok(client.indexOf("status < 200 || status >= 300")
+         < client.indexOf("tavilyCounter.count"),
+       "pill Tavily counter runs only after a 2xx");
+    ok(/searchConfig\.searchKind = config\.searchKind/.test(client)
+       && /runSearchService\(searchConfig/.test(client),
+       "pill search config is snapshotted at entry");
+    ok(/A failed first search still counts/.test(client)
+       && /A failed first search still counts/.test(html),
+       "failed first search counts toward the cap in pill and app");
+    const snap=P.searchConfigSnapshot({kind:"tavily",apiKey:"k1",
+      keys:{tavily:"k1"},url:""});
+    eq([snap.kind,snap.key,snap.url],["tavily","k1",""],
+       "app search snapshot freezes kind, key and address");
+    eq(P.snapshotService(snap).keys.tavily,"k1",
+       "snapshot rebuilds a service for request/parse/count");
+    ok(/maxChars:SEARCH_RESPONSE_MAX/.test(html)
+       && /maxChars:USAGE_RESPONSE_MAX/.test(html)
+       && P.SEARCH_RESPONSE_MAX===1000000
+       && P.USAGE_RESPONSE_MAX===200000,
+       "search and usage responses are size-capped");
+    ok(/searchSnap = route\.kind==="service"/.test(html)
+       && /noteTavilySearch\(DB\.settings, snap\.key\)/.test(html)
+       && /parseSearchResults\(snap\.kind/.test(html),
+       "app parses and counts against the snapshot");
+  }
+
+  /* 10. Extra headers are never silently trimmed. */
+  {
+    const long="X-Api-Key: "+"h".repeat(5000);
+    eq(P.normalizePlugin({id:"p1",name:"Docs",
+      url:"https://mcp.example/mcp",token:"",headersText:long,
+      tools:[]}).headersText,long,
+      "headers past the old 4000 cap survive whole");
+    const huge="X-Api-Key: "+"h".repeat(P.PLUGIN_HEADERS_HARD_MAX+10);
+    const got=P.validateBackup({format:"prizora-backup",version:1,
+      data:{connections:[],chats:[],plugins:[{id:"p1",name:"Docs",
+        url:"https://mcp.example/mcp",token:"",headersText:huge,
+        tools:[]}],settings:{}},media:{},files:{}});
+    ok(got.ok && got.backup.droppedHeaders===1
+       && got.backup.data.plugins[0].headersText==="",
+       "oversize imported headers are blanked and counted, not trimmed");
+    ok(/will not trim them silently/.test(html)
+       && /PLUGIN_HEADERS_MAX/.test(html),
+       "the plugin form enforces the limit with a message");
+  }
 }
 
 console.log(`\n${n} checks passed`);

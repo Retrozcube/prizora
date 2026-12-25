@@ -1,5 +1,31 @@
 # Prizora changelog
 
+## 0.99.14 (versionCode 73)
+Deep-audit fixes: locked keys are bound to their address, so
+editing a connection or plugin URL while its key will not open --
+or importing a backup that reuses an id at a new address -- drops
+the locked ciphertext instead of resurrecting it under the new
+server; backup ciphertext only opens for the same address already
+on the phone, otherwise it is blanked and the preview says so.
+Recovery no longer deletes what it could not read: missing or
+wrong-shape chat/core files consult their .bak, rescued chats and
+unreadable files survive the first save, a parseable-but-invalid
+core gets a recovery copy, and the storage rebuild restores the
+core that was there and asks before sweeping unnamed chat files.
+The import preview names every connection and plugin with its
+address and shows phone-access, web-search and plugin-permission
+diffs; "keys included" is computed from the fields, not the
+file's claim, and imported phone-access switches never turn on
+by themselves. Pill Tavily searches now actually merge into the
+app count on load and resume (race-safe, no double count), count
+only after a 2xx answer, and a failed first search counts toward
+the 5-search cap in app and pill. Streamed tool-only replies keep
+their web_search call. Search config is snapshotted at entry and
+parsed/counted against the snapshot; search and usage responses
+are size-capped. Extra plugin headers are never silently trimmed:
+the form enforces its limit with a message, and oversize imported
+headers are blanked and reported in the preview.
+
 ## 0.99.13 (versionCode 72)
 Deep-audit round 2, voice and pill lifecycle: re-showing the pill
 now ends the previous invocation first -- microphone, voice, a

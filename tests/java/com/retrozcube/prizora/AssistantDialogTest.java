@@ -458,7 +458,10 @@ public class AssistantDialogTest {
             if (getURL().toString().contains("api.tavily.com")) {
                 searchHits++;
                 lastSearchBody = lastBody;
-                if ("search-429".equals(mode) && searchHits == 1) {
+                if ("search-down".equals(mode)) {
+                    status = 500;
+                    body = "{\"error\":\"down\"}";
+                } else if ("search-429".equals(mode) && searchHits == 1) {
                     status = 429;
                     body = "{\"error\":\"slow down\"}";
                 } else {
@@ -504,6 +507,15 @@ public class AssistantDialogTest {
                 status = 200;
                 body = "{\"choices\":[{\"message\":{\"content\":\"One object.\"},"
                         + "\"finish_reason\":\"stop\"}]}";
+            } else if ("search-tool-stream".equals(mode)
+                    && !lastBody.contains("tool_call_id")) {
+                // A streamed tool-only reply: no text delta at all.
+                status = 200;
+                body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":"
+                        + "[{\"index\":0,\"id\":\"call_9\",\"function\":"
+                        + "{\"name\":\"web_search\",\"arguments\":"
+                        + "\"{\\\"query\\\":\\\"guard calf timeline\\\"}\"}}]}}]}\n\n"
+                        + "data: [DONE]\n\n";
             } else if ("redirect-away".equals(mode)) {
                 status = 307;
                 body = "";
@@ -1029,6 +1041,67 @@ public class AssistantDialogTest {
             if ("search-429".equals(m)) {
                 ok(searchHits == 2, "a 429 is retried exactly once");
             }
+        }
+        // 0.99.14: a streamed tool-only reply keeps its web_search
+        // call (sawDelta is false, but the call is real), the
+        // Tavily counter runs only after a 2xx, and a failed first
+        // search still counts toward the cap.
+        {
+            final int[] counted = {0};
+            final String[] countedKey = {""};
+            AssistantModelClient counting = client();
+            counting.tavilyCounter =
+                    new AssistantModelClient.TavilyCounter() {
+                @Override public void count(String key) {
+                    counted[0]++;
+                    countedKey[0] = key;
+                }
+            };
+            mode = "search-tool-stream";
+            searchHits = 0;
+            AssistantCore.Chat tc = chat("qwen-example",
+                    "Latest guard calf timeline news?");
+            AssistantCore.Message tm =
+                    new AssistantCore.Message("assistant", "");
+            tc.messages.add(tm);
+            AssistantModelClient.Result tr = counting.send(config,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    tc, tm, false, true, null);
+            ok(tr.error == null && tm.searches == 2 && searchHits == 2
+                            && tm.content.contains("Glass"),
+                    "streamed tool-only web_search runs, then answers");
+            ok(counted[0] == 2 && "tvly-test".equals(countedKey[0]),
+                    "Tavily counted per 2xx search, with the key used");
+
+            counted[0] = 0;
+            mode = "search-429";
+            searchHits = 0;
+            AssistantCore.Chat rc = chat("qwen-example",
+                    "Is the guard coming back from his calf injury?",
+                    "The guard is managing a calf blood clot.",
+                    "so he's not coming back in 2027?");
+            AssistantCore.Message rm =
+                    new AssistantCore.Message("assistant", "");
+            rc.messages.add(rm);
+            counting.send(config,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    rc, rm, false, true, null);
+            ok(searchHits == 2 && counted[0] == 1,
+                    "a 429 retry counts once, after the 2xx only");
+
+            counted[0] = 0;
+            mode = "search-down";
+            searchHits = 0;
+            AssistantCore.Chat dc = chat("qwen-example",
+                    "Latest guard calf timeline news?");
+            AssistantCore.Message dm =
+                    new AssistantCore.Message("assistant", "");
+            dc.messages.add(dm);
+            AssistantModelClient.Result dr = counting.send(config,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    dc, dm, false, true, null);
+            ok(dr.error == null && counted[0] == 0 && dm.searches == 1,
+                    "failed first search: no credit counted, cap spent");
         }
         mode = "stream";
         gen.sources.addAll(found);

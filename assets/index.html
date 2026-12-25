@@ -3047,20 +3047,81 @@ function noteTavilySearch(settings, key, now){
   c.local+=1;   /* Prizora always asks Tavily for basic depth: 1 credit */
   return c;
 }
-function mergePendingTavily(){
+/* One search's config, frozen at entry (0.99.14): kind, key and
+   address as they were when the search started. Parsing and
+   counting answer to the snapshot, so switching service mid-flight
+   cannot parse Tavily's answer as Brave's or count it to a new key. */
+function searchConfigSnapshot(svc){
+  svc = svc||{};
+  return {kind:svc.kind||"tavily", key:searchKey(svc),
+          url:String(svc.url||"")};
+}
+function snapshotService(snap){
+  var keys = {}; keys[snap.kind] = snap.key;
+  return {kind:snap.kind, apiKey:snap.key, keys:keys, url:snap.url};
+}
+var SEARCH_RESPONSE_MAX = 1000000;  /* one search answer, read at most */
+var USAGE_RESPONSE_MAX = 200000;    /* one usage answer, read at most */
+/* Pill Tavily searches leave a pending count in the assistant
+   inbox; the app merges it on load and on resume (0.99.14 -- it
+   was never called, and named a storage variable that does not
+   exist). Race-safe: the file is re-read before deleting, so a
+   count the pill added meanwhile is merged, not deleted; a save
+   that fails keeps the file for the next resume without counting
+   twice in this session. */
+var mergedPendingMark = "";
+function mergePendingTavily(backend, db, saveFn){
+  if(!backend || !db || !db.settings) return 0;
+  var merged = 0;
   try{
-    var raw = storage.read("assistant/tavily-pending.json");
-    if(!raw) return;
-    var pend = JSON.parse(raw);
-    var svc = DB.settings.searchService;
-    if(!pend || svc.kind!=="tavily") return;
-    var c = tavilyCountFor(DB.settings, searchKey(svc));
-    if(pend.keyTag===c.keyTag && pend.month===c.month && +pend.count>0){
-      c.local += Math.min(10000, Math.floor(+pend.count));
-      save();
+    for(var round=0; round<4; round++){
+      var raw = backend.read("assistant/tavily-pending.json");
+      if(!raw) return merged;
+      var pend;
+      try{ pend = JSON.parse(raw); }catch(e){ return merged; }
+      var svc = db.settings.searchService||{};
+      if(!pend || svc.kind!=="tavily") return merged;
+      var c = tavilyCountFor(db.settings, searchKey(svc));
+      if(pend.keyTag!==c.keyTag || pend.month!==c.month)
+        return merged;   /* another key/month: leave it for then */
+      var count = Math.min(10000, Math.floor(+pend.count)||0);
+      if(count<=0){ backend.del("assistant/tavily-pending.json");
+                    backend.del("assistant/tavily-pending.json.bak");
+                    return merged; }
+      var mark = pend.keyTag+"|"+pend.month+"|"+count;
+      if(mergedPendingMark!==mark){
+        c.local += count; merged += count;
+        mergedPendingMark = mark;
+      }
+      if(saveFn && !saveFn()) return merged; /* file stays; retry later */
+      var again = backend.read("assistant/tavily-pending.json");
+      if(again===raw){
+        backend.del("assistant/tavily-pending.json");
+        backend.del("assistant/tavily-pending.json.bak");
+        mergedPendingMark = "";
+        return merged;
+      }
+      /* The pill counted more while we merged: take the new total
+         minus what is already in, next round. */
+      var next;
+      try{ next = JSON.parse(again||"null"); }catch(e){ return merged; }
+      if(next && next.keyTag===pend.keyTag && next.month===pend.month)
+        mergedPendingMark = pend.keyTag+"|"+pend.month+"|"+
+          Math.min(10000, Math.floor(+next.count)||0);
+      else return merged;
+      /* Adjust: only the difference is still owed. */
+      var owed = Math.min(10000, Math.floor(+next.count)||0) - count;
+      if(owed>0){ c.local += owed; merged += owed; }
+      if(saveFn && !saveFn()) return merged;
+      if(backend.read("assistant/tavily-pending.json")===again){
+        backend.del("assistant/tavily-pending.json");
+        backend.del("assistant/tavily-pending.json.bak");
+        mergedPendingMark = "";
+      }
+      return merged;
     }
-    storage.del("assistant/tavily-pending.json");
   }catch(e){}
+  return merged;
 }
 function syncTavilyCount(settings, key, dashboardUsed, now){
   var c=tavilyCountFor(settings, key, now);
@@ -4666,6 +4727,8 @@ var PLUGIN_MAX_CALLS = 16;         /* calls considered per reply */
 var PLUGIN_TOTAL_RESULT_CHARS = 96000;
 var PLUGIN_MAX_PER_ROUND = 8;      /* calls that may run in one round */
 var MCP_MAX_RESPONSE_CHARS = 4000000;  /* one MCP answer, read at most */
+var PLUGIN_HEADERS_MAX = 16384;   /* extra headers, enforced in the form */
+var PLUGIN_HEADERS_HARD_MAX = 262144; /* import bound: blanked, never trimmed */
 var PLUGIN_MAX_ARGS_CHARS = 262144;    /* arguments a person could review */
 
 /* A plugin address is kept as entered (query and trailing slash can
@@ -4719,7 +4782,7 @@ function normalizePlugin(p){
     identityId:(typeof p.identityId==="string" && p.identityId)
       ? p.identityId.slice(0,80) : uid(),
     token:typeof p.token==="string" ? p.token : "",
-    headersText:typeof p.headersText==="string" ? p.headersText.slice(0,4000) : "",
+    headersText:typeof p.headersText==="string" ? p.headersText : "", /* never trimmed: a cut header is a wrong secret (0.99.14) */
     enabled:p.enabled!==false,
     tools:tools,
     serverInfo:(p.serverInfo && typeof p.serverInfo==="object")
@@ -5550,30 +5613,66 @@ function isEncryptedSecret(v){
    here because people put tokens in them; the search key that
    mirrors the chosen service carries its service in its name, so a
    locked Tavily key can never be restored as a Brave one. */
+/* The address a secret belongs to (0.99.14). A locked ciphertext
+   keyed only by record id resurrected under a new address when the
+   URL was edited while the key would not open, or an import reused
+   the id pointing elsewhere -- and the key then went to the new
+   server. Every field now carries its bind, and the vault drops a
+   locked (or cached) secret whose bind no longer matches. */
+function secretBind(kind, address){
+  return kind+"|"+String(address||"").trim().toLowerCase();
+}
 function secretFields(db){
   var fields = [];
   if(!db || typeof db!=="object") return fields;
   (Array.isArray(db.connections)?db.connections:[]).forEach(function(c,i){
     if(c && typeof c==="object")
-      fields.push({id:"conn:"+(c.id||"#"+i)+":apiKey", obj:c, key:"apiKey"});
+      fields.push({id:"conn:"+(c.id||"#"+i)+":apiKey", obj:c, key:"apiKey",
+        bind:secretBind("conn", normalizeBaseUrl(c.baseUrl, c.provider))});
   });
   (Array.isArray(db.plugins)?db.plugins:[]).forEach(function(p,i){
     if(!p || typeof p!=="object") return;
-    fields.push({id:"plugin:"+(p.id||"#"+i)+":token", obj:p, key:"token"});
-    fields.push({id:"plugin:"+(p.id||"#"+i)+":headersText", obj:p, key:"headersText"});
+    var bind = secretBind("plugin", normalizePluginUrl(p.url));
+    fields.push({id:"plugin:"+(p.id||"#"+i)+":token", obj:p, key:"token", bind:bind});
+    fields.push({id:"plugin:"+(p.id||"#"+i)+":headersText", obj:p, key:"headersText", bind:bind});
   });
   var vce = db.settings && db.settings.voice;
   if(vce && typeof vce==="object")
-    fields.push({id:"voice:serverKey", obj:vce, key:"serverKey"});
+    fields.push({id:"voice:serverKey", obj:vce, key:"serverKey",
+      bind:secretBind("voice", normalizeVoiceServerUrl(vce.serverUrl))});
   var svc = db.settings && db.settings.searchService;
   if(svc && typeof svc==="object"){
-    fields.push({id:"search:apiKey:"+(svc.kind||""), obj:svc, key:"apiKey"});
+    fields.push({id:"search:apiKey:"+(svc.kind||""), obj:svc, key:"apiKey",
+      bind:secretBind("search", svc.kind||"")});
     if(svc.keys && typeof svc.keys==="object")
       Object.keys(svc.keys).forEach(function(k){
-        fields.push({id:"search:keys:"+k, obj:svc.keys, key:k});
+        fields.push({id:"search:keys:"+k, obj:svc.keys, key:k,
+          bind:secretBind("search", k)});
       });
   }
   return fields;
+}
+/* Ciphertext arriving in a backup file (0.99.14): it is unbound --
+   nothing in the file proves which address it was locked for -- so
+   it only opens when this phone already has that record at the
+   same address. Otherwise it is blanked and counted, never
+   decrypted into a different address than it was bound to. The
+   app's own pre-import safety copy is the one exception: it never
+   left the phone, so its addresses are the bound ones. */
+function openImportedSecrets(data, current, codec, ownSafetyCopy){
+  var refused = 0;
+  if(!data || typeof data!=="object") return refused;
+  var mine = {};
+  secretFields(current).forEach(function(f){ mine[f.id] = f.bind; });
+  var vault = createSecretVault(codec);
+  secretFields(data).forEach(function(f){
+    var v = f.obj[f.key];
+    if(typeof v!=="string" || !v || !isEncryptedSecret(v)) return;
+    if(ownSafetyCopy || mine[f.id]===f.bind) return; /* opens below */
+    f.obj[f.key] = ""; refused++;
+  });
+  vault.decryptDb(data);
+  return refused;
 }
 function hasPlaintextSecrets(db){
   return secretFields(db).some(function(f){
@@ -5600,12 +5699,12 @@ function createSecretVault(codec){
       try{ plain = codec ? codec.decrypt(v) : null; }catch(e){ plain = null; }
       if(typeof plain==="string" && plain){
         f.obj[f.key] = plain;
-        cache[f.id] = {plain:plain, stored:v};
+        cache[f.id] = {plain:plain, stored:v, bind:f.bind};
         delete locked[f.id];
         out.decrypted++;
       } else {
         f.obj[f.key] = "";
-        locked[f.id] = v;
+        locked[f.id] = {stored:v, bind:f.bind};
         out.locked++;
       }
     });
@@ -5614,21 +5713,30 @@ function createSecretVault(codec){
   function encryptedValue(f){
     var v = f.obj[f.key];
     if(typeof v!=="string") return v;
-    if(!v) return locked[f.id] || "";
+    if(!v){
+      /* A locked secret only rides along at its own address. The
+         URL was edited (or an import reused the id elsewhere):
+         forget it rather than write it under the new address,
+         where it would open and be sent there (0.99.14). */
+      var held = locked[f.id];
+      if(held && held.bind===f.bind) return held.stored;
+      if(held) delete locked[f.id];
+      return "";
+    }
     /* A value in memory is a secret, whatever it looks like -- even
        one that happens to read like our own format, because the
        only way it got here is decryption or the user's own paste. */
     delete locked[f.id];
     if(!codec) return v;
     var hit = cache[f.id];
-    if(hit && hit.plain===v) return hit.stored;
+    if(hit && hit.plain===v && hit.bind===f.bind) return hit.stored;
     var stored = null, back = null;
     try{
       stored = codec.encrypt(v);
       if(isEncryptedSecret(stored)) back = codec.decrypt(stored);
     }catch(e){ stored = null; }
     if(!isEncryptedSecret(stored) || back!==v) return v;  /* keep the key */
-    cache[f.id] = {plain:v, stored:stored};
+    cache[f.id] = {plain:v, stored:stored, bind:f.bind};
     return stored;
   }
   /* The copy headed for disk. Shallow everywhere a secret does not
@@ -5655,7 +5763,17 @@ function createSecretVault(codec){
           copy.settings.searchService.keys = Object.assign({}, svc.keys);
       }
     }
-    secretFields(copy).forEach(function(f){ f.obj[f.key] = encryptedValue(f); });
+    var live = {};
+    secretFields(copy).forEach(function(f){
+      live[f.id] = 1;
+      f.obj[f.key] = encryptedValue(f);
+    });
+    /* A deleted record's locked secret is forgotten with it, so a
+       later record reusing the id cannot inherit it (0.99.14). */
+    Object.keys(locked).forEach(function(id){
+      if(!live[id]) delete locked[id]; });
+    Object.keys(cache).forEach(function(id){
+      if(!live[id]) delete cache[id]; });
     return copy;
   }
   return {get available(){ return !!codec; }, decryptDb:decryptDb, encryptedCopy:encryptedCopy,
@@ -6008,24 +6126,77 @@ function writeDbFiles(backend, db, cache, opts){
      flight deliberately saves the previous messages, and its new
      photo must not look unused. Storage settings offers that sweep
      explicitly instead. */
-  if(!opts.preserveUnnamed) (backend.list("chats")||[]).forEach(function(name){
-    if(/\.json$/.test(name) && !expected[name]){
+  var keepUnnamed = {};
+  if(Array.isArray(opts.preserveUnnamed))
+    opts.preserveUnnamed.forEach(function(n){ keepUnnamed[n]=1; });
+  if(opts.preserveUnnamed!==true) (backend.list("chats")||[]).forEach(function(name){
+    if(/\.json$/.test(name) && !expected[name] && !keepUnnamed[name]){
       backend.del("chats/"+name); backend.del("chats/"+name+".bak");
       delete cache.hashes["chats/"+name]; if(cache.texts) delete cache.texts["chats/"+name];
     }
   });
   return {ok:true, mediaWritten:media.written};
 }
-function readJsonWithBak(backend, path){
-  var text = backend.read(path);
+function readJsonWithBak(backend, path, validate){
+  var text = backend.read(path), invalid = false;
   if(text!=null){
-    try{ return {value:JSON.parse(text), recovered:false}; }catch(e){}
+    try{
+      var v = JSON.parse(text);
+      /* Parseable is not the same as usable (0.99.14): a core that
+         parses to {} is corrupt in shape, and the .bak -- which
+         may be whole -- must be consulted before giving up. */
+      if(!validate || validate(v)) return {value:v, recovered:false};
+      invalid = true;
+    }catch(e){ invalid = true; }
   }
   var bak = backend.read(path+".bak");
   if(bak!=null){
-    try{ return {value:JSON.parse(bak), recovered:true}; }catch(e){}
+    try{
+      var b = JSON.parse(bak);
+      if(!validate || validate(b))
+        return {value:b, recovered:true, invalidPrimary:invalid,
+                primaryText:text};
+      invalid = true;
+    }catch(e){ invalid = true; }
   }
-  return {value:null, missing:text==null && bak==null};
+  return {value:null, missing:text==null && bak==null,
+          invalid:invalid, primaryText:text, bakText:bak};
+}
+/* What a core file must look like to be believed. A real core
+   always carries connections, settings and the chat order; {}
+   (or a list, or a number) is corruption, however cleanly it
+   parses. */
+function isCoreShape(v){
+  return !!v && typeof v==="object" && !Array.isArray(v) &&
+    (Array.isArray(v.connections) || Array.isArray(v.chatOrder) ||
+     (v.settings && typeof v.settings==="object") ||
+     v.storageSchema!==undefined);
+}
+function isChatShape(v){
+  return !!v && typeof v==="object" && !Array.isArray(v) && !!v.id;
+}
+/* Chat files on disk that the database does not name. After a
+   recovery these may be the only copy of a chat, so a save must
+   not sweep them as "deleted" (0.99.14). */
+function unnamedChatFiles(backend, db){
+  var expected = {};
+  ((db && db.chats)||[]).forEach(function(c){
+    expected[chatFileName(c.id)] = 1; });
+  return (backend.list("chats")||[]).filter(function(name){
+    return /\.json$/.test(name) && !expected[name]; });
+}
+/* Keep an unreadable core for the recovery tools, parseable or
+   not, without overwriting a different one already kept. */
+function preserveRecoveryCore(backend, text){
+  if(!backend || text==null) return false;
+  try{
+    var kept = backend.read("recovery/core-corrupt.json");
+    if(kept===text) return true;
+    if(kept==null)
+      return !!backend.write("recovery/core-corrupt.json", text);
+    return !!backend.write(
+      "recovery/core-corrupt-"+hashText(text).slice(0,12)+".json", text);
+  }catch(e){ return false; }
 }
 /* null when there is no file storage yet; {error} when core exists
    but neither copy can be read (the caller falls back and says so);
@@ -6035,24 +6206,28 @@ function readJsonWithBak(backend, path){
    is the better failure than losing a just-written one. */
 function readDbFiles(backend, secrets){
   if(backend.size("core.json")<0 && backend.size("core.json.bak")<0) return null;
-  var core = readJsonWithBak(backend, "core.json");
-  if(!core.value || typeof core.value!=="object" || Array.isArray(core.value)){
+  var core = readJsonWithBak(backend, "core.json", isCoreShape);
+  if(!core.value){
     /* Core is unreadable but chat files may be intact (audit
        0.99.4): adopt them rather than starting empty over them,
        which the next save would have deleted as unnamed. */
     var rescued = [], rescuedSeen = {};
     (backend.list("chats")||[]).forEach(function(name){
       if(!/\.json$/.test(name)) return;
-      var got = readJsonWithBak(backend, "chats/"+name);
-      if(got.value && typeof got.value==="object" && got.value.id
+      var got = readJsonWithBak(backend, "chats/"+name, isChatShape);
+      if(got.value && got.value.id
           && !rescuedSeen[got.value.id]){
         rescuedSeen[got.value.id]=1; rescued.push(got.value);
       }
     });
     if(rescued.length)
       return {db:{chats:rescued}, recovered:["core-corrupt"],
-              missingChats:0, secrets:null};
-    return {error:"core"};
+              missingChats:0, secrets:null,
+              invalidCoreText:core.primaryText!=null
+                ? core.primaryText : core.bakText};
+    return {error:"core",
+            invalidCoreText:core.primaryText!=null
+              ? core.primaryText : core.bakText};
   }
   var db = core.value, recovered = [], missingChats = 0;
   if(core.recovered) recovered.push("core");
@@ -6061,16 +6236,16 @@ function readDbFiles(backend, secrets){
   var chats = [], seen = {}, expected = {};
   order.forEach(function(id){
     var file = chatFileName(id); expected[file]=1;
-    var got = readJsonWithBak(backend, "chats/"+file);
-    if(got.value && typeof got.value==="object"){
+    var got = readJsonWithBak(backend, "chats/"+file, isChatShape);
+    if(got.value){
       if(got.recovered) recovered.push("chat");
       if(!seen[got.value.id]){ seen[got.value.id]=1; chats.push(got.value); }
     } else missingChats++;
   });
   (backend.list("chats")||[]).forEach(function(name){
     if(!/\.json$/.test(name) || expected[name]) return;
-    var got = readJsonWithBak(backend, "chats/"+name);
-    if(got.value && typeof got.value==="object" && got.value.id && !seen[got.value.id]){
+    var got = readJsonWithBak(backend, "chats/"+name, isChatShape);
+    if(got.value && got.value.id && !seen[got.value.id]){
       seen[got.value.id]=1; chats.push(got.value); recovered.push("orphan");
     }
   });
@@ -6079,7 +6254,8 @@ function readDbFiles(backend, secrets){
      ciphertext with it. What was found is reported, so the caller
      can migrate plaintext on the spot and say so if a key is locked. */
   var found = secrets ? secrets.decryptDb(db) : null;
-  return {db:db, recovered:recovered, missingChats:missingChats, secrets:found};
+  return {db:db, recovered:recovered, missingChats:missingChats, secrets:found,
+          invalidCoreText:core.invalidPrimary ? core.primaryText : null};
 }
 /* Migration proof, not hope: what was written is read back and must
    be the same data (key order aside), and every photo a message
@@ -6130,7 +6306,9 @@ function makeBackup(db, opts){
   });
   return {format:BACKUP_FORMAT, version:BACKUP_VERSION,
     appVersion:String(opts.appVersion||""), createdAt:opts.now||Date.now(),
-    includesKeys:!!opts.includeKeys, missingPhotos:missing,
+    includesKeys:secretFields(copy).some(function(f){
+      return typeof f.obj[f.key]==="string" && !!f.obj[f.key]; }),
+    missingPhotos:missing,
     missingFiles:missingFiles,
     data:copy, media:media, files:files};
 }
@@ -6202,9 +6380,23 @@ function validateBackup(obj){
       }
     });
   }
+  /* Oversize extra headers are blanked and counted, never trimmed
+     into a wrong secret (0.99.14); the preview says so. */
+  var droppedHeaders = 0;
+  (Array.isArray(d.plugins)?d.plugins:[]).forEach(function(pl){
+    if(pl && typeof pl.headersText==="string" &&
+       pl.headersText.length>PLUGIN_HEADERS_HARD_MAX){
+      pl.headersText=""; droppedHeaders++; }
+  });
   var backup = {format:BACKUP_FORMAT, version:+obj.version||1,
     appVersion:String(obj.appVersion||""), createdAt:+obj.createdAt||0,
-    includesKeys:!!obj.includesKeys, data:migrateDB(d), media:media, files:files};
+    /* From the fields themselves, not the file's claim (0.99.14):
+       a file saying "no keys" while carrying keys must say so. */
+    includesKeys:secretFields(d).some(function(f){
+      return typeof f.obj[f.key]==="string" && !!f.obj[f.key]; }),
+    refusedSecrets:+obj.refusedSecrets||0,
+    droppedHeaders:droppedHeaders,
+    data:migrateDB(d), media:media, files:files};
   /* Duplicate chat ids would fight over one file; later ones get a
      fresh id rather than silently replacing the first. */
   var seen = {};
@@ -6337,6 +6529,63 @@ function mergeDbs(current, incoming){
       curVoice.serverKey=incVoice.serverKey;
   }catch(e){}
   return db;
+}
+/* What the import preview must show before anything changes
+   (0.99.14): every connection and plugin by name and address --
+   a backup pointing a known id at a new server is visible, not
+   silent -- and the settings that would change, phone access
+   first. Pure, so the exact words are tested. */
+function importPreviewLines(current, backup, mode){
+  var lines = [], d = (backup && backup.data) || {};
+  var cur = current || {};
+  function cap(list, fmt){
+    list.slice(0,20).forEach(function(x){ lines.push(fmt(x)); });
+    if(list.length>20) lines.push("…and "+(list.length-20)+" more");
+  }
+  cap(d.connections||[], function(c){
+    return "Connection: "+(c.name||"Unnamed")+" — "+(c.baseUrl||"");
+  });
+  cap(d.plugins||[], function(pl){
+    return "Plugin: "+(pl.name||"Unnamed")+" — "+(pl.url||"")+
+      (pl.enabled===false ? " (off)" : " (on)");
+  });
+  var inc = (d.settings||{}), mine = (cur.settings||{});
+  var incPhone = inc.phoneAccess||{}, myPhone = mine.phoneAccess||{};
+  var phoneOn = Object.keys(incPhone).filter(function(k){
+    return incPhone[k]===true; });
+  if(mode==="replace"){
+    if(phoneOn.length)
+      lines.push("Phone access in this backup is on for: "+
+        phoneOn.join(", ")+". It will NOT turn on here — every "+
+        "phone-access switch stays off until you turn it on "+
+        "yourself in Settings → Permissions.");
+    else lines.push("Phone access: all off in this backup, and "+
+      "it stays off here until you turn it on yourself.");
+    lines.push("Web search: "+(inc.webSearch===true?"on":"off")+
+      " (here: "+(mine.webSearch===true?"on":"off")+")"+
+      (inc.searchService && inc.searchService.kind
+        ? ", service "+inc.searchService.kind : ""));
+    lines.push("Plugin permissions: "+
+      (inc.pluginPermissions==="chat"
+        ? "ask once per tool, per chat" : "ask every time")+
+      " (here: "+(mine.pluginPermissions==="chat"
+        ? "ask once per tool, per chat" : "ask every time")+")");
+  } else {
+    lines.push("Merge keeps this phone's settings, phone access "+
+      "and web search exactly as they are.");
+    if(phoneOn.length)
+      lines.push("Phone access in this backup is on for: "+
+        phoneOn.join(", ")+" — merging does not turn it on here.");
+  }
+  if(backup && backup.refusedSecrets)
+    lines.push(backup.refusedSecrets+" locked key"+
+      (backup.refusedSecrets===1?" was":"s were")+
+      " left blank: locked keys only open for the same address "+
+      "already on this phone, so paste those again if you need them.");
+  if(backup && backup.droppedHeaders)
+    lines.push(backup.droppedHeaders+" plugin's extra headers "+
+      "were too large to import and were left blank, not trimmed.");
+  return lines;
 }
 /* Password encryption: PBKDF2-SHA256 (310k rounds) -> AES-256-GCM,
    random salt and IV per file, via WebCrypto. The envelope keeps
@@ -6793,6 +7042,19 @@ if(typeof module!=="undefined" && module.exports){
     encryptStoredCopy:encryptStoredCopy,
     makeBackup:makeBackup, backupCounts:backupCounts,
     validateBackup:validateBackup, carryOverKeys:carryOverKeys,
+    openImportedSecrets:openImportedSecrets,
+    importPreviewLines:importPreviewLines,
+    isCoreShape:isCoreShape, isChatShape:isChatShape,
+    readJsonWithBak:readJsonWithBak,
+    unnamedChatFiles:unnamedChatFiles,
+    preserveRecoveryCore:preserveRecoveryCore,
+    searchConfigSnapshot:searchConfigSnapshot,
+    snapshotService:snapshotService,
+    mergePendingTavily:mergePendingTavily,
+    SEARCH_RESPONSE_MAX:SEARCH_RESPONSE_MAX,
+    USAGE_RESPONSE_MAX:USAGE_RESPONSE_MAX,
+    PLUGIN_HEADERS_MAX:PLUGIN_HEADERS_MAX,
+    PLUGIN_HEADERS_HARD_MAX:PLUGIN_HEADERS_HARD_MAX,
     mergeDbs:mergeDbs, encryptBackup:encryptBackup,
     decryptBackup:decryptBackup, bytesToB64:bytesToB64,
     b64ToBytes:b64ToBytes, BACKUP_FORMAT:BACKUP_FORMAT,
@@ -6838,7 +7100,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.13";
+var VERSION = "0.99.14";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -6967,7 +7229,7 @@ var storageMode = "local";       /* "native" | "local" */
 var storageCache = {hashes:{}};
 var storageError = null;         /* a save failed: banner until one lands */
 var storageNotice = null;        /* recovery / fallback news, dismissible */
-var storageHealth = {recovered:[], missingChats:0, migrated:false, fallback:""};
+var storageHealth = {recovered:[], missingChats:0, migrated:false, fallback:"", preserveChatFiles:[]};
 /* Secrets at rest (0.11.0): the codec is the shell's keystore, or
    null in a browser or on a phone whose keystore would not work.
    The vault behaves either way; Settings says which one this is. */
@@ -7007,9 +7269,10 @@ function noteSecrets(found){
    carrying this phone's ciphertext (a safety copy, say) opens, and
    another phone's ciphertext becomes blank rather than a key
    Prizora would send somewhere. Its own vault, always. */
-function openBackupSecrets(obj){
+function openBackupSecrets(obj, ownSafetyCopy){
   if(obj && obj.data && typeof obj.data==="object")
-    createSecretVault(secretCodec).decryptDb(obj.data);
+    obj.refusedSecrets =
+      openImportedSecrets(obj.data, DB, secretCodec, !!ownSafetyCopy);
   return obj;
 }
 var mediaCache = {};
@@ -7057,6 +7320,16 @@ function load(){
     storageMode = "native";
     storageHealth.recovered = got.recovered||[];
     storageHealth.missingChats = got.missingChats||0;
+    /* Recovery (0.99.14): a missing/unreadable chat file, or chats
+       rescued from a corrupt core, means files on disk the loaded
+       database does not name may be the only copy. The first save
+       must not sweep them (and their .bak) as deleted chats. */
+    if(got.missingChats ||
+       (got.recovered||[]).indexOf("core-corrupt")>=0)
+      storageHealth.preserveChatFiles =
+        unnamedChatFiles(storageBackend, got.db);
+    if(got.invalidCoreText!=null)
+      preserveRecoveryCore(storageBackend, got.invalidCoreText);
     if(got.missingChats)
       storageNotice = got.missingChats+" chat file"+(got.missingChats===1?"":"s")+
         " could not be read, even from the backup copy. Everything else loaded. "+
@@ -7075,6 +7348,10 @@ function load(){
     /* Core exists but neither copy reads. Never start empty over it:
        use the old localStorage copy if there is one, and keep the
        unreadable files for the recovery tools in Settings. */
+    if(got.invalidCoreText!=null)
+      preserveRecoveryCore(storageBackend, got.invalidCoreText);
+    storageHealth.preserveChatFiles =
+      unnamedChatFiles(storageBackend, {chats:[]});
     if(legacy){
       storageHealth.fallback = "unreadable";
       storageNotice = "Prizora's newer storage files could not be read, so it loaded "+
@@ -7083,10 +7360,9 @@ function load(){
       noteSecrets(secretVault.decryptDb(legacy));
       return migrateDB(legacy);
     }
-    try{
-      var bad = storageBackend.read("core.json");
-      if(bad!=null) storageBackend.write("recovery/core-corrupt.json", bad);
-    }catch(e){}
+    preserveRecoveryCore(storageBackend,
+      got.invalidCoreText!=null ? got.invalidCoreText
+                                : storageBackend.read("core.json"));
     storageMode = "native";
     storageHealth.fallback = "unreadable-empty";
     storageNotice = "Prizora's storage files could not be read and there was no older "+
@@ -7152,7 +7428,10 @@ function save(opts){
   try{
     var ok = false;
     opts = Object.assign({}, opts||{}, {secrets:secretVault,
-      preserveUnnamed: storageHealth.fallback==="unreadable-empty"});
+      preserveUnnamed: storageHealth.fallback==="unreadable-empty"
+        ? true
+        : (storageHealth.preserveChatFiles.length
+            ? storageHealth.preserveChatFiles : false)});
     if(storageMode==="native" && storageBackend)
       ok = writeDbFiles(storageBackend, DB, storageCache, opts).ok;
     else { localStorage.setItem(LS_KEY,
@@ -7443,7 +7722,10 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
     if(type==="share") handleShare(p);
     else if(type==="shortcut") handleShortcut(p.action);
     else if(type==="assistant") handleAssistant(p);
-    else if(type==="assistant-sync") syncAssistantChats();
+    else if(type==="assistant-sync"){
+      mergePendingTavily(storageBackend, DB, save);
+      syncAssistantChats();
+    }
   } else if(channel==="attachments"){
     if(type==="working"){
       attachmentBusy++;
@@ -8287,14 +8569,16 @@ function buildHistory(c, opts){
   });
   return merged;
 }
-async function runSearchService(query, setReq, isStopped){
-  var svc = DB.settings.searchService;
+async function runSearchService(query, setReq, isStopped, snap){
+  snap = snap || searchConfigSnapshot(DB.settings.searchService);
+  var svc = snapshotService(snap);
   /* One retry on a rate-limit or busy answer (0.99.2): those are
      transient and uncharged, unlike a timeout, which may already
      have spent the credit and is never retried. */
   var r = null;
   for(var attempt=0; attempt<2; attempt++){
-    var req = httpRequest(Object.assign(buildSearchRequest(svc, query), {timeoutMs:20000}));
+    var req = httpRequest(Object.assign(buildSearchRequest(svc, query),
+      {timeoutMs:20000, maxChars:SEARCH_RESPONSE_MAX}));
     if(setReq) setReq(req);
     r = await req.promise;
     if(r.cancelled) throw new Error("the search took too long");
@@ -8308,11 +8592,13 @@ async function runSearchService(query, setReq, isStopped){
   }
   if(r.status<200 || r.status>=300)
     throw new Error(friendlyHttpError(r.status, r.text, "search"));
-  if(svc.kind==="tavily"){ noteTavilySearch(DB.settings, searchKey(svc)); save(); }
+  if(snap.kind==="tavily"){ noteTavilySearch(DB.settings, snap.key); save(); }
+  if(r.tooLarge)
+    throw new Error("the search service answered with more than Prizora will read");
   var j; try{ j=JSON.parse(r.text); }
   catch(e){ throw new Error("the search service answered with something Prizora couldn't read"+
-    (svc.kind==="searxng" ? " (SearXNG needs format=json enabled in its settings)" : "")); }
-  return parseSearchResults(svc.kind, j, query);
+    (snap.kind==="searxng" ? " (SearXNG needs format=json enabled in its settings)" : "")); }
+  return parseSearchResults(snap.kind, j, query);
 }
 /* The rewrite call (0.99.3): one small, thinking-off request to
    the chat's own model, hard-capped at 12 seconds. Every failure
@@ -8407,6 +8693,8 @@ async function generate(c, opts){
       route = {kind:"none"};
   }
   var notes = [], searchContext = "", serviceSources = [], searchRounds = 0;
+  var searchSnap = route.kind==="service"
+    ? searchConfigSnapshot(DB.settings.searchService) : null;
   var searchedQueries = {};   /* normalized queries already paid for this reply */
   /* Plugins are typed-chat only: a permission sheet mid-sentence
      would wreck live talk, and the Plugins screen says so. */
@@ -8526,7 +8814,8 @@ async function generate(c, opts){
       if(stopRequested) return finish({cancelled:true});
     }
     try{
-      var results = await runSearchService(query, r=>{ currentReq=r; }, ()=>stopRequested);
+      var results = await runSearchService(query, r=>{ currentReq=r; },
+        ()=>stopRequested, searchSnap);
       searchRounds = 1; msg.searches = 1;
       searchedQueries[query.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()] = 1;
       if(results.length){
@@ -8536,6 +8825,11 @@ async function generate(c, opts){
       } else notes.push(route.label.replace("Searched","Search")+
         " found nothing, so this answer is from the model alone.");
     }catch(e){
+      /* A failed first search still counts toward the cap
+         (0.99.14): it may have spent the credit, and five more
+         on top would break the limit the user was promised. */
+      searchRounds = 1; msg.searches = 1;
+      searchedQueries[query.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()] = 1;
       if(!stopRequested) notes.push("Web search failed ("+(e.message||e)+
         "), so this answer is from the model alone.");
     }
@@ -8799,7 +9093,8 @@ async function generate(c, opts){
            and no credit is spent. Sources join the reply's list,
            deduped, and the card shows the query it ran. */
         card.plugin = "Web search";
-        var searchKindAtAsk = DB.settings.searchService.kind;
+        var searchKindAtAsk = searchSnap ? searchSnap.kind
+          : DB.settings.searchService.kind;
         card.tool = SEARCH_SERVICE_NAMES[searchKindAtAsk]||"service";
         var sq = parsed.ok ? searchQueryFrom(parsed.args.query||"") : "";
         card.argsSummary = sq || "unreadable query";
@@ -8814,7 +9109,10 @@ async function generate(c, opts){
              answer plainly, spend nothing. */
           card.state="error";
           modelText="That exact search already ran for this reply, so it did not run again and no credit was spent. Search with a different, sharper query, or answer with the results you have.";
-        } else if(DB.settings.searchService.kind!==searchKindAtAsk){
+        } else if(!searchSnap ||
+                  searchConfigSnapshot(DB.settings.searchService).kind!==searchSnap.kind ||
+                  searchConfigSnapshot(DB.settings.searchService).key!==searchSnap.key ||
+                  searchConfigSnapshot(DB.settings.searchService).url!==searchSnap.url){
           card.state="error";
           modelText="The search service changed mid-reply, so that search did not run. Answer with the results you already have.";
         } else if(searchRounds>=SEARCH_MAX_ROUNDS){
@@ -8828,7 +9126,8 @@ async function generate(c, opts){
             SEARCH_MAX_ROUNDS+")", "searching");
           save(); refreshLive();
           try{
-            var found = await runSearchService(sq, r=>{ currentReq=r; }, ()=>stopRequested);
+            var found = await runSearchService(sq, r=>{ currentReq=r; },
+              ()=>stopRequested, searchSnap);
             currentReq = null;
             if(stopRequested){ card.state="error";
               card.resultText="Stopped while this search was running.";
@@ -11254,6 +11553,13 @@ function applyImport(backup, mode, skipSnapshot){
   }
   DB = migrateDB(mode==="merge" ? mergeDbs(DB, incoming)
                                 : carryOverKeys(DB, incoming));
+  /* Imported phone-access switches never turn on by themselves
+     (0.99.14): a replace forces every kind off and the user
+     re-enables what they want. Undoing an import (skipSnapshot)
+     restores this phone's own safety copy, switches included. */
+  if(mode!=="merge" && !skipSnapshot && DB.settings.phoneAccess)
+    Object.keys(DB.settings.phoneAccess).forEach(function(k){
+      DB.settings.phoneAccess[k] = false; });
   if(!chatById(DB.activeChatId))
     DB.activeChatId = DB.chats[0] ? DB.chats[0].id : null;
   storageCache = {hashes:{}}; mediaCache = {}; attachmentTextCache = {};
@@ -11358,6 +11664,10 @@ function storageSectionHtml(){
       row("Connections", "", String(c.connections))+
       row("Assistants · plugins · memories", "", c.assistants+" · "+c.plugins+" · "+c.memories)+
       "</div>"+
+      '<div class="small" style="margin:10px 0 0">'+
+      importPreviewLines(DB, p, b.importMode).map(function(line){
+        return '<p style="margin:0 0 6px">'+esc(line)+"</p>";
+      }).join("")+"</div>"+
       '<div class="choices" style="margin-top:14px">'+
       '<button class="choice'+(b.importMode==="merge"?" on":"")+'" data-act="backup-import-mode" data-v="merge">Merge</button>'+
       '<button class="choice'+(b.importMode==="replace"?" on":"")+'" data-act="backup-import-mode" data-v="replace">Replace everything</button></div>'+
@@ -11973,19 +12283,20 @@ function renderSettingsSection(id){
     "cloud providers, or your own computer. Token counts and tokens/sec marked ~ are close estimates.</div>");
 }
 function refreshSearchUsage(force){
-  var svc=DB.settings.searchService;
-  var req0=buildUsageRequest(svc);
+  var snap=searchConfigSnapshot(DB.settings.searchService);
+  var req0=buildUsageRequest(snapshotService(snap));
   if(!req0) return;
-  var tag=usageKeyTag(searchKey(svc)), now=Date.now();
+  var tag=usageKeyTag(snap.key), now=Date.now();
   if(searchUsage && searchUsage.keyTag===tag){
     if(searchUsage.busy) return;
     if(!force && now-searchUsage.at<60000) return;
   }
   searchUsage={keyTag:tag, busy:true, data:(searchUsage&&searchUsage.keyTag===tag)?searchUsage.data:null, err:"", at:now};
-  var req=httpRequest(Object.assign(req0,{timeoutMs:15000}));
+  var req=httpRequest(Object.assign(req0,
+    {timeoutMs:15000, maxChars:USAGE_RESPONSE_MAX}));
   req.promise.then(function(r){
     var data=null, err="";
-    if(r.cancelled) err="Couldn't check usage just now.";
+    if(r.cancelled || r.tooLarge) err="Couldn't check usage just now.";
     else if(r.status<200||r.status>=300) err="Couldn't check usage (Tavily said "+r.status+"). Search still works.";
     else { try{ data=parseTavilyUsage(JSON.parse(r.text)); }catch(e){}
       if(!data) err="Tavily answered, but Prizora couldn't read the usage."; }
@@ -12768,7 +13079,7 @@ function renderPluginForm(){
       '<div class="tin"><textarea class="field" id="pl-headers" rows="3" style="resize:vertical" '+
       'placeholder="X-Api-Key: …&#10;One Name: value per line" autocomplete="off" autocapitalize="off" spellcheck="false">'+
       esc(f.headersText)+"</textarea>"+
-      '<p class="hint">Only if the server asks for a header of its own. The token above already goes as Authorization: Bearer.</p></div></details>'+
+      '<p class="hint">Only if the server asks for a header of its own. The token above already goes as Authorization: Bearer. Up to '+PLUGIN_HEADERS_MAX+' characters; longer is refused, never trimmed.</p></div></details>'+
     (f.result ? '<div class="notice '+(f.result.ok?"ok":"err")+'">'+esc(f.result.msg)+"</div>" : "")+
     (f.tools && f.tools.length
       ? setGroup("Tools · "+on+" of "+f.tools.length+" on")+
@@ -12818,6 +13129,13 @@ async function testPluginForm(thenSave){
     f.result={ok:false, msg:"Add the MCP address first — the Streamable HTTP address, usually ending in /mcp."};
     return renderPluginForm();
   }
+  if((rec.headersText||"").length>PLUGIN_HEADERS_MAX){
+    f.result={ok:false, msg:"Those extra headers are "+
+      rec.headersText.length+" characters — Prizora keeps at most "+
+      PLUGIN_HEADERS_MAX+", and it will not trim them silently "+
+      "into a wrong secret. Shorten them, then test again."};
+    return renderPluginForm();
+  }
   var bad=parseExtraHeaders(rec.headersText).bad;
   if(bad.length){
     f.result={ok:false, msg:"These extra headers do not look right: "+bad.join(" · ")+
@@ -12864,6 +13182,13 @@ function savePluginForm(alreadyTested){
   var f=pluginForm, rec=pluginFormRecord();
   if(!rec.url){
     f.result={ok:false, msg:"Add the MCP address first — the Streamable HTTP address, usually ending in /mcp."};
+    return renderPluginForm();
+  }
+  if((rec.headersText||"").length>PLUGIN_HEADERS_MAX){
+    f.result={ok:false, msg:"Those extra headers are "+
+      rec.headersText.length+" characters — Prizora keeps at most "+
+      PLUGIN_HEADERS_MAX+", and it will not trim them silently "+
+      "into a wrong secret. Shorten them, then save again."};
     return renderPluginForm();
   }
   var badHeaders=parseExtraHeaders(rec.headersText).bad;
@@ -14671,6 +14996,7 @@ document.addEventListener("visibilitychange", ()=>{
   if(document.hidden) save();          /* drafts, always */
   else {
     if(secretStatus==="unavailable") initSecrets();
+    mergePendingTavily(storageBackend, DB, save);
     syncAssistantChats();   /* chats the dialog had while we were away */
     resumeUpdateAfterSettings();        /* back from Android's install setting */
     /* A process can live for days (0.6.0): checking only at page load
@@ -14912,24 +15238,66 @@ document.addEventListener("click", function(e){
       storageNotice=null; renderStorageBanner(); break;
     case "storage-rebuild": {
       if(!storageBackend || stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
-      /* Keep an unreadable core before it becomes the .bak. */
-      var badCore = storageBackend.read("core.json");
-      if(badCore!=null && storageBackend.size("recovery/core-corrupt.json")<0){
-        try{ JSON.parse(badCore); }
-        catch(e){ storageBackend.write("recovery/core-corrupt.json", badCore); }
-      }
-      var cache2 = {hashes:{}};
-      if(writeDbFiles(storageBackend, DB, cache2, {secrets:secretVault}).ok &&
-         verifyDbFiles(storageBackend, DB, secretVault)){
-        storageMode="native"; storageCache=cache2; storageNotice=null;
-        setStorageError(null); renderStorageBanner();
-        backupUi.done="Your chats now live in the bigger file storage, verified by reading them back. The old copy is kept below until you delete it.";
-        backupUi.error="";
-      } else {
-        storageBackend.del("core.json"); storageBackend.del("core.json.bak");
-        backupUi.error="The move still couldn't be verified, so nothing was changed. Free some space on the phone and try again.";
-      }
-      renderSettings(); break; }
+      var doRebuild = function(){
+        /* Keep an unreadable core -- unparseable OR parseable but
+           the wrong shape -- before it becomes the .bak (0.99.14). */
+        var priorCore = storageBackend.read("core.json");
+        var priorBak = storageBackend.read("core.json.bak");
+        [priorCore, priorBak].forEach(function(text){
+          if(text==null) return;
+          var usable = false;
+          try{ usable = isCoreShape(JSON.parse(text)); }catch(e){}
+          if(!usable) preserveRecoveryCore(storageBackend, text);
+        });
+        var cache2 = {hashes:{}};
+        if(writeDbFiles(storageBackend, DB, cache2, {secrets:secretVault}).ok &&
+           verifyDbFiles(storageBackend, DB, secretVault)){
+          storageMode="native"; storageCache=cache2; storageNotice=null;
+          storageHealth.preserveChatFiles=[];
+          setStorageError(null); renderStorageBanner();
+          backupUi.done="Your chats now live in the bigger file storage, verified by reading them back. The old copy is kept below until you delete it.";
+          backupUi.error="";
+        } else {
+          /* Never delete a core this rebuild did not create
+             (0.99.14): put back exactly what was there, and only
+             remove files that did not exist before. */
+          if(priorCore!=null) storageBackend.write("core.json", priorCore);
+          else storageBackend.del("core.json");
+          if(priorBak!=null) storageBackend.write("core.json.bak", priorBak);
+          else storageBackend.del("core.json.bak");
+          backupUi.error="The move still couldn't be verified, so nothing was changed. Free some space on the phone and try again.";
+        }
+        renderSettings();
+      };
+      /* Sweeping unnamed chat files is deleting chats this
+         database does not name -- after a recovery they may be
+         the only copy, so it needs a plain yes first (0.99.14). */
+      var unnamed = unnamedChatFiles(storageBackend, DB)
+        .filter(function(n){
+          return storageHealth.preserveChatFiles.indexOf(n)<0; });
+      var preserved = unnamedChatFiles(storageBackend, DB)
+        .filter(function(n){
+          return storageHealth.preserveChatFiles.indexOf(n)>=0; });
+      if(unnamed.length || preserved.length){
+        overlay={kind:"confirm", title:"Move to bigger storage?",
+          yes:"Move and delete them",
+          msg:"There "+(unnamed.length+preserved.length===1
+            ? "is 1 chat file" : "are "+(unnamed.length+preserved.length)+
+              " chat files")+" on this phone that your current "+
+            "chats do not name. Moving will delete "+
+            (unnamed.length+preserved.length===1 ? "it" : "them")+
+            " (and the backup copy of each). If Prizora recovered "+
+            "from damaged storage, one of those files may be the "+
+            "only copy of a chat — export a backup first if you "+
+            "are not sure.",
+          run:function(){
+            renderOverlay();
+            storageHealth.preserveChatFiles=[];
+            doRebuild();
+          }};
+        renderOverlay();
+      } else doRebuild();
+      break; }
     case "backup-keys":
       backupUi.keys=t.getAttribute("data-v"); backupUi.error=""; renderSettings(); break;
     case "backup-export": case "backup-share": {
@@ -14983,7 +15351,7 @@ document.addEventListener("click", function(e){
       if(stream || busyTask){ toast("Wait for the current reply or condense to finish first"); break; }
       var snap = preImportText(), parsed = null;
       try{ parsed = JSON.parse(snap||"null"); }catch(e){}
-      var valid = parsed && validateBackup(openBackupSecrets(parsed));
+      var valid = parsed && validateBackup(openBackupSecrets(parsed, true));
       if(!valid || !valid.ok){ backupUi.error="The safety copy couldn't be read, so nothing was changed."; renderSettings(); break; }
       overlay={kind:"confirm", title:"Undo the last import?", yes:"Put it back",
         msg:"Prizora will go back to the safety copy taken just before the last import. Changes made since the import will be lost.",
@@ -15742,6 +16110,7 @@ if(window.visualViewport){
   window.visualViewport.addEventListener("resize", fit); fit();
 }
 initTTS();
+mergePendingTavily(storageBackend, DB, save);
 syncAssistantChats({quiet:true});
 migrateSecretsAtRest();
 renderStorageBanner();
