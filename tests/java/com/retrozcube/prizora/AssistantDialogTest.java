@@ -355,6 +355,43 @@ public class AssistantDialogTest {
                 && AssistantCore.friendlyHttpError(429, "").contains("rate-limiting")
                 && AssistantCore.friendlyHttpError(302, "").contains("Nothing was sent"),
                 "failures in plain words, redirects included");
+        // Batch 4: error shapes, refusal, reasoning_details, redact.
+        AssistantCore.SseParser shapes = new AssistantCore.SseParser();
+        java.util.List<AssistantCore.Event> shapeEvents = shapes.push(
+                "data: {\"choices\":[{\"delta\":{\"refusal\":\"I cannot help.\","
+                + "\"reasoning_details\":[{\"text\":\"thinking bits\"}]}}]}\n"
+                + "data: {\"error\":[{\"msg\":\"array boom\"}]}\n");
+        ok(shapeEvents.size() == 2
+                && shapeEvents.get(0).content.contains("I cannot help")
+                && shapeEvents.get(0).reasoning.contains("thinking bits")
+                && "array boom".equals(shapeEvents.get(1).message),
+                "batch4: refusal visible, reasoning_details, array error");
+        String red = AssistantCore.redactSecrets(
+                "{\"x-api-key\":\"fakevalue123\"} BSAfakebravekey123456 "
+                + "Authorization: Basic ZmFrZTpmYWtl "
+                + "X-Subscription-Token: samplevalue", 500);
+        ok(!red.contains("fakevalue123") && !red.contains("BSAfake")
+                && !red.contains("ZmFrZTpmYWtl"),
+                "batch4: Brave/Basic/JSON/header secrets hidden");
+        // Batch 4: SSE line cap + accumulate interleave/caps.
+        AssistantCore.SseParser flood = new AssistantCore.SseParser();
+        flood.push(new String(new char[1100000]).replace('\0', 'x'));
+        java.util.List<AssistantCore.Event> after = flood.push(
+                "\ndata: {\"choices\":[{\"delta\":{\"content\":\"alive\"}}]}\n");
+        ok(after.size() == 1 && "alive".equals(after.get(0).content),
+                "batch4: endless SSE line dropped, parser lives");
+        AssistantCore.SseParser inter = new AssistantCore.SseParser();
+        inter.push("data: {\"choices\":[{\"delta\":{\"tool_calls\":"
+                + "[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"alpha\",\"arguments\":\"A\"}},"
+                + "{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"beta\",\"arguments\":\"B\"}}]}}]}\n"
+                + "data: {\"choices\":[{\"delta\":{\"tool_calls\":"
+                + "[{\"function\":{\"arguments\":\"2\"}}]}}]}\n"
+                + "data: {\"choices\":[{\"delta\":{\"tool_calls\":"
+                + "[{\"id\":\"c1\",\"function\":{\"arguments\":\"1\"}}]}}]}\n");
+        ok(inter.toolCalls().size() == 2
+                && "A1".equals(inter.toolCalls().get(0).arguments)
+                && "B2".equals(inter.toolCalls().get(1).arguments),
+                "batch4: interleaved fragments land on the right call");
         ok(AssistantCore.waitingHint(30000, true).contains("loading the model")
                 && AssistantCore.waitingHint(2000, true).isEmpty(),
                 "a slow local switch is explained, not silent");
@@ -1103,6 +1140,34 @@ public class AssistantDialogTest {
         ok(AssistantSearch.contextText("q", huge, "Searched")
                         .length() <= 10000,
                 "context budget tail-drops whole sources");
+        // Batch 4: rewrite digits, citation cap, tail honesty.
+        ok("2027 player return timeline".equals(AssistantSearch.cleanRewrite(
+                        "2027 player return timeline", "fallback"))
+                && "player return timeline".equals(AssistantSearch.cleanRewrite(
+                        "1. player return timeline", "fallback")),
+                "batch4: rewrite keeps leading year, strips enumeration");
+        java.util.List<AssistantSearch.Source> capped =
+                new java.util.ArrayList<AssistantSearch.Source>();
+        AssistantSearch.Source one = new AssistantSearch.Source(
+                "One", "https://one.example");
+        one.num = 1; capped.add(one);
+        AssistantSearch.Source over = new AssistantSearch.Source(
+                "Overflow", "https://over.example");
+        over.num = -1; capped.add(over);
+        AssistantSearch.ContextInfo capInfo =
+                new AssistantSearch.ContextInfo();
+        String capText = AssistantSearch.contextText(
+                "q", capped, "Searched with Tavily", 10000, capInfo);
+        ok(capText.contains("1. One") && !capText.contains("Overflow")
+                && capInfo.omitted == 1 && capText.contains("left out"),
+                "batch4: uncitable source omitted, never renumbered");
+        AssistantSearch.ContextInfo hugeInfo =
+                new AssistantSearch.ContextInfo();
+        String hugeText = AssistantSearch.contextText(
+                "q", huge, "Searched", 10000, hugeInfo);
+        ok(hugeText.length() <= 10000 && !hugeInfo.dropped.isEmpty()
+                && hugeText.contains("Do not cite a source number beyond"),
+                "batch4: tail drop named, kept/dropped reported");
         ok(AssistantSearch.verifyInstruction("service-tool")
                         .contains("not provided by the")
                 && AssistantSearch.verifyInstruction("unsloth")

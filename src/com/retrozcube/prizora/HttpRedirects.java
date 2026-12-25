@@ -24,13 +24,13 @@ import java.util.Map;
  *
  *   - At most {@link #MAX_REDIRECTS} hops, http/https only, never to an
  *     address with embedded credentials.
- *   - Same origin (or an http-to-https upgrade of the same host): the
- *     request is resent as it was. 301/302/307/308 keep the method and
- *     the body -- this bridge talks to APIs, not web forms, so the
- *     browser habit of turning a 301/302 POST into a GET would only
- *     lose the JSON-RPC request an MCP server just moved. RFC 9110
- *     allows keeping it; 307/308 require it. 303 is the one status that
- *     means "ask again with GET", and it drops the body.
+ *   - Same origin (or an http-to-https upgrade of the same host):
+ *     only 307/308 resend a body -- they are the statuses that mean
+ *     "same request, new address" (an MCP /mcp to /mcp/ move). A
+ *     301/302 answering a POST is NOT resent (batch 4): resending a
+ *     non-idempotent tool call because a server said "moved" can run
+ *     it twice, so the redirect response is returned and the caller
+ *     says the address moved. 301/302/303 without a body become GET.
  *   - Anywhere else, a GET/HEAD may follow, but only with public
  *     headers: Accept, Accept-Encoding and User-Agent survive, and
  *     everything else -- Authorization, every custom auth header, the
@@ -155,8 +155,19 @@ final class HttpRedirects {
                     && scheme.equals("http")) {
                 return conn;
             }
+            boolean hadBody = payload != null && payload.length > 0
+                    && !verb.equals("GET") && !verb.equals("HEAD");
+            if ((status == 301 || status == 302) && hadBody) {
+                // Never resend a body on a plain "moved" (batch 4).
+                return conn;
+            }
             String nextVerb = methodAfter(status, verb);
             boolean trusted = trustedRedirect(current, next);
+            if (!trusted) {
+                // A token in the redirect address itself does not
+                // travel to a different server either (batch 4).
+                next = withoutSensitiveQuery(next);
+            }
             if (!trusted && !nextVerb.equals("GET") && !nextVerb.equals("HEAD")) {
                 // A body never crosses to a different server on the first
                 // server's say-so. The caller reports the move plainly.
@@ -180,13 +191,40 @@ final class HttpRedirects {
                 || status == 307 || status == 308;
     }
 
-    /** 303 means GET (HEAD stays HEAD); everything else keeps its method. */
+    /** 301/302/303 mean GET for a bodiless request (HEAD stays
+     *  HEAD); 307/308 keep the method. A 301/302 WITH a body is
+     *  refused in execute() before this is consulted. */
     static String methodAfter(int status, String method) {
         String verb = method.toUpperCase(Locale.US);
-        if (status == 303 && !verb.equals("HEAD")) {
+        if ((status == 301 || status == 302 || status == 303)
+                && !verb.equals("HEAD")) {
             return "GET";
         }
         return verb;
+    }
+
+    /** Sensitive query values stripped, the rest kept: a redirect
+     *  to another server must not carry api_key/token/etc. that the
+     *  first server put in the address. */
+    static URL withoutSensitiveQuery(URL url) {
+        String q = url.getQuery();
+        if (q == null || q.length() == 0) return url;
+        StringBuilder kept = new StringBuilder();
+        for (String part : q.split("&")) {
+            String key = part.split("=", 2)[0].toLowerCase(Locale.US);
+            if (key.matches("api[_-]?key|key|token|access[_-]?token"
+                    + "|auth|secret|password|credential")) {
+                continue;
+            }
+            if (kept.length() > 0) kept.append('&');
+            kept.append(part);
+        }
+        try {
+            return new URL(url.getProtocol(), url.getHost(), url.getPort(),
+                    url.getPath() + (kept.length() > 0 ? "?" + kept : ""));
+        } catch (Exception e) {
+            return url;
+        }
     }
 
     private static int effectivePort(URL url) {

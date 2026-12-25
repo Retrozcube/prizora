@@ -67,6 +67,9 @@ public class HttpRedirectsTest {
         if (path.equals("/see-other")) return new Answer(303, "/plain", null);
         if (path.equals("/plain")) return new Answer(200, null, "plain");
         if (path.equals("/away-get")) return new Answer(302, BASE_B + "/landed", null);
+        if (path.equals("/away-token")) {
+            return new Answer(302, BASE_B + "/landed?api_key=fakevalue123&read_only=true", null);
+        }
         if (path.equals("/away-post")) return new Answer(307, BASE_B + "/landed", null);
         if (path.equals("/away-303")) return new Answer(303, BASE_B + "/landed", null);
         if (path.equals("/loop")) return new Answer(307, "/loop", null);
@@ -99,7 +102,8 @@ public class HttpRedirectsTest {
             if (answer == null) {
                 Seen s = new Seen();
                 s.method = getRequestMethod();
-                s.path = url.getPath();
+                s.path = url.getPath() + (url.getQuery() == null
+                        ? "" : "?" + url.getQuery());
                 s.body = new String(sent.toByteArray(), UTF8);
                 for (Map.Entry<String, List<String>> h
                         : getRequestProperties().entrySet()) {
@@ -167,12 +171,13 @@ public class HttpRedirectsTest {
                 && "extra-header-secret".equals(landed.headers.get("x-custom-whatever")),
                 "same origin keeps the token, session and extra headers");
 
-        /* 302 from an API server keeps the POST too (no form habit) */
+        /* 301/302 with a body is never resent (batch 4): a plain
+           "moved" must not run a non-idempotent call twice. */
+        int firstBefore302 = first.size();
         c = send("POST", BASE_A + "/moved302", rpc);
-        landed = first.get(first.size() - 1);
-        ok(c.getResponseCode() == 200 && landed.method.equals("POST")
-                && landed.body.equals(rpc),
-                "302 POST to the same server is not turned into a bodiless GET");
+        ok(c.getResponseCode() == 302
+                && first.size() == firstBefore302 + 1,
+                "302 POST is returned, not resent to the new address");
 
         /* 303 is the one that means GET */
         c = send("POST", BASE_A + "/see-other", rpc);
@@ -196,6 +201,15 @@ public class HttpRedirectsTest {
         ok(away.headers.get("accept") != null
                 && away.headers.get("user-agent") != null,
                 "public headers still travel");
+
+        /* Cross-server redirect address token stripped (batch 4) */
+        otherBefore = other.size();
+        c = send("GET", BASE_A + "/away-token", null);
+        away = other.get(other.size() - 1);
+        ok(c.getResponseCode() == 200 && other.size() == otherBefore + 1
+                && !away.path.contains("fakevalue123")
+                && away.path.contains("read_only=true"),
+                "sensitive query token stripped cross-server, plain params kept");
 
         /* Cross-server POST: refused whole, body included */
         otherBefore = other.size();

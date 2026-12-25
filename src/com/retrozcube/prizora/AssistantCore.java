@@ -944,11 +944,128 @@ final class AssistantCore {
      * error mid-stream. Tool and search frames are not a reply and
      * are passed over -- the dialog asked for neither.
      */
+
+    /* Provider error/refusal/reasoning shapes (batch 4), the app's
+       normalization in small: nested/array/detail errors, refusal
+       as visible text, reasoning_details arrays. */
+    static String providerErrorText(Object v) { return providerErrorText(v, 0); }
+    private static String providerErrorText(Object v, int depth) {
+        if (v == null || depth > 5) return "";
+        if (v instanceof String) return ((String) v).trim();
+        if (v instanceof Number || v instanceof Boolean) return String.valueOf(v);
+        List<Object> arr = AssistantJson.array(v);
+        if (arr != null) {
+            for (Object item : arr) {
+                String t = providerErrorText(item, depth + 1);
+                if (t.length() > 0) return t;
+            }
+            return "";
+        }
+        Map<String, Object> m = AssistantJson.object(v);
+        if (m != null) {
+            for (String k : new String[]{"message", "detail", "msg",
+                    "error", "reason", "description"}) {
+                if (m.containsKey(k)) {
+                    String t = providerErrorText(m.get(k), depth + 1);
+                    if (t.length() > 0) return t;
+                }
+            }
+            if (m.containsKey("code")) return providerErrorText(m.get("code"), depth + 1);
+            Object type = m.get("type");
+            if (type != null && String.valueOf(type).matches(
+                    "(?i).*(error|refusal|invalid|rate|quota|overload).*")) {
+                return String.valueOf(type);
+            }
+        }
+        return "";
+    }
+
+    static String reasoningDetailsText(Object v) {
+        return reasoningDetailsText(v, 0);
+    }
+    private static String reasoningDetailsText(Object v, int depth) {
+        if (v == null || depth > 4) return "";
+        if (v instanceof String) return (String) v;
+        List<Object> arr = AssistantJson.array(v);
+        if (arr != null) {
+            StringBuilder out = new StringBuilder();
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            for (Object item : arr) {
+                String t = reasoningDetailsText(item, depth + 1);
+                if (t.length() > 0 && seen.add(t)) out.append(t);
+            }
+            return out.toString();
+        }
+        Map<String, Object> m = AssistantJson.object(v);
+        if (m != null) {
+            for (String k : new String[]{"text", "summary", "content",
+                    "reasoning", "thinking"}) {
+                if (m.containsKey(k)) {
+                    String t = reasoningDetailsText(m.get(k), depth + 1);
+                    if (t.length() > 0) return t;
+                }
+            }
+        }
+        return "";
+    }
+
+    static String refusalTextOf(Map<String, Object> d) {
+        if (d == null) return "";
+        String out = providerErrorText(d.get("refusal"));
+        if (out.length() > 0) return out;
+        List<Object> parts = AssistantJson.array(d.get("content"));
+        if (parts != null) {
+            StringBuilder b = new StringBuilder();
+            for (Object part : parts) {
+                Map<String, Object> m = AssistantJson.object(part);
+                if (m != null && orEmpty(AssistantJson.string(m, "type"))
+                        .toLowerCase(Locale.US).contains("refusal")) {
+                    Object v = m.get("refusal") != null ? m.get("refusal")
+                            : m.get("text") != null ? m.get("text") : m.get("content");
+                    b.append(providerErrorText(v));
+                }
+            }
+            return b.toString();
+        }
+        return "";
+    }
+
+    /** {content incl. refusal, reasoning incl. reasoning_details}. */
+    static String[] deltaTextOf(Map<String, Object> d) {
+        if (d == null) return new String[]{"", ""};
+        String content = contentText(d.get("content"));
+        String refusal = refusalTextOf(d);
+        if (refusal.length() > 0 && !content.contains(refusal)) {
+            content += refusal;
+        }
+        String reasoning = firstString(d, "reasoning_content",
+                "reasoning", "thinking");
+        if (reasoning.length() == 0) {
+            for (String k : new String[]{"reasoning_content", "reasoning", "thinking"}) {
+                reasoning = reasoningDetailsText(d.get(k));
+                if (reasoning.length() > 0) break;
+            }
+        }
+        String details = reasoningDetailsText(d.get("reasoning_details"));
+        if (details.length() > 0 && !reasoning.contains(details)
+                && !details.contains(reasoning)) {
+            reasoning += details;
+        } else if (details.length() > 0 && reasoning.length() == 0) {
+            reasoning = details;
+        }
+        return new String[]{content, reasoning};
+    }
+
     static final class SseParser {
         private final StringBuilder buffer = new StringBuilder();
         // tool_calls arrive as fragments keyed by index, as in the app.
         private final java.util.TreeMap<Integer, ToolCall> calls =
                 new java.util.TreeMap<Integer, ToolCall>();
+        private final java.util.Map<String, Integer> byId =
+                new java.util.HashMap<String, Integer>();
+        private int lastKey = -1;
+        private int argChars = 0;
+        private static final int MAX_LINE = 1000000;
 
         List<ToolCall> toolCalls() {
             List<ToolCall> out = new ArrayList<ToolCall>();
@@ -969,35 +1086,90 @@ final class AssistantCore {
                 if (d == null) {
                     continue;
                 }
+                Map<String, Object> f = AssistantJson.object(d.get("function"));
+                String id = AssistantJson.string(d, "id");
+                String fragName = f == null ? null
+                        : AssistantJson.string(f, "name");
                 Object idx = d.get("index");
-                int key = idx instanceof Number
-                        ? ((Number) idx).intValue() : at;
+                int key;
+                /* Interleaving (batch 4), as in the app: known id
+                   wins, a bare fragment continues the last call,
+                   explicit index still wins over both. */
+                if (idx instanceof Number) {
+                    key = Math.max(0, Math.min(63, ((Number) idx).intValue()));
+                } else if (id != null && byId.containsKey(id)) {
+                    key = byId.get(id).intValue();
+                } else if (id != null && calls.containsKey(Integer.valueOf(at))
+                        && calls.get(Integer.valueOf(at)).id.length() > 0
+                        && !calls.get(Integer.valueOf(at)).id.equals(id)) {
+                    key = freshKey();
+                } else if (id == null && fragName == null && lastKey >= 0
+                        && calls.containsKey(Integer.valueOf(lastKey))) {
+                    key = lastKey;
+                } else if (id == null && fragName != null && lastKey >= 0
+                        && calls.containsKey(Integer.valueOf(lastKey))
+                        && calls.get(Integer.valueOf(lastKey)).name.length() > 0
+                        && !fragName.startsWith(calls.get(Integer.valueOf(lastKey)).name)
+                        && !calls.get(Integer.valueOf(lastKey)).name.startsWith(fragName)
+                        && calls.get(Integer.valueOf(lastKey)).arguments.length() > 0) {
+                    key = freshKey();
+                } else {
+                    key = Math.max(0, Math.min(63, at));
+                }
+                if (key < 0) continue;
                 ToolCall cur = calls.get(Integer.valueOf(key));
                 if (cur == null) {
+                    if (calls.size() >= 64) continue;
                     cur = new ToolCall();
                     calls.put(Integer.valueOf(key), cur);
                 }
-                String id = AssistantJson.string(d, "id");
                 if (id != null && id.length() > 0) {
-                    cur.id = id;
+                    cur.id = id.length() > 200 ? id.substring(0, 200) : id;
+                    byId.put(cur.id, Integer.valueOf(key));
                 }
-                Map<String, Object> f = AssistantJson.object(d.get("function"));
                 if (f != null) {
-                    String name = AssistantJson.string(f, "name");
-                    if (name != null && name.length() > 0) {
+                    if (fragName != null && fragName.length() > 0) {
                         cur.name = cur.name.length() == 0
-                                || name.startsWith(cur.name) ? name
-                                : cur.name.startsWith(name) ? cur.name
-                                : cur.name + name;
+                                || fragName.startsWith(cur.name) ? fragName
+                                : cur.name.startsWith(fragName) ? cur.name
+                                : cur.name + fragName;
+                        if (cur.name.length() > 200) {
+                            cur.name = cur.name.substring(0, 200);
+                        }
                     }
                     Object args = f.get("arguments");
                     if (args instanceof String) {
-                        cur.arguments += (String) args;
+                        addArguments(cur, (String) args);
                     } else if (args != null) {
-                        cur.arguments = AssistantJson.write(args);
+                        String whole = AssistantJson.write(args);
+                        argChars -= cur.arguments.length();
+                        cur.arguments = whole.length() > 200000
+                                ? whole.substring(0, 200000) : whole;
+                        argChars += cur.arguments.length();
                     }
                 }
+                Object direct = d.get("arguments");
+                if (direct instanceof String
+                        && (f == null || f.get("arguments") == null)) {
+                    addArguments(cur, (String) direct);
+                }
+                lastKey = key;
             }
+        }
+
+        private int freshKey() {
+            for (int i = 0; i < 64; i++) {
+                if (!calls.containsKey(Integer.valueOf(i))) return i;
+            }
+            return -1;
+        }
+
+        private void addArguments(ToolCall cur, String add) {
+            int room = Math.max(0, Math.min(
+                    200000 - cur.arguments.length(), 400000 - argChars));
+            String take = add.length() > room ? add.substring(0, room) : add;
+            cur.arguments += take;
+            argChars += take.length();
         }
 
         List<Event> push(String chunk) {
@@ -1007,14 +1179,18 @@ final class AssistantCore {
             while ((idx = indexOf(buffer, '\n')) >= 0) {
                 String line = buffer.substring(0, idx);
                 buffer.delete(0, idx + 1);
-                line(line, events);
+                if (line.length() <= MAX_LINE) line(line, events);
             }
+            /* Hostile endless line (batch 4): drop it, as in the app,
+               instead of growing the buffer without limit. */
+            if (buffer.length() > MAX_LINE) buffer.setLength(0);
             return events;
         }
 
         List<Event> flush() {
             List<Event> events = new ArrayList<Event>();
-            if (buffer.toString().trim().length() > 0) {
+            if (buffer.length() <= MAX_LINE
+                    && buffer.toString().trim().length() > 0) {
                 line(buffer.toString(), events);
             }
             buffer.setLength(0);
@@ -1063,18 +1239,15 @@ final class AssistantCore {
             if (j == null) {
                 return;
             }
-            if (j.get("error") != null) {
+            String errText = providerErrorText(j.get("error"));
+            if (errText.length() == 0 && firstChoice(j) == null) {
+                errText = providerErrorText(j.containsKey("detail")
+                        ? j.get("detail") : j.get("message"));
+            }
+            if (errText.length() > 0) {
                 Event e = new Event();
                 e.type = "error";
-                Map<String, Object> err = AssistantJson.object(j.get("error"));
-                String message = err == null ? null
-                        : AssistantJson.string(err, "message");
-                if (message == null && err != null) {
-                    Object code = err.get("code");
-                    message = code == null ? null : String.valueOf(code);
-                }
-                e.message = redactSecrets(message == null
-                        ? String.valueOf(j.get("error")) : message, 500);
+                e.message = redactSecrets(errText, 500);
                 events.add(e);
                 return;
             }
@@ -1085,9 +1258,9 @@ final class AssistantCore {
                     d = AssistantJson.object(choice.get("message"));
                 }
                 if (d != null) {
-                    String content = contentText(d.get("content"));
-                    String reasoning = firstString(d, "reasoning_content",
-                            "reasoning", "thinking");
+                    String[] dt = deltaTextOf(d);
+                    String content = dt[0];
+                    String reasoning = dt[1];
                     if (content.length() > 0 || reasoning.length() > 0) {
                         Event e = new Event();
                         e.type = "delta";
@@ -1188,6 +1361,13 @@ final class AssistantCore {
         for (Object part : parts) {
             Map<String, Object> m = AssistantJson.object(part);
             if (m != null) {
+                if (orEmpty(AssistantJson.string(m, "type"))
+                        .toLowerCase(Locale.US).contains("refusal")) {
+                    Object v = m.get("refusal") != null ? m.get("refusal")
+                            : m.get("text") != null ? m.get("text") : m.get("content");
+                    out.append(providerErrorText(v));
+                    continue;
+                }
                 String text = AssistantJson.string(m, "text");
                 if (text == null) {
                     text = AssistantJson.string(m, "content");
@@ -1237,8 +1417,8 @@ final class AssistantCore {
             if (d == null) {
                 return new String[]{"", "", ""};
             }
-            return new String[]{contentText(d.get("content")),
-                    firstString(d, "reasoning_content", "reasoning", "thinking"),
+            String[] dt = deltaTextOf(d);
+            return new String[]{dt[0], dt[1],
                     orEmpty(AssistantJson.string(choice, "finish_reason"))};
         } catch (Exception e) {
             return new String[]{"", "", ""};
@@ -1250,13 +1430,18 @@ final class AssistantCore {
 
     static String redactSecrets(String text, int max) {
         String s = orEmpty(text);
-        s = s.replaceAll("\\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx)[-_A-Za-z0-9]{6,}\\b",
+        s = s.replaceAll("(?i)([\"'](?:api[_-]?key|x-api-key|x-subscription-token|access[_-]?token|auth[_-]?token|token|secret|password|authorization)[\"']\\s*:\\s*[\"'])[^\"']*([\"'])",
+                        "$1[key hidden]$2")
+                .replaceAll("\\bBSA[A-Za-z0-9_-]{10,}\\b", "[key hidden]")
+                .replaceAll("\\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx)[-_A-Za-z0-9]{6,}\\b",
                         "[key hidden]")
                 .replaceAll("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]{6,}",
                         "Bearer [key hidden]")
-                .replaceAll("(?i)([?&](?:api[_-]?key|key|token|access[_-]?token|secret|password)=)[^&\\s\"']+",
+                .replaceAll("(?i)\\bBasic\\s+[A-Za-z0-9+/=_-]{8,}",
+                        "Basic [key hidden]")
+                .replaceAll("(?i)([?&](?:api[_-]?key|key|token|access[_-]?token|secret|password|auth)=)[^&\\s\"']+",
                         "$1[key hidden]")
-                .replaceAll("(?i)\\b(api[_-]?key|access[_-]?token|secret|password)(\\s*[:=]\\s*)[\"']?[^\\s\"',;]{6,}",
+                .replaceAll("(?i)\\b(x-api-key|x-subscription-token|authorization|api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password)(\\s*[:=]\\s*)[\"']?[^\\s\"',;]{4,}",
                         "$1$2[key hidden]")
                 .replaceAll("\\b[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b",
                         "[token hidden]");
@@ -1307,18 +1492,10 @@ final class AssistantCore {
             Map<String, Object> j = AssistantJson.object(
                     AssistantJson.parse(orEmpty(bodyText)));
             if (j != null) {
-                Map<String, Object> err = AssistantJson.object(j.get("error"));
-                if (err != null) {
-                    detail = orEmpty(AssistantJson.string(err, "message"));
-                    if (detail.length() == 0 && err.get("code") != null) {
-                        detail = String.valueOf(err.get("code"));
-                    }
-                }
+                detail = providerErrorText(j.get("error"));
                 if (detail.length() == 0) {
-                    Object m = j.get("message") != null
-                            ? j.get("message") : j.get("detail");
-                    detail = m == null ? "" : m instanceof String
-                            ? (String) m : AssistantJson.write(m);
+                    detail = providerErrorText(j.containsKey("detail")
+                            ? j.get("detail") : j.get("message"));
                 }
             }
         } catch (Exception e) {

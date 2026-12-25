@@ -44,6 +44,7 @@ final class AssistantModelClient {
 
     static final class Result {
         boolean cancelled;
+        boolean timedOut;
         boolean capped;
         boolean droppedOptional;
         String error;
@@ -53,6 +54,26 @@ final class AssistantModelClient {
     }
 
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
+    /* Whole-reply deadline (batch 4): per-socket timeouts alone
+       stack across rewrite + searches + rounds without limit.
+       Timeout is distinct from the user stopping the pill. */
+    private volatile long deadlineMs = 0;
+    private final AtomicBoolean timedOut = new AtomicBoolean(false);
+    long totalTimeoutMsForTest = 0;
+
+    private boolean pastDeadline() {
+        if (deadlineMs > 0 && System.currentTimeMillis() > deadlineMs
+                && !cancelled.get()) {
+            if (timedOut.compareAndSet(false, true)) {
+                HttpURLConnection conn = live;
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) { }
+                }
+            }
+            return true;
+        }
+        return timedOut.get();
+    }
     private volatile HttpURLConnection live;
     /** Tests substitute simulated servers; the phone never does. */
     HttpRedirects.Opener opener;
@@ -96,6 +117,9 @@ final class AssistantModelClient {
                 boolean voice, boolean searchOn, String phoneContext,
                 Listener listener) {
         Result result = new Result();
+        long totalMs = totalTimeoutMsForTest > 0 ? totalTimeoutMsForTest
+                : voice ? 5L * 60 * 1000 : 15L * 60 * 1000;
+        deadlineMs = System.currentTimeMillis() + totalMs;
         // Search config frozen at entry (0.99.14): kind, key and
         // address as they were when the reply started. Parsing and
         // counting answer to the snapshot, never to a config that
@@ -114,6 +138,9 @@ final class AssistantModelClient {
         String searchNote = null;
         String serviceLabel = null;
         int searchRounds = 0;
+        int searchContextUsed = 0;
+        java.util.List<String> gatheredContexts =
+                new java.util.ArrayList<String>();
         java.util.Set<String> searchedQueries =
                 new java.util.HashSet<String>();
         if (searchOn) {
@@ -182,10 +209,22 @@ final class AssistantModelClient {
                     searchedQueries.add(query.toLowerCase(
                             java.util.Locale.US).replaceAll("[^\\p{L}\\p{N}]+", " ").trim());
                     if (!found.isEmpty()) {
-                        msg.sources.addAll(found);
-                        msg.searchLabel = route.label;
+                        for (int i = 0; i < found.size(); i++) {
+                            found.get(i).num = i + 1;
+                        }
+                        AssistantSearch.ContextInfo info =
+                                new AssistantSearch.ContextInfo();
                         searchContext = AssistantSearch.contextText(
-                                query, found, route.label);
+                                query, found, route.label,
+                                AssistantSearch.CONTEXT_MAX, info);
+                        searchContextUsed += searchContext.length();
+                        gatheredContexts.add(searchContext);
+                        for (AssistantSearch.Source src : found) {
+                            if (info.kept.contains(Integer.valueOf(src.num))) {
+                                msg.sources.add(src);
+                            }
+                        }
+                        msg.searchLabel = route.label;
                     } else {
                         searchNote = route.label.replace("Searched", "Search")
                                 + " found nothing, so this answer is from the model alone.";
@@ -243,6 +282,12 @@ final class AssistantModelClient {
            billing a model request each round. */
         int rounds = 0;
         while (true) {
+            if (pastDeadline()) {
+                result.timedOut = true;
+                result.note = "The server took too long, so Prizora "
+                        + "stopped waiting.";
+                break;
+            }
             if (++rounds > 12) {
                 result.note = "The model kept asking to search, so "
                         + "Prizora stopped it there.";
@@ -273,10 +318,15 @@ final class AssistantModelClient {
                                 : "");
                 return result;
             }
-            if (attempt.cancelled || cancelled.get()) {
-                result.cancelled = !attempt.capped;
+            if (attempt.cancelled || cancelled.get() || timedOut.get()) {
+                result.timedOut = timedOut.get() && !cancelled.get();
+                result.cancelled = !attempt.capped && !result.timedOut;
                 result.capped = attempt.capped;
                 result.finishReason = attempt.finishReason;
+                if (result.timedOut) {
+                    result.note = "The server took too long, so Prizora "
+                            + "stopped waiting.";
+                }
                 break;
             }
             if (AssistantCore.isContextOverflow(attempt.status, attempt.text)
@@ -300,13 +350,33 @@ final class AssistantModelClient {
                 continue;
             }
             if ((attempt.status == 400 || attempt.status == 422)
-                    && searchTool && !toolsDropped && extra.isEmpty()
+                    && searchTool && !toolsDropped
                     && msg.content.length() == contentBefore) {
-                // This model/provider won't take client tools: the
-                // pre-search results already ride the turn, so drop
-                // the tool and answer from those, silently.
+                // This model/provider won't take client tools (batch
+                // 4 flatten fallback): drop the tool and answer from
+                // the gathered search snippets, flattened into one
+                // plain user message when tool rounds already ran --
+                // never lose the results, never resend tool messages
+                // the provider just refused.
                 toolsDropped = true;
                 msg.reasoning = "";
+                if (!extra.isEmpty()) {
+                    extra = new java.util.ArrayList<Object>();
+                    if (!gatheredContexts.isEmpty()) {
+                        java.util.Map<String, Object> flat =
+                                new java.util.LinkedHashMap<String, Object>();
+                        flat.put("role", "user");
+                        StringBuilder b = new StringBuilder(
+                                "[Prizora: web search results gathered before "
+                                + "the provider refused search tools. Answer "
+                                + "from these and what you know.]");
+                        for (String ctxText : gatheredContexts) {
+                            b.append("\n\n").append(ctxText);
+                        }
+                        flat.put("content", b.toString());
+                        extra.add(flat);
+                    }
+                }
                 continue;
             }
             if (attempt.status >= 200 && attempt.status < 300
@@ -319,8 +389,10 @@ final class AssistantModelClient {
                         attempt.toolCalls.size() > 4
                         ? attempt.toolCalls.subList(0, 4)
                         : attempt.toolCalls;
+                int droppedCalls = attempt.toolCalls.size() - calls.size();
                 for (AssistantCore.ToolCall call : calls) {
-                    if (call.id == null || call.id.length() == 0
+                    if (call.id == null
+                            || !call.id.matches("[A-Za-z0-9_-]{1,128}")
                             || usedCallIds.contains(call.id)) {
                         call.id = "call_prizora_" + (++callSeq);
                     }
@@ -360,9 +432,11 @@ final class AssistantModelClient {
                             java.util.Map<String, Object> args =
                                     AssistantJson.object(AssistantJson.parse(
                                             call.arguments));
-                            q = AssistantSearch.queryFrom(args == null ? ""
-                                    : AssistantCore.orEmpty(
-                                            AssistantJson.string(args, "query")));
+                            Object rawQuery = args == null ? null
+                                    : args.get("query");
+                            q = rawQuery instanceof String
+                                    ? AssistantSearch.queryFrom((String) rawQuery)
+                                    : "";
                         } catch (Exception ignored) { }
                         if (q.length() == 0) {
                             modelText = "That web_search call did not run: "
@@ -407,6 +481,8 @@ final class AssistantModelClient {
                                 // Number by row in the reply's
                                 // sources list (0.99.2), so [n]
                                 // citations match the list.
+                                java.util.Set<Integer> newNums =
+                                        new java.util.HashSet<Integer>();
                                 for (AssistantSearch.Source src : found) {
                                     int at = -1;
                                     for (int i = 0; i < msg.sources.size(); i++) {
@@ -423,21 +499,53 @@ final class AssistantModelClient {
                                             * AssistantSearch.MAX_ROUNDS) {
                                         msg.sources.add(src);
                                         at = msg.sources.size() - 1;
+                                        newNums.add(Integer.valueOf(at + 1));
                                     }
-                                    src.num = at + 1;
+                                    // List full: num -1, left out of the
+                                    // context, never renumbered (batch 4).
+                                    src.num = at < 0 ? -1 : at + 1;
                                 }
                                 msg.searchLabel = serviceLabel;
                                 if (!found.isEmpty() && searchNote != null
                                         && searchNote.contains("model alone")) {
                                     searchNote = null;
                                 }
-                                modelText = found.isEmpty()
-                                        ? "[Web search for \"" + q + "\" found "
-                                        + "nothing. Answer with what you have "
-                                        + "and say plainly what could not be "
-                                        + "verified.]"
-                                        : AssistantSearch.contextText(
-                                                q, found, serviceLabel);
+                                if (found.isEmpty()) {
+                                    modelText = "[Web search for \"" + q
+                                            + "\" found nothing. Answer with "
+                                            + "what you have and say plainly "
+                                            + "what could not be verified.]";
+                                } else if (AssistantSearch.CONTEXT_TOTAL_MAX
+                                        - searchContextUsed <= 0) {
+                                    modelText = "[Web search for \"" + q
+                                            + "\" found " + found.size()
+                                            + " source(s), but this reply's "
+                                            + "search-context budget is full, "
+                                            + "so they were left out and are "
+                                            + "not in the sources list. Do not "
+                                            + "cite them. Answer with the "
+                                            + "results you already have.]";
+                                    trimNewSources(msg, newNums);
+                                } else {
+                                    AssistantSearch.ContextInfo info =
+                                            new AssistantSearch.ContextInfo();
+                                    modelText = AssistantSearch.contextText(
+                                            q, found, serviceLabel,
+                                            Math.min(AssistantSearch.CONTEXT_MAX,
+                                                    AssistantSearch.CONTEXT_TOTAL_MAX
+                                                            - searchContextUsed),
+                                            info);
+                                    searchContextUsed += modelText.length();
+                                    gatheredContexts.add(modelText);
+                                    java.util.Set<Integer> dropNew =
+                                            new java.util.HashSet<Integer>();
+                                    for (Integer n : newNums) {
+                                        if (!info.kept.contains(n)) {
+                                            dropNew.add(n);
+                                        }
+                                    }
+                                    trimNewSources(msg, dropNew);
+                                }
                             } catch (Exception e) {
                                 if (cancelled.get()) {
                                     result.cancelled = true;
@@ -460,6 +568,23 @@ final class AssistantModelClient {
                     toolMsg.put("tool_call_id", call.id);
                     toolMsg.put("content", modelText);
                     extra.add(toolMsg);
+                }
+                if (droppedCalls > 0 && !extra.isEmpty()) {
+                    Object lastObj = extra.get(extra.size() - 1);
+                    java.util.Map<String, Object> lastTool =
+                            AssistantJson.object(lastObj);
+                    if (lastTool != null && "tool".equals(lastTool.get("role"))) {
+                        lastTool.put("content",
+                                AssistantCore.orEmpty(AssistantJson.string(
+                                        lastTool, "content"))
+                                + "\n\n[Prizora: the model asked for "
+                                + droppedCalls + " more tool call"
+                                + (droppedCalls == 1 ? "" : "s")
+                                + " than Prizora runs at once (4), so "
+                                + (droppedCalls == 1 ? "it" : "they")
+                                + " did not run. Ask again in the next step "
+                                + "if still needed.]");
+                    }
                 }
                 if (msg.content.length() > 0
                         && !msg.content.endsWith("\n\n")) {
@@ -535,7 +660,13 @@ final class AssistantModelClient {
                     "Prizora stopped this reply at its size limit, so a "
                     + "looping server cannot fill the phone. What arrived is kept.");
         }
-        if (!result.cancelled && result.error == null
+        if (result.timedOut && result.error == null
+                && msg.content.length() == 0) {
+            result.error = "The server took too long to answer. If this "
+                    + "is your own computer, it may be busy loading the "
+                    + "model \u2014 try again.";
+        }
+        if (!result.cancelled && !result.timedOut && result.error == null
                 && msg.content.length() == 0) {
             result.error = msg.reasoning.length() > 0
                     ? "The model thought for a while but sent no reply text. Try again, or turn thinking down."
@@ -547,6 +678,20 @@ final class AssistantModelClient {
                             + "connection tools are.";
         }
         return result;
+    }
+
+    private static void trimNewSources(AssistantCore.Message msg,
+                                       java.util.Set<Integer> dropNums) {
+        if (dropNums.isEmpty()) return;
+        java.util.List<AssistantSearch.Source> kept =
+                new java.util.ArrayList<AssistantSearch.Source>();
+        for (int i = 0; i < msg.sources.size(); i++) {
+            if (!dropNums.contains(Integer.valueOf(i + 1))) {
+                kept.add(msg.sources.get(i));
+            }
+        }
+        msg.sources.clear();
+        msg.sources.addAll(kept);
     }
 
     private static String join(String a, String b) {
@@ -605,6 +750,10 @@ final class AssistantModelClient {
                     char[] buffer = new char[8192];
                     int n;
                     while ((n = reader.read(buffer)) != -1) {
+                        if (pastDeadline()) {
+                            attempt.cancelled = true;
+                            break;
+                        }
                         if (cancelled.get()) {
                             attempt.cancelled = true;
                             break;
@@ -737,8 +886,16 @@ final class AssistantModelClient {
                     new java.util.LinkedHashMap<String, Object>();
             body.put("model", chat.model);
             body.put("stream", Boolean.FALSE);
-            body.put("temperature", Long.valueOf(0));
-            body.put("max_tokens", Long.valueOf(60));
+            boolean reasoningModel = "openai".equals(
+                    AssistantCore.detectProvider(conn, chat.model))
+                    && chat.model != null && chat.model.matches(
+                            "(?i).*(^|[\\/_:-])(o[134]|gpt-5).*");
+            if (reasoningModel) {
+                body.put("max_completion_tokens", Long.valueOf(60));
+            } else {
+                body.put("temperature", Long.valueOf(0));
+                body.put("max_tokens", Long.valueOf(60));
+            }
             java.util.List<Object> messages =
                     new java.util.ArrayList<Object>();
             java.util.Map<String, Object> sys =

@@ -1,5 +1,36 @@
 # Prizora changelog
 
+## 0.99.18 (versionCode 77)
+Deep-audit batch 4, search and providers. The pill's stream parser
+now caps an endless line and tool-call accumulation (index, count,
+per-call and total argument caps), and interleaved tool fragments
+land on the call they belong to in both the app and the pill.
+A 301/302 redirect answering a POST is no longer resent — only
+307/308 resend a body, so a plain "moved" cannot run a tool call
+twice — and a sensitive token in a cross-server redirect address
+is stripped before following. Search citations can no longer
+collide when the reply's source list is full: results that cannot
+join the list are left out and named as left out, tail-dropped
+sources leave the list and the block says not to cite beyond what
+it kept, and all search blocks in one reply share a 20,000
+character budget. Tool arguments are type-checked against the
+tool's own schema before any permission sheet, and a web_search
+query must be a string. The pill sanitizes tool-call ids, notes
+calls beyond four instead of dropping them silently, and flattens
+gathered search snippets into a plain message if the provider
+refuses tools mid-reply; the app's flattened fallback now carries
+the search snippets themselves, not just a source count. Provider
+error shapes (nested, array, detail), refusals and
+reasoning_details are read consistently, so a refusal is visible
+text instead of an empty reply. A timeout is no longer reported
+as the user pressing Stop, and the pill has a whole-reply
+deadline across rewrite, searches and rounds. Query rewrites keep
+a leading year or model number, and the rewrite request uses
+max_completion_tokens without a set temperature on OpenAI
+reasoning models. Secret redaction also hides Brave-shaped keys,
+Basic credentials, and JSON/header labels such as x-api-key and
+X-Subscription-Token.
+
 ## 0.99.17 (versionCode 76)
 Deep-audit batch 4, storage and import. A failed import now rolls
 back: files it created are removed so its chats cannot be adopted

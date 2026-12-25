@@ -4825,8 +4825,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="76"/.test(manifest) && /versionName="0\.99\.17"/.test(manifest),
-     "0.99.17, versionCode 76");
+  ok(/versionCode="77"/.test(manifest) && /versionName="0\.99\.18"/.test(manifest),
+     "0.99.18, versionCode 77");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -7894,6 +7894,148 @@ console.log("batch 4 storage/import (0.99.17)");
      "batch4: batch cap before read, provider hang timeout, content compare");
 }
 
+
+console.log("batch 4 search/providers (0.99.18)");
+{
+  const html3=fs.readFileSync(path.join(__dirname,"../assets/index.html"),"utf8");
+  const core3=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantCore.java"),"utf8");
+  const client3=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantModelClient.java"),"utf8");
+  const search3=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantSearch.java"),"utf8");
+  const redir3=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/HttpRedirects.java"),"utf8");
+  // Error shapes / refusal / reasoning_details.
+  eq(P.providerErrorText({error:{message:"nested plain"}}),"nested plain",
+     "batch4: nested error message");
+  eq(P.providerErrorText([{msg:"array detail"}]),"array detail",
+     "batch4: array error detail");
+  eq(P.providerErrorText({detail:[{msg:"fastapi shape"}]}),"fastapi shape",
+     "batch4: detail array shape");
+  {
+    const parser=P.createSSEParser();
+    const ev=parser.push('data: {"choices":[{"delta":{"refusal":"I cannot help with that.","reasoning_details":[{"text":"thinking bits"}]}}]}\n');
+    ok(ev.length===1 && ev[0].content.includes("I cannot help")
+       && ev[0].reasoning.includes("thinking bits"),
+       "batch4: refusal visible, reasoning_details read");
+    const ev2=P.createSSEParser().push('data: {"error":[{"message":"array boom"}]}\n');
+    ok(ev2[0].type==="error" && ev2[0].message==="array boom",
+       "batch4: SSE array error shape");
+    const ev3=P.createSSEParser().push('data: {"detail":"plain detail"}\n');
+    ok(ev3[0].type==="error" && ev3[0].message==="plain detail",
+       "batch4: SSE detail error shape");
+  }
+  // Redact Brave/Basic/JSON/header labels (generic fakes only).
+  {
+    const red=P.redactSecrets('{"x-api-key":"fakevalue123","authorization":"Basic ZmFrZTpmYWtl"} '+
+      'BSAfakebravekey123456 X-Subscription-Token: fakevalue123 Authorization: Basic ZmFrZTpmYWtl');
+    ok(!red.includes("fakevalue123") && !red.includes("BSAfake")
+       && !red.includes("ZmFrZTpmYWtl") && red.includes("[key hidden]"),
+       "batch4: Brave/Basic/JSON/header secrets hidden");
+  }
+  // Rewrite digit strip: enumeration only.
+  eq(P.cleanSearchRewrite("2027 player return timeline","fallback"),
+     "2027 player return timeline","batch4: rewrite keeps leading year");
+  eq(P.cleanSearchRewrite("1. player return timeline","fallback"),
+     "player return timeline","batch4: rewrite strips enumeration");
+  ok(P.cleanSearchRewrite("4090 benchmark results","fallback").startsWith("4090"),
+     "batch4: rewrite keeps leading model number");
+  // Citation cap collision + tail-drop honesty + budget.
+  {
+    const info={};
+    const txt=P.searchContextText("q",[
+      {title:"One",url:"https://one.example",snippet:"a",num:1},
+      {title:"Overflow",url:"https://over.example",snippet:"b",num:0}],
+      "Searched with Tavily",0,10000,info);
+    ok(txt.includes("1. One") && !txt.includes("Overflow")
+       && !txt.includes("over.example") && info.omitted===1
+       && /left out/.test(txt),
+       "batch4: uncitable result omitted, never renumbered");
+    const many=[]; for(let i=0;i<20;i++) many.push({
+      title:"T"+i+" "+"t".repeat(400),
+      url:"https://example.com/"+i+"/"+"u".repeat(400),
+      snippet:"s".repeat(2000), num:i+1});
+    const info2={};
+    const big=P.searchContextText("q",many,"Searched with Tavily",0,10000,info2);
+    ok(big.length<=10000 && info2.dropped.length>0
+       && /Do not cite a source number beyond/.test(big)
+       && info2.kept.length+info2.dropped.length===20,
+       "batch4: tail drop named, kept/dropped reported");
+    const tiny=P.searchContextText("q",many,"Searched",0,300,{});
+    ok(tiny.length<=300,"batch4: small reply budget honoured");
+    ok(P.SEARCH_CONTEXT_TOTAL_MAX===20000,"batch4: reply-wide context budget");
+  }
+  // Accumulate interleaving + total cap.
+  {
+    const st={};
+    P.accumulateToolCalls(st,[
+      {index:0,id:"c1",function:{name:"alpha",arguments:'{"a":'}},
+      {index:1,id:"c2",function:{name:"beta",arguments:'{"b":'}}]);
+    P.accumulateToolCalls(st,[{function:{arguments:"2}"}}]); // continues c2
+    P.accumulateToolCalls(st,[{id:"c1",function:{arguments:"1}"}}]);
+    const calls=P.finalizedToolCalls(st);
+    ok(calls.length===2 && calls[0].arguments==='{"a":1}'
+       && calls[1].arguments==='{"b":2}',
+       "batch4: interleaved fragments land on the right call");
+    const st2={};
+    for(let i=0;i<64;i++)
+      P.accumulateToolCalls(st2,[{index:i,id:"x"+i,
+        function:{name:"t"+i,arguments:"y".repeat(20000)}}]);
+    const total=P.finalizedToolCalls(st2)
+      .reduce((a,c)=>a+c.arguments.length,0);
+    ok(total<=400000,"batch4: accumulate total argument cap");
+  }
+  // Tool arg type check.
+  {
+    const schema={type:"object",required:["count","query"],
+      properties:{count:{type:"integer"},query:{type:"string"},
+        mode:{type:"string",enum:["fast","deep"]},
+        tags:{type:"array",items:{type:"string"}}}};
+    ok(P.validateToolArgs({count:3,query:"x",mode:"fast",tags:["a"]},schema).ok,
+       "batch4: valid tool args pass");
+    ok(!P.validateToolArgs({count:"three",query:"x"},schema).ok
+       && !P.validateToolArgs({query:"x"},schema).ok
+       && !P.validateToolArgs({count:1,query:"x",mode:"slow"},schema).ok
+       && !P.validateToolArgs({count:1,query:"x",tags:[2]},schema).ok,
+       "batch4: wrong/missing/enum/item tool args refused");
+  }
+  // Flattened snippets, timeout vs stop, rewrite compat (source pins
+  // for app-flow mechanisms; pure helpers above are behavioural).
+  ok(/card\.contextText/.test(html3)
+     && /a\.contextText\|\|a\.resultText/.test(html3),
+     "batch4: flattenedExtra carries search snippets");
+  ok(/cancel\("idle-timeout"\)/.test(html3)
+     && /cancel\("timeout"\)/.test(html3)
+     && /timedOut/.test(html3)
+     && /timeout is not a Stop/.test(html3),
+     "batch4: timeout distinguished from stop");
+  ok(/max_completion_tokens=60/.test(html3)
+     && /reasoningModel/.test(html3),
+     "batch4: rewrite temperature/max_tokens provider compat");
+  ok(/SEARCH_CONTEXT_TOTAL_MAX-searchContextUsed/.test(html3)
+     && /fr\.num = at<0 \? 0 : at\+1/.test(html3),
+     "batch4: reply budget + citation cap in tool round");
+  // Java parity pins (behavioural Java tests run in the suite).
+  ok(/MAX_LINE = 1000000/.test(core3) && /byId/.test(core3)
+     && /400000 - argChars/.test(core3)
+     && /providerErrorText/.test(core3)
+     && /reasoningDetailsText/.test(core3)
+     && /BSA\[A-Za-z0-9_-\]/.test(core3),
+     "batch4: Java SSE cap/accumulate/error/redact parity");
+  ok(/CONTEXT_TOTAL_MAX = 20000/.test(search3)
+     && /ContextInfo/.test(search3),
+     "batch4: Java context budget/honesty parity");
+  ok(/deadlineMs/.test(client3) && /result\.timedOut/.test(client3)
+     && /\[A-Za-z0-9_-\]\{1,128\}/.test(client3)
+     && /droppedCalls/.test(client3)
+     && /gatheredContexts/.test(client3)
+     && /max_completion_tokens/.test(client3),
+     "batch4: pill total timeout, call id sanitize, >4 note, flatten fallback");
+  ok(/status == 301 \|\| status == 302\) && hadBody/.test(redir3)
+     && /withoutSensitiveQuery/.test(redir3),
+     "batch4: redirect POST not resent on 301/302, URL token stripped cross-server");
+}
 
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });
