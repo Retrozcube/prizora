@@ -297,6 +297,16 @@ final class OfficeExportCore {
                         .replaceAll("\\s+", " ").trim();
             }
             if (name.length() > 31) name = name.substring(0, 31).trim();
+            /* Excel also forbids a leading/trailing apostrophe, the
+               reserved name History, and anything that looks like a
+               cell reference (Q1, AB12) -- each makes a workbook
+               Excel refuses or demands to repair (audit 0.99.4). */
+            name = name.replaceAll("^'+|'+$", "").trim();
+            if (name.equalsIgnoreCase("History")
+                    || name.matches("(?i)[A-Za-z]{1,3}[0-9]+")) {
+                name = name + " sheet";
+                if (name.length() > 31) name = name.substring(0, 31).trim();
+            }
             if (name.length() == 0) name = "Sheet " + (i + 1);
             String base = name;
             int n = 2;
@@ -357,9 +367,17 @@ final class OfficeExportCore {
         }
         String digits = s.replace(",", "").replace(" ", "");
         if (!digits.matches("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)")) return null;
+        /* Leading-zero codes (01234) are identifiers, not amounts:
+           keep them text so the zeros survive. */
+        if (digits.matches("[+-]?0\\d+") && !money && !percent) return null;
         try {
             out.value = Double.parseDouble(digits);
         } catch (NumberFormatException e) {
+            return null;
+        }
+        /* A several-hundred-digit number parses to Infinity, which
+           written into the sheet corrupts the workbook. */
+        if (Double.isInfinite(out.value) || Double.isNaN(out.value)) {
             return null;
         }
         if (negative) out.value = -Math.abs(out.value);
@@ -449,6 +467,8 @@ final class OfficeExportCore {
             xml.append(">");
             for (int c = 0; c < row.size(); c++) {
                 String text = row.get(c);
+                /* Excel's per-cell limit; past it the file is corrupt. */
+                if (text.length() > 32767) text = text.substring(0, 32767);
                 String ref = columnName(c) + (r + 1);
                 if (r == 0) {
                     xml.append("<c r=\"").append(ref)

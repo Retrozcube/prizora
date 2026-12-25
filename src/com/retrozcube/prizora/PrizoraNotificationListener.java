@@ -30,9 +30,25 @@ public class PrizoraNotificationListener
     private static final String KEY = "recent";
     private static final int MAX = 15;
 
+    /** Forget everything kept. Called when the switch goes off. */
+    static void purge(Context context) {
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().remove(KEY).apply();
+        } catch (Exception ignored) { }
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         try {
+            /* Collection is gated, not just reading (audit 0.99.4):
+               Android access alone never means Prizora keeps
+               notifications -- the Permissions switch must be on,
+               and anything kept from before it went off is purged. */
+            if (!PhoneAccess.enabled(this, "notifications")) {
+                purge(this);
+                return;
+            }
             if (sbn == null || getPackageName().equals(sbn.getPackageName())) {
                 return;
             }
@@ -67,7 +83,8 @@ public class PrizoraNotificationListener
             JSONArray next = new JSONArray();
             JSONObject item = new JSONObject();
             item.put("app", app);
-            item.put("title", title.trim());
+            item.put("title", title.trim().length() > 200
+                    ? title.trim().substring(0, 200) : title.trim());
             item.put("text", text.trim().length() > 300
                     ? text.trim().substring(0, 300) : text.trim());
             item.put("at", sbn.getPostTime());

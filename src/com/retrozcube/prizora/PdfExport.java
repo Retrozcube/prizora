@@ -355,34 +355,58 @@ final class PdfExport {
             cells.add(lines);
             maxLines = Math.max(maxLines, lines.size());
         }
-        float height = maxLines * 13f + 8f;
-        if (y + height > BOTTOM && !header) {
-            newPage();
-            if (headerRow != null && headerWidths != null) {
-                drawTableRow(headerRow, 0, headerWidths, true);
+        /* A row taller than the space left -- or taller than a
+           whole page -- is split across pages line by line
+           (audit 0.99.4). Drawing it whole clipped the excess
+           text off the page with no sign anything was lost. */
+        int offset = 0;
+        while (offset < maxLines) {
+            float height = (maxLines - offset) * 13f + 8f;
+            if (y + height > BOTTOM) {
+                int fit = (int) ((BOTTOM - y - 8f) / 13f);
+                if (fit < 1) {
+                    newPage();
+                    if (!header && headerRow != null
+                            && headerWidths != null) {
+                        drawTableRow(headerRow, 0, headerWidths, true);
+                    }
+                    continue;
+                }
+                height = fit * 13f + 8f;
             }
-        }
-        float x = MARGIN;
-        Paint bg = new Paint();
-        bg.setColor(header ? CODE_BG : Color.WHITE);
-        canvas.drawRect(MARGIN, y, MARGIN + CONTENT_W, y + height, bg);
-        Paint border = new Paint();
-        border.setColor(LINE);
-        border.setStrokeWidth(0.75f);
-        for (int c = 0; c < cols; c++) {
+            int take = Math.min(maxLines - offset,
+                    Math.max(1, (int) ((height - 8f) / 13f)));
+            float x = MARGIN;
+            Paint bg = new Paint();
+            bg.setColor(header ? CODE_BG : Color.WHITE);
+            canvas.drawRect(MARGIN, y, MARGIN + CONTENT_W, y + height, bg);
+            Paint border = new Paint();
+            border.setColor(LINE);
+            border.setStrokeWidth(0.75f);
+            for (int c = 0; c < cols; c++) {
+                canvas.drawLine(x, y, x, y + height, border);
+                float lineY = y + 4f;
+                List<Line> lines = cells.get(c);
+                for (int li = offset;
+                        li < Math.min(lines.size(), offset + take); li++) {
+                    drawLine(lines.get(li), x + 6f, lineY + 9.5f);
+                    lineY += 13f;
+                }
+                x += widths[c];
+            }
             canvas.drawLine(x, y, x, y + height, border);
-            float lineY = y + 4f;
-            for (Line line : cells.get(c)) {
-                drawLine(line, x + 6f, lineY + 9.5f);
-                lineY += 13f;
+            canvas.drawLine(MARGIN, y, MARGIN + CONTENT_W, y, border);
+            canvas.drawLine(MARGIN, y + height, MARGIN + CONTENT_W,
+                    y + height, border);
+            y += height;
+            offset += take;
+            if (offset < maxLines) {
+                newPage();
+                if (!header && headerRow != null && headerWidths != null) {
+                    drawTableRow(headerRow, 0, headerWidths, true);
+                }
             }
-            x += widths[c];
         }
-        canvas.drawLine(x, y, x, y + height, border);
-        canvas.drawLine(MARGIN, y, MARGIN + CONTENT_W, y, border);
-        canvas.drawLine(MARGIN, y + height, MARGIN + CONTENT_W,
-                y + height, border);
-        y += height;
     }
 
     // ---- styled text wrapping ----------------------------------------

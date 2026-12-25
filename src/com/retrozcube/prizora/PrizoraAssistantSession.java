@@ -557,6 +557,15 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         discardScreenshot();
         pendingCrop = null;
         pendingCropUrl = null;
+        /* The thumbnail row too (audit 0.99.4): clearing the data
+           but leaving the picture up showed a discarded crop --
+           screen content -- at the next invocation. */
+        if (cropRow != null) {
+            cropRow.setVisibility(View.GONE);
+        }
+        if (cropThumb != null) {
+            cropThumb.setImageBitmap(null);
+        }
     }
 
     /** A scroll that knows when to stop: the dialog is capped, the

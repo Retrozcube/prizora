@@ -198,7 +198,16 @@ final class AssistantModelClient {
         java.util.Set<String> usedCallIds = new java.util.HashSet<String>();
         int callSeq = 0;
         boolean withOptional = true;
+        /* Hard round cap (audit 0.99.4): searches were capped, but
+           duplicate/empty/unknown tool calls looped forever,
+           billing a model request each round. */
+        int rounds = 0;
         while (true) {
+            if (++rounds > 12) {
+                result.note = "The model kept asking to search, so "
+                        + "Prizora stopped it there.";
+                break;
+            }
             int contentBefore = msg.content.length();
             AssistantCore.Request request = AssistantCore.buildRequest(
                     config, conn, chat, msg, voice, withOptional,
@@ -773,6 +782,9 @@ final class AssistantModelClient {
                     throw e;
                 }
                 Thread.sleep(1200);
+                if (cancelled.get()) {
+                    throw e;
+                }
             }
         }
     }

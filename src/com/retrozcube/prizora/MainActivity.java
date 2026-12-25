@@ -1214,6 +1214,9 @@ public class MainActivity extends Activity {
                 int result = tts.speak(chunks.get(i), TextToSpeech.QUEUE_ADD,
                         null, utteranceId);
                 if (result == TextToSpeech.ERROR) {
+                    /* Earlier chunks must not keep speaking over
+                       whatever JS does next with the error. */
+                    try { tts.stop(); } catch (Exception ignored) { }
                     Iterator<Map.Entry<String, Utterance>> it =
                             ttsUtterances.entrySet().iterator();
                     while (it.hasNext()) {
@@ -1773,8 +1776,10 @@ public class MainActivity extends Activity {
                     final String filename =
                             exportFilename(kind, titleHint, markdown);
                     byte[] bytes = exportBytes(kind, titleHint, markdown);
+                    final String token = UpdateProvider.newShareToken();
+                    UpdateProvider.pruneShareDir(MainActivity.this, token);
                     File file = UpdateProvider.exportFile(
-                            MainActivity.this, kind);
+                            MainActivity.this, kind, token);
                     File dir = file.getParentFile();
                     if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
                         throw new IllegalStateException("no share folder");
@@ -1789,7 +1794,7 @@ public class MainActivity extends Activity {
                     // The name the receiving app sees; the URI is fixed.
                     FileOutputStream nameOut = new FileOutputStream(
                             UpdateProvider.exportNameFile(
-                                    MainActivity.this, kind));
+                                    MainActivity.this, kind, token));
                     try {
                         nameOut.write(filename.getBytes(
                                 Charset.forName("UTF-8")));
@@ -1804,7 +1809,7 @@ public class MainActivity extends Activity {
                                     filename.replaceAll(
                                             "(?i)\\.(pdf|docx|xlsx)$", ""));
                             intent.putExtra(Intent.EXTRA_STREAM,
-                                    UpdateProvider.exportUri(kind));
+                                    UpdateProvider.exportUri(kind, token));
                             intent.addFlags(
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             Intent chooser = Intent.createChooser(
@@ -2682,11 +2687,13 @@ public class MainActivity extends Activity {
         return put(put(new JSONObject(), "files", files), "freeBytes", free).toString();
     }
 
-    /** UI thread. One fixed share file, served by UpdateProvider only
-     *  to the app the user picks in the system chooser. */
+    /** UI thread. One tokenised share file per share, served by
+     *  UpdateProvider only to the app the user picks. */
     private boolean shareBackupNative(String text) {
         try {
-            File file = UpdateProvider.backupFile(this);
+            String token = UpdateProvider.newShareToken();
+            UpdateProvider.pruneShareDir(this, token);
+            File file = UpdateProvider.backupFile(this, token);
             File dir = file.getParentFile();
             if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
                 return false;
@@ -2701,7 +2708,7 @@ public class MainActivity extends Activity {
             Intent intent = new Intent(Intent.ACTION_SEND);
             intent.setType("application/json");
             intent.putExtra(Intent.EXTRA_SUBJECT, "Prizora backup");
-            intent.putExtra(Intent.EXTRA_STREAM, UpdateProvider.BACKUP_URI);
+            intent.putExtra(Intent.EXTRA_STREAM, UpdateProvider.backupUri(token));
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             Intent chooser = Intent.createChooser(intent, "Share Prizora backup");
             chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -3497,6 +3504,14 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() { requestPhoneAccess(kind); }
             });
+        }
+
+        /** Switch turned off: forget anything that kind kept. */
+        @JavascriptInterface
+        public void phoneOff(final String kind) {
+            if ("notifications".equals(kind)) {
+                PrizoraNotificationListener.purge(MainActivity.this);
+            }
         }
 
         @JavascriptInterface

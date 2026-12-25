@@ -13,12 +13,13 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.nio.charset.Charset;
 import java.io.FileNotFoundException;
+import java.security.SecureRandom;
+import java.util.List;
 
 /**
- * Hands the downloaded update APK to Android's installer, one fixed
- * backup file to the app the user picks in the share chooser (0.5.0),
- * and one fixed file per reply export kind -- PDF (0.11.9), Word
- * and spreadsheet (0.11.12). Nothing else, ever.
+ * Hands the downloaded update APK to Android's installer, and
+ * per-share tokenised backup/export files to the app the user
+ * picks in the share chooser. Nothing else, ever.
  *
  * There is no AndroidX in this app (javac against android.jar only), so this
  * is the smallest possible stand-in for FileProvider: one fixed URI,
@@ -39,55 +40,73 @@ public class UpdateProvider extends ContentProvider {
     static final Uri UPDATE_URI =
             Uri.parse("content://" + AUTHORITY + "/" + FILE_NAME);
     static final String PDF_NAME = "document.pdf";
-    static final Uri PDF_URI =
-            Uri.parse("content://" + AUTHORITY + "/" + PDF_NAME);
     static final String DOCX_NAME = "document.docx";
-    static final Uri DOCX_URI =
-            Uri.parse("content://" + AUTHORITY + "/" + DOCX_NAME);
     static final String XLSX_NAME = "spreadsheet.xlsx";
-    static final Uri XLSX_URI =
-            Uri.parse("content://" + AUTHORITY + "/" + XLSX_NAME);
     static final String BACKUP_NAME = "prizora-backup.json";
-    static final Uri BACKUP_URI =
-            Uri.parse("content://" + AUTHORITY + "/" + BACKUP_NAME);
 
-    /** The one backup file sharing can serve. MainActivity writes it
-     *  fresh for each share; the URI is fixed, like the update's. */
-    static File backupFile(Context context) {
-        return new File(new File(context.getFilesDir(), "share"), BACKUP_NAME);
+    /* Every share gets its own unguessable token in the URI and
+       its own file (audit 0.99.4). A fixed URI meant any app ever
+       chosen for one share kept a grant that could re-read the
+       NEXT export or backup written to the same place, and two
+       overlapping shares overwrote each other. */
+    static String newShareToken() {
+        byte[] bytes = new byte[16];
+        new SecureRandom().nextBytes(bytes);
+        StringBuilder out = new StringBuilder();
+        for (byte b : bytes) out.append(String.format("%02x", b & 0xff));
+        return out.toString();
     }
 
-    /** The one exported PDF sharing can serve, written fresh per share.
-     *  Its display name lives in a sidecar so the receiving app sees
-     *  "Linux Commands.pdf", not the fixed storage name. */
-    static File pdfFile(Context context) {
-        return new File(new File(context.getFilesDir(), "share"), PDF_NAME);
+    private static boolean isToken(String token) {
+        return token != null && token.matches("[a-f0-9]{32}");
     }
 
-    static File pdfNameFile(Context context) {
-        return new File(new File(context.getFilesDir(), "share"),
-                "document-name.txt");
+    private static File shareDir(Context context) {
+        return new File(context.getFilesDir(), "share");
     }
 
-    /** The one exported file sharing can serve for a kind
-     *  ("pdf" / "docx" / "xlsx"), written fresh per share, with its
-     *  display name in a sidecar like the PDF's. */
-    static File exportFile(Context context, String kind) {
-        return new File(new File(context.getFilesDir(), "share"),
-                "docx".equals(kind) ? DOCX_NAME
-                        : "xlsx".equals(kind) ? XLSX_NAME : PDF_NAME);
+    /** Drop share files older than a day; a recipient has had
+     *  their chance, and exports should not pile up in private
+     *  storage forever. The just-written token is always kept. */
+    static void pruneShareDir(Context context, String keepToken) {
+        try {
+            File[] files = shareDir(context).listFiles();
+            if (files == null) return;
+            long cutoff = System.currentTimeMillis() - 24L * 3600 * 1000;
+            for (File f : files) {
+                if (keepToken != null && f.getName().contains(keepToken)) {
+                    continue;
+                }
+                if (f.isFile() && f.lastModified() < cutoff) f.delete();
+            }
+        } catch (Exception ignored) { }
     }
 
-    static File exportNameFile(Context context, String kind) {
-        return new File(new File(context.getFilesDir(), "share"),
-                ("docx".equals(kind) ? "word"
-                        : "xlsx".equals(kind) ? "spreadsheet"
-                        : "document") + "-name.txt");
+    static File backupFile(Context context, String token) {
+        return new File(shareDir(context), token + "-" + BACKUP_NAME);
     }
 
-    static Uri exportUri(String kind) {
-        return "docx".equals(kind) ? DOCX_URI
-                : "xlsx".equals(kind) ? XLSX_URI : PDF_URI;
+    static Uri backupUri(String token) {
+        return Uri.parse("content://" + AUTHORITY + "/" + token
+                + "/" + BACKUP_NAME);
+    }
+
+    private static String exportName(String kind) {
+        return "docx".equals(kind) ? DOCX_NAME
+                : "xlsx".equals(kind) ? XLSX_NAME : PDF_NAME;
+    }
+
+    static File exportFile(Context context, String kind, String token) {
+        return new File(shareDir(context), token + "-" + exportName(kind));
+    }
+
+    static File exportNameFile(Context context, String kind, String token) {
+        return new File(shareDir(context), token + "-name.txt");
+    }
+
+    static Uri exportUri(String kind, String token) {
+        return Uri.parse("content://" + AUTHORITY + "/" + token
+                + "/" + exportName(kind));
     }
 
     /** The one file this provider serves. MainActivity downloads into it. */
@@ -101,22 +120,32 @@ public class UpdateProvider extends ContentProvider {
                 && ("/" + FILE_NAME).equals(uri.getPath());
     }
 
-    /** The export kind a URI names, or null for anything else. */
-    private static String exportKind(Uri uri) {
+    /** The share token a URI carries, or null. Only the exact
+     *  /<token>/<fixed name> shape is ever served. */
+    private static String shareToken(Uri uri) {
         if (uri == null || !AUTHORITY.equals(uri.getAuthority())) {
             return null;
         }
-        String path = uri.getPath();
-        if (("/" + PDF_NAME).equals(path)) return "pdf";
-        if (("/" + DOCX_NAME).equals(path)) return "docx";
-        if (("/" + XLSX_NAME).equals(path)) return "xlsx";
+        List<String> parts = uri.getPathSegments();
+        if (parts == null || parts.size() != 2 || !isToken(parts.get(0))) {
+            return null;
+        }
+        return parts.get(0);
+    }
+
+    /** The export kind a URI names, or null for anything else. */
+    private static String exportKind(Uri uri) {
+        if (shareToken(uri) == null) return null;
+        String name = uri.getPathSegments().get(1);
+        if (PDF_NAME.equals(name)) return "pdf";
+        if (DOCX_NAME.equals(name)) return "docx";
+        if (XLSX_NAME.equals(name)) return "xlsx";
         return null;
     }
 
     private static boolean isBackupUri(Uri uri) {
-        return uri != null
-                && AUTHORITY.equals(uri.getAuthority())
-                && ("/" + BACKUP_NAME).equals(uri.getPath());
+        return shareToken(uri) != null
+                && BACKUP_NAME.equals(uri.getPathSegments().get(1));
     }
 
     private File fileFor(Uri uri) {
@@ -124,9 +153,10 @@ public class UpdateProvider extends ContentProvider {
             return null;
         }
         String kind = exportKind(uri);
+        String token = shareToken(uri);
         return isUpdateUri(uri) ? updateFile(getContext())
-                : isBackupUri(uri) ? backupFile(getContext())
-                : kind != null ? exportFile(getContext(), kind) : null;
+                : isBackupUri(uri) ? backupFile(getContext(), token)
+                : kind != null ? exportFile(getContext(), kind, token) : null;
     }
 
     @Override
@@ -181,7 +211,7 @@ public class UpdateProvider extends ContentProvider {
         if (kind != null && getContext() != null) {
             String ext = "." + kind;
             try {
-                File nameFile = exportNameFile(getContext(), kind);
+                File nameFile = exportNameFile(getContext(), kind, shareToken(uri));
                 if (nameFile.isFile() && nameFile.length() < 512) {
                     byte[] bytes = new byte[(int) nameFile.length()];
                     FileInputStream in = new FileInputStream(nameFile);

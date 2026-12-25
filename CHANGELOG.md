@@ -1528,3 +1528,29 @@ the assistant dialog. Same signing key, no new permissions.
 Models are also told the results were found by Prizora's search,
 not provided by the user, and to answer directly without
 narrating their search process or reasoning in the reply.
+
+## 0.99.4 (versionCode 63)
+Deep audit fixes, no new features. Data safety: an unreadable
+main storage file now rescues intact chat files instead of
+starting empty over them (the next save would have deleted
+them); a backup can no longer inherit keys by keeping an ID
+while changing the server address; imported IDs/stats/source
+links are sanitized so a crafted backup cannot inject script;
+shared exports and backups use one-time file names so an old
+share grant cannot read the next file. Privacy: notifications
+are only collected while that permission switch is on (and
+purged when it goes off), location is shared at ~100 m, a
+discarded Circle crop no longer reappears, and the sealed
+code preview's socket block cannot be dodged with a fake
+<head>. Safety: screen taps match exactly and visibly, one
+screen action per reply, the assistant search loop has a hard
+round cap, and Stop during a search retry spends no credit.
+Files: tall PDF table rows split across pages, spreadsheet
+preview is capped instead of freezing, Excel output stays
+valid (huge numbers, reserved sheet names, leading zeros),
+autolinks survive export, one export at a time. Plus: plugin
+permission sheet can no longer soft-lock the app, testing an
+edited connection doesn't overwrite its saved model list,
+welcome screen doesn't hide existing chats, switches expose
+their state to screen readers. Same signing key, no new
+permissions.

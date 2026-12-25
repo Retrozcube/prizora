@@ -119,6 +119,17 @@ public class PdfExportTest {
         ok(rt != null && rt.rows.size() == 6,
                 "ragged table rows padded and clipped");
 
+        // Audit 0.99.4: autolinks and entities keep their text.
+        List<PdfExportCore.Block> links = PdfExportCore.parse(
+                "See <https://example.com/a> and <user@example.com> "
+                + "and &amp;lt;tag&amp;gt; end");
+        String linkText = links.get(0).plainText();
+        ok(linkText.contains("https://example.com/a")
+                && linkText.contains("user@example.com"),
+                "autolinks survive into the document");
+        ok(linkText.contains("&lt;tag&gt;"),
+                "entities decode once, never twice");
+
         System.out.println("PdfExport: " + checks + " checks");
     }
 }

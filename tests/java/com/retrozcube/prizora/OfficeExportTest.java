@@ -200,6 +200,19 @@ public class OfficeExportTest {
                 .containsKey("word/document.xml"),
                 "empty reply still makes a Word doc");
 
+        // Audit 0.99.4: corrupt-workbook guards.
+        StringBuilder big = new StringBuilder("# Q1\n\n| A | B |\n|-|-|\n| ");
+        for (int i = 0; i < 400; i++) big.append('9');
+        big.append(" | 01234 |\n");
+        Map<String, String> guarded = unzip(
+                OfficeExportCore.xlsx(big.toString(), "chat"));
+        ok(!guarded.get("xl/worksheets/sheet1.xml").contains("Infinity"),
+                "a 400-digit number never becomes an Infinity cell");
+        ok(guarded.get("xl/workbook.xml").contains("Q1 sheet"),
+                "a cell-reference sheet name is made legal");
+        ok(guarded.get("xl/worksheets/sheet1.xml").contains("01234"),
+                "leading-zero codes keep their zeros as text");
+
         System.out.println("OfficeExport: " + checks + " checks");
     }
 }

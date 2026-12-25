@@ -349,16 +349,29 @@ final class PdfExportCore {
                     continue;
                 }
             }
-            // Bare HTML tags are markup, not words.
+            // Bare HTML tags are markup, not words -- but an
+            // autolink <https://...> or <name@example.com> is
+            // content, and dropping it lost the address entirely
+            // (audit 0.99.4).
             if (c == '<' && i + 1 < s.length()
                     && (Character.isLetter(s.charAt(i + 1))
                         || s.charAt(i + 1) == '/')) {
                 int end = s.indexOf('>', i + 1);
-                if (end > i && end - i < 80) {
-                    String tag = s.substring(i + 1, end).trim().toLowerCase();
-                    if (tag.equals("br") || tag.equals("br/")) plain.append(' ');
-                    i = end + 1;
-                    continue;
+                if (end > i && end - i < 300) {
+                    String inside = s.substring(i + 1, end).trim();
+                    String tag = inside.toLowerCase();
+                    if (tag.startsWith("http://") || tag.startsWith("https://")
+                            || tag.startsWith("mailto:")
+                            || inside.matches("[^@\\s<>]+@[^@\\s<>]+\\.[^@\\s<>]+")) {
+                        plain.append(inside);
+                        i = end + 1;
+                        continue;
+                    }
+                    if (end - i < 80) {
+                        if (tag.equals("br") || tag.equals("br/")) plain.append(' ');
+                        i = end + 1;
+                        continue;
+                    }
                 }
             }
             plain.append(c);
@@ -403,10 +416,12 @@ final class PdfExportCore {
 
     private static String decodeEntities(String s) {
         if (!s.contains("&")) return s;
-        return s.replace("&amp;", "&").replace("&lt;", "<")
+        /* &amp; last: decoding it first double-decodes &amp;lt;
+           into a real < that then gets eaten as a tag. */
+        return s.replace("&lt;", "<")
                 .replace("&gt;", ">").replace("&quot;", "\"")
                 .replace("&#39;", "'").replace("&apos;", "'")
-                .replace("&nbsp;", " ");
+                .replace("&nbsp;", " ").replace("&amp;", "&");
     }
 
     /**

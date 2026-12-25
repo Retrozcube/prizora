@@ -153,6 +153,7 @@ final class AssistantJson {
     private static final class Parser {
         private final String s;
         private int i;
+        private int depth;
 
         Parser(String s) {
             this.s = s;
@@ -200,11 +201,17 @@ final class AssistantJson {
 
         Object value() {
             char c = peek();
-            if (c == '{') {
-                return object();
-            }
-            if (c == '[') {
-                return array();
+            if (c == '{' || c == '[') {
+                /* A hostile endpoint's [[[[... must be a plain
+                   parse error, not a stack overflow (audit). */
+                if (++depth > 100) {
+                    throw new IllegalArgumentException("too deep");
+                }
+                try {
+                    return c == '{' ? object() : array();
+                } finally {
+                    depth--;
+                }
             }
             if (c == '"') {
                 return string();

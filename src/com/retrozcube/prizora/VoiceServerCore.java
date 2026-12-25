@@ -185,6 +185,7 @@ final class VoiceServerCore {
         if (detail.length() > 180) {
             detail = detail.substring(0, 180);
         }
+        detail = AssistantCore.redactSecrets(detail, 180);
         String said = detail.length() > 0 ? " It said: " + detail : "";
         if (status == 401 || status == 403) {
             return "Your voice server refused the key (or wants one). "

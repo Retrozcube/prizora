@@ -68,6 +68,18 @@ final class AppActionCore {
                 Map<String, Object> valid =
                         validate(AssistantJson.object(item));
                 if (valid != null) {
+                    /* One screen action per reply (audit 0.99.4):
+                       a pre-planned tap chain acts on screens the
+                       model never re-checked. */
+                    if (String.valueOf(valid.get("type"))
+                            .startsWith("screen_")) {
+                        boolean already = false;
+                        for (Map<String, Object> kept : out) {
+                            if (String.valueOf(kept.get("type"))
+                                    .startsWith("screen_")) already = true;
+                        }
+                        if (already) continue;
+                    }
                     out.add(valid);
                 }
             }

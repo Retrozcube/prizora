@@ -800,6 +800,8 @@ console.log("0.2.3 pure fixes");
   ok(link.includes('href="https://x.example/a__b__c?x=1__2"'),"link URL underscores uncorrupted: "+link);
   ok(link.includes("<strong>b</strong>") && link.includes("<strong>bold</strong>"),"emphasis still works in/around links");
   ok(P.renderMarkdown("3. three\n4. four").includes('<ol start="3">'),"ordered list start kept");
+  ok(!/undefined/.test(P.renderInline("`code` \u00000\u0000 \u00010\u0001")),
+     "placeholder bytes in model text never print as undefined");
 
   const two=P.chatTokens([{role:"user",content:"a",images:["x","y"]},{role:"assistant",content:"b"},{role:"user",content:"c",images:["z"]}],"");
   const one=P.chatTokens([{role:"user",content:"a"},{role:"assistant",content:"b"},{role:"user",content:"c",images:["z"]}],"");
@@ -2665,7 +2667,12 @@ console.log("0.5.0 storage files: migration, failure, recovery");
   ok(got.db.chats.some(c=>c.id==="orphan1"),
      "a chat written just before a crash is recovered as an orphan");
   be.files.set("core.json",{text:"not json"}); be.files.set("core.json.bak",{text:"also not"});
-  eq(P.readDbFiles(be).error,"core","unreadable core is an error, never an empty database");
+  got=P.readDbFiles(be);
+  ok(got.db && got.db.chats.length>50 && got.recovered.includes("core-corrupt"),
+     "unreadable core rescues intact chat files instead of starting empty over them (audit 0.99.4)");
+  const beEmpty=makeBackend();
+  beEmpty.write("core.json","not json"); beEmpty.write("core.json.bak","also not");
+  eq(P.readDbFiles(beEmpty).error,"core","unreadable core with no chats is still an error");
   eq(P.readDbFiles(makeBackend()),null,"no files yet is plainly no files yet");
 
   /* Failure at each stage is reported, and photos stay inline */
@@ -2762,6 +2769,20 @@ console.log("0.5.0 storage files: migration, failure, recovery");
         replaced.settings.searchService.keys.tavily],
        ["secret-key-keep-me","plugin-secret","tvly-secret"],
        "replacing with a keyless backup can never wipe the phone's keys");
+    /* Audit 0.99.4: same id, different address = no inheritance. */
+    const hostile=JSON.parse(JSON.stringify(keyless.data));
+    hostile.connections[0].baseUrl="https://elsewhere.example/v1";
+    hostile.plugins[0].url="https://elsewhere.example/mcp";
+    const guarded=P.carryOverKeys(current,P.migrateDB(hostile));
+    eq([guarded.connections[0].apiKey,guarded.plugins[0].token,
+        guarded.plugins[0].headersText],["","",""],
+       "a backup pointing a known id at a new server inherits no key");
+    const mergeHostile=JSON.parse(JSON.stringify(keyless.data));
+    mergeHostile.connections[0].baseUrl="https://elsewhere.example/v1";
+    mergeHostile.connections[0].apiKey="backup-key-for-elsewhere";
+    const phoneBlank=realistic(); phoneBlank.connections[0].apiKey="";
+    eq(P.mergeDbs(phoneBlank,P.migrateDB(mergeHostile)).connections[0].apiKey,"",
+       "merge never fills a blank key from a different address");
   }
 
   console.log("0.5.0 through the UI: real migration, banner, backup flows");
@@ -2951,8 +2972,9 @@ console.log("0.5.0 storage files: migration, failure, recovery");
      "the shell validates paths and writes atomically with a .bak");
   const provider=fs.readFileSync(path.join(__dirname,
     "../src/com/retrozcube/prizora/UpdateProvider.java"),"utf8");
-  ok(/BACKUP_URI/.test(provider) && /isBackupUri/.test(provider),
-     "sharing serves one fixed backup file, like the update APK");
+  ok(/newShareToken/.test(provider) && /isBackupUri/.test(provider)
+     && !/BACKUP_URI/.test(provider),
+     "every share gets its own tokenised file, never a fixed URI");
   const buildSh=fs.readFileSync(path.join(__dirname,"../build.sh"),"utf8");
   ok(/PRIZORA_CREATE_NEW_KEY/.test(buildSh) && /Refusing to build/.test(buildSh),
      "build.sh refuses to silently invent a signing key");
@@ -4791,8 +4813,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="62"/.test(manifest) && /versionName="0\.99\.3"/.test(manifest),
-     "0.99.3, versionCode 62");
+  ok(/versionCode="63"/.test(manifest) && /versionName="0\.99\.4"/.test(manifest),
+     "0.99.4, versionCode 63");
   /* Swipe a chat away (0.10.7): either direction, a real threshold,
      a flick counts sooner, a twitch never does -- and the 3 dots
      keep their menu, with Undo holding the whole chat. */
@@ -6565,9 +6587,9 @@ console.log("Word + spreadsheet export (0.11.12)");
      && /wordprocessingml/.test(office)
      && /spreadsheetml/.test(office),
      "hand-written OOXML for both formats, no library");
-  ok(/DOCX_URI/.test(provider) && /XLSX_URI/.test(provider)
-     && /exportKind/.test(provider),
-     "share provider serves fixed docx/xlsx files with real names");
+  ok(/newShareToken/.test(provider) && /exportKind/.test(provider)
+     && !/DOCX_URI/.test(provider),
+     "share provider serves tokenised docx/xlsx files with real names");
   ok(/android:name="\.SpreadsheetPreviewActivity"[^>]*android:exported="false"/
        .test(manifest.replace(/\s+/g," ")),
      "spreadsheet preview activity declared, not exported");
@@ -6795,6 +6817,38 @@ console.log("Permissions tab opens (0.11.15 regression, driven)");
     ok(/data-act="back-settings"/.test(registry.get("app").innerHTML),
        "Settings row opens: "+id);
   }
+}
+
+console.log("Deep audit 0.99.4 regressions");
+{
+  const evil='"><svg onload=alert(1)>';
+  const d=P.migrateDB({connections:[{id:evil,baseUrl:"https://x.example/v1",apiKey:"k"}],
+    chats:[{id:evil,connId:evil,messages:[{role:"assistant",content:"hi",
+      stats:{rate:evil,tokens:evil},
+      sources:[{title:"x",url:"javascript:alert(1)"},
+               {title:"y",url:"https://ok.example/"}]}]}],
+    memories:[{id:evil,text:"remember"}],activeChatId:evil,
+    settings:{defaultConnId:evil}});
+  const ids=[d.connections[0].id,d.chats[0].id,d.memories[0].id];
+  ok(ids.every(id=>/^[A-Za-z0-9_-]+$/.test(id)),
+     "imported markup IDs are regenerated, never rendered");
+  eq(d.chats[0].connId,d.connections[0].id,"chat still points at its connection");
+  eq(d.settings.defaultConnId,d.connections[0].id,"default connection remapped");
+  eq(d.activeChatId,d.chats[0].id,"active chat remapped");
+  eq(d.chats[0].messages[0].stats.rate,null,"stats rate coerced to a number or nothing");
+  eq(d.chats[0].messages[0].sources.map(x=>x.url),["https://ok.example/"],
+     "javascript: source links dropped on import");
+  const hooked=P.withPreviewHook("<!-- <head> --><script>new WebSocket('ws://192.168.1.1')</script>");
+  ok(hooked.indexOf("Content-Security-Policy")<hooked.indexOf("<!--"),
+     "preview seal always precedes model markup, fake head or not");
+  ok(/role="switch"/.test(html) && /aria-checked/.test(html),
+     "switches expose role and state");
+  ok(/dismissToolPermission/.test(html),
+     "external entry points settle a pending tool permission");
+  ok(/rounds > 12/.test(fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/AssistantModelClient.java"),"utf8")),
+     "assistant search loop has a hard round cap");
+  ok(/cropThumb.setImageBitmap\(null\)/.test(fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8")),
+     "circle clear removes the thumbnail too");
 }
 
 console.log(`\n${n} checks passed`);

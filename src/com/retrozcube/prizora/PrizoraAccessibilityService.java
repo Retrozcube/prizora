@@ -76,7 +76,7 @@ public class PrizoraAccessibilityService extends AccessibilityService {
             while (!queue.isEmpty() && seen < 400 && lines.size() < 60) {
                 AccessibilityNodeInfo node = queue.poll();
                 seen++;
-                if (node.isPassword()) {
+                if (node.isPassword() || !node.isVisibleToUser()) {
                     continue;
                 }
                 CharSequence text = node.getText();
@@ -151,6 +151,11 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                 }
                 Rect bounds = new Rect();
                 found.getBoundsInScreen(bounds);
+                if (bounds.width() <= 0 || bounds.height() <= 0
+                        || bounds.centerX() < 0 || bounds.centerY() < 0) {
+                    return "That is on the screen but not somewhere "
+                            + "tappable, so nothing was tapped.";
+                }
                 return gestureTap(service, bounds.centerX(),
                         bounds.centerY());
             }
@@ -172,12 +177,11 @@ public class PrizoraAccessibilityService extends AccessibilityService {
         ArrayDeque<AccessibilityNodeInfo> queue =
                 new ArrayDeque<AccessibilityNodeInfo>();
         queue.add(root);
-        AccessibilityNodeInfo contains = null;
         int seen = 0;
         while (!queue.isEmpty() && seen < 500) {
             AccessibilityNodeInfo node = queue.poll();
             seen++;
-            if (!node.isPassword()) {
+            if (!node.isPassword() && node.isVisibleToUser()) {
                 CharSequence text = node.getText();
                 if (text == null || text.length() == 0) {
                     text = node.getContentDescription();
@@ -185,11 +189,12 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                 if (text != null) {
                     String value = text.toString().trim()
                             .toLowerCase(Locale.US);
+                    /* Exact words only (audit 0.99.4): the card
+                       said Taps "OK" and a contains-match could
+                       tap "Book"; Taps "Delete" could tap
+                       "Delete account permanently". */
                     if (value.equals(wanted)) {
                         return node;
-                    }
-                    if (contains == null && value.contains(wanted)) {
-                        contains = node;
                     }
                 }
             }
@@ -200,7 +205,7 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                 }
             }
         }
-        return contains;
+        return null;
     }
 
     private static String gestureTap(PrizoraAccessibilityService service,

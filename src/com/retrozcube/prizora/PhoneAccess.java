@@ -374,8 +374,10 @@ final class PhoneAccess {
         }
         long ageMin = Math.max(0,
                 (System.currentTimeMillis() - best.getTime()) / 60000);
+        /* Three decimals is about 100 m -- plenty for "near me",
+           without handing the model a doorstep (audit 0.99.4). */
         return String.format(Locale.US,
-                "Latitude %.5f, longitude %.5f (about %d m accurate, "
+                "Latitude %.3f, longitude %.3f (about %d m accurate, "
                 + "fix %d minutes old).",
                 best.getLatitude(), best.getLongitude(),
                 Math.round(best.getAccuracy()), ageMin);

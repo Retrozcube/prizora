@@ -136,8 +136,12 @@ public class SpreadsheetPreviewActivity extends Activity {
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.setBackgroundColor(BAR);
         tabs.setPadding(dp(8), 0, dp(8), dp(6));
-        tabs.setVisibility(View.GONE);
-        root.addView(tabs);
+        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+        tabScroll.setBackgroundColor(BAR);
+        tabScroll.addView(tabs);
+        tabScroll.setVisibility(View.GONE);
+        tabs.setTag(tabScroll);
+        root.addView(tabScroll);
 
         ScrollView vScroll = new ScrollView(this);
         vScroll.setLayoutParams(new LinearLayout.LayoutParams(
@@ -200,7 +204,7 @@ public class SpreadsheetPreviewActivity extends Activity {
 
     private void buildTabs() {
         if (sheets.size() < 2) return;
-        tabs.setVisibility(View.VISIBLE);
+        ((View) tabs.getTag()).setVisibility(View.VISIBLE);
         tabs.removeAllViews();
         for (int i = 0; i < sheets.size(); i++) {
             final int index = i;
@@ -238,11 +242,16 @@ public class SpreadsheetPreviewActivity extends Activity {
         for (List<String> row : sheet.rows) {
             cols = Math.max(cols, row.size());
         }
+        /* One TextView per cell, so a huge sheet is capped for
+           preview (audit 0.99.4): the saved file keeps every row,
+           the preview says plainly that it is showing the start. */
+        int shownRows = Math.min(sheet.rows.size(), 300);
+        int shownCols = Math.min(cols, 30);
         TableLayout table = new TableLayout(this);
         table.setPadding(dp(10), dp(10), dp(10), dp(16));
-        for (int r = 0; r < sheet.rows.size(); r++) {
+        for (int r = 0; r < shownRows; r++) {
             TableRow row = new TableRow(this);
-            for (int c = 0; c < cols; c++) {
+            for (int c = 0; c < shownCols; c++) {
                 String text = c < sheet.rows.get(r).size()
                         ? sheet.rows.get(r).get(c) : "";
                 TextView cell = new TextView(this);
@@ -268,6 +277,21 @@ public class SpreadsheetPreviewActivity extends Activity {
                 row.addView(cell);
             }
             table.addView(row);
+        }
+        if (shownRows < sheet.rows.size() || shownCols < cols) {
+            TableRow note = new TableRow(this);
+            TextView noteCell = new TextView(this);
+            noteCell.setText("Preview shows the first " + shownRows
+                    + " of " + sheet.rows.size() + " rows"
+                    + (shownCols < cols
+                        ? " and " + shownCols + " of " + cols + " columns"
+                        : "")
+                    + ". The saved file has everything.");
+            noteCell.setTextColor(MUTED);
+            noteCell.setTextSize(13);
+            noteCell.setPadding(dp(10), dp(12), dp(10), dp(12));
+            note.addView(noteCell);
+            table.addView(note);
         }
         hScroll.removeAllViews();
         hScroll.addView(table);
