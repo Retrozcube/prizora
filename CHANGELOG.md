@@ -1,5 +1,18 @@
 # Prizora changelog
 
+## 0.99.10 (versionCode 69)
+Deep-audit round 2, settings and consent: phone-access switches save
+consent only after Android grants and only for the latest tap, all
+kinds reconcile on resume, and resume events queue until the page is
+ready. Model fetches and connection tests are bound to the exact
+address/key/provider they tested; editing a plugin's address, token or
+headers clears its stale tool list and retests; plugin toggles are
+draft-only until Save; catalog adds are busy per plugin. Memories are
+capped, deduped and delete-confirmed; poisoned settings values are
+coerced on migration; a second connection added from Settings no
+longer hijacks the current chat or default; the update install resume
+expires and a cancelled download never auto-installs.
+
 ## 0.99.9 (versionCode 68)
 Deep-audit round 2, hostile files: Office/PDF extraction now spends
 one output budget while parsing (repeated shared strings and form

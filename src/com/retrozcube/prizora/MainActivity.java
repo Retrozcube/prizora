@@ -592,14 +592,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // A chat the assistant dialog had over another app may be
-        // waiting in its inbox. JS adopts it; a page not up yet
-        // adopts on load instead, so nothing is queued here.
-        synchronized (incomingQueue) {
-            if (!incomingJsReady) {
-                return;
-            }
-        }
+        // emitNative queues until JS is ready, so a resume that
+        // lands during page load is replayed, never dropped.
         emitNative("incoming", "assistant-sync", new JSONObject());
         // Back from an Android special-access screen (0.11.14):
         // the Permissions tab re-reads reality.

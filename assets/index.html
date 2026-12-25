@@ -954,7 +954,11 @@ function renameSavedModel(conn, id, name){
    only labelled by the UI, never silently deleted. */
 function pickerModelIds(conn, fetched, selected){
   fetched=Array.isArray(fetched)?fetched:[];
-  if(!conn || !conn.modelsCurated) return fetched.slice();
+  if(!conn || !conn.modelsCurated){
+    var all=fetched.slice();
+    if(selected && all.indexOf(selected)<0) all.push(selected);
+    return all;
+  }
   var ids=normalizeSavedModels(conn.savedModels).map(function(m){ return m.id; });
   if(selected && ids.indexOf(selected)<0) ids.push(selected);
   return ids;
@@ -1628,6 +1632,16 @@ function migrateDB(d){
     d.settings.pluginPermissions="ask";
   if(!Array.isArray(d.memories)) d.memories=[];
   d.memories = d.memories.filter(function(m){ return m && typeof m.text==="string" && m.text.trim(); });
+  (function(){
+    var seen={}, total=0, kept=[];
+    d.memories.forEach(function(m){
+      m.text=m.text.trim().slice(0,2000);
+      var key=m.text.toLowerCase();
+      if(seen[key] || kept.length>=200 || total+m.text.length>100000) return;
+      seen[key]=1; total+=m.text.length; kept.push(m);
+    });
+    d.memories=kept;
+  })();
   d.connections = d.connections.filter(function(c){ return c && typeof c==="object" && c.id && c.baseUrl; });
   /* Duplicate ids cross-contaminate the secret vault and every
      by-id lookup; later copies get fresh ids. */
@@ -1650,6 +1664,33 @@ function migrateDB(d){
        assistant overlay -- which reads the saved name -- agrees
        with the app. A nickname the user chose is never overwritten. */
     if(isPlaceholderConnectionName(c.name)) c.name=connectionAutoName(c);
+  });
+  /* Poisoned/imported settings must render sane tabs, never
+     undefined/NaN or armed non-boolean switches. */
+  if(["auto","provider","service"].indexOf(d.settings.searchMode)<0) d.settings.searchMode="auto";
+  if(["none","low","medium","high","extra"].indexOf(d.settings.thinking)<0) d.settings.thinking="medium";
+  d.settings.webSearch = d.settings.webSearch===true;
+  d.settings.autoCompact = d.settings.autoCompact!==false;
+  d.settings.notifications = d.settings.notifications===true;
+  d.settings.voice.fastVoice = d.settings.voice.fastVoice!==false;
+  Object.keys(d.settings.phoneAccess).forEach(function(k){
+    d.settings.phoneAccess[k] = d.settings.phoneAccess[k]===true;
+  });
+  ["contextLimits","modelContexts"].forEach(function(k){
+    Object.keys(d.settings[k]).forEach(function(key){
+      var v=+d.settings[k][key];
+      if(!isFinite(v) || v<1024 || v>10000000) delete d.settings[k][key];
+      else d.settings[k][key]=Math.round(v);
+    });
+  });
+  d.connections.forEach(function(c){
+    if(Array.isArray(c.knownModels))
+      c.knownModels = c.knownModels
+        .filter(function(m){ return typeof m==="string" && m; }).slice(0,600);
+    else if(c.knownModels!==undefined) delete c.knownModels;
+    if(c.apiKey!==undefined && typeof c.apiKey!=="string") c.apiKey="";
+    if(c.provider!==undefined && typeof c.provider!=="string") c.provider="custom";
+    if(c.name!==undefined && typeof c.name!=="string") c.name="";
   });
   var svc = d.settings.searchService;
   if(["tavily","brave","serper","searxng"].indexOf(svc.kind)<0) svc.kind="tavily";
@@ -1817,6 +1858,17 @@ function migrateDB(d){
     if(typeof d.activeChatId==="string" && !safe.test(d.activeChatId))
       d.activeChatId=null;
   })();
+  if(!d.connections.some(function(c){ return c.id===d.settings.defaultConnId; })){
+    d.settings.defaultConnId = d.connections[0] ? d.connections[0].id : null;
+    d.settings.defaultModel = null;
+  }
+  if(typeof d.settings.defaultModel!=="string" || !d.settings.defaultModel)
+    d.settings.defaultModel=null;
+  d.assistants.forEach(function(a){
+    if(a.connId && !d.connections.some(function(c){ return c.id===a.connId; })){
+      a.connId=null; a.model=null; a.modelTyped=false;
+    }
+  });
   return d;
 }
 
@@ -6660,7 +6712,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.9";
+var VERSION = "0.99.10";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -7148,6 +7200,23 @@ function phoneStatus(){
   try{ return JSON.parse(nativeCall("phoneStatus")||"null"); }
   catch(e){ return null; }
 }
+var phonePending = {}; /* kind -> true while Android is being asked */
+function reconcilePhoneAccess(){
+  var st=phoneStatus();
+  if(!st || !DB || !DB.settings.phoneAccess) return false;
+  var changed=false;
+  Object.keys(DB.settings.phoneAccess).forEach(function(k){
+    if(k==="photos") return;
+    if(phonePending[k] && st[k]===true){
+      delete phonePending[k];
+      if(DB.settings.phoneAccess[k]!==true){ DB.settings.phoneAccess[k]=true; changed=true; }
+    } else if(DB.settings.phoneAccess[k]===true && st[k]!==true && !phonePending[k]){
+      DB.settings.phoneAccess[k]=false; changed=true;
+    }
+  });
+  if(changed) save();
+  return changed;
+}
 function hasSpeech(){ return nativeHas("speechStart"); }
 function notificationsOn(){
   return !!DB.settings.notifications &&
@@ -7174,25 +7243,26 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
        re-reads reality, and a denied kind stays off. */
     if(type==="result" && p.kind){
       if(!DB.settings.phoneAccess) DB.settings.phoneAccess={};
-      DB.settings.phoneAccess[p.kind] = !!p.granted;
-      save();
-      toast(p.granted ? "On -- only shared when you ask about it"
-        : "Not granted, so it stays off");
+      /* Only the latest tap's request may turn a kind on. A stale
+         grant after the user changed their mind is ignored. */
+      if(phonePending[p.kind]){
+        delete phonePending[p.kind];
+        DB.settings.phoneAccess[p.kind] = !!p.granted;
+        save();
+        toast(p.granted ? "On -- only shared when you ask about it"
+          : "Not granted, so it stays off");
+      }
     }
     if(type==="resume"){
-      /* Back from Android's screens (audit 0.99.4): a switch left
-         on without the grant must not sit armed -- if access is
-         granted later in Android Settings, sharing would begin
-         with no fresh confirmation here. Reality wins. */
-      var st = phoneStatus(), changed = false;
-      if(st && DB.settings.phoneAccess){
+      var st2 = phoneStatus();
+      var hadPending = Object.keys(phonePending).length>0;
+      if(st2){
         ["notifications","usage","accessibility"].forEach(function(k){
-          if(DB.settings.phoneAccess[k]===true && st[k]!==true){
-            DB.settings.phoneAccess[k]=false; changed=true;
-          }
+          if(phonePending[k] && st2[k]!==true) delete phonePending[k];
         });
-        if(changed){ save(); toast("Not granted, so it stays off"); }
       }
+      if(reconcilePhoneAccess() && hadPending)
+        toast("On -- only shared when you ask about it");
     }
     if(screen==="settings" && settingsSection==="permissions")
       renderSettings();
@@ -7611,6 +7681,7 @@ function authHeaders(conn, extra){
   return h;
 }
 function fetchModels(conn, timeoutMs){
+  var snapshot={id:conn.id, baseUrl:conn.baseUrl, apiKey:conn.apiKey||"", provider:conn.provider};
   var req = httpRequest({method:"GET", url:conn.baseUrl+"/models",
                          headers:authHeaders(conn), stream:false,
                          maxChars:4000000,
@@ -7625,7 +7696,8 @@ function fetchModels(conn, timeoutMs){
        model list (audit 0.99.4): testing an edited-but-unsaved
        URL used to overwrite the saved list with another
        server's models. */
-    if(saved && saved.baseUrl===conn.baseUrl){
+    if(saved && saved.baseUrl===snapshot.baseUrl &&
+       (saved.apiKey||"")===snapshot.apiKey && saved.provider===snapshot.provider){
       var meta = parseModelMeta(j);
       Object.keys(meta).forEach(id=>{ DB.settings.modelContexts[conn.id+"|"+id]=meta[id]; });
       saved.knownModels=models.slice(0,600); save();
@@ -7884,7 +7956,7 @@ var L = null;               /* live call */
 var modelMgr = null;        /* manage-models screen state */
 var assistantForm = null;   /* assistant being created / edited */
 var pluginForm = null;      /* plugin being added / managed */
-var pluginQuery = "", pluginBusy = null;   /* catalog search, one-tap add */
+var pluginQuery = "", pluginBusy = {};   /* catalog search, one-tap add */
 var $app = document.getElementById("app"), $ov = document.getElementById("overlay");
 function el(id){ return document.getElementById(id); }
 function esc(s){ return escapeHtml(s); }
@@ -10600,7 +10672,13 @@ function startUpdateInstall(){
    download (or the install) the user already asked for. */
 function resumeUpdateAfterSettings(){
   if(!updateUi.resume || !updateUi.needsPermission) return;
-  if(!nativeCall("canInstallUpdates")) return;   /* still off; guidance stays */
+  if(Date.now()-(updateUi.resumeAt||0)>10*60*1000){
+    updateUi.resume=false; updateUi.needsPermission=false; refreshUpdateUi(); return;
+  }
+  if(!nativeCall("canInstallUpdates")){
+    updateUi.resume=false; /* one return only; later grants need a fresh tap */
+    return;
+  }
   updateUi.resume = false; updateUi.needsPermission = false;
   startUpdateInstall();
 }
@@ -10621,6 +10699,12 @@ function handleUpdateEvent(type, p){
     if(label) label.textContent = updateProgressText();
   } else if(type==="done"){
     updateUi.downloading = false; updateUi.percent = 100;
+    if(updateUi.cancelling){
+      updateUi.cancelling=false;
+      updateUi.downloadedVersion=updateUi.downloadingVersion;
+      updateUi.note="Download finished before the cancel landed. Nothing was installed — tap Install when you want it.";
+      refreshUpdateUi(); return;
+    }
     updateUi.downloadedVersion = updateUi.downloadingVersion;
     if(updateBusy()){
       updateUi.note = "Downloaded and checked. Something is running now, so Prizora did not open the installer under it — tap Install when it finishes.";
@@ -10630,7 +10714,7 @@ function handleUpdateEvent(type, p){
     installDownloadedUpdate();   /* they tapped "Download & install" */
   } else if(type==="error"){
     var wasDownloading = updateUi.downloading;
-    updateUi.downloading = false;
+    updateUi.downloading = false; updateUi.cancelling=false;
     if(p.cancelled) updateUi.note = "Download cancelled. Nothing was installed.";
     else updateUi.error = p.message || "The download didn't finish. Nothing was installed; try again later.";
     if(wasDownloading || (screen==="settings" && settingsSection==="updates"))
@@ -11287,9 +11371,29 @@ function renderSettings(){
   });
 }
 
+var settingsSectionScroll = {};
 function sectionPage(title, body){
+  var oldMain=$app.querySelector ? $app.querySelector("main") : null;
+  var oldTitle=oldMain && oldMain.getAttribute("data-section-title");
+  if(oldMain && oldTitle) settingsSectionScroll[oldTitle]=oldMain.scrollTop;
+  var focusId=document.activeElement && document.activeElement.id;
+  var focusAct=document.activeElement && document.activeElement.getAttribute &&
+    document.activeElement.getAttribute("data-act");
+  var focusDataId=document.activeElement && document.activeElement.getAttribute &&
+    document.activeElement.getAttribute("data-id");
   $app.innerHTML = topbar(title,"back-settings")+
-    '<main><div class="pad rise setpage">'+body+"</div></main>";
+    '<main data-section-title="'+esc(title)+'"><div class="pad rise setpage">'+body+"</div></main>";
+  var main=$app.querySelector ? $app.querySelector("main") : null;
+  if(main && settingsSectionScroll[title]) main.scrollTop=settingsSectionScroll[title];
+  if(main) main.addEventListener("scroll", function(){ settingsSectionScroll[title]=main.scrollTop; });
+  if(focusId && el(focusId) && document.activeElement!==el(focusId)){
+    try{ el(focusId).focus(); }catch(e){}
+  } else if(focusAct && $app.querySelector){
+    var sel='[data-act="'+focusAct+'"]'+(focusDataId?'[data-id="'+focusDataId+'"]':"");
+    var target=null;
+    try{ target=$app.querySelector(sel); }catch(e){}
+    if(target && document.activeElement!==target){ try{ target.focus(); }catch(e){} }
+  }
 }
 /* The shared settings pieces: every tab is built from these, so
    they all match. Short intro, group header, card, switch row,
@@ -11648,11 +11752,12 @@ function renderSettingsSection(id){
       body += setGroup(g)+'<div class="card setcard">';
       PHONE_ACCESS.filter(function(x){ return x.group===g; })
         .forEach(function(x){
-          var on = phoneAccessOn(s, x.id);
+          var on = phoneAccessOn(s, x.id) || !!phonePending[x.id];
           var granted = status[x.id]===true;
           /* The switch already says on/off; only flag a mismatch
              between Prizora and Android, in short form. */
-          var note = on && !granted ? "Waiting for Android"
+          var note = phonePending[x.id] ? "Waiting for Android"
+            : on && !granted ? "Waiting for Android"
             : !on && granted ? "Android still allows it; Prizora won't read it"
             : "";
           body += '<div class="menuitem" style="padding-left:2px;padding-right:2px;align-items:flex-start">'+
@@ -11814,13 +11919,14 @@ function renderConnForm(){
     '<div class="btnstack" style="margin-top:24px">'+
       '<button class="btn" data-act="test-conn"'+(form.testing?" disabled":"")+">"+
         (form.testing ? '<span class="spinner"></span> Testing…' : "Test connection")+"</button>"+
-      '<button class="btn primary" data-act="save-conn">'+(form.id?"Save changes":"Save and choose a model")+"</button>"+
+      '<button class="btn primary" data-act="save-conn"'+(form.testing?" disabled":"")+'>'+(form.id?"Save changes":"Save and choose a model")+"</button>"+
       (form.id ? '<button class="btn danger" data-act="delete-conn">Delete this connection</button>' : "")+
     "</div></div></main>";
   var ps=el("f-provider");
   if(ps) ps.addEventListener("change", function(){
     var old=providerOf(form.provider);
     readForm(); form.provider=ps.value;
+    form.result=null; form.knownModels=[]; delete form._knownUrl; delete form._knownIdentity;
     if(!form.id){
       /* A key typed for the new provider must never go to the old
          provider's default address still sitting in the form. */
@@ -11853,7 +11959,15 @@ function testConn(){
   fetchModels(conn).then(models=>{
     if(form!==myForm) return;
     if(screen==="connForm") readForm();   /* edits typed while waiting survive */
+    var nowConn=formConn();
+    if(nowConn.baseUrl!==conn.baseUrl || nowConn.apiKey!==conn.apiKey || nowConn.provider!==conn.provider){
+      form.testing=false; form.knownModels=[]; delete form._knownUrl;
+      form.result={ok:false,msg:"You changed the address, key or provider while that test was running, so its result was not kept. Test again when ready."};
+      if(screen==="connForm") renderConnForm();
+      return;
+    }
     form.testing=false; form.knownModels=models.slice(0,600); form._knownUrl=conn.baseUrl;
+    form._knownIdentity=JSON.stringify([conn.baseUrl,conn.apiKey||"",conn.provider]);
     form.result={ok:true, msg: models.length
       ? "It works. "+models.length+(models.length===1?" model is":" models are")+" available: "+
         models.slice(0,4).map(prettyModel).join(", ")+(models.length>4?", and more.":".")
@@ -11877,12 +11991,12 @@ function saveConn(){
     }
   }
   if(!conn.baseUrl){ form.result={ok:false,msg:"Add the base URL first — that is the address Prizora should talk to."}; renderConnForm(); return; }
-  var testedModels = (form._knownUrl===conn.baseUrl && form.knownModels && form.knownModels.length)
+  var testedModels = (form._knownUrl===conn.baseUrl &&
+      form._knownIdentity===JSON.stringify([conn.baseUrl,conn.apiKey||"",conn.provider]) &&
+      form.knownModels && form.knownModels.length)
     ? form.knownModels : null;
   if(isNew){
     if(testedModels) conn.knownModels=testedModels;
-    else if(form.knownModels && form.knownModels.length && form._knownUrl===conn.baseUrl)
-      conn.knownModels=form.knownModels;
     if(form.savedModels!==undefined) conn.savedModels=normalizeSavedModels(form.savedModels);
     if(form.modelsCurated) conn.modelsCurated=true;
     DB.connections.push(conn);
@@ -11897,10 +12011,11 @@ function saveConn(){
     }
   }
   delete modelCache[conn.id];
-  if(isNew){ DB.settings.defaultConnId = conn.id; DB.settings.defaultModel = null; }
+  var adoptNew = isNew && (DB.connections.length===1 || formReturn!=="settings");
+  if(adoptNew){ DB.settings.defaultConnId = conn.id; DB.settings.defaultModel = null; }
   else if(!DB.settings.defaultConnId) DB.settings.defaultConnId = conn.id;
   save();
-  if(isNew){
+  if(isNew && adoptNew){
     var c=ensureChat();
     if(c.messages.length && c.connId!==conn.id) c=newChat();
     c.connId=conn.id; c.model=null; save();
@@ -11908,6 +12023,11 @@ function saveConn(){
     if(!(conn.knownModels||[]).length && !conn.modelsCurated)
       refreshModelLists([conn]);   /* the one just added, never every server */
     toast(connNickname(conn)+" added");
+  } else if(isNew){
+    screen="settings"; settingsSection="connections"; render();
+    if(!(conn.knownModels||[]).length && !conn.modelsCurated)
+      refreshModelLists([conn]);
+    toast(connNickname(conn)+" added — your current chat and default are unchanged");
   } else { screen=formReturn==="settings"?"settings":"chat"; render(); toast("Saved"); }
 }
 
@@ -12019,7 +12139,7 @@ function renderModelManage(){
         '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="margin-bottom:10px">' : "")+
       '<div class="btnrow" style="margin-bottom:12px">'+
         '<button class="btn" data-act="add-all-models" style="min-height:48px">'+
-        (q ? "Add shown ("+shown.length+")" : "Add all")+"</button>"+
+        (q ? "Add all matching ("+shown.length+")" : "Add all")+"</button>"+
         '<button class="btn" data-act="clear-saved-models" style="min-height:48px">None</button></div>'+
       (shown.length ? '<div class="stack">'+shown.slice(0,300).map(id=>{
           var on=!!savedModelOf(t,id);
@@ -12160,8 +12280,11 @@ function readAssistantForm(){
   if(el("asst-name")) f.name=el("asst-name").value;
   if(el("asst-instructions")) f.instructions=el("asst-instructions").value;
   if(el("asst-manual")) f.manualModel=el("asst-manual").value.trim();
-  if(!f.connId){ f.model=null; f.modelTyped=false; f.manualModel=""; return; }
+  if(!f.connId || !connById(f.connId)){
+    f.connId=null; f.model=null; f.modelTyped=false; f.manualModel=""; return;
+  }
   if(f.manualModel){ f.model=f.manualModel; f.modelTyped=true; }
+  else if(f.modelTyped){ f.model=null; f.modelTyped=false; }
 }
 function renderAssistantForm(){
   var f=assistantForm; if(!f){ screen="settings"; settingsSection="assistants"; return render(); }
@@ -12334,7 +12457,7 @@ function renderPlugins(){
     var rows = PLUGIN_CATALOG.filter(e=>e.cat===cat.id &&
       matches(e.name+" "+e.d+" "+cat.t)).map(function(e){
       var added = (e.auth==="custom") ? null : addedPluginFor(e.id);
-      var busy = pluginBusy===e.id;
+      var busy = !!pluginBusy[e.id];
       var right = busy ? '<span class="spinner" aria-label="Connecting"></span>'
         : added ? '<button class="addedbtn" data-act="plugin-manage" data-id="'+added.id+'">Added &#10003;</button>'
         : e.auth==="oauth" ? '<button class="soonbtn" data-act="plugin-oauth" data-id="'+e.id+'">Sign-in</button>'
@@ -12562,16 +12685,33 @@ function savePluginForm(alreadyTested){
     f.result={ok:false, msg:"Add the MCP address first — the Streamable HTTP address, usually ending in /mcp."};
     return renderPluginForm();
   }
-  /* A plugin with no discovered tools would sit there doing nothing,
-     so adding one tests it first and says plainly if it cannot. */
-  if(!f.id && !(f.tools||[]).length && !alreadyTested) return testPluginForm(true);
+  var badHeaders=parseExtraHeaders(rec.headersText).bad;
+  if(badHeaders.length){
+    f.result={ok:false, msg:"These extra headers do not look right: "+badHeaders.join(" · ")+
+      ". One “Name: value” per line, and Prizora owns Authorization and the MCP session headers itself."};
+    return renderPluginForm();
+  }
+  var existingPlugin=f.id ? pluginById(f.id) : null;
+  var identityChanged=existingPlugin && (existingPlugin.url!==rec.url ||
+    (existingPlugin.token||"")!==(rec.token||"") ||
+    (existingPlugin.headersText||"")!==(rec.headersText||""));
+  if(identityChanged && !alreadyTested){
+    f.tools=[]; f.serverInfo=null; f.protocolVersion="";
+    f.result={ok:false, msg:"The address, token or headers changed, so the old tool list no longer belongs to this plugin. Testing the new one first."};
+    return testPluginForm(true);
+  }
+  if(!(f.tools||[]).length && !alreadyTested) return testPluginForm(true);
   var isNew=!f.id, saved=persistPluginForm();
   pluginForm=null; screen="settings"; settingsSection="plugins"; render();
   toast(isNew ? saved.name+" added — switch plugins on in a chat's 3-dots menu to use it" : saved.name+" saved");
 }
 async function addCatalogPlugin(e){
   if(e.auth==="token" || e.auth==="custom") return openPluginForm(pluginDraftFromCatalog(e));
-  pluginBusy=e.id; renderPlugins();
+  if(pluginBusy[e.id]) return;
+  if((DB.plugins||[]).some(function(p){ return p.catalogId===e.id; })){
+    toast(e.name+" is already added"); return;
+  }
+  pluginBusy[e.id]=true; renderPlugins();
   var draft=pluginDraftFromCatalog(e);
   /* Still looking at the catalog when the server answers? Then the
      manage screen is welcome. Anywhere else, the add finishes
@@ -12579,7 +12719,7 @@ async function addCatalogPlugin(e){
   var stillHere=()=>screen==="settings" && settingsSection==="plugins" && !pluginForm;
   try{
     var got=await mcpDiscover(draft);
-    if(pluginBusy===e.id) pluginBusy=null;
+    delete pluginBusy[e.id];
     draft.tools=got.tools; draft.serverInfo=got.serverInfo;
     draft.protocolVersion=got.protocolVersion; draft.lastChecked=Date.now();
     draft.result={ok:true, msg:"Added — "+got.tools.length+
@@ -12589,7 +12729,7 @@ async function addCatalogPlugin(e){
     if(stillHere()) openPluginForm(draft);
     toast(e.name+" added — switch plugins on in a chat's 3-dots menu");
   }catch(err){
-    if(pluginBusy===e.id) pluginBusy=null;
+    delete pluginBusy[e.id];
     draft.result={ok:false, msg:err.message||String(err)};
     if(stillHere()) openPluginForm(draft);
     else toast(e.name+" couldn't be added: "+(err.message||err));
@@ -13392,7 +13532,10 @@ function refreshModelLists(conns){
     if(cur && (cur.state==="loading" || cur.refreshing)) return;
     if(cur && (cur.models||[]).length) cur.refreshing=true;
     else modelCache[conn.id]={state:"loading", models:[], error:null};
+    var snap={baseUrl:conn.baseUrl, apiKey:conn.apiKey||"", provider:conn.provider};
     fetchModels(conn, 8000).then(models=>{
+      var now=connById(conn.id);
+      if(!now || now.baseUrl!==snap.baseUrl || (now.apiKey||"")!==snap.apiKey || now.provider!==snap.provider) return;
       modelCache[conn.id]={state:"ok", models:models, error:null, at:Date.now()};
       if(overlay && overlay.kind==="models") renderModels();
     }, e=>{
@@ -14498,6 +14641,14 @@ document.addEventListener("click", function(e){
     case "memory-add": {
       var v=(el("memory-new").value||"").trim();
       if(!v){ toast("Type the thing to remember first"); break; }
+      if(v.length>2000){ toast("That is too long for one memory — keep it under 2,000 characters"); break; }
+      if(DB.memories.length>=200){ toast("Memory is full at 200 things — forget one first"); break; }
+      if(DB.memories.some(function(m){ return m.text.trim().toLowerCase()===v.toLowerCase(); })){
+        toast("Already remembered"); break;
+      }
+      if(DB.memories.reduce(function(n,m){ return n+m.text.length; },0)+v.length>100000){
+        toast("Memory is full — forget something first"); break;
+      }
       DB.memories.push({id:uid(), text:v, created:Date.now(), updated:Date.now()});
       save(); renderSettings(); toast("Remembered"); break; }
     case "memory-edit": {
@@ -14505,13 +14656,26 @@ document.addEventListener("click", function(e){
       if(mm){ overlay={kind:"memoryEdit", id:id, text:mm.text}; renderOverlay(); } break; }
     case "memory-save": {
       var mm2=DB.memories.find(x=>x.id===id), v2=(el("memory-field").value||"").trim();
-      if(mm2 && v2){ mm2.text=v2; mm2.updated=Date.now(); save(); }
+      if(!v2){ toast("A memory cannot be empty — use Delete to forget it"); break; }
+      if(v2.length>2000){ toast("That is too long for one memory — keep it under 2,000 characters"); break; }
+      if(DB.memories.some(function(m){ return m.id!==id && m.text.trim().toLowerCase()===v2.toLowerCase(); })){
+        toast("Already remembered"); break;
+      }
+      if(mm2){ mm2.text=v2; mm2.updated=Date.now(); save(); }
       overlay=null; render(); break; }
-    case "memory-delete":
-      DB.memories=DB.memories.filter(x=>x.id!==id); save(); renderSettings(); toast("Forgotten"); break;
+    case "memory-delete": {
+      var doomedMemory=DB.memories.find(x=>x.id===id);
+      if(!doomedMemory) break;
+      overlay={kind:"confirm", title:"Forget this?", yes:"Forget",
+        msg:"“"+doomedMemory.text.slice(0,160)+"” will no longer be sent with your messages.",
+        run:function(){
+          DB.memories=DB.memories.filter(x=>x.id!==id); save();
+          screen="settings"; settingsSection="memory"; render(); toast("Forgotten");
+        }};
+      renderOverlay(); break; }
     case "ctx-save": {
       var n=parseInt(String(el("ctx-limit").value).replace(/[,\s]/g,""),10);
-      if(!n || n<1024){ toast("That doesn't look like a context limit — try 32768 or 128000."); break; }
+      if(!n || n<1024 || n>10000000){ toast("That doesn't look like a context limit — try 32768 or 128000."); break; }
       s.contextLimits[c.connId+"|"+c.model]=n; save(); renderSettings();
       toast("Context limit set to "+fmtTokens(n)); break; }
     case "ctx-clear":
@@ -14679,9 +14843,9 @@ document.addEventListener("click", function(e){
       break;
     case "update-check": checkForUpdates(true); break;
     case "update-download": startUpdateInstall(); break;
-    case "update-cancel": nativeCall("cancelUpdateDownload"); break;
+    case "update-cancel": updateUi.cancelling=true; nativeCall("cancelUpdateDownload"); break;
     case "update-install-settings":
-      updateUi.resume = true; nativeCall("openInstallSettings"); break;
+      updateUi.resume = true; updateUi.resumeAt=Date.now(); if(!nativeCall("openInstallSettings")) updateUi.resume=false; break;
     case "toggle-auto-update":
       s.updates.autoCheck = s.updates.autoCheck===false; save(); renderSettings(); break;
     case "update-view":
@@ -14694,17 +14858,17 @@ document.addEventListener("click", function(e){
     case "toggle-websearch": readSearchFields(); s.webSearch = s.webSearch!==true; save(); renderSettings(); break;
     case "toggle-phone": {
       if(!s.phoneAccess) s.phoneAccess={};
-      if(s.phoneAccess[id]===true){
+      if(s.phoneAccess[id]===true || phonePending[id]){
+        delete phonePending[id];
         s.phoneAccess[id]=false; save(); renderSettings();
         if(nativeHas("phoneOff")) nativeCall("phoneOff", id);
         toast("Off -- nothing more will be shared");
       } else if(id==="photos"){
         s.phoneAccess[id]=true; save(); renderSettings();
       } else if(nativeHas("phoneRequest")){
-        /* On only when Android says yes (the phone/result event);
-           special access opens Android's screen and the tab
-           re-reads reality when the user comes back. */
-        s.phoneAccess[id]=true; save(); renderSettings();
+        /* Consent is not saved until Android grants and this is
+           still the latest tap. Until then it is only pending. */
+        phonePending[id]=true; renderSettings();
         nativeCall("phoneRequest", id);
       }
       break;
@@ -15051,11 +15215,14 @@ document.addEventListener("click", function(e){
     /* plugins & MCP tools */
     case "plugin-add": {
       var entry=pluginCatalogEntry(id);
-      if(entry && !pluginBusy) addCatalogPlugin(entry);
+      if(entry && !pluginBusy[entry.id]) addCatalogPlugin(entry);
       break; }
     case "plugin-info": {
       var infoEntry=pluginCatalogEntry(id);
-      if(infoEntry) openPluginForm(pluginDraftFromCatalog(infoEntry));
+      if(infoEntry && pluginBusy[infoEntry.id]){ toast("Still adding "+infoEntry.name+" — one moment"); break; }
+      var alreadyPlugin=infoEntry && (DB.plugins||[]).find(function(p){ return p.catalogId===infoEntry.id; });
+      if(alreadyPlugin) openPluginForm(pluginDraftFrom(alreadyPlugin));
+      else if(infoEntry) openPluginForm(pluginDraftFromCatalog(infoEntry));
       break; }
     case "plugin-manage": {
       var managed=pluginById(id);
@@ -15073,19 +15240,12 @@ document.addEventListener("click", function(e){
       save(); renderPlugins(); break;
     case "plugin-toggle-enabled": {
       readPluginForm(); pluginForm.enabled=pluginForm.enabled===false;
-      var livePlugin=pluginForm.id ? pluginById(pluginForm.id) : null;
-      if(livePlugin){ livePlugin.enabled=pluginForm.enabled; save(); }
       renderPluginForm(); break; }
     case "plugin-tool": {
       readPluginForm();
       var toolName=t.getAttribute("data-tool");
       var draftTool=(pluginForm.tools||[]).find(x=>x.name===toolName);
-      if(draftTool){
-        draftTool.enabled=draftTool.enabled===false;
-        var owner=pluginForm.id ? pluginById(pluginForm.id) : null;
-        var liveTool=owner && (owner.tools||[]).find(x=>x.name===toolName);
-        if(liveTool){ liveTool.enabled=draftTool.enabled; save(); }
-      }
+      if(draftTool) draftTool.enabled=draftTool.enabled===false;
       renderPluginForm(); break; }
     case "plugin-show-token":
       readPluginForm(); pluginForm.showToken=!pluginForm.showToken; renderPluginForm(); break;
@@ -15236,8 +15396,11 @@ document.addEventListener("click", function(e){
       var fc2=connById(assistantForm.connId); if(!fc2) break;
       assistantForm.fetching=true; assistantForm.fetchNote=""; renderAssistantForm();
       var myAsst=assistantForm;
+      var fcSnap={baseUrl:fc2.baseUrl, apiKey:fc2.apiKey||"", provider:fc2.provider};
       fetchModels(fc2).then(models=>{
-        modelCache[fc2.id]={state:"ok", models:models, error:null, at:Date.now()};
+        var fcNow=connById(fc2.id);
+        if(fcNow && fcNow.baseUrl===fcSnap.baseUrl && (fcNow.apiKey||"")===fcSnap.apiKey && fcNow.provider===fcSnap.provider)
+          modelCache[fc2.id]={state:"ok", models:models, error:null, at:Date.now()};
         if(assistantForm!==myAsst) return;
         if(screen==="assistantForm") readAssistantForm();   /* typed edits survive */
         assistantForm.fetching=false;

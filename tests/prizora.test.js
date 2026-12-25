@@ -1892,8 +1892,14 @@ console.log("plugins through the UI: catalog, permission, loop");
   ok(app5().includes("get-library-docs") && app5().includes("2 of 2 on"),
      "manage screen shows the tools");
   click({"data-act":"plugin-tool","data-tool":"resolve-library-id"});
-  eq(db5().plugins[0].tools[0].enabled,false,"a tool switch saves at once");
+  eq(db5().plugins[0].tools[0].enabled,true,
+     "a tool switch is draft-only until Save (backing out cancels)");
+  click({"data-act":"plugin-save"});
+  eq(db5().plugins[0].tools[0].enabled,false,"Save applies the tool switch");
+  click({"data-act":"plugin-manage","data-id":db5().plugins[0].id});
   click({"data-act":"plugin-tool","data-tool":"resolve-library-id"});
+  click({"data-act":"plugin-save"});
+  eq(db5().plugins[0].tools[0].enabled,true,"tool switched back on and saved");
   click({"data-act":"back-chat"});
   ok(!app5().includes("Plugins: Context7"),
      "0.4.2: adding a plugin does NOT switch it on in an existing chat");
@@ -4417,7 +4423,7 @@ console.log("0.6.0 through the UI: overflow, live silence, picker, updater, mode
     click({"data-act":"manage-models","data-id":"c1"});
     await sleep(30);
     registry.get("mgr-search").value="qwen"; fire("mgr-search","input");
-    ok(E.app().includes("Add shown (2)"),"the button says what it will add");
+    ok(E.app().includes("Add all matching (2)"),"the button says what it will add");
     click({"data-act":"add-all-models"});
     eq(E.db().connections[0].savedModels.map(m=>m.id),["qwen-a","qwen-b"],
        "Add all adds the shown models, not the whole server");
@@ -4813,8 +4819,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="68"/.test(manifest) && /versionName="0\.99\.9"/.test(manifest),
-     "0.99.9, versionCode 68");
+  ok(/versionCode="69"/.test(manifest) && /versionName="0\.99\.10"/.test(manifest),
+     "0.99.10, versionCode 69");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent, false\)/.test(main) && /allowFile/.test(main),
      "shares are content-only and extraction is one bounded queue");
@@ -6969,6 +6975,54 @@ console.log("Deep audit round 2 core regressions");
     {name:"evil.apk",size:100,browser_download_url:"https://github.com/Retrozcube/prizora/releases/download/v9.9.9/evil.apk"},
     {name:"Prizora.apk",size:0,browser_download_url:"https://github.com/Retrozcube/prizora/releases/download/v9.9.9/Prizora.apk"}]});
   eq(rel.asset,null,"updater requires exact Prizora.apk with nonzero size");
+}
+
+
+console.log("Deep audit round 2 settings regressions");
+{
+  const poison=P.migrateDB({connections:[{id:"c1",baseUrl:"https://a.example/v1",
+      apiKey:42,provider:null,name:null,knownModels:["m1",42,"",null]}],
+    assistants:[{id:"a1",name:"Helper",connId:"gone",model:"m1"}],
+    memories:[{id:"1",text:" Same fact "},{id:"2",text:"same fact"},
+      {id:"3",text:"x".repeat(5000)}],
+    chats:[],settings:{searchMode:"evil",thinking:"wild",webSearch:"yes",
+      notifications:1,phoneAccess:{sms:"yes",calendar:true},
+      contextLimits:{a:"NaN",b:999999999,c:32768},
+      defaultConnId:"gone",defaultModel:"m1"}});
+  eq(poison.settings.searchMode,"auto","poisoned search mode coerced");
+  eq(poison.settings.thinking,"medium","poisoned thinking coerced");
+  ok(poison.settings.webSearch===false && poison.settings.notifications===false &&
+     poison.settings.phoneAccess.sms===false && poison.settings.phoneAccess.calendar===true,
+     "non-boolean switches never arm");
+  eq(poison.settings.contextLimits,{c:32768},"context limits finite and bounded");
+  eq(poison.connections[0].knownModels,["m1"],"known models are strings only");
+  eq(poison.settings.defaultConnId,"c1","dangling default connection repaired");
+  ok(poison.assistants[0].connId===null && poison.assistants[0].model===null,
+     "assistant dead connection cleared");
+  ok(poison.memories.length===2 && poison.memories[1].text.length===2000,
+     "memories deduped and capped in migration");
+  ok(/phonePending/.test(html) && /Only the latest tap/.test(html) &&
+     !/s\.phoneAccess\[id\]=true; save\(\); renderSettings\(\);\s*nativeCall\("phoneRequest"/.test(html),
+     "phone consent saved only after Android grants");
+  ok(/reconcilePhoneAccess/.test(html),"all phone kinds reconcile on resume/init");
+  ok(/snapshot=\{id:conn\.id/.test(html) && /saved\.provider===snapshot\.provider/.test(html),
+     "model fetch persists only for the identity it tested");
+  ok(/_knownIdentity/.test(html) && /changed the address, key or provider while that test/.test(html),
+     "connection test result bound to tested identity");
+  ok(/identityChanged/.test(html) && /old tool list no longer belongs/.test(html),
+     "plugin identity change clears stale tools and retests");
+  ok(/pluginBusy\[e\.id\]/.test(html),"catalog busy is per plugin");
+  ok(/already remembered/i.test(html) && /Forget this\?/.test(html),
+     "memory dedupe and delete confirmation");
+  ok(/Add all matching/.test(html),"model add-all label matches its scope");
+  ok(/adoptNew/.test(html) && /default are unchanged/.test(html),
+     "second connection from Settings does not hijack chat/default");
+  ok(/resumeAt/.test(html) && /one return only/.test(html) && /cancelling/.test(html),
+     "update install resume expires and cancel suppresses auto-install");
+  ok(/settingsSectionScroll/.test(html),"settings scroll/focus preserved across re-render");
+  const main2=require("fs").readFileSync("src/com/retrozcube/prizora/MainActivity.java","utf8");
+  ok(/emitNative queues until JS is ready/.test(main2),
+     "resume events queue until JS ready instead of dropping");
 }
 
 console.log(`\n${n} checks passed`);
