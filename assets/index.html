@@ -2446,17 +2446,33 @@ function phoneAccessKinds(text){
   var raw=String(text||"");
   /* Negated or meta mentions share nothing: "don't read my texts,
      explain SMS" and quoted phrases are about the words, not a
-     request for the data (round-2 audit). */
-  var t=" "+raw.toLowerCase().replace(/"[^"]*"|'[^']*'/g," ")+" ";
-  if(/\b(don't|do not|never|stop) (read|check|look at|share|use|open)\b/.test(t)) return [];
+     request for the data (round-2 audit). A single quote only
+     opens a quote at a word edge: the apostrophes in "don't check
+     my texts, what's on my calendar" are contractions, and eating
+     the span between them used to delete the negation and share
+     the calendar anyway (audit 0.99.12). PhoneAccessCore.java
+     carries the same rules -- keep them in step. */
+  var t=" "+raw.toLowerCase()
+    .replace(/[\u201c\u201d]/g,'"').replace(/[\u2018\u2019]/g,"'")
+    .replace(/"[^"]*"/g," ")
+    .replace(/(^|[\s(\[{])'[^'\n]*'(?=$|[\s)\]}.,;:!?])/g,"$1 ")+" ";
+  if(/\b(don't|dont|do\s+not|never|stop|shouldn't|mustn't)\s+(?:(?:ever|please|just|you)\s+){0,2}(read|reading|check|checking|look at|looking at|share|sharing|use|using|open|opening|tell|telling|show|showing|give|giving|send|sending|access|accessing|peek at|peeking at|search|searching|pull up|bring up)\b/.test(t)) return [];
   if(/\b(what does|what is the meaning of|explain the (word|term)|define)\b/.test(t) &&
      !/\b(my|from|recent|last|missed)\b/.test(t)) return [];
   var out=[];
   function has(re){ return re.test(t); }
-  if(has(/\b(my (calendar|schedule|agenda|appointments?|meetings?)|what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|what do i have|am i free|am i busy|free (today|tomorrow|tonight|this)|plans? (today|tomorrow|tonight|this week))\b/)) out.push("calendar");
-  if(has(/\b(contacts?|phone ?book|number for (?!pi\b|e\b)|(?:text|message|call|ring) (?!this\b|that\b|it\b|me\b|us\b|the\b|a\b|an\b|function\b)[\p{L}]+|who is [\p{L}]+ in my)\b/u)) out.push("contacts");
+  /* "my meeting notes template", "what do I have to do to reset
+     this" and "am I free in this game" are not schedule
+     questions: a meeting followed by notes, "have" with no when,
+     and "free" with no when share nothing. */
+  if(has(/\b(my (calendar|schedule|agenda)(?! (app|template|icon|widget)\b)|my appointments?(?! (notes|template|minutes)\b)|my meetings?(?! (notes|template|minutes|transcript|recording|summary)\b)|what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|what do i have( to do)? (today|tomorrow|tonight|this|on|scheduled|planned|coming)|what have i got (today|tomorrow|tonight|this|on)|am i (free|busy)\b(?=\s+(today|tomorrow|tonight|this|next|on|at|after|before|for|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\s+in the (morning|afternoon|evening)\b|\s*[?.!]|\s*$)|free (today|tomorrow|tonight|this)|plans? (today|tomorrow|tonight|this week))\b/)) out.push("calendar");
+  /* "contact lens care" is not a contacts question, and "who is
+     Alex in my novel" is not either: contact is a verb or a named
+     list here, never a bare noun, and who-is only counts against
+     the phone's own lists. */
+  if(has(/\b(my contacts?|contacts? (list|book|info|details)|in my contacts|phone ?book|number for (?!pi\b|e\b)|(?:text|message|call|ring|contact) (?!this\b|that\b|it\b|me\b|us\b|the\b|a\b|an\b|function\b|lens\b|lenses\b|dermatitis\b|sports\b|paper\b|tracing\b|customer\b|support\b|your\b|my\b|them\b|him\b|her\b|from\b|about\b|messages?\b|texts?\b|calls?\b|log\b)[\p{L}]+|who is [\p{L}]+ in my (contacts|phone|address book))\b/u)) out.push("contacts");
   if(has(/\b(near me|nearby|where am i|around here|weather (here|outside|near me)|how far (is it|from here|away is)|directions? from here|closest .{0,30}near me|nearest .{0,30}near me)\b/)) out.push("location");
-  if(has(/\b(my notifications?|notifications? from|buzzing|my alerts?|what did i miss|missed (anything|any))\b/)) out.push("notifications");
+  if(has(/\b(my notifications?|notifications? from|alerts? from|buzzing|my alerts?|what did i miss|missed (anything|any))\b/)) out.push("notifications");
   if(has(/\b(text messages?|texts? from|who texted|my sms|messages? from|my messages|read my texts?)\b/)) out.push("sms");
   if(has(/\b(call log|who called|missed calls?|recent calls?|last call|calls? from)\b/)) out.push("calllog");
   if(has(/\b(screen ?time|app usage|most used apps?|time on my phone|phone usage|which apps? (do i|did i|have i))\b/)) out.push("usage");
@@ -6626,6 +6642,16 @@ function adoptAssistantChats(db, entries, activeIds){
       /* The user's own marks in the app are not the dialog's to undo. */
       chat.pinned = !!existing.pinned;
       if(existing.draft) chat.draft = existing.draft;
+      /* A card tapped in either window stays tapped: used state
+         unions per reply, so a newer dialog revision cannot
+         resurrect a card the app already ran (audit 0.99.12). */
+      (existing.messages||[]).forEach(function(m, i){
+        if(!Array.isArray(m.actionsUsed) || !chat.messages[i]) return;
+        var used = (chat.messages[i].actionsUsed||[]).slice();
+        m.actionsUsed.forEach(function(x){
+          if(used.indexOf(x)<0) used.push(x); });
+        if(used.length) chat.messages[i].actionsUsed = used;
+      });
       db.chats[at] = chat;
     } else {
       db.chats.unshift(chat);
@@ -6796,7 +6822,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.11";
+var VERSION = "0.99.12";
 var PROVIDERS = [
   {id:"openai",    name:"OpenAI",        url:"https://api.openai.com/v1",                              key:"API key",        blurb:"GPT and o-series models"},
   {id:"anthropic", name:"Anthropic",     url:"https://api.anthropic.com/v1",                           key:"API key",        blurb:"Claude models"},
@@ -7312,6 +7338,28 @@ var speechHandler = null;     /* one listener: live call OR dictation */
 var ttsHandler = null;
 var ttsState = {ready:false, voices:[], asked:false};
 var fileWaiter = null;
+/* One file operation at a time, until its terminal result --
+   saved, shared, cancelled or error -- however long that takes.
+   The old guard was a 4-second timer for preview/share, so a
+   slow preview let a second export start and the two could
+   cross documents (audit 0.99.12). Native holds the same
+   single-flight and echoes the export id, so a stale result
+   can never clear a newer operation's guard. */
+var fileBusy = false;
+function claimFileWaiter(waiter, exportId){
+  if(fileBusy) return false;
+  fileBusy = true;
+  var mine = function(type, p){
+    if(exportId && p && p.exportId && p.exportId !== exportId){
+      fileWaiter = mine; /* not ours: keep waiting */
+      return;
+    }
+    fileBusy = false;
+    waiter(type, p || {});
+  };
+  fileWaiter = mine;
+  return true;
+}
 function b64ToText(b64){
   if(!b64) return "";
   var bin = atob(b64), bytes = new Uint8Array(bin.length);
@@ -7576,10 +7624,13 @@ function voiceServerSectionHtml(s){
 }
 function saveTextFileUi(filename, mime, text){
   if(nativeHas("saveTextFile")){
-    fileWaiter = (type,p)=>{
+    if(!claimFileWaiter((type,p)=>{
       if(type==="saved") toast("Saved "+filename);
       else if(type==="error") toast(p.message || "That file could not be saved.");
-    };
+    })){
+      toast("Still making the last file \u2014 one at a time");
+      return;
+    }
     nativeCall("saveTextFile", filename, mime, text);
     return;
   }
@@ -7611,31 +7662,34 @@ function pdfTitleHint(c){
   var t=String((c && c.title)||"").trim();
   return (!t || /^new chat$/i.test(t)) ? "" : t;
 }
-var exportBusyUntil = 0;
 function exportUi(kind, action, c, m){
   if(!m || !m.content) return;
-  /* One export at a time (audit 0.99.4): overlapping taps raced
-     the same preview/share files and one reply's preview could
-     save another's document. */
-  if(Date.now()<exportBusyUntil){
-    toast("Still making the last file — one at a time"); return;
+  /* One export at a time, until the terminal result: overlapping
+     taps raced the same preview/share state and one reply's
+     preview could save another's document. Preview holds the
+     guard while the viewer is open; backing out, saving or
+     sharing from it is the terminal result that releases it. */
+  if(fileBusy){
+    toast("Still making the last file \u2014 one at a time"); return;
   }
   if(!stripAppActions(m.content).trim()){
     toast("There's nothing in that reply to make a file from"); return;
   }
-  exportBusyUntil = Date.now()+(action==="save" ? 30000 : 4000);
   var meta=EXPORT_KINDS[kind] || EXPORT_KINDS.pdf;
   if(!nativeHas("exportFile")){
     toast("Making a "+meta.label+" needs the Android app"); return;
   }
-  if(action!=="share") toast("Making your "+meta.label+"\u2026");
-  fileWaiter = (type,p)=>{
-    exportBusyUntil = 0;
+  var exportId = uid();
+  if(!claimFileWaiter((type,p)=>{
     if(type==="saved") toast("Saved to Downloads: "+(p.name||meta.label));
     else if(type==="error")
       toast(p.message || ("That "+meta.label+" could not be made."));
-  };
-  nativeCall("exportFile", kind, action, pdfTitleHint(c), stripAppActions(m.content));
+    /* "shared" and "cancelled" need no toast: the share sheet
+       or the preview closing already said it. */
+  }, exportId)) return;
+  if(action!=="share") toast("Making your "+meta.label+"\u2026");
+  nativeCall("exportFile", kind, action, pdfTitleHint(c),
+             stripAppActions(m.content), exportId);
 }
 function savePdfUi(c, m){ exportUi("pdf","save",c,m); }
 function previewPdfUi(c, m){ exportUi("pdf","preview",c,m); }

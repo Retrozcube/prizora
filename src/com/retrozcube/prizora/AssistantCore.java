@@ -325,6 +325,10 @@ final class AssistantCore {
         String searchLabel;
         int searches;   // searches run for this reply (0.99.1)
         boolean searching;
+        /* Indexes of app-action cards already tapped, the app's
+           own field: a card used in the pill stays used when the
+           chat is adopted, and the other way round. */
+        final List<Integer> actionsUsed = new ArrayList<Integer>();
 
         Message(String role, String content) {
             this.role = role;
@@ -418,6 +422,20 @@ final class AssistantCore {
             }
             if (m.searches > 1) {
                 mm.put("searches", Long.valueOf(m.searches));
+            }
+            if (!m.actionsUsed.isEmpty()) {
+                List<Object> used = new ArrayList<Object>();
+                for (Integer index : m.actionsUsed) {
+                    if (index != null && index.intValue() >= 0
+                            && index.intValue() < 4
+                            && !used.contains(
+                                    Long.valueOf(index.longValue()))) {
+                        used.add(Long.valueOf(index.longValue()));
+                    }
+                }
+                if (!used.isEmpty()) {
+                    mm.put("actionsUsed", used);
+                }
             }
             if (m.image != null && m.image.length() > 0) {
                 // Exactly the app's own field: its save moves the

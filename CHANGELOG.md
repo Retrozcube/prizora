@@ -1,5 +1,28 @@
 # Prizora changelog
 
+## 0.99.12 (versionCode 71)
+Deep-audit round 2, phone data and files: contraction
+apostrophes are no longer eaten as quotes, so "don't check my
+texts, what's on my calendar" shares nothing, and more negated
+verbs (tell/show/give/sharing/using/reading/checking) count.
+"texts from today/the server/this week" and "notifications
+from today" name no sender and share nothing instead of the
+unfiltered latest, with per-kind names ("texts from Alex,
+calls from Maria"). A two-word name needs a compatible surname
+("Sam Lee" never matches "Samuel Jones"), substring contacts
+hide beside an exact one, and sender matching is whole-token
+("Ann" is not announcement/Hannah, "Sam" is not Samsung).
+"contact lens care", "who is Alex in my novel", "what do I have
+to do to reset this", "my meeting notes template" and "am I
+free in this game" share nothing. Pill action cards are one-use
+with screen cards latest-reply-only, matching the web chat, and
+used state survives adoption. Export is single-flight until its
+terminal result, not a 4-second timer, so overlapping preview
+and save cannot cross documents. Spreadsheet formulas must parse
+whole (=SUM(, =A1+, =SUM(A1) B2 and =1..2 stay text, =$A$1 is a
+formula), percent keeps its written decimals, -$5 is numeric,
+and 1,2,3 / $1,200% stay text instead of being rewritten.
+
 ## 0.99.11 (versionCode 70)
 Deep-audit round 2, web search: pill Tavily searches now count toward
 the usage total the app shows (pending count merged on load). Search

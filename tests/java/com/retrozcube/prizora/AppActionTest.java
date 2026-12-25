@@ -170,6 +170,24 @@ public class AppActionTest {
                 .contains("then explain it"),
                 "discussing action syntax keeps the text");
 
+        // Audit 0.99.12: pill cards match the web chat -- one-use,
+        // screen cards live only on the latest reply.
+        List<Map<String, Object>> tap = AppActionCore.parseActions(fence(
+                "{\"type\":\"screen_tap\",\"text\":\"Send\"}"));
+        ok(tap.size() == 1
+                && "live".equals(AppActionCore.cardState(
+                        tap.get(0), false, true))
+                && "expired".equals(AppActionCore.cardState(
+                        tap.get(0), false, false))
+                && "used".equals(AppActionCore.cardState(
+                        tap.get(0), true, true)),
+                "screen card: live latest, expired older, used once");
+        ok("live".equals(AppActionCore.cardState(
+                        alarm.get(0), false, false))
+                && "used".equals(AppActionCore.cardState(
+                        alarm.get(0), true, false)),
+                "ordinary card: one-use, no latest-reply expiry");
+
         System.out.println("AppAction: " + checks + " checks");
     }
 }

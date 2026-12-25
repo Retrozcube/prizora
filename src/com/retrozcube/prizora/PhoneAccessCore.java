@@ -1,9 +1,12 @@
 package com.retrozcube.prizora;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -41,11 +44,26 @@ final class PhoneAccessCore {
      *  phoneAccessKinds in the web UI -- keep them in step. */
     static List<String> kindsFor(String question) {
         String raw = question == null ? "" : question;
+        /* Quoted phrases are about the words, not a request for the
+           data. A single quote only opens a quote at a word edge:
+           the apostrophes in "don't check my texts, what's on my
+           calendar" are contractions, and eating the span between
+           them used to delete the negation and share the calendar
+           anyway (audit 0.99.12). Curly quotes count the same. */
         String t = " " + raw.toLowerCase(Locale.US)
-                .replaceAll("\"[^\"]*\"|'[^']*'", " ") + " ";
+                .replace('\u201c', '"').replace('\u201d', '"')
+                .replace('\u2018', '\'').replace('\u2019', '\'')
+                .replaceAll("\"[^\"]*\"", " ")
+                .replaceAll("(^|[\\s(\\[{])'[^'\\n]*'"
+                        + "(?=$|[\\s)\\]}.,;:!?])", "$1 ") + " ";
         List<String> out = new ArrayList<String>();
-        if (has(t, "\\b(don't|do not|never|stop) "
-                + "(read|check|look at|share|use|open)\\b")) {
+        if (has(t, "\\b(don't|dont|do\\s+not|never|stop|shouldn't|mustn't)"
+                + "\\s+(?:(?:ever|please|just|you)\\s+){0,2}"
+                + "(read|reading|check|checking|look at|looking at|"
+                + "share|sharing|use|using|open|opening|tell|telling|"
+                + "show|showing|give|giving|send|sending|access|"
+                + "accessing|peek at|peeking at|search|searching|"
+                + "pull up|bring up)\\b")) {
             return out;
         }
         if (has(t, "\\b(what does|what is the meaning of|"
@@ -53,17 +71,46 @@ final class PhoneAccessCore {
                 && !has(t, "\\b(my|from|recent|last|missed)\\b")) {
             return out;
         }
-        if (has(t, "\\b(my (calendar|schedule|agenda|appointments?|meetings?)|"
-                + "what'?s on (my )?(calendar|schedule|agenda|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
-                + "what do i have|am i free|am i busy|"
-                + "free (today|tomorrow|tonight|this)|"
-                + "plans? (today|tomorrow|tonight|this week))\\b")) {
+        /* "my meeting notes template", "what do I have to do to
+           reset this" and "am I free in this game" are not schedule
+           questions: a meeting followed by notes, "have" with no
+           when, and "free" with no when share nothing. */
+        if (has(t, "\\b(my (calendar|schedule|agenda)"
+                + "(?! (app|template|icon|widget)\\b)"
+                + "|my appointments?(?! (notes|template|minutes)\\b)"
+                + "|my meetings?(?! (notes|template|minutes|transcript"
+                + "|recording|summary)\\b)"
+                + "|what'?s on (my )?(calendar|schedule|agenda|today|"
+                + "tomorrow|tonight|monday|tuesday|wednesday|thursday|"
+                + "friday|saturday|sunday)"
+                + "|what do i have( to do)? (today|tomorrow|tonight|"
+                + "this|on|scheduled|planned|coming)"
+                + "|what have i got (today|tomorrow|tonight|this|on)"
+                + "|am i (free|busy)\\b(?=\\s+(today|tomorrow|tonight|"
+                + "this|next|on|at|after|before|for|monday|tuesday|"
+                + "wednesday|thursday|friday|saturday|sunday)\\b"
+                + "|\\s+in the (morning|afternoon|evening)\\b"
+                + "|\\s*[?.!]|\\s*$)"
+                + "|free (today|tomorrow|tonight|this)"
+                + "|plans? (today|tomorrow|tonight|this week))\\b")) {
             out.add("calendar");
         }
-        if (has(t, "\\b(contacts?|phone ?book|number for (?!pi\\b|e\\b)|"
-                + "(text|message|call|ring) "
-                + "(?!this\\b|that\\b|it\\b|me\\b|us\\b|the\\b|a\\b|an\\b|function\\b)"
-                + "[\\p{L}]+|who is [\\p{L}]+ in my)\\b")) {
+        /* "contact lens care" is not a contacts question, and
+           "who is Alex in my novel" is not either: contact is a
+           verb or a named list here, never a bare noun, and who-is
+           only counts against the phone's own lists. */
+        if (has(t, "\\b(my contacts?|contacts? (list|book|info|details)"
+                + "|in my contacts|phone ?book"
+                + "|number for (?!pi\\b|e\\b)"
+                + "|(?:text|message|call|ring|contact) "
+                + "(?!this\\b|that\\b|it\\b|me\\b|us\\b|the\\b|a\\b|an\\b|"
+                + "function\\b|lens\\b|lenses\\b|dermatitis\\b|sports\\b|"
+                + "paper\\b|tracing\\b|customer\\b|support\\b|your\\b|"
+                + "my\\b|them\\b|him\\b|her\\b|from\\b|about\\b|"
+                + "messages?\\b|texts?\\b|calls?\\b|log\\b)"
+                + "[\\p{L}]+"
+                + "|who is [\\p{L}]+ in my (contacts|phone|address book)"
+                + ")\\b")) {
             out.add("contacts");
         }
         if (has(t, "\\b(near me|nearby|where am i|around here|"
@@ -72,7 +119,8 @@ final class PhoneAccessCore {
                 + "closest .{0,30}near me|nearest .{0,30}near me)\\b")) {
             out.add("location");
         }
-        if (has(t, "\\b(my notifications?|notifications? from|buzzing|"
+        if (has(t, "\\b(my notifications?|notifications? from|"
+                + "alerts? from|buzzing|"
                 + "my alerts?|what did i miss|missed (anything|any))\\b")) {
             out.add("notifications");
         }
@@ -98,11 +146,173 @@ final class PhoneAccessCore {
         return out;
     }
 
-    private static final String[] NAME_STOP = {
-            "about", "and", "the", "today", "tomorrow", "tonight",
-            "please", "for", "with", "saying", "that", "this",
-            "when", "what", "where", "recently", "lately", "again"
-    };
+    /* Words that are never a person's name in the slot after
+       "texts from" / "call" / "number for": times, pronouns, the
+       phone's own furniture. A name phrase built from these is
+       unusable -- it must filter to nothing, never fall back to
+       the unfiltered latest (audit 0.99.12). */
+    private static final Set<String> NON_NAME = new HashSet<String>(
+            java.util.Arrays.asList(
+                    "about", "and", "the", "a", "an", "today",
+                    "tomorrow", "tonight", "yesterday", "please",
+                    "for", "with", "saying", "that", "this", "when",
+                    "what", "where", "recently", "lately", "again",
+                    "week", "month", "year", "morning", "afternoon",
+                    "evening", "night", "monday", "tuesday",
+                    "wednesday", "thursday", "friday", "saturday",
+                    "sunday", "server", "system", "app", "phone",
+                    "unknown", "someone", "somebody", "anyone",
+                    "anybody", "everyone", "everybody", "people",
+                    "them", "him", "her", "it", "there", "here",
+                    "me", "us", "you", "back", "from", "number",
+                    "numbers", "address", "info", "details", "list",
+                    "book", "contact", "contacts", "my", "mine",
+                    "your", "his", "hers", "their", "our", "one",
+                    "any", "some", "no", "not", "all", "log",
+                    "message", "messages", "text", "texts", "call",
+                    "calls", "notification", "notifications",
+                    "alert", "alerts", "to", "in", "on", "at", "of",
+                    "friend", "friends"));
+
+    private static final Pattern NAME_WORDS = Pattern.compile(
+            "^\\s*([\\p{L}][\\p{L}'-]*)"
+            + "(?:\\s+([\\p{L}][\\p{L}'-]*))?"
+            + "(?:\\s+([\\p{L}][\\p{L}'-]*))?"
+            + "(?:\\s+([\\p{L}][\\p{L}'-]*))?");
+
+    private static String cleanNameWord(String word) {
+        String w = word == null ? "" : word;
+        if (w.toLowerCase(Locale.US).endsWith("'s")) {
+            w = w.substring(0, w.length() - 2);
+        }
+        while (w.length() > 0
+                && (w.endsWith("'") || w.endsWith("-"))) {
+            w = w.substring(0, w.length() - 1);
+        }
+        return w;
+    }
+
+    private static boolean usableNameWord(String word) {
+        return word != null && word.length() > 0
+                && !NON_NAME.contains(word.toLowerCase(Locale.US));
+    }
+
+    /**
+     * The name after one trigger, or "" when the words there are
+     * not a usable name ("texts from today", "texts from the
+     * server", "texts from this week"). An article or possessive
+     * in front of a real sender word is skipped ("texts from the
+     * bank", "call my mom"); in front of a non-name it is not
+     * ("the server" stays unusable, never a sender called Server).
+     */
+    private static String nameAfter(String rest) {
+        Matcher m = NAME_WORDS.matcher(rest == null ? "" : rest);
+        if (!m.find()) {
+            return "";
+        }
+        List<String> words = new ArrayList<String>();
+        for (int i = 1; i <= 4; i++) {
+            if (m.group(i) != null) {
+                words.add(cleanNameWord(m.group(i)));
+            }
+        }
+        int at = 0;
+        if (!words.isEmpty()
+                && ("back".equalsIgnoreCase(words.get(0)))) {
+            at = 1; // "call back Alex"
+        } else if (!words.isEmpty() && isArticle(words.get(0))) {
+            at = 1;
+        }
+        if (at >= words.size() || !usableNameWord(words.get(at))) {
+            return "";
+        }
+        StringBuilder name = new StringBuilder(words.get(at));
+        if (at + 1 < words.size()
+                && usableNameWord(words.get(at + 1))) {
+            name.append(' ').append(words.get(at + 1));
+        }
+        return name.toString();
+    }
+
+    private static boolean isArticle(String word) {
+        String w = word.toLowerCase(Locale.US);
+        return w.equals("the") || w.equals("a") || w.equals("an")
+                || w.equals("my") || w.equals("your");
+    }
+
+    /* Trigger groups per kind, strongest first. A "from" / "number
+       for" / "who is" phrase that names nobody usable blocks the
+       unfiltered fallback; a bare verb that names nobody ("call
+       me, who called?") is just not a name phrase. Per kind, so
+       "texts from Alex, calls from Maria" filters each kind by
+       its own name. */
+    private static String[][] triggerGroups(String kind) {
+        if ("sms".equals(kind)) {
+            return new String[][]{
+                    {"(?i)\\b(?:texts? from|messages? from)\\b", "block"}};
+        }
+        if ("calllog".equals(kind)) {
+            return new String[][]{
+                    {"(?i)\\bcalls? from\\b", "block"},
+                    {"(?i)\\b(?:call|ring)\\b", "verb"}};
+        }
+        if ("notifications".equals(kind)) {
+            return new String[][]{
+                    {"(?i)\\b(?:notifications? from|alerts? from)\\b",
+                            "block"}};
+        }
+        if ("contacts".equals(kind)) {
+            return new String[][]{
+                    {"(?i)\\b(?:number for|contact info for)\\b", "block"},
+                    {"(?i)\\b(?:text|message|call|ring|contact)\\b",
+                            "verb"},
+                    {"(?i)\\bwho is\\b", "block"}};
+        }
+        return new String[][]{
+                {"(?i)\\b(?:texts? from|messages? from|calls? from|"
+                        + "notifications? from|alerts? from|number for|"
+                        + "contact info for)\\b", "block"},
+                {"(?i)\\b(?:text|message|call|ring|contact)\\b", "verb"},
+                {"(?i)\\bwho is\\b", "block"}};
+    }
+
+    /**
+     * The name filter for one kind: a name, "" when the question
+     * tried to name someone unusably (share nothing for that kind,
+     * with an honest note), or null when it named nobody at all
+     * (the recent few, unfiltered, is what was asked for).
+     */
+    static String nameFilterFor(String kind, String question) {
+        if (question == null) {
+            return null;
+        }
+        boolean blocked = false;
+        for (String[] group : triggerGroups(kind)) {
+            Matcher m = Pattern.compile(group[0]).matcher(question);
+            while (m.find()) {
+                String rest = question.substring(m.end());
+                /* "call log" / "text messages" name nobody; they
+                   are the kind itself, not a failed name phrase. */
+                Matcher first = NAME_WORDS.matcher(rest);
+                if (first.find() && first.group(1) != null) {
+                    String w = first.group(1).toLowerCase(Locale.US);
+                    if (w.equals("log") || w.equals("messages")
+                            || w.equals("texts") || w.equals("calls")
+                            || w.equals("notifications")) {
+                        continue;
+                    }
+                }
+                String name = nameAfter(rest);
+                if (name.length() > 0) {
+                    return name;
+                }
+                if ("block".equals(group[1])) {
+                    blocked = true;
+                }
+            }
+        }
+        return blocked ? "" : null;
+    }
 
     /**
      * The person a question names -- "texts from Alex", "call
@@ -111,35 +321,27 @@ final class PhoneAccessCore {
      * latest ten texts from anyone (round-2 audit).
      */
     static String askedName(String question) {
-        if (question == null) {
-            return null;
-        }
-        java.util.regex.Matcher m = Pattern.compile(
-                "(?i)\\b(?:texts? from|messages? from|calls? from|"
-                + "notifications? from|text|message|call|ring|"
-                + "number for|contact)\\s+"
-                + "([\\p{L}][\\p{L}'-]*(?:\\s+[\\p{L}][\\p{L}'-]*)?)")
-                .matcher(question);
-        if (!m.find()) {
-            return null;
-        }
-        String[] words = m.group(1).trim().split("\\s+");
-        StringBuilder name = new StringBuilder();
-        for (String w : words) {
-            boolean stop = false;
-            for (String s : NAME_STOP) {
-                if (s.equalsIgnoreCase(w)) stop = true;
-            }
-            if (stop) break;
-            if (name.length() > 0) name.append(' ');
-            name.append(w);
-        }
-        String out = name.toString().trim();
-        return out.length() == 0 ? null : out;
+        String filter = nameFilterFor(null, question);
+        return filter == null || filter.length() == 0 ? null : filter;
     }
 
-    /** Contact match rank: exact > first-name exact > prefix >
-     *  substring > none. Higher is better. */
+    /** The person named for one kind, or null. */
+    static String askedNameFor(String kind, String question) {
+        String filter = nameFilterFor(kind, question);
+        return filter == null || filter.length() == 0 ? null : filter;
+    }
+
+    private static boolean prefixEither(String a, String b) {
+        return a.startsWith(b) || b.startsWith(a);
+    }
+
+    /**
+     * Contact match rank: exact > first-name exact > prefix >
+     * substring > none. Higher is better. A two-word asked name
+     * also needs the surname to be compatible: "Sam Lee" must
+     * never rank "Samuel Jones" as a match worth sharing numbers
+     * for, however well Sam prefixes Samuel (audit 0.99.12).
+     */
     static int contactRank(String asked, String displayName) {
         if (asked == null || displayName == null) {
             return 0;
@@ -150,12 +352,89 @@ final class PhoneAccessCore {
             return 0;
         }
         if (d.equals(a)) return 4;
-        String first = d.split("\\s+")[0];
-        String askedFirst = a.split("\\s+")[0];
-        if (first.equals(a) || d.equals(askedFirst)) return 3;
+        String[] askedWords = a.split("\\s+");
+        String[] displayWords = d.split("\\s+");
+        String first = displayWords[0];
+        String askedFirst = askedWords[0];
+        if (askedWords.length >= 2) {
+            String surname = askedWords[askedWords.length - 1];
+            if (displayWords.length == 1) {
+                /* A one-name contact could be either half; it is
+                   not surname-incompatible, just unproven. */
+                if (first.equals(askedFirst) || first.equals(surname)) {
+                    return 3;
+                }
+                return prefixEither(first, askedFirst)
+                        || prefixEither(first, surname) ? 2 : 0;
+            }
+            /* Surname-first contacts ("Lee Sam") count too. */
+            if (prefixEither(first, surname)) {
+                for (int i = 1; i < displayWords.length; i++) {
+                    if (displayWords[i].equals(askedFirst)
+                            && first.equals(surname)) {
+                        return 3;
+                    }
+                    if (prefixEither(displayWords[i], askedFirst)) {
+                        return 2;
+                    }
+                }
+            }
+            boolean surnameOk = false;
+            boolean surnameExact = false;
+            for (int i = 1; i < displayWords.length; i++) {
+                if (displayWords[i].equals(surname)) {
+                    surnameOk = true;
+                    surnameExact = true;
+                } else if (prefixEither(displayWords[i], surname)) {
+                    surnameOk = true;
+                }
+            }
+            if (!surnameOk) {
+                return 0;
+            }
+            if (first.equals(askedFirst) && surnameExact) return 3;
+            if (prefixEither(first, askedFirst)) return 2;
+            return 0;
+        }
+        if (first.equals(a)) return 3;
         if (d.startsWith(a) || first.startsWith(askedFirst)) return 2;
-        if (d.contains(a) || d.contains(askedFirst)) return 1;
+        if (d.contains(a)) return 1;
         return 0;
+    }
+
+    /** Substring-only matches are noise next to an exact contact:
+     *  asked "Ann" with an Ann in contacts, Hannah stays out. */
+    static boolean showContactRank(int rank, int bestRank) {
+        return !(rank == 1 && bestRank >= 4);
+    }
+
+    private static Set<String> tokensOf(String text) {
+        Set<String> out = new HashSet<String>();
+        if (text == null) {
+            return out;
+        }
+        Matcher m = Pattern.compile("[\\p{L}\\p{N}]+")
+                .matcher(text.toLowerCase(Locale.US));
+        while (m.find()) {
+            out.add(m.group());
+        }
+        return out;
+    }
+
+    /**
+     * Does a sender address/name carry the asked name as whole
+     * words? "Ann" matches "Ann" and "ann@example.com", never
+     * "announcement" or "Hannah"; "Sam" never matches "Samsung".
+     * Every asked word must appear as its own token.
+     */
+    static boolean addressMatchesName(String address, String asked) {
+        if (address == null || asked == null) {
+            return false;
+        }
+        Set<String> addressTokens = tokensOf(address);
+        Set<String> askedTokens = tokensOf(asked);
+        return !askedTokens.isEmpty()
+                && addressTokens.containsAll(askedTokens);
     }
 
     /** The kinds switched on in settings.phoneAccess, or none. */

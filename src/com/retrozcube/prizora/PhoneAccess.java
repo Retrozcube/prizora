@@ -340,8 +340,8 @@ final class PhoneAccess {
     }
 
     private static String contacts(Context context, String question) {
-        String asked = PhoneAccessCore.askedName(question);
-        if (asked == null) {
+        String asked = PhoneAccessCore.nameFilterFor("contacts", question);
+        if (asked == null || asked.length() == 0) {
             return "No name was given to look up in contacts.";
         }
         String first = asked.split("\\s+")[0];
@@ -389,6 +389,19 @@ final class PhoneAccess {
         }
         if (rows.isEmpty()) {
             return "No contact matched \"" + asked + "\".";
+        }
+        /* An exact contact makes substring-only matches noise:
+           asked "Ann" with an Ann saved, Hannah stays out. */
+        int bestRank = 0;
+        for (String[] row : rows) {
+            bestRank = Math.max(bestRank, Integer.parseInt(row[0]));
+        }
+        java.util.Iterator<String[]> keep = rows.iterator();
+        while (keep.hasNext()) {
+            if (!PhoneAccessCore.showContactRank(
+                    Integer.parseInt(keep.next()[0]), bestRank)) {
+                keep.remove();
+            }
         }
         Collections.sort(rows, new Comparator<String[]>() {
             @Override public int compare(String[] a, String[] b) {
@@ -456,8 +469,7 @@ final class PhoneAccess {
         if (address == null) {
             return false;
         }
-        if (asked != null && address.toLowerCase(Locale.US)
-                .contains(asked.toLowerCase(Locale.US))) {
+        if (PhoneAccessCore.addressMatchesName(address, asked)) {
             return true;
         }
         String digits = address.replaceAll("[^0-9]", "");
@@ -555,7 +567,13 @@ final class PhoneAccess {
     }
 
     private static String sms(Context context, String question) {
-        String asked = PhoneAccessCore.askedName(question);
+        String asked = PhoneAccessCore.nameFilterFor("sms", question);
+        if (asked != null && asked.length() == 0) {
+            /* "texts from today" named no sender: share nothing
+               rather than the unfiltered latest. */
+            return "That did not name a sender to filter texts by, "
+                    + "so no texts were shared.";
+        }
         List<String> numbers = asked == null
                 ? new ArrayList<String>()
                 : numbersForName(context, asked);
@@ -599,7 +617,11 @@ final class PhoneAccess {
     }
 
     private static String callLog(Context context, String question) {
-        String asked = PhoneAccessCore.askedName(question);
+        String asked = PhoneAccessCore.nameFilterFor("calllog", question);
+        if (asked != null && asked.length() == 0) {
+            return "That did not name a caller to filter calls by, "
+                    + "so no calls were shared.";
+        }
         List<String> numbers = asked == null
                 ? new ArrayList<String>()
                 : numbersForName(context, asked);
@@ -620,8 +642,10 @@ final class PhoneAccess {
                 scanned++;
                 String name = c.getString(0);
                 String number = c.getString(1);
+                /* A substring-only name match (Ann in Hannah) is
+                   not enough to share someone's calls. */
                 if (asked != null
-                        && PhoneAccessCore.contactRank(asked, name) == 0
+                        && PhoneAccessCore.contactRank(asked, name) < 2
                         && !addressMatches(number, asked, numbers)) {
                     continue;
                 }

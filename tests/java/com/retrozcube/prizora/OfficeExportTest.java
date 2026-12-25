@@ -294,6 +294,68 @@ public class OfficeExportTest {
                 && rtl.contains("<w:tab/>"),
                 "docx RTL paragraph and real tabs");
 
+        // Audit 0.99.12: formula grammar. Malformed formulas stay
+        // inert text; absolute refs are real formulas.
+        String grammar = "| A | B |\n|-|-|\n"
+                + "| a | =SUM( |\n"
+                + "| b | =A1+ |\n"
+                + "| c | =SUM(A1) B2 |\n"
+                + "| d | =1..2 |\n"
+                + "| e | =$A$1 |\n"
+                + "| f | =SUM($A$1:$B$2) |\n"
+                + "| g | =IF(A1>0,1,0) |\n"
+                + "| h | =ROUND(A1,2) |\n"
+                + "| i | =ROUND(A1) |\n"
+                + "| j | =SUM() |\n"
+                + "| k | =A1 B2 |\n"
+                + "| l | =50% |\n";
+        String gSheet = unzip(OfficeExportCore.xlsx(grammar, "chat"))
+                .get("xl/worksheets/sheet1.xml");
+        ok(!gSheet.contains("<f>SUM(</f>")
+                && !gSheet.contains("<f>A1+</f>")
+                && !gSheet.contains("<f>SUM(A1) B2</f>")
+                && !gSheet.contains("<f>1..2</f>")
+                && !gSheet.contains("<f>ROUND(A1)</f>")
+                && !gSheet.contains("<f>SUM()</f>")
+                && !gSheet.contains("<f>A1 B2</f>"),
+                "malformed formulas never become live cells");
+        ok(gSheet.contains("<f>$A$1</f>")
+                && gSheet.contains("<f>SUM($A$1:$B$2)</f>")
+                && gSheet.contains("<f>IF(A1&gt;0,1,0)</f>")
+                && gSheet.contains("<f>ROUND(A1,2)</f>")
+                && gSheet.contains("<f>50%</f>"),
+                "absolute refs and whole formulas stay formulas");
+
+        // Audit 0.99.12: signed currency, comma grouping, percent.
+        String numbers = "| A | B |\n|-|-|\n"
+                + "| neg | -$5 |\n"
+                + "| neg2 | $-5 |\n"
+                + "| grouped | $1,200.50 |\n"
+                + "| abuse | 1,2,3 |\n"
+                + "| abuse2 | $1,200% |\n"
+                + "| pct0 | 60% |\n"
+                + "| pct1 | 2.5% |\n"
+                + "| pct3 | 12.345% |\n";
+        Map<String, String> numBook =
+                unzip(OfficeExportCore.xlsx(numbers, "chat"));
+        String numSheet = numBook.get("xl/worksheets/sheet1.xml");
+        ok(numSheet.contains("<v>-5</v>"),
+                "signed currency -$5 and $-5 are numeric");
+        ok(numSheet.contains("<v>1200.5</v>"),
+                "proper thousands grouping stays numeric");
+        ok(numSheet.contains("1,2,3")
+                && !numSheet.contains("<v>123</v>"),
+                "1,2,3 is text, never rewritten to 123");
+        ok(numSheet.contains("$1,200%")
+                && !numSheet.contains("<v>12</v>"),
+                "money that is also a percent stays text");
+        ok(numSheet.contains("s=\"9\"")
+                && numSheet.contains("s=\"10\"")
+                && numSheet.contains("s=\"11\"")
+                && numBook.get("xl/styles.xml").contains("0.0%")
+                && numBook.get("xl/styles.xml").contains("0.000%"),
+                "percent keeps the decimals it was written with");
+
         System.out.println("OfficeExport: " + checks + " checks");
     }
 }

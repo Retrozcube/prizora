@@ -140,11 +140,14 @@ import javax.net.ssl.SSLException;
  *            tap-to-confirm app action (calendar/maps/alarm/timer/
  *            text draft/dialer/open app/share); validated again in
  *            AppActionCore before any intent is built
- *   exportFile(kind, action, titleHint, markdown) (0.11.12) the
- *            same three actions for kind "pdf"|"docx"|"xlsx": a real
- *            Word document or spreadsheet made on the phone, saved
- *            to Downloads or shared; preview shows the spreadsheet
- *            as a table and the Word doc through the PDF viewer
+ *   exportFile(kind, action, titleHint, markdown, exportId)
+ *            (0.11.12) the same three actions for kind
+ *            "pdf"|"docx"|"xlsx": a real Word document or
+ *            spreadsheet made on the phone, saved to Downloads or
+ *            shared; preview shows the spreadsheet as a table and
+ *            the Word doc through the PDF viewer. One export at a
+ *            time, held until its terminal "file" result, which
+ *            echoes exportId (0.99.12)
  *   storageRead/Write/Delete/List/Size/ReadBase64/WriteBase64/Info
  *            (0.5.0) app-private files under prizora-data/, atomic
  *            writes with a .bak of the previous copy; paths validated
@@ -167,7 +170,8 @@ import javax.net.ssl.SSLException;
  *   "tts" "voices" {"ready":bool,"voices":[{"name","label","locale","network"}]}
  *         "start"/"done" {"id":...} | "error" {"id":...,"message":...}
  *         ttsStop() flushes silently (no done for flushed utterances).
- *   "file" "saved" {"name":...} | "cancelled" {} | "error" {"message":...}
+ *   "file" "saved" {"name":...} | "shared" {} | "cancelled" {}
+ *          | "error" {"message":...} -- exports add "exportId"
  *   "preview" "fix" {"errors":[...]}  the user tapped "Ask model to fix"
  *            in the sealed preview; JS drops it in the composer, unsent
  * In-app updates (0.2.7), same window.PrizoraNative object:
@@ -281,6 +285,16 @@ public class MainActivity extends Activity {
     // Which export kind the preview on screen is for (0.11.12):
     // "pdf", "docx" or "xlsx", so Save in the viewer saves that kind.
     private String pendingExportKind;
+    /* One export at a time, held until its terminal result --
+       saved, shared, cancelled or error -- however long the
+       preview stays open. The JS guard used to be a 4-second
+       timer, so a slow preview let a second export start and
+       the two could cross documents (audit 0.99.12). The id is
+       JS's, echoed in the terminal payload so a stale result
+       cannot clear a newer operation's guard. */
+    private boolean exportInFlight;
+    private String exportFlightId;
+    private boolean pendingSaveIsExport;
 
     // UI thread only (notifyNative is posted there).
     private int lastNotificationId;
@@ -509,14 +523,20 @@ public class MainActivity extends Activity {
             pendingExportKind = null;
             if (markdown != null
                     && PdfPreviewActivity.ACTION_SAVE.equals(action)) {
+                /* Same flight, still held: the save's terminal
+                   result is what releases it. */
                 saveExportNative(kind, titleHint, markdown);
             } else if (markdown != null
                     && PdfPreviewActivity.ACTION_SHARE.equals(action)) {
                 shareExportNative(kind, titleHint, markdown);
             } else if (action != null) {
-                emitNative("file", "error", put(new JSONObject(),
+                finishExport("error", put(new JSONObject(),
                         "message", "That preview is no longer loaded. "
                                 + "Tap Preview again."));
+            } else {
+                /* Backed out of the preview: terminal, releases
+                   the single-flight guard. */
+                finishExport("cancelled", new JSONObject());
             }
         } else if (requestCode == REQUEST_PREVIEW && resultCode == RESULT_OK && data != null) {
             // "Ask model to fix" in the sealed preview: error text only,
@@ -1574,14 +1594,20 @@ public class MainActivity extends Activity {
         final String fallbackName = pendingSaveName;
         final String text = orEmpty(pendingSaveText);
         final byte[] bytes = pendingSaveBytes;
+        final boolean wasExport = pendingSaveIsExport;
         savePending = false;
         pendingSaveName = null;
         pendingSaveText = null;
         pendingSaveBytes = null;
+        pendingSaveIsExport = false;
 
         final Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
         if (uri == null) {
-            emitNative("file", "cancelled", new JSONObject());
+            if (wasExport) {
+                finishExport("cancelled", new JSONObject());
+            } else {
+                emitNative("file", "cancelled", new JSONObject());
+            }
             return;
         }
         // A long chat export should not jank the UI thread.
@@ -1600,14 +1626,24 @@ public class MainActivity extends Activity {
                     } finally {
                         out.close();
                     }
-                    emitNative("file", "saved", put(new JSONObject(), "name",
-                            displayName(uri, fallbackName)));
+                    JSONObject saved = put(new JSONObject(), "name",
+                            displayName(uri, fallbackName));
+                    if (wasExport) {
+                        finishExport("saved", saved);
+                    } else {
+                        emitNative("file", "saved", saved);
+                    }
                 } catch (Exception e) {
                     String msg = e.getMessage();
-                    emitNative("file", "error", put(new JSONObject(), "message",
+                    JSONObject failed = put(new JSONObject(), "message",
                             "Could not save the file"
                                     + (msg == null || msg.length() == 0
-                                            ? "." : ": " + msg)));
+                                            ? "." : ": " + msg));
+                    if (wasExport) {
+                        finishExport("error", failed);
+                    } else {
+                        emitNative("file", "error", failed);
+                    }
                 }
             }
         }, "prizora-save").start();
@@ -1676,6 +1712,58 @@ public class MainActivity extends Activity {
                         : PdfExport.render(markdown, titleHint);
     }
 
+    /** Claim the one export flight, or refuse. UI thread. */
+    private synchronized boolean beginExport(String exportId) {
+        if (exportInFlight) {
+            return false;
+        }
+        exportInFlight = true;
+        exportFlightId = exportId;
+        return true;
+    }
+
+    /**
+     * Terminal result for the export flight: releases the guard
+     * and answers on the "file" channel with the flight's id.
+     * Every export path ends here exactly once -- save, share
+     * sheet shown, preview backed out of, or error -- so the JS
+     * guard is held by the operation, not by a timer.
+     */
+    private void finishExport(String type, JSONObject payload) {
+        String exportId;
+        synchronized (this) {
+            exportId = exportFlightId;
+            exportInFlight = false;
+            exportFlightId = null;
+        }
+        if (exportId != null) {
+            put(payload, "exportId", exportId);
+        }
+        emitNative("file", type, payload);
+    }
+
+    /** UI thread. Entry point for every export bridge call. */
+    private void startExport(String kind, String action,
+                             String titleHint, String markdown,
+                             String exportId) {
+        if (!beginExport(exportId)) {
+            JSONObject refused = put(new JSONObject(), "message",
+                    "Still making the last file -- one at a time.");
+            if (exportId != null) {
+                put(refused, "exportId", exportId);
+            }
+            emitNative("file", "error", refused);
+            return;
+        }
+        if ("share".equals(action)) {
+            shareExportNative(kind, titleHint, markdown);
+        } else if ("preview".equals(action)) {
+            previewExportNative(kind, titleHint, markdown);
+        } else {
+            saveExportNative(kind, titleHint, markdown);
+        }
+    }
+
     private void saveExportNative(final String kindIn,
                                   final String titleHint,
                                   final String markdown) {
@@ -1692,16 +1780,12 @@ public class MainActivity extends Activity {
                         saveExportViaPicker(kind, filename, bytes);
                     }
                 } catch (Throwable e) {
-                    emitNative("file", "error", put(new JSONObject(),
+                    finishExport("error", put(new JSONObject(),
                             "message", "That " + exportLabel(kind)
                                     + " could not be made."));
                 }
             }
         }, "prizora-export").start();
-    }
-
-    private void savePdfNative(String titleHint, String markdown) {
-        saveExportNative("pdf", titleHint, markdown);
     }
 
     private void saveExportToDownloads(String kind, String filename,
@@ -1734,7 +1818,7 @@ public class MainActivity extends Activity {
             catch (Exception ignored) { }
             throw e;
         }
-        emitNative("file", "saved", put(put(new JSONObject(),
+        finishExport("saved", put(put(new JSONObject(),
                 "name", displayName(uri, filename)), "kind", kind));
     }
 
@@ -1745,13 +1829,14 @@ public class MainActivity extends Activity {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (savePending) {
-                    emitNative("file", "error", put(new JSONObject(),
+                    finishExport("error", put(new JSONObject(),
                             "message", "Another file save is already open."));
                     return;
                 }
                 pendingSaveName = filename;
                 pendingSaveText = null;
                 pendingSaveBytes = bytes;
+                pendingSaveIsExport = true;
                 savePending = true;
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1763,7 +1848,8 @@ public class MainActivity extends Activity {
                     savePending = false;
                     pendingSaveName = null;
                     pendingSaveBytes = null;
-                    emitNative("file", "error", put(new JSONObject(),
+                    pendingSaveIsExport = false;
+                    finishExport("error", put(new JSONObject(),
                             "message", "No app on this phone can save files."));
                 }
             }
@@ -1826,8 +1912,13 @@ public class MainActivity extends Activity {
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
                             try {
                                 startActivity(chooser);
+                                /* The share sheet is up and the
+                                   file is tokenised: terminal. */
+                                finishExport("shared",
+                                        put(new JSONObject(),
+                                                "kind", kind));
                             } catch (Exception e) {
-                                emitNative("file", "error",
+                                finishExport("error",
                                         put(new JSONObject(), "message",
                                                 "No app on this phone can "
                                                 + "take a "
@@ -1836,16 +1927,12 @@ public class MainActivity extends Activity {
                         }
                     });
                 } catch (Throwable e) {
-                    emitNative("file", "error", put(new JSONObject(),
+                    finishExport("error", put(new JSONObject(),
                             "message", "That " + exportLabel(kind)
                                     + " could not be made."));
                 }
             }
         }, "prizora-export").start();
-    }
-
-    private void sharePdfNative(String titleHint, String markdown) {
-        shareExportNative("pdf", titleHint, markdown);
     }
 
     /**
@@ -1876,7 +1963,11 @@ public class MainActivity extends Activity {
                                         markdown, titleHint);
                         runOnUiThread(new Runnable() {
                             @Override public void run() {
-                                if (isFinishing() || isDestroyed()) return;
+                                if (isFinishing() || isDestroyed()) {
+                                    finishExport("cancelled",
+                                            new JSONObject());
+                                    return;
+                                }
                                 SpreadsheetPreviewActivity.setPending(
                                         sheets, filename.replaceAll(
                                                 "(?i)\\.xlsx$", ""));
@@ -1888,7 +1979,7 @@ public class MainActivity extends Activity {
                                 } catch (Exception e) {
                                     SpreadsheetPreviewActivity
                                             .clearPending();
-                                    emitNative("file", "error",
+                                    finishExport("error",
                                             put(new JSONObject(), "message",
                                                     "That spreadsheet could "
                                                     + "not be previewed."));
@@ -1896,7 +1987,7 @@ public class MainActivity extends Activity {
                             }
                         });
                     } catch (Throwable e) {
-                        emitNative("file", "error", put(new JSONObject(),
+                        finishExport("error", put(new JSONObject(),
                                 "message",
                                 "That spreadsheet could not be made."));
                     }
@@ -1929,6 +2020,8 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
                             if (isFinishing() || isDestroyed()) {
+                                finishExport("cancelled",
+                                        new JSONObject());
                                 return;
                             }
                             PdfPreviewActivity.setPending(file,
@@ -1943,7 +2036,7 @@ public class MainActivity extends Activity {
                                         REQUEST_PDF_PREVIEW);
                             } catch (Exception e) {
                                 PdfPreviewActivity.clearPending();
-                                emitNative("file", "error",
+                                finishExport("error",
                                         put(new JSONObject(), "message",
                                                 "That " + exportLabel(kind)
                                                 + " could not "
@@ -1952,7 +2045,7 @@ public class MainActivity extends Activity {
                         }
                     });
                 } catch (Throwable e) {
-                    emitNative("file", "error", put(new JSONObject(),
+                    finishExport("error", put(new JSONObject(),
                             "message", "That " + exportLabel(kind)
                                     + " could not be made."));
                 }
@@ -1971,10 +2064,6 @@ public class MainActivity extends Activity {
                 }
             }
         } catch (Exception ignored) { }
-    }
-
-    private void previewPdfNative(String titleHint, String markdown) {
-        previewExportNative("pdf", titleHint, markdown);
     }
 
     private boolean copyTextNative(String text) {
@@ -3724,7 +3813,7 @@ public class MainActivity extends Activity {
         public void savePdf(final String titleHint, final String markdown) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
-                    savePdfNative(titleHint, markdown);
+                    startExport("pdf", "save", titleHint, markdown, null);
                 }
             });
         }
@@ -3733,7 +3822,7 @@ public class MainActivity extends Activity {
         public void sharePdf(final String titleHint, final String markdown) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
-                    sharePdfNative(titleHint, markdown);
+                    startExport("pdf", "share", titleHint, markdown, null);
                 }
             });
         }
@@ -3743,27 +3832,25 @@ public class MainActivity extends Activity {
                                final String markdown) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
-                    previewPdfNative(titleHint, markdown);
+                    startExport("pdf", "preview", titleHint, markdown, null);
                 }
             });
         }
 
         /** A reply as PDF / Word / spreadsheet (0.11.12): kind is
          *  "pdf"|"docx"|"xlsx", action "save"|"share"|"preview".
-         *  Both are whitelisted natively, never trusted. */
+         *  Both are whitelisted natively, never trusted. The
+         *  export id is echoed in the terminal result so JS can
+         *  tell its own operation's answer from a stale one. */
         @JavascriptInterface
         public void exportFile(final String kind, final String action,
                                final String titleHint,
-                               final String markdown) {
+                               final String markdown,
+                               final String exportId) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
-                    if ("share".equals(action)) {
-                        shareExportNative(kind, titleHint, markdown);
-                    } else if ("preview".equals(action)) {
-                        previewExportNative(kind, titleHint, markdown);
-                    } else {
-                        saveExportNative(kind, titleHint, markdown);
-                    }
+                    startExport(kind, action, titleHint, markdown,
+                            exportId);
                 }
             });
         }
@@ -3905,8 +3992,12 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     if (!shareBackupNative(text)) {
-                        emitNative("file", "error", put(new JSONObject(), "message",
-                                "That backup could not be shared. Saving it to a file still works."));
+                        /* Tagged not-an-export: this answer must
+                           never release an export's guard. */
+                        emitNative("file", "error", put(put(
+                                new JSONObject(), "message",
+                                "That backup could not be shared. Saving it to a file still works."),
+                                "exportId", "not-an-export"));
                     }
                 }
             });

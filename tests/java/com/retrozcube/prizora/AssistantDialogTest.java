@@ -729,6 +729,18 @@ public class AssistantDialogTest {
         ok(AssistantJson.write(AssistantCore.chatToMap(c))
                 .contains("\"images\":[\"data:image/jpeg"),
                 "and the saved chat carries it as a photo");
+        // Audit 0.99.12: a card tapped in the pill stays tapped
+        // after adoption -- used indexes ride the saved chat in
+        // the app's own actionsUsed field, bounded and deduped.
+        AssistantCore.Message carded =
+                new AssistantCore.Message("assistant", "Done.");
+        carded.actionsUsed.add(Integer.valueOf(0));
+        carded.actionsUsed.add(Integer.valueOf(0));
+        carded.actionsUsed.add(Integer.valueOf(9));
+        c.messages.add(carded);
+        ok(AssistantJson.write(AssistantCore.chatToMap(c))
+                .contains("\"actionsUsed\":[0]"),
+                "used card indexes saved for adoption, bounded");
     }
     private static void webTests() {
         AssistantCore.Config config = new AssistantCore.Config();

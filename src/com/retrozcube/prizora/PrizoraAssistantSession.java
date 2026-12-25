@@ -1939,6 +1939,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         chat.updated = System.currentTimeMillis();
         if (mode == MODE_CHAT) {
             messagesLayout.addView(messageView(msg));
+            refreshActionCards();
         }
     }
 
@@ -2320,6 +2321,23 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         return box;
     }
 
+    private boolean isLatestReply(AssistantCore.Message msg) {
+        return chat != null && !chat.messages.isEmpty()
+                && chat.messages.get(chat.messages.size() - 1) == msg;
+    }
+
+    /* A newer message expires older screen cards; redraw them so
+       they say so instead of looking tappable. */
+    private void refreshActionCards() {
+        for (AssistantCore.Message other
+                : new java.util.ArrayList<AssistantCore.Message>(
+                        holders.keySet())) {
+            if (!"user".equals(other.role)) {
+                updateMessage(other);
+            }
+        }
+    }
+
     private void updateMessage(final AssistantCore.Message msg) {
         Holder holder = holders.get(msg);
         if (holder == null || "user".equals(msg.role)) {
@@ -2395,30 +2413,71 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         /* App action cards (0.11.13): tap-to-confirm buttons under
            the reply, same validated actions as the main app. The
-           tap is the permission; the user's own app confirms. */
+           tap is the permission; the user's own app confirms.
+           One-use and screen-cards-latest-reply-only, matching
+           the web chat (audit 0.99.12): a second tap must not
+           create a duplicate event/alarm, and a screen tap
+           proposed against an older screen must not fire at
+           whatever is on screen now. Used state rides the saved
+           chat, so it survives adoption into the app. */
         if (holder.appActions != null) {
             holder.appActions.removeAllViews();
             if (!msg.pending) {
-                for (final java.util.Map<String, Object> action
-                        : AppActionCore.parseActions(msg.content)) {
+                java.util.List<java.util.Map<String, Object>> cards =
+                        AppActionCore.parseActions(msg.content);
+                for (int i = 0; i < cards.size(); i++) {
+                    final int index = i;
+                    final java.util.Map<String, Object> action =
+                            cards.get(i);
+                    String state = AppActionCore.cardState(action,
+                            msg.actionsUsed.contains(
+                                    Integer.valueOf(index)),
+                            isLatestReply(msg));
+                    boolean dead = !"live".equals(state);
                     TextView card = new TextView(getContext());
                     card.setText(AppActionCore.title(action) + "\n"
-                            + AppActionCore.detail(action));
-                    card.setTextColor(INK);
+                            + AppActionCore.detail(action)
+                            + ("used".equals(state) ? " \u00b7 Done"
+                                    : "expired".equals(state)
+                                            ? " \u00b7 expired -- ask"
+                                                    + " again for a"
+                                                    + " fresh one"
+                                            : ""));
+                    card.setTextColor(dead ? FAINT : INK);
                     card.setTextSize(14);
                     card.setPadding(dp(14), dp(10), dp(14), dp(10));
                     card.setBackground(rounded(CHIP, EDGE, dp(16)));
-                    card.setClickable(true);
-                    card.setOnClickListener(new View.OnClickListener() {
-                        @Override public void onClick(View v) {
-                            String result = AppActions.run(getContext(),
-                                    AssistantJson.write(action));
-                            if (!"ok".equals(result)) {
-                                msg.note = result;
+                    card.setClickable(!dead);
+                    if (!dead) {
+                        card.setOnClickListener(
+                                new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                /* Re-check at tap time: the reply
+                                   may have stopped being the latest
+                                   since the card was drawn. */
+                                if (!"live".equals(
+                                        AppActionCore.cardState(action,
+                                                msg.actionsUsed.contains(
+                                                        Integer.valueOf(
+                                                                index)),
+                                                isLatestReply(msg)))) {
+                                    updateMessage(msg);
+                                    return;
+                                }
+                                String result = AppActions.run(
+                                        getContext(),
+                                        AssistantJson.write(action));
+                                if ("ok".equals(result)) {
+                                    msg.actionsUsed.add(
+                                            Integer.valueOf(index));
+                                    saveChat();
+                                } else {
+                                    msg.note = result;
+                                }
                                 updateMessage(msg);
                             }
-                        }
-                    });
+                        });
+                    }
                     LinearLayout.LayoutParams cp =
                             new LinearLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,

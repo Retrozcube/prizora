@@ -165,7 +165,14 @@ public class PrizoraNotificationListener
             SharedPreferences prefs = context.getSharedPreferences(
                     PREFS, Context.MODE_PRIVATE);
             JSONArray list = new JSONArray(prefs.getString(KEY, "[]"));
-            String asked = PhoneAccessCore.askedName(question);
+            String asked = PhoneAccessCore.nameFilterFor(
+                    "notifications", question);
+            if (asked != null && asked.length() == 0) {
+                /* "notifications from today" named no sender:
+                   share nothing, not the unfiltered latest. */
+                return "That did not name a sender to filter "
+                        + "notifications by, so none were shared.";
+            }
             long cutoff = System.currentTimeMillis() - MAX_AGE_MS;
             StringBuilder out = new StringBuilder(
                     "Recent notifications:\n");
@@ -178,10 +185,10 @@ public class PrizoraNotificationListener
                     continue;
                 }
                 if (asked != null
-                        && !(item.optString("app") + " "
-                                + item.optString("title"))
-                                .toLowerCase(Locale.US)
-                                .contains(asked.toLowerCase(Locale.US))) {
+                        && !PhoneAccessCore.addressMatchesName(
+                                item.optString("app") + " "
+                                        + item.optString("title"),
+                                asked)) {
                     continue;
                 }
                 shown++;

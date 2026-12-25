@@ -296,6 +296,23 @@ final class AppActionCore {
         return null;
     }
 
+    /**
+     * Whether a card may still be tapped, matching the web chat:
+     * every card is one-use ("used"), and a screen card is live
+     * only on the latest reply ("expired" once a newer message
+     * exists -- it was proposed against that screen, not this
+     * one). Anything else is "live".
+     */
+    static String cardState(Map<String, Object> a, boolean used,
+                            boolean isLatestReply) {
+        if (used) return "used";
+        String type = a == null ? "" : String.valueOf(a.get("type"));
+        if (type.startsWith("screen_") && !isLatestReply) {
+            return "expired";
+        }
+        return "live";
+    }
+
     /** Card heading, plain words. */
     static String title(Map<String, Object> a) {
         String type = String.valueOf(a.get("type"));

@@ -371,9 +371,15 @@ final class OfficeExportCore {
     private static final int STYLE_INT = 3;
     private static final int STYLE_DECIMAL = 4;
     private static final int STYLE_MONEY = 5;
-    private static final int STYLE_PERCENT = 6;
+    private static final int STYLE_PERCENT = 6; // 0.00%
     private static final int STYLE_EURO = 7;
     private static final int STYLE_POUND = 8;
+    // Percent keeps the decimals it was written with (0.99.12):
+    // 60% shows as 60%, 2.5% as 2.5%, 12.345% as 12.345%.
+    private static final int STYLE_PERCENT_0 = 9;  // 0%
+    private static final int STYLE_PERCENT_1 = 10; // 0.0%
+    private static final int STYLE_PERCENT_3 = 11; // 0.000%
+    private static final int STYLE_PERCENT_4 = 12; // 0.0000%
 
     private static final class CellValue {
         boolean numeric;
@@ -384,9 +390,13 @@ final class OfficeExportCore {
 
     /**
      * A cell's numeric reading, or null for plain text. Currency
-     * signs, thousands commas, (parenthesised) negatives and a
-     * trailing % are understood; anything with letters left over is
-     * text, so "3 apples" never becomes 3.
+     * signs (either side of the sign: -$5 and $-5), properly
+     * grouped thousands commas, (parenthesised) negatives and a
+     * trailing % are understood; anything with letters left over
+     * is text, so "3 apples" never becomes 3. Commas that are not
+     * thousands grouping ("1,2,3") and money that is also a
+     * percent ("$1,200%") stay text rather than being silently
+     * rewritten into a different number (audit 0.99.12).
      */
     private static CellValue numberOf(String raw) {
         if (raw == null) return null;
@@ -399,6 +409,12 @@ final class OfficeExportCore {
             negative = true;
             s = s.substring(1, s.length() - 1).trim();
         }
+        boolean signed = false;
+        if (s.startsWith("-") || s.startsWith("+")) {
+            signed = s.startsWith("-");
+            s = s.substring(1).trim();
+            if (s.startsWith("-") || s.startsWith("+")) return null;
+        }
         int moneyStyle = 0;
         if (s.startsWith("$")) moneyStyle = STYLE_MONEY;
         else if (s.startsWith("\u20AC")) moneyStyle = STYLE_EURO;
@@ -410,9 +426,22 @@ final class OfficeExportCore {
             percent = true;
             s = s.substring(0, s.length() - 1).trim();
         }
-        String digits = s.replace(",", "").replace(" ", "");
-        if (!digits.matches("[+-]?(\\d+(\\.\\d*)?|\\.\\d+)"
-                + "([eE][+-]?\\d+)?")) return null;
+        if (money && percent) return null;
+        /* "-$-5" is not a number anyone wrote on purpose. */
+        if ((negative || signed) && s.startsWith("+")) return null;
+        if (signed && s.startsWith("-")) return null;
+        /* Internal spaces are not grouping here: "1 2 3" is three
+           numbers or a code, never 123. */
+        if (s.indexOf(' ') >= 0 || s.indexOf('\t') >= 0) return null;
+        /* Thousands commas only where thousands go: a 1-3 digit
+           head, then groups of exactly three, before any decimal
+           point or exponent. */
+        if (!s.matches("[+-]?(\\d{1,3}(,\\d{3})+|\\d+)(\\.\\d*)?"
+                + "([eE][+-]?\\d+)?")
+                && !s.matches("[+-]?\\.\\d+([eE][+-]?\\d+)?")) {
+            return null;
+        }
+        String digits = s.replace(",", "");
         /* Leading-zero codes (01234) are identifiers, not amounts:
            keep them text so the zeros survive. */
         if (digits.matches("[+-]?0\\d+(\\.\\d*)?([eE].*)?")
@@ -432,10 +461,10 @@ final class OfficeExportCore {
         if (Double.isInfinite(out.value) || Double.isNaN(out.value)) {
             return null;
         }
-        if (negative) out.value = -Math.abs(out.value);
+        if (negative || signed) out.value = -Math.abs(out.value);
         if (percent) {
             out.value /= 100.0;
-            out.style = STYLE_PERCENT;
+            out.style = percentStyle(s);
         } else if (money) {
             out.style = moneyStyle;
         } else if (digits.contains(".")) {
@@ -446,59 +475,287 @@ final class OfficeExportCore {
         return out;
     }
 
-    private static final java.util.Set<String> SAFE_FUNCTIONS =
-            new HashSet<String>(java.util.Arrays.asList(
-                    "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA",
-                    "PRODUCT", "ROUND", "ABS", "SQRT", "POWER", "IF",
-                    "MEDIAN", "STDEV", "INT", "MOD"));
+    /** Percent style matching the decimals as written. */
+    private static int percentStyle(String digits) {
+        String mantissa = digits;
+        int e = Math.max(mantissa.indexOf('e'), mantissa.indexOf('E'));
+        if (e >= 0) mantissa = mantissa.substring(0, e);
+        int dot = mantissa.indexOf('.');
+        int decimals = dot < 0 ? 0 : mantissa.length() - dot - 1;
+        if (decimals == 0) return STYLE_PERCENT_0;
+        if (decimals == 1) return STYLE_PERCENT_1;
+        if (decimals == 2) return STYLE_PERCENT;
+        if (decimals == 3) return STYLE_PERCENT_3;
+        return STYLE_PERCENT_4;
+    }
+
+    /* Allowlisted functions and their argument counts: {min, max},
+       max -1 for unbounded. Anything else a model writes after
+       "=" (WEBSERVICE, HYPERLINK, INDIRECT, IMPORTXML, NOW...)
+       stays inert text: a spreadsheet must never phone home or
+       pull other data when opened. */
+    private static final java.util.Map<String, int[]> SAFE_FUNCTIONS =
+            new java.util.HashMap<String, int[]>();
+    static {
+        SAFE_FUNCTIONS.put("SUM", new int[]{1, -1});
+        SAFE_FUNCTIONS.put("AVERAGE", new int[]{1, -1});
+        SAFE_FUNCTIONS.put("MIN", new int[]{1, -1});
+        SAFE_FUNCTIONS.put("MAX", new int[]{1, -1});
+        SAFE_FUNCTIONS.put("COUNT", new int[]{1, -1});
+        SAFE_FUNCTIONS.put("COUNTA", new int[]{1, -1});
+        SAFE_FUNCTIONS.put("PRODUCT", new int[]{1, -1});
+        SAFE_FUNCTIONS.put("MEDIAN", new int[]{1, -1});
+        SAFE_FUNCTIONS.put("STDEV", new int[]{1, -1});
+        SAFE_FUNCTIONS.put("ROUND", new int[]{2, 2});
+        SAFE_FUNCTIONS.put("POWER", new int[]{2, 2});
+        SAFE_FUNCTIONS.put("MOD", new int[]{2, 2});
+        SAFE_FUNCTIONS.put("ABS", new int[]{1, 1});
+        SAFE_FUNCTIONS.put("SQRT", new int[]{1, 1});
+        SAFE_FUNCTIONS.put("INT", new int[]{1, 1});
+        SAFE_FUNCTIONS.put("IF", new int[]{2, 3});
+    }
 
     /**
-     * A formula is live only if it is plain arithmetic over
-     * in-workbook cell refs with allowlisted functions. Anything
-     * else a model writes after "=" (WEBSERVICE, HYPERLINK,
-     * INDIRECT, IMPORTXML, NOW...) stays inert text: a spreadsheet
-     * must never phone home or pull other data when opened.
+     * A formula is live only if it parses whole as plain
+     * arithmetic over in-workbook cell refs (absolute $A$1
+     * included) with allowlisted functions. A real grammar, not
+     * a character allowlist: "=SUM(", "=A1+", "=SUM(A1) B2" and
+     * "=1..2" used to pass the old check and land in the sheet
+     * as formulas Excel has to repair (audit 0.99.12).
      */
     private static boolean safeFormula(String body) {
-        if (body.length() == 0 || body.length() > 500) return false;
-        if (!body.matches("[A-Za-z0-9_.,:()+\\-*/^% $<> =]+")) {
+        if (body == null || body.length() == 0
+                || body.length() > 500) {
             return false;
         }
-        java.util.regex.Matcher id = java.util.regex.Pattern.compile(
-                "[A-Za-z_][A-Za-z0-9_.]*").matcher(body);
-        while (id.find()) {
-            String word = id.group(0);
-            String upper = word.toUpperCase(Locale.US);
-            int after = id.end();
-            while (after < body.length() && body.charAt(after) == ' ') {
-                after++;
+        FormulaParser parser = new FormulaParser(body);
+        return parser.parseAll();
+    }
+
+    private static final class FormulaParser {
+        private final String s;
+        private int at;
+
+        FormulaParser(String s) {
+            this.s = s;
+        }
+
+        boolean parseAll() {
+            if (!comparison()) return false;
+            skipSpaces();
+            return at == s.length();
+        }
+
+        private void skipSpaces() {
+            while (at < s.length() && s.charAt(at) == ' ') at++;
+        }
+
+        private boolean eat(char c) {
+            skipSpaces();
+            if (at < s.length() && s.charAt(at) == c) {
+                at++;
+                return true;
             }
-            if (after < body.length() && body.charAt(after) == '(') {
-                if (!SAFE_FUNCTIONS.contains(upper)) return false;
-                continue;
+            return false;
+        }
+
+        private boolean comparison() {
+            if (!additive()) return false;
+            while (true) {
+                skipSpaces();
+                String op = null;
+                for (String candidate
+                        : new String[]{"<=", ">=", "<>", "<", ">", "="}) {
+                    if (s.startsWith(candidate, at)) {
+                        op = candidate;
+                        break;
+                    }
+                }
+                if (op == null) return true;
+                at += op.length();
+                if (!additive()) return false;
             }
-            if (upper.equals("TRUE") || upper.equals("FALSE")) continue;
-            /* Otherwise it must be a cell ref inside Excel bounds. */
-            java.util.regex.Matcher ref = java.util.regex.Pattern
-                    .compile("(?i)\\$?([A-Z]{1,3})\\$?([0-9]+)")
-                    .matcher(word);
-            if (!ref.matches()) return false;
-            int col = 0;
-            String letters = ref.group(1).toUpperCase(Locale.US);
-            for (int i = 0; i < letters.length(); i++) {
-                col = col * 26 + (letters.charAt(i) - 'A' + 1);
+        }
+
+        private boolean additive() {
+            if (!term()) return false;
+            while (true) {
+                if (eat('+') || eat('-')) {
+                    if (!term()) return false;
+                } else {
+                    return true;
+                }
             }
-            long row;
+        }
+
+        private boolean term() {
+            if (!power()) return false;
+            while (true) {
+                if (eat('*') || eat('/')) {
+                    if (!power()) return false;
+                } else {
+                    return true;
+                }
+            }
+        }
+
+        private boolean power() {
+            if (!unary()) return false;
+            while (eat('^')) {
+                if (!unary()) return false;
+            }
+            return true;
+        }
+
+        private boolean unary() {
+            if (eat('+') || eat('-')) {
+                return unary();
+            }
+            return postfix();
+        }
+
+        private boolean postfix() {
+            if (!primary()) return false;
+            while (eat('%')) {
+                // Percent postfix: 50%, A1%.
+            }
+            return true;
+        }
+
+        private boolean primary() {
+            skipSpaces();
+            if (at >= s.length()) return false;
+            char c = s.charAt(at);
+            if (c == '(') {
+                at++;
+                return comparison() && eat(')');
+            }
+            if (Character.isDigit(c) || c == '.') {
+                return numberOrRowRange();
+            }
+            if (c == '$' || Character.isLetter(c)) {
+                return referenceOrCall();
+            }
+            return false;
+        }
+
+        /* A number, or a whole-row range 1:3. "1..2" parses the
+           number 1. and then has .2 left over, which parseAll
+           rejects: juxtaposition is not an operator. */
+        private boolean numberOrRowRange() {
+            java.util.regex.Matcher rowRange = java.util.regex.Pattern
+                    .compile("\\$?(\\d+)\\s*:\\s*\\$?(\\d+)")
+                    .matcher(s).region(at, s.length());
+            if (rowRange.lookingAt()
+                    && rowInBounds(rowRange.group(1))
+                    && rowInBounds(rowRange.group(2))) {
+                at = rowRange.end();
+                return true;
+            }
+            java.util.regex.Matcher number = java.util.regex.Pattern
+                    .compile("(\\d+(\\.\\d*)?|\\.\\d+)"
+                            + "([eE][+-]?\\d+)?")
+                    .matcher(s).region(at, s.length());
+            if (!number.lookingAt()) return false;
+            at = number.end();
+            return true;
+        }
+
+        private boolean rowInBounds(String row) {
             try {
-                row = Long.parseLong(ref.group(2));
+                long value = Long.parseLong(row);
+                return value >= 1 && value <= 1048576;
             } catch (NumberFormatException e) {
                 return false;
             }
-            if (col < 1 || col > 16384 || row < 1 || row > 1048576) {
-                return false;
-            }
         }
-        return true;
+
+        private boolean columnInBounds(String letters) {
+            int col = 0;
+            String upper = letters.toUpperCase(Locale.US);
+            for (int i = 0; i < upper.length(); i++) {
+                col = col * 26 + (upper.charAt(i) - 'A' + 1);
+            }
+            return col >= 1 && col <= 16384;
+        }
+
+        /* A cell ref or range ($A$1, A1:B2), a whole-column range
+           (A:B), TRUE/FALSE, or an allowlisted function call. */
+        private boolean referenceOrCall() {
+            java.util.regex.Matcher cell = java.util.regex.Pattern
+                    .compile("\\$?([A-Za-z]{1,3})\\$?(\\d+)"
+                            + "(?:\\s*:\\s*\\$?([A-Za-z]{1,3})"
+                            + "\\$?(\\d+))?")
+                    .matcher(s).region(at, s.length());
+            if (cell.lookingAt()) {
+                /* A ref immediately followed by a letter, digit or
+                   underscore is a longer name, not a ref: A1B,
+                   LOG10 (a function we do not allowlist). */
+                int end = cell.end();
+                if (end < s.length()) {
+                    char next = s.charAt(end);
+                    if (Character.isLetterOrDigit(next)
+                            || next == '_' || next == '(') {
+                        return false;
+                    }
+                }
+                if (!columnInBounds(cell.group(1))
+                        || !rowInBounds(cell.group(2))) {
+                    return false;
+                }
+                if (cell.group(3) != null
+                        && (!columnInBounds(cell.group(3))
+                                || !rowInBounds(cell.group(4)))) {
+                    return false;
+                }
+                at = end;
+                return true;
+            }
+            java.util.regex.Matcher columns = java.util.regex.Pattern
+                    .compile("\\$?([A-Za-z]{1,3})\\s*:\\s*"
+                            + "\\$?([A-Za-z]{1,3})")
+                    .matcher(s).region(at, s.length());
+            if (columns.lookingAt()) {
+                int end = columns.end();
+                if (end < s.length()
+                        && (Character.isLetterOrDigit(s.charAt(end))
+                                || s.charAt(end) == '_')) {
+                    return false;
+                }
+                if (!columnInBounds(columns.group(1))
+                        || !columnInBounds(columns.group(2))) {
+                    return false;
+                }
+                at = end;
+                return true;
+            }
+            java.util.regex.Matcher name = java.util.regex.Pattern
+                    .compile("[A-Za-z][A-Za-z0-9_.]*")
+                    .matcher(s).region(at, s.length());
+            if (!name.lookingAt()) return false;
+            String word = name.group().toUpperCase(Locale.US);
+            int afterName = name.end();
+            if (word.equals("TRUE") || word.equals("FALSE")) {
+                at = afterName;
+                return true;
+            }
+            int[] arity = SAFE_FUNCTIONS.get(word);
+            if (arity == null) return false;
+            at = afterName;
+            if (!eat('(')) return false;
+            int args = 0;
+            if (!eat(')')) {
+                while (true) {
+                    if (!comparison()) return false;
+                    args++;
+                    if (eat(',')) continue;
+                    if (eat(')')) break;
+                    return false;
+                }
+            }
+            return args >= arity[0]
+                    && (arity[1] < 0 || args <= arity[1]);
+        }
     }
 
     private static CellValue cellValue(String raw) {
@@ -626,12 +883,16 @@ final class OfficeExportCore {
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
             + "<styleSheet xmlns=\"http://schemas.openxmlformats.org/"
             + "spreadsheetml/2006/main\">"
-            + "<numFmts count=\"3\"><numFmt numFmtId=\"164\""
+            + "<numFmts count=\"6\"><numFmt numFmtId=\"164\""
             + " formatCode=\"&quot;$&quot;#,##0.00\"/>"
             + "<numFmt numFmtId=\"165\""
             + " formatCode=\"&quot;\u20AC&quot;#,##0.00\"/>"
             + "<numFmt numFmtId=\"166\""
-            + " formatCode=\"&quot;\u00A3&quot;#,##0.00\"/></numFmts>"
+            + " formatCode=\"&quot;\u00A3&quot;#,##0.00\"/>"
+            + "<numFmt numFmtId=\"167\" formatCode=\"0.0%\"/>"
+            + "<numFmt numFmtId=\"168\" formatCode=\"0.000%\"/>"
+            + "<numFmt numFmtId=\"169\""
+            + " formatCode=\"0.0000%\"/></numFmts>"
             + "<fonts count=\"2\">"
             + "<font><sz val=\"11\"/><name val=\"Calibri\"/></font>"
             + "<font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/>"
@@ -650,7 +911,7 @@ final class OfficeExportCore {
             + "</border></borders>"
             + "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\""
             + " fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
-            + "<cellXfs count=\"9\">"
+            + "<cellXfs count=\"13\">"
             // 0 default
             + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\""
             + " xfId=\"0\"/>"
@@ -676,6 +937,15 @@ final class OfficeExportCore {
             + "<xf numFmtId=\"165\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
             + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
             + "<xf numFmtId=\"166\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            // 9-12 percent at 0/1/3/4 decimals, as written
+            + "<xf numFmtId=\"9\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            + "<xf numFmtId=\"167\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            + "<xf numFmtId=\"168\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
+            + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
+            + "<xf numFmtId=\"169\" fontId=\"0\" fillId=\"0\" borderId=\"1\""
             + " xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/>"
             + "</cellXfs>"
             + "<cellStyles count=\"1\"><cellStyle name=\"Normal\""

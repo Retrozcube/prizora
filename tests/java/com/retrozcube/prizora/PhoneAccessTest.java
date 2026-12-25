@@ -96,6 +96,131 @@ public class PhoneAccessTest {
                 && PhoneAccessCore.contactRank("Ann", "Bob") == 0,
                 "contact ranking exact > prefix > substring");
 
+        // Audit 0.99.12: contraction apostrophes are not quotes.
+        // The span between don't and what's used to be eaten as a
+        // quoted phrase, deleting the negation with it.
+        String[] negated = {
+            "don't check my texts, what's on my calendar",
+            "do not tell me what's on my calendar",
+            "never show my texts",
+            "stop sharing my location",
+            "stop reading my notifications",
+            "don't ever check my calendar",
+            "don't use my location for this",
+            "never give me my call log",
+            "don't look at my screen",
+            "what does 'who called' mean",
+        };
+        for (String q : negated) {
+            ok(PhoneAccessCore.kindsFor(q).isEmpty(),
+                    "negated/meta shares nothing: " + q + " -> "
+                            + PhoneAccessCore.kindsFor(q));
+        }
+        ok(PhoneAccessCore.kindsFor(
+                "Alex's texts aside, what's on my calendar?")
+                .equals(Arrays.asList("calendar")),
+                "possessive apostrophe does not eat the question");
+        ok(PhoneAccessCore.kindsFor("what's on my calendar?")
+                .equals(Arrays.asList("calendar")),
+                "contraction alone still asks the calendar");
+
+        // Audit 0.99.12: relevance false positives.
+        String[] irrelevant = {
+            "contact lens care tips",
+            "how do I clean contact lenses",
+            "who is Alex in my novel",
+            "what do I have to do to reset this",
+            "my meeting notes template",
+            "am I free in this game",
+            "am I busy in this game",
+            "my calendar app will not sync",
+        };
+        for (String q : irrelevant) {
+            ok(PhoneAccessCore.kindsFor(q).isEmpty(),
+                    "irrelevant shares nothing: " + q + " -> "
+                            + PhoneAccessCore.kindsFor(q));
+        }
+        ok(PhoneAccessCore.kindsFor("contact Alex about dinner")
+                .contains("contacts"), "contact a name is contacts");
+        ok(PhoneAccessCore.kindsFor("who is Alex in my contacts")
+                .contains("contacts"), "who-is in contacts is contacts");
+        ok(PhoneAccessCore.kindsFor("what do I have today?")
+                .contains("calendar"), "have today is calendar");
+        ok(PhoneAccessCore.kindsFor("am I free tomorrow?")
+                .contains("calendar"), "free tomorrow is calendar");
+        ok(PhoneAccessCore.kindsFor("am I free?")
+                .contains("calendar"), "free alone is calendar");
+        ok(PhoneAccessCore.kindsFor("my meeting with Alex")
+                .contains("calendar"), "meeting with a name is calendar");
+        ok(PhoneAccessCore.kindsFor("text messages from Alex")
+                .equals(Arrays.asList("sms")),
+                "text messages from a name is sms only");
+
+        // Audit 0.99.12: an unusable name phrase filters to
+        // nothing; it never falls back to the unfiltered latest.
+        ok("".equals(PhoneAccessCore.nameFilterFor("sms",
+                "texts from today")), "texts from today: no sender");
+        ok("".equals(PhoneAccessCore.nameFilterFor("sms",
+                "texts from the server")), "texts from the server");
+        ok("".equals(PhoneAccessCore.nameFilterFor("sms",
+                "texts from this week")), "texts from this week");
+        ok("".equals(PhoneAccessCore.nameFilterFor("notifications",
+                "notifications from today")),
+                "notifications from today: no sender");
+        ok("".equals(PhoneAccessCore.nameFilterFor("calllog",
+                "calls from yesterday")), "calls from yesterday");
+        ok(PhoneAccessCore.nameFilterFor("sms", "who texted me?")
+                == null, "no name phrase, unfiltered is the ask");
+        ok(PhoneAccessCore.nameFilterFor("calllog", "who called me?")
+                == null, "who called, unfiltered is the ask");
+        ok("Alex".equals(PhoneAccessCore.nameFilterFor("sms",
+                "texts from Alex")), "sms name filter");
+        ok("bank".equals(PhoneAccessCore.nameFilterFor("sms",
+                "texts from the bank")), "article before a sender");
+        // Per kind: each kind filters by its own name.
+        String both = "texts from Alex, calls from Maria";
+        ok("Alex".equals(PhoneAccessCore.nameFilterFor("sms", both))
+                && "Maria".equals(PhoneAccessCore.nameFilterFor(
+                        "calllog", both)),
+                "per-kind names in one question");
+        String bothRev = "calls from Maria, texts from Alex";
+        ok("Alex".equals(PhoneAccessCore.nameFilterFor("sms", bothRev))
+                && "Maria".equals(PhoneAccessCore.nameFilterFor(
+                        "calllog", bothRev)),
+                "per-kind names, either order");
+        ok("Maria Garcia".equals(PhoneAccessCore.nameFilterFor(
+                "contacts", "call Maria Garcia about dinner")),
+                "contacts name filter");
+
+        // Audit 0.99.12: surname compatibility and token matching.
+        ok(PhoneAccessCore.contactRank("Sam Lee", "Samuel Jones") < 2,
+                "Sam Lee never ranks Samuel Jones as a match");
+        ok(PhoneAccessCore.contactRank("Sam Lee", "Samuel Lee") >= 2,
+                "Sam Lee ranks Samuel Lee");
+        ok(PhoneAccessCore.contactRank("Sam Lee", "Sam Lee") == 4,
+                "exact two-word contact");
+        ok(PhoneAccessCore.contactRank("Sam Lee", "Lee Sam") >= 2,
+                "surname-first contact counts");
+        ok(PhoneAccessCore.contactRank("Maria Garcia",
+                "Maria Garcia Lopez") >= 2,
+                "extra surname still compatible");
+        ok(!PhoneAccessCore.showContactRank(1, 4)
+                && PhoneAccessCore.showContactRank(1, 2)
+                && PhoneAccessCore.showContactRank(2, 4),
+                "substring suppressed only beside an exact contact");
+        ok(PhoneAccessCore.addressMatchesName("Ann", "Ann")
+                && PhoneAccessCore.addressMatchesName(
+                        "ann@example.com", "Ann")
+                && !PhoneAccessCore.addressMatchesName(
+                        "announcement", "Ann")
+                && !PhoneAccessCore.addressMatchesName(
+                        "Hannah", "Ann"),
+                "Ann matches whole tokens only");
+        ok(!PhoneAccessCore.addressMatchesName("Samsung", "Sam")
+                && PhoneAccessCore.addressMatchesName(
+                        "sam.smith@example.com", "Sam"),
+                "Sam never matches Samsung");
+
         System.out.println("PhoneAccess: " + n + " checks");
     }
 }

@@ -4819,8 +4819,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="70"/.test(manifest) && /versionName="0\.99\.11"/.test(manifest),
-     "0.99.11, versionCode 70");
+  ok(/versionCode="71"/.test(manifest) && /versionName="0\.99\.12"/.test(manifest),
+     "0.99.12, versionCode 71");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent, false\)/.test(main) && /allowFile/.test(main),
      "shares are content-only and extraction is one bounded queue");
@@ -7077,6 +7077,79 @@ console.log("Deep audit round 2 search regressions");
   const storeJava=require("fs").readFileSync("src/com/retrozcube/prizora/AssistantStore.java","utf8");
   ok(/noteTavilyPending/.test(storeJava),"pill counts Tavily pending");
   ok(/explicitSearch/.test(html),"explicit search overrides attachment skip in app");
+}
+
+console.log("Deep audit 0.99.12 regressions");
+{
+  /* Phone negation + relevance, JS/Java parity corpus: the same
+     strings PhoneAccessTest drives through PhoneAccessCore. */
+  for(const q of ["don't check my texts, what's on my calendar",
+      "do not tell me what's on my calendar","never show my texts",
+      "stop sharing my location","stop reading my notifications",
+      "don't ever check my calendar","don't use my location for this",
+      "never give me my call log","don't look at my screen",
+      "contact lens care tips","how do I clean contact lenses",
+      "who is Alex in my novel","what do I have to do to reset this",
+      "my meeting notes template","am I free in this game",
+      "am I busy in this game","my calendar app will not sync"])
+    eq(P.phoneAccessKinds(q), [], "shares nothing: "+q);
+  eq(P.phoneAccessKinds("what's on my calendar?"), ["calendar"],
+     "contraction alone still asks the calendar");
+  eq(P.phoneAccessKinds("contact Alex about dinner"), ["contacts"],
+     "contact a name is contacts");
+  eq(P.phoneAccessKinds("who is Alex in my contacts"), ["contacts"],
+     "who-is in contacts is contacts");
+  eq(P.phoneAccessKinds("what do I have today?"), ["calendar"],
+     "have today is calendar");
+  eq(P.phoneAccessKinds("am I free tomorrow?"), ["calendar"],
+     "free tomorrow is calendar");
+  eq(P.phoneAccessKinds("text messages from Alex"), ["sms"],
+     "text messages from a name is sms only");
+  const phoneCore=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PhoneAccessCore.java"),"utf8");
+  const phoneAccess=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PhoneAccess.java"),"utf8");
+  ok(/nameFilterFor/.test(phoneCore) && /addressMatchesName/.test(phoneCore)
+     && /showContactRank/.test(phoneCore),
+     "unusable name phrase, token sender match, substring suppression");
+  ok(/nameFilterFor\("sms"/.test(phoneAccess)
+     && /nameFilterFor\("calllog"/.test(phoneAccess)
+     && /nameFilterFor\("contacts"/.test(phoneAccess),
+     "per-kind name filters wired into sms/calllog/contacts");
+
+  /* A card tapped in the app stays tapped when a newer pill
+     revision of the same chat is adopted, and vice versa. */
+  const db12={chats:[{id:"c12",assistantRevision:1,messages:[
+    {role:"assistant",content:"hi",actionsUsed:[0]}]}]};
+  const got12=P.adoptAssistantChats(db12,[{file:"c12.json",wrapper:{
+    format:"prizora-assistant-chat",revision:2,chat:{id:"c12",
+    title:"t",messages:[{role:"assistant",content:"hi",
+    actionsUsed:[1]}]}}}],[]);
+  ok(got12.changed
+     && db12.chats[0].messages[0].actionsUsed.includes(0)
+     && db12.chats[0].messages[0].actionsUsed.includes(1),
+     "adoption unions used cards from both windows");
+  const session12=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8");
+  const core12=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantCore.java"),"utf8");
+  ok(/cardState/.test(session12) && /isLatestReply/.test(session12)
+     && /actionsUsed/.test(session12) && /actionsUsed/.test(core12),
+     "pill cards one-use, screen latest-only, used state saved");
+
+  /* Export single-flight until the terminal result, not a timer. */
+  ok(!/exportBusyUntil/.test(html) && /claimFileWaiter/.test(html)
+     && /fileBusy/.test(html),
+     "export guard held by the operation, not 4 seconds");
+  const main12=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  ok(/beginExport/.test(main12) && /finishExport/.test(main12)
+     && /exportFlightId/.test(main12)
+     && /finishExport\("cancelled"/.test(main12)
+     && /finishExport\("shared"/.test(main12),
+     "native export single-flight with terminal results");
+  ok(/exportFile\(final String kind, final String action,\s*final String titleHint,\s*final String markdown,\s*final String exportId\)/.test(main12.replace(/\n\s*/g," ")),
+     "export id echoed so stale results cannot clear the guard");
 }
 
 console.log(`\n${n} checks passed`);
