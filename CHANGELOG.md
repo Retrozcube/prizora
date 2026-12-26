@@ -1,5 +1,19 @@
 # Prizora changelog
 
+## 0.99.44 (versionCode 103)
+Search fixes from a real phone test. A next/upcoming/schedule
+question now searches date-aware on the first try -- schedule
+terms plus the current month and year appended, month freshness
+window on every service -- instead of a bare query whose first
+20 sources were mostly past events, forcing a second paid
+search. The model is told to skim results, check only the
+promising ones, and never review snippets one by one in its
+thinking. Weekdays: the system prompt spells out the next 14
+days, search orders say to check against that list, and a wrong
+weekday on a full date ("Tuesday, December 26, 2026") is
+repaired deterministically before the reply is saved, in the
+chat and the assistant pill. 3,181 checks.
+
 ## 0.99.43 (versionCode 102)
 Sources no longer pop up the moment a search returns. While a
 searched reply streams, the chat and the assistant pill show

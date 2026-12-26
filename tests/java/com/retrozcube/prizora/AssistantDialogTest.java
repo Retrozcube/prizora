@@ -1180,6 +1180,34 @@ public class AssistantDialogTest {
         many.append("]}");
         ok(AssistantSearch.parse("searxng", many.toString()).size() == 20,
                 "SearXNG results capped at 20 sources");
+        // 0.99.44: date-aware schedule query, skim orders, weekday repair.
+        java.util.Calendar dec25 = java.util.Calendar.getInstance();
+        dec25.clear(); dec25.set(2026, 11, 25);
+        ok(AssistantSearch.dateAwareQuery(
+                        "when is the next Rovers game?", dec25.getTime())
+                        .contains("schedule upcoming")
+                && AssistantSearch.dateAwareQuery(
+                        "when is the next Rovers game?", dec25.getTime())
+                        .contains("2026"),
+                "pill: next-game query gains schedule terms + month/year");
+        ok("what is the price today?".equals(AssistantSearch.dateAwareQuery(
+                        "what is the price today?", dec25.getTime())),
+                "pill: non-schedule query untouched");
+        ok(AssistantSearch.buildRequest(config, "next Rovers game").body
+                        .contains("\"time_range\":\"month\""),
+                "pill: Tavily schedule freshness is a month");
+        ok(AssistantSearch.verifyInstruction("service-tool")
+                        .contains("Skim the results first")
+                && AssistantSearch.verifyInstruction("openrouter")
+                        .contains("one by one in your thinking"),
+                "pill: skim orders, no snippet-by-snippet thinking");
+        ok("Saturday, December 26, 2026".equals(AssistantSearch.fixWeekdays(
+                        "Tuesday, December 26, 2026"))
+                && "Tuesday, December 26".equals(AssistantSearch.fixWeekdays(
+                        "Tuesday, December 26")),
+                "pill: wrong weekday repaired, yearless date untouched");
+        ok(AssistantCore.weekdayAnchors().contains("Weekday check"),
+                "pill: weekday anchors in the system prompt");
         ok(AssistantSearch.verifyInstruction("unsloth")
                         .contains("choose how many searches")
                 && AssistantSearch.verifyInstruction("service-tool")

@@ -800,6 +800,24 @@ final class AssistantCore {
                         ? "" : " (" + zone + ")");
     }
 
+    /** Weekday anchors (0.99.44), as in the app: the next 14
+     *  days spelled out, so a weekday is a lookup, not arithmetic
+     *  a small model slips on ("Tuesday, December 26"). */
+    static String weekdayAnchors() {
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
+                "EEE, MMM d", Locale.getDefault());
+        StringBuilder b = new StringBuilder(
+                "Weekday check (next 14 days): ");
+        for (int i = 0; i < 14; i++) {
+            if (i > 0) b.append("; ");
+            b.append(fmt.format(cal.getTime()));
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1);
+        }
+        return b.append(". Use these for any weekday you state; "
+                + "never work a weekday out from memory.").toString();
+    }
+
     static String systemPrompt(Config config, boolean voice) {
         List<String> parts = new ArrayList<String>();
         if (!voice) {
@@ -812,6 +830,7 @@ final class AssistantCore {
                     : ""));
         }
         parts.add("Now: " + nowText() + ".");
+        parts.add(weekdayAnchors());
         if (!config.memories.isEmpty()) {
             StringBuilder mem = new StringBuilder(
                     "Things the user has asked you to remember (use them naturally, "

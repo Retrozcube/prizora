@@ -391,6 +391,71 @@ ok(!P.searchRewriteNeeded("what is the price of a GTX 1080 today?",4),
     "context block says the user did not provide the results");
 }
 eq(P.webSearchTool().function.name,"web_search","the client search tool is web_search");
+/* 0.99.44 phone evidence: "next game" searched bare, first 20
+   sources mostly past games, a second search spent; thinking
+   reviewed 32 snippets one by one; answer said "Tuesday,
+   December 26" for a Saturday. Generic team in fixtures. */
+{
+  const dec25=new Date(2026,11,25);
+  eq(P.dateAwareSearchQuery("when is the next Rovers game?",dec25),
+     "when is the next Rovers game schedule upcoming December 2026",
+     "next-game query gains schedule terms + month/year");
+  eq(P.dateAwareSearchQuery("Rovers schedule December 2026",dec25),
+     "Rovers schedule December 2026 upcoming",
+     "already-dated schedule query only gains upcoming");
+  eq(P.dateAwareSearchQuery("what is the price of a GTX 1080 today?",dec25),
+     "what is the price of a GTX 1080 today?",
+     "non-schedule query untouched");
+  eq(P.dateAwareSearchQuery("next episode release date",dec25),
+     "next episode release date schedule upcoming December 2026",
+     "next-episode counts as schedule-type");
+  const tv=JSON.parse(P.buildSearchRequest({kind:"tavily",apiKey:"k"},
+    "when is the next Rovers game?").body);
+  ok(/schedule upcoming/.test(tv.query) && tv.time_range==="month",
+     "Tavily: date-aware query + month freshness for schedules");
+  ok(/freshness=pm/.test(P.buildSearchRequest({kind:"brave",apiKey:"k"},
+     "next Rovers game").url),"Brave schedule freshness is a month");
+  eq(JSON.parse(P.buildSearchRequest({kind:"serper",apiKey:"k"},
+     "next Rovers game").body).tbs,"qdr:m","Serper schedule freshness is a month");
+  ok(/time_range=month/.test(P.buildSearchRequest(
+     {kind:"searxng",url:"https://s.example"},"next Rovers game").url),
+     "SearXNG schedule freshness is a month");
+  eq(JSON.parse(P.buildSearchRequest({kind:"tavily",apiKey:"k"},
+     "latest Rovers score today").body).time_range,"week",
+     "today/score still gets the week window");
+  for(const kind of ["unsloth","service-tool","service","openrouter"]){
+    const ins=P.webVerifyInstruction(kind);
+    ok(/Skim the results first/.test(ins) &&
+       /never go through the snippets one by one/.test(ins) &&
+       /check its weekday against the weekday list/.test(ins),
+       kind+" orders: skim, no snippet-by-snippet thinking, weekday check");
+  }
+  ok(/Skim: only the promising/.test(P.searchContextText("q",
+    [{title:"T",url:"https://a.example",snippet:"s"}],"Searched with Tavily")),
+    "context block carries the skim order into extra rounds");
+  ok(/current month and year/.test(P.buildSearchRewriteMessages(
+    [{role:"user",content:"Rovers game?"},{role:"assistant",content:"Soon."}],
+    "when is the next one?")[0].content),
+    "rewrite orders date-aware schedule queries");
+  const anchors=P.weekdayAnchors(dec25);
+  ok(/Fri, Dec 25/.test(anchors) && /Sat, Dec 26/.test(anchors) &&
+     /Thu, Jan 7/.test(anchors),"weekday anchors spell out 14 days");
+  ok(P.buildSystemPrompt({now:dec25}).includes("Sat, Dec 26"),
+     "system prompt carries the weekday anchors");
+  eq(P.fixWeekdays("The next game is on Tuesday, December 26, 2026, at 1 PM [32]."),
+     "The next game is on Saturday, December 26, 2026, at 1 PM [32].",
+     "wrong weekday repaired, citation untouched");
+  eq(P.fixWeekdays("Saturday, December 26, 2026"),"Saturday, December 26, 2026",
+     "right weekday untouched");
+  eq(P.fixWeekdays("Tue, Dec 26, 2026"),"Sat, Dec 26, 2026",
+     "abbreviated weekday repaired in kind");
+  eq(P.fixWeekdays("on Tuesday 26 December 2026"),"on Saturday 26 December 2026",
+     "day-first date repaired");
+  eq(P.fixWeekdays("Tuesday, December 26"),"Tuesday, December 26",
+     "no year, no repair (could be any year)");
+  eq(P.fixWeekdays("Tuesday, February 30, 2026"),"Tuesday, February 30, 2026",
+     "impossible date untouched");
+}
 ok(/conflict/.test(P.webSearchTool().function.description),
    "the tool says when another search is worth it");
 /* Tavily usage display (0.11.6) */
@@ -5010,8 +5075,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="102"/.test(manifest) && /versionName="0\.99\.43"/.test(manifest),
-     "0.99.43, versionCode 102");
+  ok(/versionCode="103"/.test(manifest) && /versionName="0\.99\.44"/.test(manifest),
+     "0.99.44, versionCode 103");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
