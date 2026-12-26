@@ -898,6 +898,161 @@ function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2
    names never ride along. Values are deep-copied through JSON,
    so functions, undefined and shared references cannot smuggle
    a shape storage would not keep anyway. */
+/* One name test for "this field looks like a secret" (batch 23):
+   batch 17 applied it only to the top name of a whitelisted
+   record's unknown fields, so a secret nested inside an innocuous
+   future field -- and any future secret field at all on the
+   records migration keeps whole (connection, chat, message,
+   memory, settings, voice) -- rode through in the clear, into
+   plain storage and keyless backups. The scrub below closes
+   both: unknown fields on every record type, secret-named keys
+   at any depth inside an unknown value. Known fields are never
+   touched: this version's own secrets (apiKey, token, headers,
+   serverKey, search keys, keyTag, token counts) are handled by
+   the machinery that knows them. */
+var SECRET_FIELD_RE =
+  /key|token|secret|password|passwd|passphrase|pwd|auth|credential|header|cookie|bearer|session|private|signing|jwt/i;
+function scrubSecretValue(v, dry, seen, depth){
+  if(!v || typeof v!=="object" || depth>32) return 0;
+  if(seen.indexOf(v)>=0) return 0;
+  seen.push(v);
+  var found = 0;
+  Object.keys(v).forEach(function(k){
+    if(k==="__proto__" || k==="constructor" || k==="prototype" ||
+       SECRET_FIELD_RE.test(k)){
+      found++;
+      if(!dry) delete v[k];
+    } else found += scrubSecretValue(v[k], dry, seen, depth+1);
+  });
+  seen.pop();
+  return found;
+}
+/* Unknown fields on one record: secret-named ones go, the rest
+   are scrubbed at depth. In migrate mode an oversize unknown
+   value goes too (maxChars): whitelisted records and top-level
+   fields were already bounded, but a connection/chat/message
+   unknown field could be most of a 600MB import, rewritten on
+   every save. Returns how many secret-named fields were found
+   (dry) or removed. */
+function scrubUnknownRecord(obj, knownSet, dry, maxChars){
+  if(!obj || typeof obj!=="object" || Array.isArray(obj)) return 0;
+  var found = 0;
+  Object.keys(obj).forEach(function(k){
+    if(knownSet[k]) return;
+    if(k==="__proto__" || k==="constructor" || k==="prototype" ||
+       SECRET_FIELD_RE.test(k)){
+      found++;
+      if(!dry) delete obj[k];
+      return;
+    }
+    if(maxChars && !dry){
+      try{
+        var text = JSON.stringify(obj[k]);
+        if(text===undefined || text.length>maxChars){
+          delete obj[k]; return;
+        }
+      }catch(e){ delete obj[k]; return; }
+    }
+    found += scrubSecretValue(obj[k], dry, [], 0);
+  });
+  return found;
+}
+var KNOWN_TOP_FIELDS = {connections:1,chats:1,memories:1,assistants:1,
+  plugins:1,activeChatId:1,skippedSetup:1,settings:1,storageSchema:1,
+  chatOrder:1};
+var KNOWN_CONN_FIELDS = {id:1,provider:1,name:1,baseUrl:1,apiKey:1,
+  model:1,savedModels:1,modelsCurated:1,knownModels:1};
+var KNOWN_CHAT_FIELDS = {id:1,title:1,connId:1,model:1,messages:1,
+  thinking:1,fast:1,search:1,created:1,updated:1,pinned:1,draft:1,
+  staged:1,assistantId:1,assistantSnapshot:1,plugins:1,pluginIds:1,
+  searchPluginPriority:1,pluginGrants:1,condenseArchives:1,
+  compactNotBefore:1,compactFailures:1,lastCompactAttemptTokens:1,
+  lastCompactResultTokens:1,searchUnavailableNoted:1};
+var KNOWN_MSG_FIELDS = {id:1,role:1,content:1,reasoning:1,model:1,
+  sources:1,note:1,error:1,interrupted:1,images:1,files:1,stats:1,
+  searches:1,searchLabel:1,toolActivity:1,actionsUsed:1,
+  phoneShared:1,condenseId:1,pending:1,created:1,updated:1};
+var KNOWN_ATTACH_FIELDS = {name:1,kind:1,bytes:1,pages:1,chars:1,
+  tokens:1,quality:1,stored:1,text:1,clipped:1,missing:1,sendChars:1};
+var KNOWN_ARCHIVE_FIELDS = {id:1,created:1,messages:1,media:1,files:1};
+var KNOWN_MEMORY_FIELDS = {id:1,text:1,created:1,updated:1};
+var KNOWN_ASSISTANT_FIELDS = {id:1,name:1,color:1,icon:1,
+  instructions:1,connId:1,model:1,modelTyped:1,thinking:1,fast:1,
+  search:1,plugins:1,pluginIds:1,created:1,updated:1};
+var KNOWN_SNAPSHOT_FIELDS = {name:1,color:1,icon:1,instructions:1};
+var KNOWN_PLUGIN_FIELDS = {id:1,catalogId:1,name:1,url:1,identityId:1,
+  token:1,headersText:1,enabled:1,tools:1,serverInfo:1,
+  protocolVersion:1,lastChecked:1,created:1,updated:1};
+var KNOWN_TOOL_FIELDS = {name:1,description:1,inputSchema:1,
+  annotations:1,enabled:1};
+var KNOWN_SAVED_MODEL_FIELDS = {id:1,displayName:1};
+/* Every record a database can carry, scrubbed the same way.
+   dry=true only counts (the import preview asking "does this
+   file carry keys?"); maxChars bounds unknown values on the
+   migrate path only, never on a backup copy being stripped. */
+function scrubFutureSecrets(db, dry, maxChars){
+  if(!db || typeof db!=="object" || Array.isArray(db)) return 0;
+  var cap = maxChars||0, found = 0;
+  function record(obj, known, capFor){
+    found += scrubUnknownRecord(obj, known, dry,
+      cap ? (capFor||cap) : 0);
+  }
+  function message(m){
+    if(!m || typeof m!=="object") return;
+    record(m, KNOWN_MSG_FIELDS);
+    (Array.isArray(m.files)?m.files:[]).forEach(function(f){
+      record(f, KNOWN_ATTACH_FIELDS); });
+  }
+  record(db, KNOWN_TOP_FIELDS, 65536);
+  var s = db.settings;
+  if(s && typeof s==="object" && !Array.isArray(s)){
+    var knownSettings = {};
+    Object.keys(defaultSettings()).forEach(function(k){
+      knownSettings[k] = 1; });
+    record(s, knownSettings);
+    [["voice",{name:1,rate:1,fastVoice:1,source:1,serverUrl:1,
+               serverKey:1,serverModel:1,serverVoice:1}],
+     ["searchService",{kind:1,apiKey:1,url:1,keys:1}],
+     ["updates",{autoCheck:1,lastCheck:1,dismissedVersion:1,
+                 noticedVersion:1,release:1}]].forEach(function(pair){
+      if(s[pair[0]] && typeof s[pair[0]]==="object")
+        record(s[pair[0]], pair[1]);
+    });
+  }
+  (Array.isArray(db.connections)?db.connections:[]).forEach(function(c){
+    if(!c || typeof c!=="object") return;
+    record(c, KNOWN_CONN_FIELDS);
+    (Array.isArray(c.savedModels)?c.savedModels:[]).forEach(function(m){
+      record(m, KNOWN_SAVED_MODEL_FIELDS); });
+  });
+  (Array.isArray(db.chats)?db.chats:[]).forEach(function(c){
+    if(!c || typeof c!=="object") return;
+    record(c, KNOWN_CHAT_FIELDS);
+    if(c.assistantSnapshot && typeof c.assistantSnapshot==="object")
+      record(c.assistantSnapshot, KNOWN_SNAPSHOT_FIELDS);
+    if(c.staged && typeof c.staged==="object")
+      (Array.isArray(c.staged.files)?c.staged.files:[])
+        .forEach(function(f){ record(f, KNOWN_ATTACH_FIELDS); });
+    (Array.isArray(c.messages)?c.messages:[]).forEach(message);
+    (Array.isArray(c.condenseArchives)?c.condenseArchives:[])
+      .forEach(function(a){
+        if(!a || typeof a!=="object") return;
+        record(a, KNOWN_ARCHIVE_FIELDS);
+        (Array.isArray(a.messages)?a.messages:[]).forEach(message);
+      });
+  });
+  (Array.isArray(db.memories)?db.memories:[]).forEach(function(m){
+    record(m, KNOWN_MEMORY_FIELDS); });
+  (Array.isArray(db.assistants)?db.assistants:[]).forEach(function(a){
+    record(a, KNOWN_ASSISTANT_FIELDS); });
+  (Array.isArray(db.plugins)?db.plugins:[]).forEach(function(p){
+    if(!p || typeof p!=="object") return;
+    record(p, KNOWN_PLUGIN_FIELDS);
+    (Array.isArray(p.tools)?p.tools:[]).forEach(function(t){
+      record(t, KNOWN_TOOL_FIELDS); });
+  });
+  return found;
+}
 function preserveUnknownFields(src, out, known, maxChars){
   if(!src || typeof src!=="object" || Array.isArray(src)) return out;
   var budget = maxChars||4096, knownSet={};
@@ -905,13 +1060,15 @@ function preserveUnknownFields(src, out, known, maxChars){
   Object.keys(src).forEach(function(k){
     if(knownSet[k] || Object.prototype.hasOwnProperty.call(out,k)) return;
     if(k==="__proto__" || k==="constructor" || k==="prototype") return;
-    if(/key|token|secret|password|passwd|auth|credential|header|cookie/i.test(k))
-      return;
+    if(SECRET_FIELD_RE.test(k)) return;
     try{
       var text = JSON.stringify(src[k]);
       if(text===undefined || text.length>budget) return;
       budget -= text.length;
       out[k] = JSON.parse(text);
+      /* Nested too (batch 23): {future:{apiKey:...}} is a secret
+         wearing an innocuous name. */
+      scrubSecretValue(out[k], false, [], 0);
     }catch(e){}
   });
   return out;
@@ -2956,6 +3113,13 @@ function migrateDB(d){
         delete d.settings[k]; }catch(e){ delete d.settings[k]; }
     });
   })();
+  /* Future secrets (batch 23): the caps above covered top-level
+     and settings unknowns, and batch 17 covered whitelisted
+     records, but a secret-named (or merely oversize) unknown
+     field on a connection, chat, message or memory -- or nested
+     inside any unknown value -- rode through whole. One scrub
+     for every record type, known fields untouched. */
+  scrubFutureSecrets(d, false, 16384);
   if(!d.connections.some(function(c){ return c.id===d.settings.defaultConnId; })){
     d.settings.defaultConnId = d.connections[0] ? d.connections[0].id : null;
     d.settings.defaultModel = null;
@@ -8176,11 +8340,20 @@ function stripSecrets(db){
   var svc = db && db.settings && db.settings.searchService;
   if(svc){ svc.apiKey=""; if(svc.keys) Object.keys(svc.keys).forEach(function(k){ svc.keys[k]=""; });
     if(typeof svc.url==="string") svc.url = stripUrlCredentials(svc.url); }
+  /* And any future secret field this version does not know by
+     name (batch 23): a keyless backup must not carry one in the
+     clear just because it arrived nested or on a record type
+     migration keeps whole. */
+  scrubFutureSecrets(db, false, 0);
   return db;
 }
 function backupIncludesKeys(db){
   return dbUrlCredentials(db) || secretFields(db).some(function(f){
-    return typeof f.obj[f.key]==="string" && !!f.obj[f.key]; });
+    return typeof f.obj[f.key]==="string" && !!f.obj[f.key]; })
+    /* A future secret field counts as keys included, so the
+       import preview says so even though migration will drop
+       it rather than store it (batch 23). */
+    || scrubFutureSecrets(db, true, 0)>0;
 }
 function makeBackup(db, opts){
   opts = opts||{};
@@ -9175,6 +9348,7 @@ if(typeof module!=="undefined" && module.exports){
     cameraSnapshotSize:cameraSnapshotSize, CAMERA_SNAPSHOT_MAX:CAMERA_SNAPSHOT_MAX,
     MEDIA_REF:MEDIA_REF, hashText:hashText, canonicalJson:canonicalJson,
     preserveUnknownFields:preserveUnknownFields,
+    scrubFutureSecrets:scrubFutureSecrets,
     saneTimestamp:saneTimestamp, STORAGE_SCHEMA:STORAGE_SCHEMA,
     parseImageDataUrl:parseImageDataUrl, isMediaRef:isMediaRef,
     mediaRefName:mediaRefName, mimeForMediaName:mimeForMediaName,
@@ -9258,7 +9432,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.36";
+var VERSION = "0.99.37";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -13631,12 +13805,20 @@ function maybeAutoCheckUpdates(){
      added a connection, looked around, or been told it happens.
      While the welcome screen is up, nothing is contacted at all;
      the welcome copy says what starts after setup and where to
-     switch it off. lastCheck stays untouched, so the first check
-     simply happens on a later open, once setup is past. */
+     switch it off. lastCheck stays untouched while welcome is up.
+     Leaving welcome -- "Look around first" or saving the first
+     connection -- schedules the check for that same session
+     (batch 23): batch 22 left it to a later open, so a first
+     session that stayed open never checked at all, which is not
+     what the welcome copy promises. The daily gate still applies,
+     so a second schedule in one session asks GitHub no more. */
   if(screen==="welcome") return;
   if(!updatesSupported()) return;
   if(shouldAutoCheckUpdates(DB.settings.updates, Date.now())) checkForUpdates(false);
   else maybeShowUpdateNotice();
+}
+function scheduleUpdateCheckAfterWelcome(){
+  setTimeout(maybeAutoCheckUpdates, 1200);
 }
 function hideUpdateNotice(){
   var bar = el("updatebar"); if(bar) bar.innerHTML = "";
@@ -15420,6 +15602,8 @@ function saveConn(){
       refreshModelLists([conn]);
     toast(connNickname(conn)+" added — your current chat and default are unchanged");
   } else { screen=formReturn==="settings"?"settings":"chat"; render(); toast("Saved"); }
+  /* Saving the first connection is leaving welcome too (batch 23). */
+  if(isNew && formReturn==="welcome") scheduleUpdateCheckAfterWelcome();
 }
 
 
@@ -18165,7 +18349,8 @@ document.addEventListener("click", function(e){
   if(!t) return;
   var act=t.getAttribute("data-act"), id=t.getAttribute("data-id"), c=ensureChat(), s=DB.settings;
   switch(act){
-    case "skip-setup": DB.skippedSetup=true; save(); screen="chat"; render(); break;
+    case "skip-setup": DB.skippedSetup=true; save(); screen="chat"; render();
+      scheduleUpdateCheckAfterWelcome(); break;
     case "add-conn":
       formReturn = t.getAttribute("data-from")==="settings" ? "settings"
                  : t.getAttribute("data-from")==="welcome" ? "welcome" : "chat";

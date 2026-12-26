@@ -15,6 +15,7 @@ import java.nio.charset.Charset;
 import java.io.FileNotFoundException;
 import java.security.SecureRandom;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Hands the downloaded update APK to Android's installer, and
@@ -222,7 +223,7 @@ public class UpdateProvider extends ContentProvider {
                         // A name, never a path.
                         name = name.replaceAll("[\\\\/:*?\"<>|]", " ").trim();
                         if (name.length() > 0) {
-                            return name.toLowerCase().endsWith(ext)
+                            return name.toLowerCase(Locale.US).endsWith(ext)
                                     ? name : name + ext;
                         }
                     } finally {

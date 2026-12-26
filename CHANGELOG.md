@@ -1,5 +1,44 @@
 # Prizora changelog
 
+## 0.99.37 (versionCode 96)
+Deep-audit batch 23: adversarial regression review of the
+0.99.14-0.99.36 diff (the seams between batches, not each batch
+alone), plus suite flakiness and timing. The suite ran green
+three times in parallel under contention, once at UTC+14, and
+once in a New York timezone with a Turkish locale; a single run
+is about 106 seconds, roughly half of it fixed sleeps. Real
+finds, all fixed: batch 17's future-secret drop covered only
+the top field name on whitelisted records, so a secret nested
+inside an innocuous future field -- and any future secret field
+at all on a connection, chat, message, memory, settings or
+voice record, which migration keeps whole -- rode through in
+the clear into plain storage and keyless backups; one scrub now
+covers unknown fields on every record type at any depth, the
+keyless-backup stripper uses it too, and the import preview
+counts a future secret as keys included. Oversize unknown
+fields on those same records were unbounded (most of an import,
+rewritten on every save) and are now capped like the rest.
+Known secrets and token counts are untouched, and innocent
+future fields still ride through. Batch 22's welcome gate
+stranded the first daily update check until a later open, so a
+first session that stayed open never checked, against the
+welcome copy's promise; leaving welcome by looking around or
+saving the first connection now schedules it for that session,
+daily gate unchanged. Bare Java case conversions folded ASCII
+protocol names by phone locale -- on a Turkish-locale phone the
+Mcp-Session-Id response header lowercased to a dotless-i name
+the page never looks up, so MCP sessions silently never carried
+over; all case conversion is Locale.US now, pinned by a test.
+The Turkish-locale suite run also caught five test expectations
+that assumed English decimal separators and weekday names; the
+app was right and the tests now compute expectations in the
+phone's own locale. Honest limits: the secret-name test is a
+name heuristic, so a future secret under a name that looks like
+nothing (a bare "value", say) still rides; a future field over
+the cap still does not survive a downgrade; flakiness proof is
+five green runs, not a guarantee. 3003 checks. Same signing
+key, additive data only. Not yet verified on a phone.
+
 ## 0.99.36 (versionCode 95)
 Deep-audit batch 22: data safety and privacy-policy draft
 accuracy, permissions rationale copy, first-run consent,

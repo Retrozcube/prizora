@@ -10,6 +10,7 @@ import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.Charset;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.SSLException;
@@ -1092,7 +1093,7 @@ final class AssistantModelClient {
                     + "starts with https:// and the certificate is valid.";
         }
         String message = e.getMessage();
-        String lower = message == null ? "" : message.toLowerCase();
+        String lower = message == null ? "" : message.toLowerCase(Locale.US);
         if (lower.contains("timeout") || lower.contains("timed out")) {
             return "The server took too long to answer. If this is your own "
                     + "computer, it may be busy loading the model \u2014 try again.";

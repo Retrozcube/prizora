@@ -4844,7 +4844,7 @@ public class MainActivity extends Activity {
             HttpURLConnection conn = null;
             try {
                 String verb = (method == null || method.length() == 0)
-                        ? "GET" : method.toUpperCase();
+                        ? "GET" : method.toUpperCase(Locale.US);
                 Map<String, String> requestHeaders =
                         new LinkedHashMap<String, String>();
                 boolean hasContentType = false;
@@ -4855,7 +4855,7 @@ public class MainActivity extends Activity {
                     while (keys.hasNext()) {
                         String name = keys.next();
                         String value = headers.optString(name, "");
-                        String lower = name.toLowerCase();
+                        String lower = name.toLowerCase(Locale.US);
                         // Hop-by-hop / computed headers HttpURLConnection owns.
                         if (lower.equals("host") || lower.equals("content-length")
                                 || lower.equals("connection")) {
@@ -4911,10 +4911,15 @@ public class MainActivity extends Activity {
                 String[] wanted = {"Content-Type", "Mcp-Session-Id",
                         "MCP-Protocol-Version", "WWW-Authenticate",
                         "Location", "Retry-After"};
+                // Locale.US, always (batch 23): a Turkish-locale
+                // phone lowercases the I in Mcp-Session-Id to a
+                // dotless i, and the page's lookup by the ASCII
+                // name then misses -- the MCP session silently
+                // never carries over.
                 for (String name : wanted) {
                     String value = conn.getHeaderField(name);
                     if (value != null && value.length() > 0) {
-                        responseHeaders.put(name.toLowerCase(), value);
+                        responseHeaders.put(name.toLowerCase(Locale.US), value);
                     }
                 }
                 statusJson.put("headers", responseHeaders);

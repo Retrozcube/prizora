@@ -1192,7 +1192,13 @@ console.log("in-app updates: versions and releases");
   ok(!P.releaseNotesSummary("Hi <script>alert(1)</script> <b>there</b>").includes("<"),
      "notes carry no HTML into the card");
   ok(P.releaseNotesSummary("word ".repeat(400)).length <= 601, "long notes truncated for a phone");
-  eq([P.fmtBytes(512),P.fmtBytes(1234567),P.fmtBytes(0)], ["512 B","1.2 MB",""], "download size in plain units");
+  /* Locale decimal separator (batch 23): a Turkish phone reads
+     "1,2 MB" and is right to; the test must not assume English. */
+  eq([P.fmtBytes(512),P.fmtBytes(1234567),P.fmtBytes(0)],
+     ["512 B",new Intl.NumberFormat(undefined,
+       {minimumFractionDigits:0,maximumFractionDigits:1})
+       .format(1.2)+" MB",""],
+     "download size in plain units");
 
   const body = (tag,assets) => JSON.stringify(rel(tag,assets));
   eq(P.updateCheckOutcome(404,"{}","0.2.7").kind, "unavailable", "no releases yet is not 'up to date'");
@@ -1282,7 +1288,8 @@ console.log("in-app updates: versions and releases");
       browser_download_url:"https://github.com/Retrozcube/prizora/releases/download/v0.2.8/Prizora.apk"}]})]};
   click({"data-act":"update-check"}); await sleep(60);
   const card = registry.get("app").innerHTML;
-  ok(card.includes("Prizora 0.2.8 is available") && card.includes("1.2 MB") &&
+  ok(card.includes("Prizora 0.2.8 is available") &&
+     card.includes(P.fmtBytes(1234567)) &&
      card.includes("Download &amp; install") && card.includes("Faster chats") &&
      !card.includes("<script>alert"), "update card: version, size, escaped notes, one button");
   eq([db().settings.updates.release.version, db().settings.updates.noticedVersion,
@@ -2296,7 +2303,7 @@ console.log("0.4.1 no app zoom, camera pinch zoom, smooth flip");
     touch("touchmove",[[0,0],[to,0]]); touch("touchend",[]); };
   pinchTo(100,200);
   ok(/scale\(2\.000\)/.test(vid.style.transform||""),"pinch zooms the camera preview digitally");
-  eq(registry.get("camzoom").textContent,"2.0×","zoom pill says 2.0x");
+  eq(registry.get("camzoom").textContent,P.fmtDecimal(2,1,1)+"×","zoom pill says 2.0x");
   await sleep(1100);
   ok(registry.get("camzoom").classList.contains("on"),
      "zoom pill stays up while zoomed (0.6.3: double-tap flips now)");
@@ -4689,7 +4696,7 @@ console.log("0.6.3 double-tap to flip: focus gone, pill reset, late zoom kept");
   callsA.length=0; pinch(100,200); await sleep(40);
   ok(callsA.some(c=>c.advanced[0].zoom===2),
      "late capabilities still adopted: pinch uses real track zoom");
-  eq(pill.textContent,"2.0×","pill says 2.0x");
+  eq(pill.textContent,P.fmtDecimal(2,1,1)+"×","pill says 2.0x");
   await sleep(1100);
   ok(pill.classList.contains("on"),"and it stays up while zoomed, not a 900ms target");
 
@@ -4705,7 +4712,7 @@ console.log("0.6.3 double-tap to flip: focus gone, pill reset, late zoom kept");
   /* The pill is the way back to 1x, and tapping it is not a flip */
   fire("camzoom","click"); await sleep(50);
   ok(callsA.some(c=>c.advanced[0].zoom===1),"tapping the zoom pill resets to 1x");
-  eq(pill.textContent,"1.0×","pill says 1.0x");
+  eq(pill.textContent,P.fmtDecimal(1,1,1)+"×","pill says 1.0x");
   eq(facings.length,opensBefore,"the pill tap flipped nothing");
   await sleep(1000);
   ok(!pill.classList.contains("on"),"back at 1x the pill fades away");
@@ -4968,8 +4975,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="95"/.test(manifest) && /versionName="0\.99\.36"/.test(manifest),
-     "0.99.36, versionCode 95");
+  ok(/versionCode="96"/.test(manifest) && /versionName="0\.99\.37"/.test(manifest),
+     "0.99.37, versionCode 96");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -7071,8 +7078,12 @@ console.log("Deep audit round 2 regressions");
   const alarm=P.validateAppAction({type:"alarm",hour:7,minute:0,
     days:["monsoon","sundayish","fri",2.9]});
   eq(alarm.days,[6],"alarm days exact names only, no prefix/fraction");
+  /* Weekday names in the phone's language (batch 23): compute
+     the expectation the same way, never assume English. */
   ok(P.appActionDetail({type:"alarm",hour:7,minute:0,label:"gym",days:[2,6]})
-       .includes("Mon, Fri"), "alarm card shows repeat days");
+       .includes([3,7].map(d=>new Date(2000,0,d)
+         .toLocaleDateString(undefined,{weekday:"short"})).join(", ")),
+     "alarm card shows repeat days");
   ok(P.appActionDetail({type:"maps",label:"Home",lat:1.5,lng:2.5})
        .includes("1.5, 2.5"), "maps card shows coordinates");
   ok(P.validateAppAction({type:"screen_tap",x:0,y:50})===null &&
@@ -8457,7 +8468,8 @@ console.log("audit batch 8");
   eq(P.fmtBytes(Infinity), "", "batch8: infinite bytes say nothing");
   eq(P.fmtTokens(999999), "1M", "batch8: tokens just under 1M promote");
   eq(P.fmtTokens(9999), "10k", "batch8: tokens just under 10k promote");
-  eq(P.fmtTokens(1500000000), "1.5B", "batch8: billions format");
+  eq(P.fmtTokens(1500000000), P.fmtDecimal(1.5,1)+"B",
+     "batch8: billions format");
   ok(typeof P.fmtDecimal(1.5, 1) === "string" && P.fmtDecimal(2, 1, 1).length >= 3,
      "batch8: locale decimal keeps a wanted fraction digit");
 
@@ -11291,9 +11303,140 @@ console.log("batch18 pure: native shapes, capability, error dialects");
   ok(registry.get("app").innerHTML.includes("Add your first connection") &&
      registry.get("app").innerHTML.includes("Nothing is contacted"),
      "batch22: welcome shows the disclosure with the choice");
-  click({"data-act":"skip-setup"}); await sleep(30);
+  click({"data-act":"skip-setup"}); await sleep(1600);
+  eq(gh22, 1,
+     "batch23: leaving welcome checks GitHub in the same session");
   boot22(); await sleep(1600);
-  eq(gh22, 1, "batch22: after setup, a fresh open checks GitHub once");
+  eq(gh22, 1,
+     "batch23: a fresh open the same day does not check again");
+}
+
+/* Batch 23: adversarial regression review of batches 1-22,
+   suite flakiness/timing (three parallel runs, all green),
+   and the seams between fixes. Real finds: batch 17's future-
+   secret drop covered only whitelisted records' top field
+   names; batch 22's welcome gate stranded the first update
+   check until a later open; bare Java case conversions broke
+   ASCII header names on Turkish-locale phones. */
+{
+  const marker23 = "must-not-ride-23";
+  const db23 = () => ({
+    connections:[{id:"c1",provider:"custom",name:"Home server",
+      baseUrl:"https://example.ts.net/v1",apiKey:"key-one",
+      futureApiKey:marker23,
+      futureConn:{nested:{apiKey:marker23},rank:2},
+      savedModels:[{id:"model-a",
+        futureModel:{apiKey:marker23,rank:1}}]}],
+    chats:[{id:"chat1",title:"Trip",connId:"c1",model:"model-a",
+      created:1700000000000,updated:1700000000000,
+      lastCompactAttemptTokens:12345,
+      assistantId:"a1",
+      assistantSnapshot:{name:"Helper",
+        futureSnap:{auth:marker23,keep:2}},
+      futureChat:{bearer:marker23,keep:"yes"},
+      messages:[{role:"assistant",content:"Answer",
+        stats:{rate:1,tokens:100,exact:true},
+        files:[{name:"notes.txt",kind:"text",bytes:10,chars:5,
+          tokens:2,futureFile:{secret:marker23,keep:3}}],
+        futureMsg:{jwt:marker23,deep:true}}]}],
+    assistants:[{id:"a1",name:"Helper",
+      futureAsst:{nested:{token:marker23},x:1}}],
+    plugins:[{id:"p1",url:"https://mcp.example/mcp",token:"tok-one",
+      tools:[{name:"lookup",
+        futureTool:{apiKey:marker23,keep:2}}],
+      futurePlugin:{cookie:marker23,keep:"p"}}],
+    memories:[{id:"m1",text:"Likes tea",
+      futureMem:{sessionId:marker23,keep:3}}],
+    activeChatId:"chat1",skippedSetup:true,
+    futureTop:{password:marker23,hello:"world"},
+    settings:Object.assign(P.defaultSettings(),{
+      futureSetting:{secret:marker23,z:9},
+      tavilyCount:{keyTag:"tag",month:"2026-12",local:1,
+        synced:0,syncedLocal:0},
+      searchService:{kind:"tavily",apiKey:"tav-key",url:"",
+        keys:{tavily:"tav-key",brave:"",serper:""},
+        futureToken:marker23},
+      voice:Object.assign({},P.defaultSettings().voice,{
+        serverKey:"voice-key",futureKey:marker23,futureVoice:1}),
+      updates:{autoCheck:false,lastCheck:0,dismissedVersion:"",
+        noticedVersion:"",release:null,futureKey:marker23}})});
+  const mig23 = P.migrateDB(db23());
+  ok(!JSON.stringify(mig23).includes(marker23),
+     "batch23: no future secret rides migration, nested or not");
+  eq([mig23.connections[0].futureConn,
+      mig23.connections[0].savedModels[0].futureModel,
+      mig23.chats[0].futureChat,
+      mig23.chats[0].assistantSnapshot.futureSnap,
+      mig23.chats[0].messages[0].futureMsg,
+      mig23.chats[0].messages[0].files[0].futureFile,
+      mig23.assistants[0].futureAsst,
+      mig23.plugins[0].futurePlugin,
+      mig23.plugins[0].tools[0].futureTool,
+      mig23.memories[0].futureMem,
+      mig23.futureTop,mig23.settings.futureSetting,
+      mig23.settings.voice.futureVoice],
+     [{nested:{},rank:2},{rank:1},{keep:"yes"},{keep:2},
+      {deep:true},{keep:3},{nested:{},x:1},{keep:"p"},{keep:2},
+      {keep:3},{hello:"world"},{z:9},1],
+     "batch23: innocent future fields still ride through");
+  ok(mig23.connections[0].apiKey==="key-one" &&
+     mig23.plugins[0].token==="tok-one" &&
+     mig23.settings.voice.serverKey==="voice-key" &&
+     mig23.settings.tavilyCount.keyTag==="tag" &&
+     mig23.chats[0].lastCompactAttemptTokens===12345 &&
+     mig23.chats[0].messages[0].stats.tokens===100 &&
+     mig23.chats[0].messages[0].files[0].tokens===2,
+     "batch23: known secrets and token counts are untouched");
+  eq(P.migrateDB(JSON.parse(JSON.stringify(mig23))), mig23,
+     "batch23: scrubbed migration is idempotent");
+
+  /* Oversize unknown fields on records migration keeps whole
+     were unbounded too: most of an import, rewritten per save. */
+  const big23 = db23();
+  big23.connections[0].futureBig = "x".repeat(20000);
+  big23.chats[0].futureBig = "x".repeat(20000);
+  big23.chats[0].messages[0].futureBig = "x".repeat(20000);
+  big23.memories[0].futureBig = "x".repeat(20000);
+  big23.connections[0].futureSmall = "keep";
+  const bigMig23 = P.migrateDB(big23);
+  ok(!("futureBig" in bigMig23.connections[0]) &&
+     !("futureBig" in bigMig23.chats[0]) &&
+     !("futureBig" in bigMig23.chats[0].messages[0]) &&
+     !("futureBig" in bigMig23.memories[0]) &&
+     bigMig23.connections[0].futureSmall==="keep",
+     "batch23: oversize unknown fields drop on every record");
+
+  /* Keyless backup and preview honesty, even unmigrated. */
+  const raw23 = db23();
+  ok(P.backupIncludesKeys(raw23),
+     "batch23: a future secret counts as keys in the preview");
+  const keyless23 = P.makeBackup(db23(),
+    {includeKeys:false,mediaDataUrl:()=>null,
+     attachmentText:()=>null});
+  ok(!JSON.stringify(keyless23).includes(marker23) &&
+     !JSON.stringify(keyless23).includes("key-one") &&
+     keyless23.includesKeys===false,
+     "batch23: a keyless backup carries no future secret");
+
+  /* Locale: ASCII protocol names never case-fold by phone
+     locale (Turkish dotless i broke Mcp-Session-Id). */
+  const srcDir23 = path.join(__dirname,
+    "../src/com/retrozcube/prizora");
+  const java23 = fs.readdirSync(srcDir23)
+    .filter(f=>f.endsWith(".java"))
+    .map(f=>fs.readFileSync(path.join(srcDir23,f),"utf8"))
+    .join("\n");
+  ok(!/\.to(Lower|Upper)Case\(\)/.test(java23),
+     "batch23: no locale-dependent case conversion in Java");
+
+  /* Leaving welcome by saving the first connection schedules
+     the check too, not only "Look around first" (driven above). */
+  const src23 = fs.readFileSync(
+    path.join(__dirname,"../assets/index.html"),"utf8");
+  ok((src23.match(/scheduleUpdateCheckAfterWelcome\(\)/g)||[])
+       .length>=3 &&
+     /isNew && formReturn==="welcome"\) scheduleUpdateCheckAfterWelcome/.test(src23),
+     "batch23: first-connection save schedules the update check");
 }
 
 
