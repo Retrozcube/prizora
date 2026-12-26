@@ -5367,8 +5367,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="119"/.test(manifest) && /versionName="0\.99\.60"/.test(manifest),
-     "0.99.60, versionCode 119");
+  ok(/versionCode="120"/.test(manifest) && /versionName="0\.99\.61"/.test(manifest),
+     "0.99.61, versionCode 120");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -13200,6 +13200,54 @@ console.log("batch18 pure: native shapes, capability, error dialects");
        !html.includes("no search credits spent") &&
        !html.includes("as unlimited as your server"),
        "round16: in-app search copy accurate");
+  }
+
+  /* Round 17: fuzz + mutation sweep of the search parsers/guards. */
+  {
+    /* Underscore is a word character, so underscore-joined secrets
+       slipped every \b-anchored scrub pattern (fuzz find). */
+    for(const leaky of ["x_someone@example.com_y Rovers",
+        "x_api_key=zzz999888777_y Rovers",
+        "x_password is hunter2secret_y Rovers",
+        "x_4111 1111 1111 1111_y Rovers",
+        "x_123-45-6789_y Rovers",
+        "x_Bearer abcdefghijklmnop_y Rovers",
+        "x_tvly-abcdefgh1234_y Rovers",
+        "api key: zzz999888777 Rovers",
+        "access token: zzz999888777 Rovers",
+        "client secret: zzz999888777 Rovers",
+        "sk.abcdefgh12345678 Rovers"])
+      ok(!/example\.com|zzz999|hunter2|4111|123-45|abcdefghijklmnop|tvly-|abcdefgh12345678/
+           .test(P.searchQueryFrom(leaky)),
+         "round17: joined secret stripped: "+leaky.split(" ")[0]);
+    ok(P.searchQueryFrom("api_key rotation guide").includes("rotation"),
+       "round17: ordinary underscore topic still searches");
+    /* Hostile SearXNG answers crashed the parser (fuzz find). */
+    eq(P.parseSearchResults("searxng",
+        {results:[],answers:[null,undefined,42,"plain"]},
+        "Rovers game history"),[],
+       "round17: junk SearXNG answers do not crash the parser");
+    /* __proto__/constructor hosts bypassed the per-domain cap:
+       domains={} inherits both keys (mutation find). */
+    for(const host of ["__proto__","constructor"]){
+      const rows=Array.from({length:15},(_,i)=>({title:"Rovers game "+i,
+        url:"https://"+host+"/p"+i,content:"Rovers game history",score:0.9}));
+      ok(P.parseSearchResults("tavily",{results:rows},
+          "Rovers game history").length<=6,
+         "round17: per-domain cap holds for host "+host);
+    }
+    for(const leaky of ["price.password is hunter2secret Rovers",
+        "api_key=zzz999888777.password is hunter2secret Rovers",
+        "Bearer abcdefghijklmnop/Bearer abcdefghijklmnop Rovers",
+        "x_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart_"
+          +"a".repeat(60)+"_y Rovers"])
+      ok(!/hunter2|zzz999|abcdefghijklmnop|eyJhbGci/
+           .test(P.searchQueryFrom(leaky)),
+         "round17: greedy token cannot eat the label: "
+           +leaky.split(" ")[0]);
+    ok(P.searchDistinctiveTerms("constructor prototype Rovers")
+        .includes("constructor"),
+       "round17: 'constructor' is a distinctive term, not inherited junk");
   }
 
 clearInterval(watchdog);

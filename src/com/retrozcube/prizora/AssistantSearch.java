@@ -312,26 +312,8 @@ final class AssistantSearch {
                 .replaceAll("[\u2600-\u27bf\ufe0f]", " ")
                 .replaceAll("\r\n?", "\n")
                 .replaceAll("(?s)```.*?(```|$)", " ")
-                .replaceAll("(?s)~~~.*?(~~~|$)", " ")
-                .replaceAll("\\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|ASIA|tvly|pplx|hf|glpat|xai|gsk|nvapi|r8)[-_A-Za-z0-9]{6,}\\b", " ")
-                .replaceAll("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\b", " ")
-                .replaceAll("(?i)\\bBasic\\s+[A-Za-z0-9+/=]{8,}", " ")
-                .replaceAll("\\bBSA[A-Za-z0-9_-]{16,}\\b", " ")
-                .replaceAll("(?i)\\bBearer\\s+\\S+", " ")
-                .replaceAll("(?i)\\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret)\\s*[:=]\\s*\\S+", " ")
-                .replaceAll("(?i)\\b(?:password|passwd|secret)\\s+is\\s+.*", " ")
-                .replaceAll("(?i)\\b(?:api[_-]?key|access[_-]?token)\\s+is\\s+\\S+", " ")
-                .replaceAll("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", " ")
-                .replaceAll("\\b\\d{3}[- ]\\d{2}[- ]\\d{4}\\b", " ")
-                .replaceAll("\\b(?:\\d[ -]?){13,19}\\b", " ")
-                .replaceAll("\\+\\d{1,3}[\\s.-]\\d{2,4}[\\s.-]\\d{3,4}[\\s.-]\\d{3,4}\\b", " ")
-                .replaceAll("\\b\\d{10,11}\\b", " ")
-                .replaceAll("(?:\\+?1[\\s.-]?)?\\(?\\d{3}\\)?[\\s.-]\\d{3}[\\s.-]\\d{4}\\b", " ")
-                .replaceAll("(?i)([?&;][A-Za-z0-9%_-]*(?:key|token|secret|pass|auth|credential|signature|session|cookie|sig|jwt)[A-Za-z0-9%_-]*=)[^&;\\s]+", "$1")
-                .replaceAll("\"[^\"]{41,}\"", " ")
-                .replaceAll("'[^']{41,}'", " ")
-                .replaceAll("(?i)\\b[0-9a-f]{32,}\\b", " ")
-                .replaceAll("\\b[A-Za-z0-9+/=_-]{40,}\\b", " ");
+                .replaceAll("(?s)~~~.*?(~~~|$)", " ");
+        s = scrubSecrets(scrubSecrets(s).replace("_", " "));
         List<String> lines = new ArrayList<String>();
         for (String line : s.split("\n")) {
             if (line.matches("^\\s*>.*")) continue;
@@ -358,6 +340,33 @@ final class AssistantSearch {
             if (line.length() <= QUERY_MAX) return cap(line);
         }
         return cap(whole);
+    }
+
+    // Round 17, mirroring the app: underscore-joined secrets
+    // slipped the \b-anchored patterns; scrub, split
+    // underscores, scrub again.
+    private static String scrubSecrets(String s) {
+        // Labels first, mirroring the app (round 17).
+        return s.replaceAll("(?i)_(?=(?:Bearer|Basic|password|passwd|secret|api|access|auth|client|token)\\b)", " ")
+                .replaceAll("(?i)\\bBasic\\s+[A-Za-z0-9+/=]{8,}", " ")
+                .replaceAll("(?i)\\bBearer\\s+\\S+", " ")
+                .replaceAll("(?i)\\b(?:api[ _-]?key|access[ _-]?token|auth[ _-]?token|token|password|passwd|secret|client[ _-]?secret)\\s*[:=]\\s*\\S+", " ")
+                .replaceAll("(?i)\\b(?:password|passwd|secret)\\s+is\\s+.*", " ")
+                .replaceAll("(?i)\\b(?:api[ _-]?key|access[ _-]?token)\\s+is\\s+\\S+", " ")
+                .replaceAll("(^|[^A-Za-z0-9])(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|ASIA|tvly|pplx|hf|glpat|xai|gsk|nvapi|r8)(?:[-_.][A-Za-z0-9]{4,}|[A-Za-z0-9]{6,})\\b", "$1")
+                .replaceAll("(^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\b", "$1")
+                .replaceAll("(^|[^A-Za-z0-9])BSA[A-Za-z0-9]{16,}\\b", "$1")
+                .replaceAll("\\b(?:[A-Za-z]|\\d+[A-Za-z])[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", " ")
+                .replaceAll("\\b\\d{3}[- ]\\d{2}[- ]\\d{4}\\b", " ")
+                .replaceAll("\\b(?:\\d[ -]?){13,19}\\b", " ")
+                .replaceAll("\\+\\d{1,3}[\\s.-]\\d{2,4}[\\s.-]\\d{3,4}[\\s.-]\\d{3,4}\\b", " ")
+                .replaceAll("\\b\\d{10,11}\\b", " ")
+                .replaceAll("(?:\\+?1[\\s.-]?)?\\(?\\d{3}\\)?[\\s.-]\\d{3}[\\s.-]\\d{4}\\b", " ")
+                .replaceAll("(?i)([?&;][A-Za-z0-9%_-]*(?:key|token|secret|pass|auth|credential|signature|session|cookie|sig|jwt)[A-Za-z0-9%_-]*=)[^&;\\s]+", "$1")
+                .replaceAll("\"[^\"]{41,}\"", " ")
+                .replaceAll("'[^']{41,}'", " ")
+                .replaceAll("(?i)\\b[0-9a-f]{32,}\\b", " ")
+                .replaceAll("\\b[A-Za-z0-9+/=_-]{40,}\\b", " ");
     }
 
     private static String tidy(String x) {

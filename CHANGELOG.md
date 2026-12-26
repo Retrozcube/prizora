@@ -1,5 +1,16 @@
 # Prizora changelog
 
+## 0.99.61 (versionCode 120)
+Search audit round 17, fuzz and mutation sweep of the search
+parsers and guards (28,000 hostile queries and result shapes):
+underscore-joined secrets no longer slip the query scrub
+(scrub, split underscores, scrub again, in app and pill),
+spaced label spellings ("api key:") are stripped, greedy
+token patterns can no longer eat a secret's label and leave
+the value, junk SearXNG answer entries no longer crash the
+parser, and __proto__/constructor hosts no longer bypass
+the per-domain source cap. 3,410 checks.
+
 ## 0.99.60 (versionCode 119)
 Search audit round 16, final sweep: full regression suite
 re-run (also under a UTC+13 time zone), and every search claim

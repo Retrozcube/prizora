@@ -1401,6 +1401,12 @@ public class AssistantDialogTest {
                 "```code sk-secretsecretsecret```\nWho won the Rovers game tonight?");
         ok(q.contains("Who won") && !q.contains("sk-") && q.length() <= 240,
                 "a capped query, never code or anything key-shaped");
+        String q17 = AssistantSearch.queryFrom(
+                "x_someone@example.com_y api key: zzz999888777 "
+                + "price.password is hunter2secret Rovers");
+        ok(!q17.contains("example.com") && !q17.contains("zzz999")
+                && !q17.contains("hunter2"),
+                "round 17: joined/spaced secrets stripped in the pill too");
 
         AssistantCore.Chat c = chat("unsloth/gemma-4", "Latest Rovers score?");
         AssistantCore.Message gen = new AssistantCore.Message("assistant", "");

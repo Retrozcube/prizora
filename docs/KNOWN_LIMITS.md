@@ -1,15 +1,15 @@
 # Known limits and remaining risks
 
-Updated in search audit round 16 (2026-12-26), against Prizora
-0.99.60. This is the one list of everything the deep-audit
-batches (0.99.14–0.99.60) left open, each either fixed, written
+Updated in search audit round 17 (2026-12-26), against Prizora
+0.99.61. This is the one list of everything the deep-audit
+batches (0.99.14–0.99.61) left open, each either fixed, written
 down here and where a user would meet it, or waiting on a
 decision or a real phone. The per-batch detail is in
 `CHANGELOG.md`; this file is the summary that stays current.
 
 ## Waiting on a real phone (not code)
 
-- **The audit builds are not phone-verified.** 0.99.4–0.99.60
+- **The audit builds are not phone-verified.** 0.99.4–0.99.61
   were verified by the test suite, driven UI tests in a
   headless browser, and code review — not on a physical phone.
   Lifecycle behaviour, safe-area insets, the real keyboard,
