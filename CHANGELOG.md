@@ -1,5 +1,47 @@
 # Prizora changelog
 
+## 0.99.31 (versionCode 90)
+Deep-audit batch 17: property-based storage round-trips, backup
+export/import fidelity for every data type, chat export/import,
+settings migration from old versions simulated era by era, and
+downgrade/upgrade compatibility. Real finds, all fixed: a
+duplicated chat id moved the active chat to the duplicate copy
+(references now mean the first record that kept the id, in every
+list); a duplicate assistant was dropped outright while every
+other record type kept theirs under a fresh id; fields a newer
+Prizora adds to an assistant, plugin, tool, snapshot, saved
+model or attachment were stripped by this version's whitelists,
+so a downgrade-then-upgrade silently lost them -- they now ride
+through bounded, except secret-named fields, which are dropped
+because the keyless-backup machinery only knows this version's
+secrets and must never carry a future one in the clear (form-only
+fields never ride either); impossible timestamps (Infinity,
+negative) survived migration on assistants, plugins, memories
+and archives and then turned into null in JSON; storage written
+by a newer schema was read and would have been overwritten by an
+older copy -- it is now refused by name and left untouched, with
+a plain notice to update; a garbled or negative backup version
+became the stored version, it now reads as version 1 while a
+newer version is still refused; archive metadata kept naming a
+photo the backup did not carry, so every later backup reported
+it missing forever (and in a browser import the stale names did
+the same); and markdown chat export labelled imported system,
+tool and other-role messages as the assistant and dropped
+message notes. Proven by tests: a rich database with every data
+type round-trips exactly through storage files (twice, archives
+and staged attachments included) and through a backup (exact
+except plugin allowances, which never import), merging your own
+backup changes nothing, a single chat imports whole into an
+empty phone, 500 seeded hostile databases migrate and
+backup-validate idempotently, a pre-feature database upgrades
+with the search-off flip running once only, and a v1-shaped
+downgrade copy upgrades back whole. Honest limit: a field whose
+name looks like a secret, and an unknown enum value this version
+cannot honour (a future thinking level, say), still do not
+survive a downgrade -- the first for safety, the second because
+inventing a meaning for it would be worse than the default.
+2897 checks.
+
 ## 0.99.30 (versionCode 89)
 Deep-audit batch 16: code quality and dead code, duplicated
 JS/Java logic drift, comment accuracy, TODOs (none anywhere),

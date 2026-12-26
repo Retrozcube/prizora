@@ -1316,7 +1316,10 @@ console.log("custom assistants");
   eq(P.normalizeAssistant({id:"x",name:"X",color:"beige",icon:"rocket",thinking:"turbo"}).color,
      "violet","unknown colour falls back to the prism violet");
   eq(P.normalizeAssistant({name:"No id"}),null,"an assistant needs an id");
-  eq(P.normalizeAssistants([coder,coder,{junk:1},"nope"]).length,1,"duplicates and junk dropped");
+  /* Batch 17: a duplicate assistant is kept under a fresh id
+     like every other record type; only junk is dropped. */
+  eq(P.normalizeAssistants([coder,coder,{junk:1},"nope"]).length,2,
+     "duplicate assistants kept with a fresh id, junk dropped");
   eq(P.ASSISTANT_TEMPLATES.map(t=>t.name),
      ["Coder","Everyday","Writing helper","Explain simply"],"four starter templates");
   ok(P.ASSISTANT_TEMPLATES.every(t=>!t.connId && !t.model && t.instructions.length>80),
@@ -4867,8 +4870,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="89"/.test(manifest) && /versionName="0\.99\.30"/.test(manifest),
-     "0.99.30, versionCode 89");
+  ok(/versionCode="90"/.test(manifest) && /versionName="0\.99\.31"/.test(manifest),
+     "0.99.31, versionCode 90");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -10180,6 +10183,481 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   ok(!/generates a\s+fresh debug keystore/.test(readme)
      && /--create-new-key/.test(readme),
      "batch16: README says the build refuses a missing keystore");
+}
+
+/* Batch 17: property-based storage round-trips, backup
+   export/import fidelity for every data type, chat export/import,
+   settings migration from old versions, downgrade/upgrade
+   compatibility. Generic names only in fixtures. */
+{
+  const J17 = x => JSON.parse(JSON.stringify(x));
+  const backend17 = () => {
+    const files = new Map();
+    return {files,
+      read:p=>files.has(p)?files.get(p):null,
+      write:(p,t)=>{ files.set(p,String(t)); return true; },
+      del:p=>files.delete(p),
+      list:p=>[...files.keys()].filter(k=>k.startsWith(p+"/"))
+        .map(k=>k.slice(p.length+1)).filter(k=>!k.includes("/")),
+      readB64:p=>files.has(p)?files.get(p):null,
+      writeB64:(p,t)=>{ files.set(p,String(t)); return true; },
+      size:p=>files.has(p)?files.get(p).length:-1};
+  };
+  const rich17 = () => ({
+    connections:[{id:"c1",provider:"custom",name:"Home server",
+      baseUrl:"https://example.ts.net/v1",apiKey:"key-one",model:"model-a",
+      savedModels:[{id:"model-a",displayName:"Model A",futureModel:{rank:1}}],
+      modelsCurated:true,knownModels:["model-a","model-b"],
+      futureConn:{nested:[1,"x"]}},
+     {id:"c2",provider:"ollama",name:"Local",
+      baseUrl:"http://192.168.1.20:11434/v1",apiKey:""}],
+    chats:[{id:"chat2",title:"Second",connId:"c2",model:"model-b",
+       messages:[{role:"user",content:"hi"}],
+       thinking:null,fast:false,search:false,
+       created:1700000200000,updated:1700000200000},
+     {id:"chat1",title:"Trip café",connId:"c1",model:"model-a",
+      thinking:"high",fast:true,search:true,pinned:true,
+      draft:"draft text",created:1700000000000,updated:1700000100000,
+      assistantId:"a1",
+      assistantSnapshot:{name:"Helper",color:"violet",icon:"initial",
+        instructions:"Be brief.",futureSnap:1},
+      plugins:true,pluginIds:["p1"],searchPluginPriority:"plugins",
+      pluginGrants:[{s:"id1",t:"lookup"}],
+      staged:{photos:["prizora-media:abc-10.jpg"],
+        files:[{name:"notes.txt",kind:"text",bytes:10,pages:0,chars:5,
+          tokens:2,quality:"good",stored:"def-5.txt",futureFile:9}]},
+      condenseArchives:[{id:"arc1",created:1700000000000,
+        media:["old-3.jpg"],files:["old-4.txt"],
+        messages:[{role:"user",content:"old question",
+          images:["prizora-media:old-3.jpg"],
+          files:[{name:"old.txt",kind:"text",bytes:4,pages:0,chars:4,
+            tokens:1,quality:"good",stored:"old-4.txt"}]}]}],
+      futureChat:"keep-me",
+      messages:[
+       {role:"user",content:"Hello **world**\nsecond line",
+        images:["prizora-media:abc-10.jpg"],
+        files:[{name:"notes.txt",kind:"text",bytes:10,pages:0,chars:5,
+          tokens:2,quality:"good",stored:"def-5.txt",futureFile:9}]},
+       {role:"assistant",content:"Answer",model:"model-a",
+        reasoning:"thinking it over",
+        sources:[{title:"Story",url:"https://example.com/story"}],
+        stats:{rate:12.5,tokens:100,exact:true},searches:2,
+        searchLabel:"Searched with Tavily",
+        toolActivity:[{plugin:"Plug",tool:"lookup",state:"done",
+          argsSummary:"q=x",resultText:"result",argsText:"{}",
+          contextText:"ctx"}],
+        actionsUsed:[0,2],phoneShared:["calendar"],
+        futureMsg:{deep:true}},
+       {role:"note",content:"a note"},
+       {role:"summary",content:"summary text",condenseId:"arc1"},
+       {role:"assistant",content:"",error:"boom",interrupted:true,
+        note:"This reply was interrupted before it finished."}]}],
+    assistants:[{id:"a1",name:"Helper",color:"violet",icon:"initial",
+      instructions:"Be brief.",connId:"c1",model:"model-a",
+      modelTyped:true,thinking:"low",fast:false,search:true,
+      plugins:true,pluginIds:["p1"],created:1700000000000,
+      updated:1700000001000,futureAsst:{x:1},
+      futureApiKey:"must-not-ride",blurb:"template text",
+      manualModel:"form only"}],
+    plugins:[{id:"p1",catalogId:null,name:"Plug",
+      url:"https://mcp.example/mcp",identityId:"id1",token:"tok-one",
+      headersText:"X-Test: 1",enabled:true,
+      tools:[{name:"lookup",description:"Look up",
+        inputSchema:{type:"object",properties:{q:{type:"string"}}},
+        annotations:{readOnlyHint:true,title:"Lookup"},enabled:true,
+        futureTool:2}],
+      serverInfo:{name:"srv",version:"1.0"},
+      protocolVersion:"2025-01-01",lastChecked:1700000000000,
+      created:1700000000000,updated:1700000001000,
+      futurePlugin:"keep",futureToken:"must-not-ride"}],
+    memories:[{id:"m1",text:"Likes tea",created:1700000000000,
+        updated:1700000000000,futureMem:3},
+      {id:"m2",text:"Lives near the sea",created:1700000001000,
+        updated:1700000001000}],
+    activeChatId:"chat1",skippedSetup:true,
+    futureTop:{hello:"world"},
+    settings:Object.assign(P.defaultSettings(),{
+      thinking:"high",defaultConnId:"c1",defaultModel:"model-a",
+      webSearch:true,textSize:"large",notifications:true,
+      pluginPermissions:"chat",autoCompact:false,autoCompactPct:60,
+      futureSetting:{z:9},
+      searchService:{kind:"brave",apiKey:"brave-key",url:"",
+        keys:{tavily:"tav-key",brave:"brave-key",serper:""}},
+      voice:{name:"en-us-x",rate:1.25,fastVoice:false,source:"server",
+        serverUrl:"https://voice.example",serverKey:"voice-key",
+        serverModel:"kokoro",serverVoice:"af_heart",futureVoice:1},
+      phoneAccess:{calendar:true,contacts:false,location:true,
+        photos:true,notifications:false,sms:false,calllog:false,
+        usage:false,accessibility:false},
+      contextLimits:{"c1|model-a":32768},
+      modelContexts:{"c1|model-a":64000},
+      updates:{autoCheck:false,lastCheck:1700000000000,
+        dismissedVersion:"0.99.1",noticedVersion:"",release:null}})
+  });
+
+  /* Every data type survives migration, unknown future fields
+     included; secret-named and form-only fields do not ride. */
+  const mig17 = P.migrateDB(rich17());
+  eq([mig17.connections[0].futureConn,
+      mig17.connections[0].savedModels[0].futureModel,
+      mig17.chats[1].futureChat,
+      mig17.chats[1].assistantSnapshot.futureSnap,
+      mig17.chats[1].staged.files[0].futureFile,
+      mig17.chats[1].messages[1].futureMsg,
+      mig17.assistants[0].futureAsst,
+      mig17.plugins[0].futurePlugin,
+      mig17.plugins[0].tools[0].futureTool,
+      mig17.memories[0].futureMem,
+      mig17.futureTop, mig17.settings.futureSetting,
+      mig17.settings.voice.futureVoice],
+     [{nested:[1,"x"]},{rank:1},"keep-me",1,9,{deep:true},{x:1},
+      "keep",2,3,{hello:"world"},{z:9},1],
+     "batch17: unknown future fields ride through migration everywhere");
+  ok(!("futureApiKey" in mig17.assistants[0]) &&
+     !("futureToken" in mig17.plugins[0]) &&
+     !("blurb" in mig17.assistants[0]) &&
+     !("manualModel" in mig17.assistants[0]),
+     "batch17: secret-named and form-only fields never ride along");
+  eq(P.migrateDB(J17(mig17)), mig17,
+     "batch17: migrating a migrated database changes nothing");
+  ok(!JSON.stringify(P.makeBackup(J17(mig17),
+       {includeKeys:false,mediaDataUrl:()=>null,
+        attachmentText:()=>null}))
+       .includes("must-not-ride"),
+     "batch17: a keyless backup cannot carry a future secret field");
+  const big17 = rich17();
+  big17.assistants[0].futureAsst = "x".repeat(20000);
+  big17.futureTop = "y".repeat(200000);
+  const bigMig17 = P.migrateDB(big17);
+  ok(!("futureAsst" in bigMig17.assistants[0]) &&
+     !("futureTop" in bigMig17),
+     "batch17: oversize unknown fields are dropped, not kept forever");
+
+  /* Storage files round-trip: order, archives, staged, media. */
+  {
+    const be = backend17();
+    be.files.set("media/abc-10.jpg","/9j/abc");
+    be.files.set("media/old-3.jpg","/9j/old");
+    be.files.set("attachments/def-5.txt","hello");
+    be.files.set("attachments/old-4.txt","old!");
+    const db = P.migrateDB(rich17());
+    const archiveMsgs = J17(db.chats[1].condenseArchives[0].messages);
+    ok(P.writeDbFiles(be,db,{}).ok, "batch17: rich database saves to files");
+    const back = P.readDbFiles(be,null);
+    eq(back.db, db, "batch17: storage round-trip is exact, order included");
+    eq(back.db.chats.map(c=>c.id), ["chat2","chat1"],
+       "batch17: chat order survives storage");
+    ok(P.verifyDbFiles(be,db,null),
+       "batch17: verification passes with every photo present");
+    eq(P.readCondenseArchive(be,back.db.chats[1],
+         back.db.chats[1].condenseArchives[0]), archiveMsgs,
+       "batch17: condensed originals read back exactly");
+    const db2 = P.migrateDB(J17(back.db));
+    const be2 = backend17();
+    be.files.forEach((v,k)=>{ if(k.startsWith("media/") ||
+      k.startsWith("attachments/")) be2.files.set(k,v); });
+    /* The archive is metadata-only now; its file must travel too. */
+    be.files.forEach((v,k)=>{ if(k.startsWith("archives/"))
+      be2.files.set(k,v); });
+    ok(P.writeDbFiles(be2,db2,{}).ok &&
+       P.canonicalJson(P.readDbFiles(be2,null).db) ===
+       P.canonicalJson(db2),
+       "batch17: a second storage cycle is still exact");
+  }
+
+  /* Backup export/import fidelity, every type at once. */
+  {
+    const db = P.migrateDB(rich17());
+    const media17 = {"abc-10.jpg":"data:image/jpeg;base64,/9j/abc",
+                     "old-3.jpg":"data:image/jpeg;base64,/9j/old"};
+    const files17 = {"def-5.txt":"hello","old-4.txt":"old!"};
+    const bk = P.makeBackup(J17(db),{includeKeys:true,
+      appVersion:"0.99.31",now:1700000300000,
+      mediaDataUrl:ref=>media17[ref.replace("prizora-media:","")]||null,
+      attachmentText:n=>files17[n]!==undefined?files17[n]:null});
+    eq([bk.missingPhotos,bk.missingFiles,bk.includesKeys],[0,0,true],
+       "batch17: a complete backup says so");
+    eq(P.backupCounts(bk),{chats:2,messages:6,photos:2,files:2,
+      connections:2,assistants:1,plugins:1,memories:2},
+      "batch17: backup counts every type honestly");
+    const val = P.validateBackup(J17(bk));
+    ok(val.ok && val.backup.missingPhotos===0 &&
+       val.backup.missingFiles===0,
+       "batch17: the backup validates whole");
+    const expected = J17(db);
+    expected.chats.forEach(c=>delete c.pluginGrants);
+    eq(val.backup.data, expected,
+       "batch17: backup data is exact except plugin allowances");
+    eq([val.backup.media,val.backup.files],[media17,files17],
+       "batch17: photos and documents ride exactly");
+    const merged = P.mergeDbs(J17(db),J17(val.backup.data));
+    eq(merged, db, "batch17: merging your own backup changes nothing");
+    eq(P.mergeDbs(J17(merged),J17(val.backup.data)), merged,
+       "batch17: merging twice is merging once");
+    /* One chat out and back in through a backup, into an empty
+       database: the chat-import path a restore really takes. */
+    const oneChat = J17(bk);
+    oneChat.data.chats = oneChat.data.chats.filter(c=>c.id==="chat1");
+    const oneVal = P.validateBackup(oneChat);
+    const restored = P.mergeDbs(P.migrateDB(null),
+      J17(oneVal.backup.data));
+    eq(restored.chats[0].messages, expected.chats[1].messages,
+       "batch17: a single imported chat keeps every message field");
+    eq(restored.activeChatId, "chat1",
+       "batch17: restoring into an empty phone opens the chat");
+  }
+
+  /* Chat markdown export: honest roles, notes, placeholders. */
+  {
+    const md = P.exportChatMarkdown({title:"Roles",messages:[
+      {role:"system",content:"sys words"},
+      {role:"tool",content:"tool words"},
+      {role:"mystery",content:"other words"},
+      {role:"assistant",content:"hi",note:"interrupted note"}]},"Conn");
+    ok(md.includes("## System") && md.includes("## Tool") &&
+       md.includes("## mystery") &&
+       md.indexOf("## Assistant") > md.indexOf("other words") &&
+       md.includes("_interrupted note_"),
+       "batch17: export headings name the real role, notes included");
+    const richMd = P.exportChatMarkdown(mig17.chats[1],"Home server");
+    ok(richMd.includes("Hello **world**") &&
+       richMd.includes("1 photo attached") &&
+       richMd.includes("attached file: notes.txt") &&
+       richMd.includes("[Story](https://example.com/story)") &&
+       richMd.includes("Earlier conversation (condensed)") &&
+       richMd.includes("_Error: boom_"),
+       "batch17: rich chat export carries content, sources, placeholders");
+  }
+
+  /* Property fuzz, seeded so a failure reproduces: random
+     hostile databases migrate idempotently, never crash, and
+     backup-validate idempotently. */
+  {
+    let seed17 = 987654321;
+    const rnd17 = () => { seed17 = (seed17*1103515245+12345)&0x7fffffff;
+      return seed17/0x7fffffff; };
+    const pick17 = a => a[Math.floor(rnd17()*a.length)];
+    const strs17 = ["","x","hello world","café","line\nbreak","<b>",
+      "  padded  ","https://example.com/x","0","true","__proto__"];
+    const vals17 = [null,true,false,0,1,-1,3.14,1e21,"","x",[],{},
+      [1,"a"],{a:1}];
+    const rand17 = d => {
+      if(d>2 || rnd17()<0.5) return pick17([...strs17,...vals17]);
+      if(rnd17()<0.5) return Array.from(
+        {length:Math.floor(rnd17()*4)},()=>rand17(d+1));
+      const o={};
+      for(let i=0;i<Math.floor(rnd17()*4);i++)
+        o[pick17(["a","b","x","id","name","text","future"])]=rand17(d+1);
+      return o;
+    };
+    let bad17 = 0;
+    for(let iter=0;iter<500;iter++){
+      const db = {
+        connections:[{id:pick17(["c1","c 1","",1,null]),
+          provider:pick17(["custom","ollama",1,null]),
+          name:pick17(strs17),
+          baseUrl:pick17(["https://example.com/v1","",null,42]),
+          apiKey:pick17(strs17),savedModels:rand17(0),
+          knownModels:rand17(0)}],
+        chats:[{id:pick17(["chat1","chat 1","",null]),
+          title:pick17(strs17),connId:pick17(["c1","nope",null]),
+          model:pick17(strs17),
+          messages:Array.from({length:Math.floor(rnd17()*4)},()=>({
+            role:pick17(["user","assistant","note","summary",
+              "system","tool","bogus",""]),
+            content:pick17(strs17),reasoning:pick17(strs17),
+            images:rand17(0),sources:rand17(0),stats:rand17(0),
+            toolActivity:rand17(0),files:rand17(0),future:rand17(0)})),
+          thinking:pick17(["low","ultra",null]),
+          fast:pick17(vals17),search:pick17(vals17),
+          pinned:pick17(vals17),draft:pick17(strs17),
+          created:pick17([0,1,1700000000000,-5,"123",null]),
+          updated:pick17([0,2,1700000000000,null]),
+          assistantId:pick17(["a1",null,""]),
+          assistantSnapshot:rand17(0),plugins:pick17(vals17),
+          pluginIds:rand17(0),pluginGrants:rand17(0),
+          condenseArchives:rand17(0),staged:rand17(0),
+          future:rand17(0)}],
+        assistants:[{id:"a1",name:pick17(strs17),
+          instructions:pick17(strs17),connId:"c1",model:"m",
+          color:pick17(["violet","newcolor"]),
+          icon:pick17(["initial","newicon"]),future:rand17(0)}],
+        plugins:[{id:"p1",name:pick17(strs17),
+          url:"https://mcp.example/mcp",token:"t",headersText:"",
+          enabled:pick17(vals17),
+          tools:[{name:"lookup",description:"d",
+            inputSchema:rand17(0),annotations:rand17(0),
+            enabled:true,future:1}],future:2}],
+        memories:[{id:"m1",text:pick17(strs17),future:1}],
+        activeChatId:pick17(["chat1",null,"nope"]),
+        skippedSetup:pick17(vals17),futureTop:rand17(0),
+        settings:{thinking:pick17(["low","ultra"]),
+          defaultConnId:"c1",defaultModel:"m",
+          webSearch:pick17(vals17),textSize:pick17(["large","huge"]),
+          searchMode:pick17(["auto","newmode"]),
+          pluginPermissions:pick17(["ask","always"]),
+          autoCompactPct:pick17([10,75,200,"80"]),
+          voice:{name:pick17(strs17),rate:pick17([0,1,5]),
+            source:pick17(["phone","server","new"]),
+            serverUrl:pick17(strs17),serverKey:"k",future:1},
+          searchService:{kind:pick17(["tavily","newsvc"]),
+            apiKey:"k1",url:pick17(strs17),
+            keys:{tavily:"t",brave:"b",serper:"s"}},
+          phoneAccess:{calendar:pick17(vals17),photos:true,
+            newkind:true},
+          contextLimits:{"c1|m":pick17([100,32768,1e12])},
+          modelContexts:{},
+          updates:{autoCheck:pick17(vals17),
+            lastCheck:pick17([0,1700000000000]),
+            dismissedVersion:pick17(["0.99.1","junk",null]),
+            release:rand17(0)},
+          futureSetting:rand17(0)}};
+      try{
+        const once = P.migrateDB(J17(db));
+        const twice = P.migrateDB(J17(once));
+        if(JSON.stringify(once)!==JSON.stringify(twice)) bad17++;
+        const bk = P.makeBackup(J17(once),{includeKeys:true,
+          mediaDataUrl:()=>null,attachmentText:()=>null});
+        const v = P.validateBackup(J17(bk));
+        if(!v.ok) bad17++;
+        else{
+          const bk2 = P.makeBackup(J17(v.backup.data),
+            {includeKeys:true,mediaDataUrl:()=>null,
+             attachmentText:()=>null});
+          const v2 = P.validateBackup(J17(bk2));
+          if(!v2.ok || JSON.stringify(v.backup.data)!==
+             JSON.stringify(v2.backup.data)) bad17++;
+        }
+      }catch(e){ bad17++; }
+    }
+    eq(bad17,0,
+      "batch17: 500 seeded hostile databases round-trip idempotently");
+  }
+
+  /* Old versions, simulated era by era. */
+  {
+    const era = (settings,extra) => P.migrateDB(Object.assign({
+      connections:[{id:"c1",provider:"custom",name:"Server",
+        baseUrl:"https://example.ts.net/v1",apiKey:"key-one"}],
+      chats:[{id:"chat1",title:"Old chat",connId:"c1",model:"model-a",
+        messages:[{role:"user",content:"hello"},
+          {role:"assistant",content:"hi",model:"model-a",
+           sources:["https://example.com/story"]}],
+        thinking:null,fast:false,search:true,
+        created:1700000000000,updated:1700000100000}],
+      activeChatId:"chat1",skippedSetup:false,settings},extra||{}));
+    /* Pre-assistant/plugin/voice/phone-access/search-flag era:
+       search flips off once, defaults fill, nothing is lost. */
+    const old = era({thinking:"medium",defaultConnId:"c1",
+      defaultModel:"model-a"});
+    eq([old.connections[0].apiKey,old.chats[0].messages.length,
+        old.assistants.length,old.plugins.length,old.memories.length,
+        old.settings.webSearch,old.chats[0].search,
+        old.settings.voice.source,old.settings.phoneAccess.photos,
+        old.settings.phoneAccess.calendar,old.settings.textSize,
+        old.settings.pluginPermissions,old.settings.searchMode],
+       ["key-one",2,0,0,0,false,false,"phone",true,false,"normal",
+        "ask","auto"],
+       "batch17: a pre-feature database upgrades with sane defaults");
+    old.settings.webSearch = true; old.chats[0].search = true;
+    const oldAgain = P.migrateDB(J17(old));
+    ok(oldAgain.settings.webSearch && oldAgain.chats[0].search,
+       "batch17: the search-off migration runs once, never again");
+    /* An assistant's chat keeps its assistant's search choice
+       through that same one-time flip. */
+    const asstEra = era({thinking:"medium",defaultConnId:"c1"},
+      {assistants:[{id:"a1",name:"Helper",instructions:"Be brief.",
+        search:true}]});
+    asstEra.chats[0].assistantId = "a1"; asstEra.chats[0].search = true;
+    delete asstEra.settings.searchOffByDefaultMigrated;
+    delete asstEra.settings.searchOnByDefaultMigrated;
+    const asstMig = P.migrateDB(J17(asstEra));
+    ok(asstMig.chats[0].search && !asstMig.settings.webSearch,
+       "batch17: assistant chats keep their own search switch");
+    /* Downgrade shape: strip to the v1 fields an old version
+       knows, migrate back -- chats and connections survive. */
+    const full = P.migrateDB(rich17());
+    const v1Shape = {connections:full.connections.map(c=>({
+        id:c.id,provider:c.provider,name:c.name,baseUrl:c.baseUrl,
+        apiKey:c.apiKey})),
+      chats:full.chats.map(c=>({id:c.id,title:c.title,connId:c.connId,
+        model:c.model,messages:c.messages,thinking:c.thinking,
+        fast:c.fast,search:c.search,created:c.created,
+        updated:c.updated})),
+      activeChatId:full.activeChatId,skippedSetup:full.skippedSetup,
+      settings:{thinking:full.settings.thinking,
+        defaultConnId:full.settings.defaultConnId,
+        defaultModel:full.settings.defaultModel}};
+    const backUp = P.migrateDB(J17(v1Shape));
+    eq([backUp.chats.length,backUp.connections.length,
+        backUp.chats[1].messages[0].content,backUp.activeChatId],
+       [2,2,"Hello **world**\nsecond line","chat1"],
+       "batch17: a v1-shaped downgrade copy upgrades back whole");
+  }
+
+  /* Duplicates in every list: kept, fresh ids, references mean
+     the first record. */
+  {
+    const dup = rich17();
+    dup.chats.push(J17(dup.chats[1]));
+    dup.chats[2].title = "Duplicate copy";
+    dup.assistants.push(Object.assign(J17(dup.assistants[0]),
+      {name:"Helper Two"}));
+    dup.plugins.push(Object.assign(J17(dup.plugins[0]),
+      {name:"Plug Two"}));
+    dup.connections.push(Object.assign(J17(dup.connections[0]),
+      {name:"Home Two"}));
+    dup.memories.push({id:"m1",text:"Different memory",
+      created:1,updated:1});
+    const d = P.migrateDB(dup);
+    eq([d.chats.length,d.assistants.length,d.plugins.length,
+        d.connections.length,d.memories.length],[3,2,2,3,3],
+       "batch17: duplicate records are kept, never dropped");
+    eq(d.activeChatId,"chat1",
+       "batch17: the active chat stays the first with its id");
+    ok(d.chats[2].id!=="chat1" && d.assistants[1].id!=="a1" &&
+       d.assistants[1].name==="Helper Two" &&
+       d.settings.defaultConnId==="c1",
+       "batch17: duplicates get fresh ids, references mean the first");
+    const unsafe = P.migrateDB({connections:[],settings:{},
+      activeChatId:"bad id!",
+      chats:[{id:"bad id!",title:"First",messages:[]},
+             {id:"bad id!",title:"Second",messages:[]}]});
+    eq(unsafe.activeChatId,unsafe.chats[0].id,
+       "batch17: an unsafe duplicated id remaps to the first chat");
+  }
+
+  /* Timestamps, backup versions, newer storage. */
+  {
+    const d = P.migrateDB({connections:[],chats:[],settings:{},
+      assistants:[{id:"a",name:"A",created:Infinity,updated:-5}],
+      plugins:[{id:"p",url:"https://x.example",created:Infinity,
+        lastChecked:NaN}],
+      memories:[{id:"m",text:"hi",created:Infinity}]});
+    eq([d.assistants[0].created,d.assistants[0].updated,
+        d.plugins[0].created,d.plugins[0].lastChecked,
+        d.memories[0].created],[0,0,0,0,0],
+       "batch17: impossible timestamps become 0, never null-in-JSON");
+    eq([undefined,null,0,-1,"junk"].map(v=>
+         P.validateBackup({format:"prizora-backup",version:v,
+           data:{chats:[],connections:[]}}).backup.version),
+       [1,1,1,1,1],
+       "batch17: a garbled backup version reads as version 1");
+    ok(!P.validateBackup({format:"prizora-backup",version:2,
+         data:{chats:[],connections:[]}}).ok,
+       "batch17: a newer backup version is still refused");
+    const be = backend17();
+    const db = P.migrateDB(rich17());
+    P.writeDbFiles(be,db,{});
+    const core = JSON.parse(be.files.get("core.json"));
+    core.storageSchema = P.STORAGE_SCHEMA + 1;
+    be.files.set("core.json",JSON.stringify(core));
+    const before = be.files.get("core.json");
+    const got = P.readDbFiles(be,null);
+    eq([got.error,be.files.get("core.json")===before],
+       ["newer-schema",true],
+       "batch17: newer storage is refused by name, left untouched");
+  }
 }
 
 clearInterval(watchdog);

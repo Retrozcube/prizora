@@ -849,6 +849,45 @@ function escapeHtml(s){
     .replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 }
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,9);}
+/* Downgrade/upgrade fidelity (batch 17): a field a newer Prizora
+   added to a record this version whitelists (assistant, plugin,
+   tool, snapshot, saved model, attachment) rides through this
+   version untouched, bounded, so going back a version and then
+   forward again does not silently strip it -- the same promise
+   unknown top-level and settings fields already had (batch 4).
+   Two exceptions, both for safety: a field whose NAME looks like
+   a secret is dropped, because the keyless-backup and at-rest
+   machinery only knows this version's secret fields and must
+   never carry a future one in the clear; and prototype-polluting
+   names never ride along. Values are deep-copied through JSON,
+   so functions, undefined and shared references cannot smuggle
+   a shape storage would not keep anyway. */
+function preserveUnknownFields(src, out, known, maxChars){
+  if(!src || typeof src!=="object" || Array.isArray(src)) return out;
+  var budget = maxChars||4096, knownSet={};
+  (known||[]).forEach(function(k){ knownSet[k]=1; });
+  Object.keys(src).forEach(function(k){
+    if(knownSet[k] || Object.prototype.hasOwnProperty.call(out,k)) return;
+    if(k==="__proto__" || k==="constructor" || k==="prototype") return;
+    if(/key|token|secret|password|passwd|auth|credential|header|cookie/i.test(k))
+      return;
+    try{
+      var text = JSON.stringify(src[k]);
+      if(text===undefined || text.length>budget) return;
+      budget -= text.length;
+      out[k] = JSON.parse(text);
+    }catch(e){}
+  });
+  return out;
+}
+/* A stored timestamp this version can believe (batch 17):
+   finite, not negative, and not further ahead than a clock-skew
+   day -- Infinity used to survive migration and then turn into
+   null in JSON, a different value on every save/load cycle. */
+function saneTimestamp(v){
+  var n = +v;
+  return (isFinite(n) && n>0) ? Math.min(n, Date.now()+86400000) : 0;
+}
 
 /* URL normalisation — deliberately simple and predictable:
    - trim, drop trailing slashes, drop a pasted /chat/completions or /models
@@ -1041,6 +1080,8 @@ function normalizeSavedModels(list){
     seen[id]=1;
     var e={id:id}, dn=m && typeof m==="object" ? String(m.displayName||"").trim() : "";
     if(dn && dn!==prettyModel(id)) e.displayName=dn.slice(0,80);
+    if(m && typeof m==="object")
+      preserveUnknownFields(m, e, ["id","displayName"], 1024);
     out.push(e);
   });
   return out;
@@ -2027,6 +2068,8 @@ function migrateDB(d){
   (function(){
     var seen=Object.create(null), total=0, kept=[];
     d.memories.forEach(function(m){
+      if(m.created!==undefined) m.created=saneTimestamp(m.created);
+      if(m.updated!==undefined) m.updated=saneTimestamp(m.updated);
       m.text=m.text.trim().slice(0,2000);
       var key=m.text.toLowerCase();
       if(seen[key] || kept.length>=200 || total+m.text.length>100000) return;
@@ -2190,6 +2233,7 @@ function migrateDB(d){
     c.condenseArchives = (Array.isArray(c.condenseArchives)?c.condenseArchives:[])
       .filter(function(a){ return a && typeof a==="object" && a.id; }).slice(-50);
     c.condenseArchives.forEach(function(a){
+      if(a.created!==undefined) a.created=saneTimestamp(a.created)||null;
       if(a.messages!==undefined && !Array.isArray(a.messages)) delete a.messages;
       if(Array.isArray(a.messages))
         a.messages = a.messages.filter(function(m){
@@ -2270,14 +2314,22 @@ function migrateDB(d){
   (function(){
     var safe=/^[A-Za-z0-9_-]{1,80}$/;
     function cleanList(list){
-      var map={}, seen={};
+      var map={}, seen={}, kept={};
       (list||[]).forEach(function(x){
         if(!x || typeof x!=="object") return;
         var old=x.id;
         if(typeof old!=="string" || !safe.test(old) || seen[old]){
           x.id=uid();
-          if(typeof old==="string" && old && !map[old]) map[old]=x.id;
-        }
+          /* Only an id nobody kept is remapped (batch 17): when a
+             safe id was duplicated, the first record kept it, so
+             references to it (the active chat, a chat's
+             connection) still mean that first record -- mapping
+             them to the duplicate copy moved the user to a chat
+             they were not in. An unsafe id was kept by nobody,
+             so its first replacement is what references mean. */
+          if(typeof old==="string" && old && !map[old] && !kept[old])
+            map[old]=x.id;
+        } else kept[old]=1;
         seen[x.id]=1;
       });
       return map;
@@ -4459,16 +4511,18 @@ function normalizeAssistantSnapshot(a){
   if(!a || typeof a!=="object") return null;
   var name = String(a.name||"").trim().slice(0,60);
   if(!name) return null;
-  return {name:name,
+  return preserveUnknownFields(a, {name:name,
     color:ASSISTANT_COLORS.some(function(c){ return c.id===a.color; }) ? a.color : "violet",
     icon:ASSISTANT_ICONS.indexOf(a.icon)>=0 ? a.icon : "initial",
-    instructions:String(a.instructions||"").slice(0,48000)};
+    instructions:String(a.instructions||"").slice(0,48000)},
+    ["name","color","icon","instructions"], 1024);
 }
 function normalizeAssistant(a){
   if(!a || typeof a!=="object" || !a.id) return null;
   var snap = normalizeAssistantSnapshot(a);
   if(!snap) return null;
-  return {id:String(a.id), name:snap.name, color:snap.color, icon:snap.icon,
+  return preserveUnknownFields(a, {id:String(a.id), name:snap.name,
+    color:snap.color, icon:snap.icon,
     instructions:snap.instructions,
     connId:(typeof a.connId==="string" && a.connId) ? a.connId.slice(0,80) : null,
     model:(typeof a.model==="string" && a.model) ? a.model.slice(0,500) : null,
@@ -4479,18 +4533,38 @@ function normalizeAssistant(a){
     pluginIds:Array.isArray(a.pluginIds)
       ? a.pluginIds.filter(function(x){ return typeof x==="string" && x; }).slice(0,100)
       : null,
-    created:+a.created||0, updated:+a.updated||0};
+    created:saneTimestamp(a.created), updated:saneTimestamp(a.updated)},
+    /* Form-only fields are known and never stored (batch 17). */
+    ["id","name","color","icon","instructions","connId","model",
+     "modelTyped","thinking","fast","search","plugins","pluginIds",
+     "created","updated","blurb","manualModel","fetching","fetchNote",
+     "pickConns","pickModels"], 4096);
 }
 function normalizeAssistants(list){
   var seen=Object.create(null), out=[];
   (Array.isArray(list)?list:[]).forEach(function(a){
     var n=normalizeAssistant(a);
-    if(n && !seen[n.id]){ seen[n.id]=1; out.push(n); }
+    if(!n) return;
+    /* A duplicate id is a second assistant, not a reason to drop
+       it (batch 17): chats, connections, plugins and memories
+       all keep theirs under a fresh id, and references to the
+       shared id still mean the first one. */
+    if(seen[n.id]) n.id = uid();
+    seen[n.id]=1; out.push(n);
   });
   return out;
 }
 function assistantSnapshotOf(a){
-  return a ? normalizeAssistantSnapshot(a) : null;
+  if(!a) return null;
+  var snap = normalizeAssistantSnapshot(a);
+  if(!snap) return null;
+  /* A snapshot made here carries only what this version knows a
+     snapshot is; unknown fields on the assistant record itself
+     stay on that record, not copied into every chat (batch 17).
+     A snapshot a newer version already wrote keeps its unknown
+     fields through normalizeAssistantSnapshot above. */
+  return {name:snap.name, color:snap.color, icon:snap.icon,
+          instructions:snap.instructions};
 }
 /* The assistant a chat is really using: the live one while it exists
    (edits apply), otherwise the chat's own snapshot, marked deleted. */
@@ -4958,7 +5032,14 @@ function exportChatMarkdown(chat, connName){
       return;
     }
     if(m.role==="summary"){ lines.push("## Earlier conversation (condensed)", "", m.content||"", ""); return; }
-    lines.push(m.role==="user" ? "## You" : "## "+(m.model?oneLine(prettyModel(m.model)):"Assistant"), "");
+    /* Honest headings (batch 17): an imported system/tool/other
+       message is not the assistant speaking, and the export must
+       not relabel it as one. */
+    lines.push(m.role==="user" ? "## You"
+      : m.role==="assistant" ? "## "+(m.model?oneLine(prettyModel(m.model)):"Assistant")
+      : m.role==="system" ? "## System"
+      : m.role==="tool" ? "## Tool"
+      : "## "+(oneLine(m.role)||"Message"), "");
     if(m.images && m.images.length)
       lines.push("_["+m.images.length+(m.images.length===1?" photo":" photos")+" attached — not included in this export]_", "");
     else if(m.hadPhoto) lines.push("_[camera photo shown in live talk — not included]_", "");
@@ -4967,6 +5048,7 @@ function exportChatMarkdown(chat, connName){
         "; its contents are not included in this export]_", "");
     });
     if(m.content) lines.push(m.content, "");
+    if(m.note) lines.push("_"+String(m.note).replace(/\n/g," ")+"_", "");
     if(m.error) lines.push("_Error: "+m.error+"_", "");
     if(Array.isArray(m.toolActivity)) m.toolActivity.forEach(function(a){
       lines.push("_Plugin: "+oneLine(a.plugin)+" · "+oneLine(a.tool)+" — "+
@@ -5542,7 +5624,7 @@ function normalizeToolAnnotations(a){
 }
 function normalizePluginTool(t){
   if(!t || typeof t!=="object" || !String(t.name||"").trim()) return null;
-  return {name:String(t.name).slice(0,200),
+  return preserveUnknownFields(t, {name:String(t.name).slice(0,200),
     description:String(t.description||"").slice(0,2000),
     /* Stored exactly as it would be sent (0.5.0): cleanInputSchema
        already bounded depth, keys and string length for the model,
@@ -5551,7 +5633,8 @@ function normalizePluginTool(t){
        nobody ever used. Nothing the model saw changes. */
     inputSchema:cleanInputSchema(t.inputSchema),
     annotations:normalizeToolAnnotations(t.annotations),
-    enabled:t.enabled!==false};
+    enabled:t.enabled!==false},
+    ["name","description","inputSchema","annotations","enabled"], 1024);
 }
 function normalizePlugin(p){
   if(!p || typeof p!=="object" || !p.id || !String(p.url||"").trim()) return null;
@@ -5561,7 +5644,7 @@ function normalizePlugin(p){
     var n=normalizePluginTool(t);
     if(n && !seen[n.name] && tools.length<300){ seen[n.name]=1; tools.push(n); }
   });
-  return {id:String(p.id),
+  return preserveUnknownFields(p, {id:String(p.id),
     catalogId:cat ? cat.id : null,
     name:String(p.name||(cat&&cat.name)||"MCP server").trim().slice(0,60) || "MCP server",
     url:stripUrlCredentials(String(p.url).trim()).slice(0,2000),
@@ -5580,8 +5663,11 @@ function normalizePlugin(p){
       ? {name:String(p.serverInfo.name||"").slice(0,120),
          version:String(p.serverInfo.version||"").slice(0,60)} : null,
     protocolVersion:String(p.protocolVersion||"").slice(0,40),
-    lastChecked:+p.lastChecked||0,
-    created:+p.created||0, updated:+p.updated||0};
+    lastChecked:saneTimestamp(p.lastChecked),
+    created:saneTimestamp(p.created), updated:saneTimestamp(p.updated)},
+    ["id","catalogId","name","url","identityId","token","headersText",
+     "enabled","tools","serverInfo","protocolVersion","lastChecked",
+     "created","updated"], 4096);
 }
 function normalizePlugins(list){
   var seen=Object.create(null), out=[];
@@ -7314,6 +7400,14 @@ function readDbFiles(backend, secrets){
             invalidCoreText:core.primaryText!=null
               ? core.primaryText : core.bakText};
   }
+  /* Downgrade guard (batch 17): storage written by a newer
+     schema is not this version's to reinterpret and overwrite.
+     Refuse by name; load() keeps hands off the native files so
+     updating again finds them exactly as the newer version
+     left them. A missing/older schema is the ordinary upgrade
+     path and reads as before. */
+  if(+core.value.storageSchema > STORAGE_SCHEMA)
+    return {error:"newer-schema", schema:+core.value.storageSchema};
   var db = core.value, recovered = [], missingChats = 0;
   if(core.recovered){
     recovered.push("core");
@@ -7507,7 +7601,11 @@ function validateBackup(obj){
        pl.headersText.length>PLUGIN_HEADERS_HARD_MAX){
       pl.headersText=""; droppedHeaders++; }
   });
-  var backup = {format:BACKUP_FORMAT, version:+obj.version||1,
+  var backup = {format:BACKUP_FORMAT,
+    /* A missing/garbled version is an old file, read as version
+       1 (batch 17); a negative or fractional one never becomes
+       the stored version a later export would claim. */
+    version:(+obj.version>=1 ? Math.floor(+obj.version) : 1),
     appVersion:String(obj.appVersion||""), createdAt:+obj.createdAt||0,
     /* From the fields themselves, not the file's claim (0.99.14):
        a file saying "no keys" while carrying keys must say so. */
@@ -7994,7 +8092,9 @@ function normalizeAttachment(f){
   if(f.missing) out.missing = true;
   var send = Math.round(+f.sendChars||0);
   if(send > 0 && send < chars) out.sendChars = send;
-  return out;
+  return preserveUnknownFields(f, out,
+    ["name","kind","bytes","pages","chars","tokens","quality",
+     "stored","text","clipped","missing","sendChars"], 1024);
 }
 /* Staged composer attachments (batch 14): what is attached but
    not sent yet rides on its chat, like the draft beside it, so a
@@ -8371,6 +8471,8 @@ if(typeof module!=="undefined" && module.exports){
     cameraErrorNote:cameraErrorNote,
     cameraSnapshotSize:cameraSnapshotSize, CAMERA_SNAPSHOT_MAX:CAMERA_SNAPSHOT_MAX,
     MEDIA_REF:MEDIA_REF, hashText:hashText, canonicalJson:canonicalJson,
+    preserveUnknownFields:preserveUnknownFields,
+    saneTimestamp:saneTimestamp, STORAGE_SCHEMA:STORAGE_SCHEMA,
     parseImageDataUrl:parseImageDataUrl, isMediaRef:isMediaRef,
     mediaRefName:mediaRefName, mimeForMediaName:mimeForMediaName,
     referencedMedia:referencedMedia, capStoredData:capStoredData,
@@ -8453,7 +8555,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.30";
+var VERSION = "0.99.31";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -8738,6 +8840,16 @@ function load(){
     }
     noteSecrets(got.secrets);
     return migrateDB(got.db);
+  }
+  if(got && got.error==="newer-schema"){
+    /* Storage from a newer Prizora (batch 17): do not read it,
+       do not overwrite it, and do not save over it. This copy
+       runs on the older local copy if there is one (edits stay
+       there), and updating again finds the newer files intact. */
+    storageHealth.fallback = "newer-schema";
+    storageNotice = "Your chats were saved by a newer version of Prizora, so this older copy won't touch them. Update Prizora to get them back — nothing has been changed or deleted.";
+    if(legacy) noteSecrets(secretVault.decryptDb(legacy));
+    return migrateDB(legacy);
   }
   if(got && got.error){
     /* Core exists but neither copy reads. Never start empty over it:
@@ -13399,6 +13511,18 @@ function applyImportInner(backup, mode, ownSafetyCopy){
       });
       if(!m.images.length) delete m.images;
     });
+    /* Archive metadata must not keep naming a photo that is not
+       there (batch 17): the archived message already became a
+       plain "had a photo", but a.media alone kept every later
+       backup reporting that photo missing, forever, with no
+       message left naming it. */
+    (incoming.chats||[]).forEach(function(c){
+      (c.condenseArchives||[]).forEach(function(a){
+        if(Array.isArray(a.media))
+          a.media = a.media.filter(function(n){
+            return storageBackend.size("media/"+n)>=0; });
+      });
+    });
     /* A staged photo the backup did not carry is dropped from
        the composer, not left as a chip that sends nothing. */
     (incoming.chats||[]).forEach(function(c){
@@ -13486,6 +13610,14 @@ function applyImportInner(backup, mode, ownSafetyCopy){
       });
     });
     (incoming.chats||[]).forEach(function(c){
+      /* Archive photos/documents are inline in their messages
+         now (batch 17); the metadata names belonged to files
+         this browser copy does not have, and keeping them made
+         every re-export report them missing. A native save
+         recomputes both lists from the messages. */
+      (c.condenseArchives||[]).forEach(function(a){
+        a.media = []; a.files = [];
+      });
       c.staged.photos = c.staged.photos.map(function(u){
         var n = mediaRefName(u);
         return n ? (media[n] || mediaDataUrl(u)) : u;
