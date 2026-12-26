@@ -1,5 +1,15 @@
 # Prizora changelog
 
+## 0.99.51 (versionCode 110)
+Search audit round 7. The assistant pill web-search switch no
+longer flips mid-reply, and its status says Searching only while
+a search really runs. Search key and SearXNG address save as
+they are left, like voice-server fields; Save claims success
+only when the save worked. A typed Tavily dashboard sync number
+survives usage re-renders. Web search on with no runnable route
+says so in Settings, and the unavailable note re-arms when the
+service setup changes.
+
 ## 0.99.50 (versionCode 109)
 Search audit round 6: search UX and settings. A read-only extra
 web search no longer counts as a landed plugin write, so a

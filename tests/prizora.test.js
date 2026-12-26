@@ -5315,8 +5315,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="109"/.test(manifest) && /versionName="0\.99\.50"/.test(manifest),
-     "0.99.50, versionCode 109");
+  ok(/versionCode="110"/.test(manifest) && /versionName="0\.99\.51"/.test(manifest),
+     "0.99.51, versionCode 110");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -9967,6 +9967,12 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   click({"data-act":"search-save"}); await sleep(160);
   if(registry.get("svc-usage-sync")){
     registry.get("svc-usage-sync").value="8";
+    fire("svc-usage-sync","input");
+    click({"data-act":"search-mode","data-v":"auto"});
+    ok(registry.get("svc-usage-sync") &&
+       registry.get("svc-usage-sync").value==="8",
+       "round7: usage re-render keeps the typed sync number");
+    click({"data-act":"search-mode","data-v":"service"});
     click({"data-act":"search-usage-sync"}); }
   open14("voice"); await sleep(80);
   click({"data-act":"voice-pick","data-v":"en-gb-x"});
@@ -12679,6 +12685,20 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      html.includes("search settings changed while that test ran") &&
      html.includes("Web search has its own switch in the pill"),
      "round6: regenerate guard, test-search binding, pill copy");
+
+  ok(html.includes('searchSyncDraft') &&
+     html.includes('["svc-key","svc-url"]') &&
+     html.includes("Web search is on, but it cannot run yet"),
+     "round7: sync draft, key/url save-on-leave, unavailable notice");
+  {
+    const session7=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8"),
+          client7=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/AssistantModelClient.java"),"utf8");
+    ok(session7.includes("locked || turn != null") &&
+       session7.includes("t.msg.searching = false") &&
+       client7.includes("msg.searching = true") &&
+       client7.includes("serviceConfigured(searchConfig)"),
+       "round7: pill toggle locked mid-reply, status follows real search");
+  }
 
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);

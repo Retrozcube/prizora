@@ -898,7 +898,11 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         webButton = chip(context, "Web search: Off", false,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        if (locked) return;
+                        // Mid-reply the switch cannot change the
+                        // search already frozen for this reply
+                        // (round 7); flipping it then only lied
+                        // about what was running.
+                        if (locked || turn != null) return;
                         webSearchOverride = Boolean.valueOf(
                                 !effectiveWebSearch());
                         syncWebButton();
@@ -1890,6 +1894,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (circleButton != null) {
             circleButton.setAlpha(streaming ? 0.35f : alpha);
         }
+        if (webButton != null) {
+            webButton.setAlpha(streaming ? 0.35f : alpha);
+        }
     }
 
     /** Settings by default, the + row switch when tapped. */
@@ -2225,7 +2232,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         t.msg.model = chat.model;
         t.msg.pending = true;
         webSearch = effectiveWebSearch();
-        t.msg.searching = webSearch;
+        t.msg.searching = false;  // until a search really runs
         chat.search = webSearch;
         final boolean search = webSearch;
         t.speech = new AssistantCore.SpeechStreamer();
@@ -2385,6 +2392,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
     private void finishTurn(final Turn t, AssistantModelClient.Result result) {
         t.msg.pending = false;
+        t.msg.searching = false;
         if (result.cancelled) {
             t.msg.interrupted = true;
             appendNote(t.msg, t.msg.content.length() > 0
@@ -2563,7 +2571,10 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 msg.model == null ? "Assistant" : msg.model));
         boolean thinking = msg.pending && msg.content.length() == 0;
         holder.status.setVisibility(thinking ? View.VISIBLE : View.GONE);
-        if (thinking && holder.status.getText().length() == 0) {
+        String shown = String.valueOf(holder.status.getText());
+        if (thinking && (shown.length() == 0
+                || shown.startsWith("Searching the web")
+                || shown.startsWith("Thinking"))) {
             holder.status.setText(msg.searching
                     ? "Searching the web\u2026" + (msg.searches > 1
                             ? " (" + msg.searches + " of up to "

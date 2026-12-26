@@ -10116,7 +10116,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.50";
+var VERSION = "0.99.51";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -11715,6 +11715,8 @@ var attachmentTargets = []; /* FIFO chat ids, one per picker operation */
 var attachmentTextCache = {};
 var searchTest = null;      /* {busy, ok, msg} */
 var searchUsage = null;     /* {keyTag, busy, data, err, at} Tavily only */
+var searchSyncDraft = "";   /* dashboard number being typed; a usage
+                               re-render must not wipe it (round 7) */
 var dictation = null;
 var refreshTimer = null;
 var chatViewId = null;      /* chat whose DOM is currently on screen */
@@ -12143,7 +12145,10 @@ async function generate(c, opts){
        connection or mode earns one fresh note; a route that works
        clears it. */
     var searchNoteKey = [c.connId||"", DB.settings.searchMode,
-                         detectProvider(conn,c.model)].join("|");
+                         detectProvider(conn,c.model),
+                         DB.settings.searchService.kind,
+                         searchServiceConfigured(DB.settings.searchService)
+                           ? "set" : "unset"].join("|");
     if(c.searchUnavailableNoted!==searchNoteKey){
       c.searchUnavailableNoted = searchNoteKey;
       notes.push("Web search is on, but it didn't run. "+route.reason);
@@ -16127,7 +16132,18 @@ function renderSettingsSection(id){
       '<p class="hint" style="margin-top:12px">Test search runs one real search, so it can spend one credit on a paid service.</p>'+
       '<div class="btnrow" style="margin-top:8px">'+
       '<button class="btn" data-act="search-test">Test search</button>'+
-      '<button class="btn primary" data-act="search-save">Save</button></div>');
+      '<button class="btn primary" data-act="search-save">Save</button></div>'+
+      searchUnavailableHtml(s));
+    /* Key/address save as they are left, like the voice server
+       fields (round 7): before, backing out lost an edit unless
+       an async usage/test re-render happened to save it first. */
+    ["svc-key","svc-url"].forEach(function(fid){
+      var f=el(fid); if(f) f.addEventListener("change", function(){
+        readSearchFields(); refreshSearchUsage(true); });
+    });
+    var syncField=el("svc-usage-sync");
+    if(syncField) syncField.addEventListener("input", function(){
+      searchSyncDraft=syncField.value; });
     refreshSearchUsage(false);
     return;
   }
@@ -16373,7 +16389,7 @@ function searchUsageHtml(svc){
   if(!u || (u.busy && !u.data))
     return '<p class="hint">Checking Tavily usage…</p>';
   if(!u.data) return '<p class="hint">'+esc(u.err||"Couldn't check usage just now.")+
-    ' You can still sync the dashboard number; that part is local.</p>'+'<div class="keyrow" style="margin:4px 0 8px"><input class="field" id="svc-usage-sync" type="number" min="0" inputmode="numeric" placeholder="Dashboard shows…" aria-label="Credits used on Tavily dashboard">'+
+    ' You can still sync the dashboard number; that part is local.</p>'+'<div class="keyrow" style="margin:4px 0 8px"><input class="field" id="svc-usage-sync" type="number" value="'+esc(searchSyncDraft)+'" min="0" inputmode="numeric" placeholder="Dashboard shows…" aria-label="Credits used on Tavily dashboard">'+
     '<button class="btn" data-act="search-usage-sync">Sync</button></div>';
   var d=displayTavilyUsage(u.data, DB.settings, searchKey(svc)) || u.data,
       fmt=function(n){ return Math.round(n).toLocaleString(undefined); };
@@ -16388,11 +16404,22 @@ function searchUsageHtml(svc){
       '<span class="mlabel">'+pct+'%</span></div>':"")+
     '<p class="hint">Tavily\'s API reports '+fmt(d.apiUsed)+' — it can lag, and credits spent on their dashboard or playground may never show in it. Prizora counted '+fmt(d.local)+' search'+(d.local===1?"":"es")+' in the app this month.'+
     (d.synced?" Synced to your dashboard; Prizora keeps pace from there.":" If their dashboard shows a different number, sync it once and Prizora keeps pace from there.")+'</p>'+
-    '<div class="keyrow" style="margin:4px 0 8px"><input class="field" id="svc-usage-sync" type="number" min="0" inputmode="numeric" placeholder="Dashboard shows…" aria-label="Credits used on Tavily dashboard">'+
+    '<div class="keyrow" style="margin:4px 0 8px"><input class="field" id="svc-usage-sync" type="number" value="'+esc(searchSyncDraft)+'" min="0" inputmode="numeric" placeholder="Dashboard shows…" aria-label="Credits used on Tavily dashboard">'+
     '<button class="btn" data-act="search-usage-sync">Sync</button></div>'+
     (u.err?'<p class="hint">'+esc(u.err)+'</p>':"")+'</div>';
 }
+function searchUnavailableHtml(s){
+  if(s.webSearch!==true) return "";
+  var conn=connById(s.defaultConnId) || DB.connections[0] || null;
+  var route=routeSearch({mode:s.searchMode,
+    provider:conn?detectProvider(conn,s.defaultModel):"custom",
+    service:s.searchService});
+  if(route.kind!=="unavailable") return "";
+  return '<div class="notice err" style="margin-top:12px">Web search is on, but it cannot run yet. '+
+    esc(route.reason)+'</div>';
+}
 function readSearchFields(){
+  if(el("svc-usage-sync")) searchSyncDraft=el("svc-usage-sync").value;
   var svc=DB.settings.searchService;
   if(el("svc-key")){
     if(!svc.keys) svc.keys={tavily:"",brave:"",serper:""};
@@ -16400,7 +16427,7 @@ function readSearchFields(){
     svc.apiKey=svc.keys[svc.kind]||"";
   }
   if(el("svc-url")) svc.url=stripUrlCredentials(el("svc-url").value.trim());
-  save();
+  return save();
 }
 
 /* ---------------- connection form ---------------- */
@@ -19753,13 +19780,13 @@ document.addEventListener("click", function(e){
     }
     case "search-mode": readSearchFields(); s.searchMode=t.getAttribute("data-v"); save(); renderSettings(); break;
     case "search-kind": readSearchFields(); s.searchService.kind=t.getAttribute("data-v"); s.searchService.apiKey=searchKey(s.searchService); searchTest=null; save(); renderSettings(); break;
-    case "search-save": readSearchFields(); toast("Web search saved"); refreshSearchUsage(true); renderSettings(); break;
+    case "search-save": toast(readSearchFields() ? "Web search saved" : "That could not be saved — see the banner above"); refreshSearchUsage(true); renderSettings(); break;
     case "search-usage-sync": {
       readSearchFields();
       var v=el("svc-usage-sync") ? el("svc-usage-sync").value.trim() : "";
       if(v==="" || !/^\d+$/.test(v) || +v>1000000)
         toast("Type the number Tavily's dashboard shows first");
-      else if(syncTavilyCount(s, searchKey(s.searchService), +v)){ save(); toast("Synced to your Tavily dashboard"); }
+      else if(syncTavilyCount(s, searchKey(s.searchService), +v)){ save(); searchSyncDraft=""; toast("Synced to your Tavily dashboard"); }
       else toast("Type the number Tavily's dashboard shows first");
       renderSettings(); break; }
     case "search-test": {

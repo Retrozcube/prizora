@@ -178,7 +178,9 @@ final class AssistantModelClient {
                 // On by default (0.10.5), so no route is noted once
                 // per chat and route, never under every reply.
                 String noteKey = conn.id + "|" + config.searchMode
-                        + "|" + provider;
+                        + "|" + provider + "|" + searchConfig.searchKind
+                        + "|" + (AssistantSearch.serviceConfigured(searchConfig)
+                                ? "set" : "unset");
                 if (!noteKey.equals(chat.searchUnavailableNoted)) {
                     chat.searchUnavailableNoted = noteKey;
                     searchNote = "Web search is on, but it didn't run. "
@@ -208,6 +210,8 @@ final class AssistantModelClient {
                         return result;
                     }
                 }
+                msg.searching = true;
+                if (listener != null) listener.onDelta();
                 try {
                     java.util.List<AssistantSearch.Source> found =
                             runSearchService(searchConfig, query);
@@ -261,9 +265,14 @@ final class AssistantModelClient {
                             + "), so this answer is from the model alone.";
                 }
                 route = new AssistantSearch.Route();
+                msg.searching = false;
+                if (listener != null) listener.onDelta();
             } else {
                 chat.searchUnavailableNoted = null;
                 msg.searchLabel = route.label;
+                // Provider search runs inside the model request.
+                msg.searching = true;
+                if (listener != null) listener.onDelta();
             }
         }
         /* Injection guard (round-2 audit), as in the app: phone
@@ -278,6 +287,7 @@ final class AssistantModelClient {
                 || "openrouter".equals(route.kind))) {
             route = new AssistantSearch.Route();
             msg.searchLabel = null;
+            msg.searching = false;
         }
         final String searchKind = route.kind;
         currentProviderSearch = "unsloth".equals(searchKind)
@@ -614,6 +624,9 @@ final class AssistantModelClient {
                                         + "could not be verified.";
                             } finally {
                                 msg.searching = false;
+                                if (listener != null) {
+                                    listener.onDelta();
+                                }
                             }
                         }
                     }
