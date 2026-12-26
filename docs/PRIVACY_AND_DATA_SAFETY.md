@@ -5,7 +5,8 @@ re-checked in the batch 25 final sweep against 0.99.39
 (no endpoint or permission changed in between), and
 re-checked again in batch 27 against 0.99.41 and in
 batch 28 against 0.99.42 (neither changed a permission
-or an endpoint;
+or an endpoint), and in search audit round 16 against 0.99.60
+(search copy and inventory corrected; no new endpoint);
 every host named in the code is in the inventory below).
 This is the working draft a Play listing (or any store) would need, written
 from the code, plus the inventory it was written from so the next
@@ -48,8 +49,9 @@ Prizora never sees.
 
 - Your chats, including drafts, photos you attached, text
   extracted on the phone from documents you attached or shared,
-  condensed-chat archives, and search sources shown under
-  replies.
+  condensed-chat archives, search sources, labels and counts
+  shown under replies, and extra-search queries and results
+  shown in tool cards.
 - Your connections (provider addresses), assistants, saved
   memories, plugins, and settings.
 - Your API keys, search keys, plugin tokens and extra plugin
@@ -66,8 +68,9 @@ Prizora never sees.
   left out) for up to 48 hours, so a question about them can be
   answered. Switching it off deletes the kept copies.
 - Small bookkeeping: when updates were last checked and which
-  release is waiting, your own count of Tavily searches this
-  month, which phone-access switches you turned off, and a
+  release is waiting, your own per-key count of answered
+  Tavily searches this local month (pill and test searches
+  included), which phone-access switches you turned off, and a
   downloaded update file waiting to install.
 
 Deleting the app deletes all of it. Individual chats,
@@ -103,11 +106,13 @@ reach your own computer.
 - **Web search (off until you switch it on).** Your provider's
   own search runs on that provider. A search service you set up
   (Tavily, Brave, Serper, or your own SearXNG) receives the
-  search query and your key for that service; for a follow-up
-  question the query is first rewritten using the conversation
-  so it stands on its own. Opening Settings → Web search asks
-  Tavily for your usage with your Tavily key, if that is your
-  chosen service.
+  search query and, except SearXNG, your key for that service;
+  some follow-up questions are first rewritten using the
+  conversation so the query stands on its own, falling back to
+  the raw words if the rewrite fails. Opening Settings → Web
+  search asks Tavily for your usage with your Tavily key, if
+  that is your chosen service and a key is saved, at most once
+  a minute.
 - **Plugins (MCP servers you added).** Adding or refreshing a
   plugin contacts that server, with its own token and no other
   and Prizora's name and version, to list its tools. After that
@@ -262,15 +267,16 @@ Nothing else runs on a timer or in the background. In
 particular: no analytics/telemetry/crash endpoint, no push
 service, no model-list refresh on open (the picker opens from
 cache; refresh is a tap, except the one connection just added),
-and no search/plugin/voice contact until the feature is used.
+and no search/plugin/voice contact until the feature is used,
+except the Tavily usage check when that settings screen opens.
 
 ### User-configured destinations
 
 | Feature | Endpoint | Trigger | Carries |
 |---|---|---|---|
-| Model chat / condense / live talk / assistant dialog | `{connection base URL}/chat/completions` — presets: `api.openai.com/v1`, `api.anthropic.com/v1`, `generativelanguage.googleapis.com/v1beta/openai`, `openrouter.ai/api/v1`, `api.deepseek.com`, or the user's own Unsloth/llama.cpp/Ollama/custom address | Send, dictation/live turn, auto-compact, assistant question | That connection's key (Bearer, plus `x-api-key` for Anthropic), chat history, system/memory/assistant text, photos, document text, search/plugin results, phone-access data the question was about, thinking/search fields. OpenRouter web search adds `plugins:[{id:"web"}]`; Unsloth search adds its tool fields + `X-Unsloth-Events`. |
+| Model chat / condense / live talk / assistant dialog | `{connection base URL}/chat/completions` — presets: `api.openai.com/v1`, `api.anthropic.com/v1`, `generativelanguage.googleapis.com/v1beta/openai`, `openrouter.ai/api/v1`, `api.deepseek.com`, or the user's own Unsloth/llama.cpp/Ollama/custom address | Send, dictation/live turn, auto-compact, assistant question | That connection's key (Bearer, plus `x-api-key` for Anthropic), chat history, system/memory/assistant text, photos, document text, search/plugin results, phone-access data the question was about, thinking/search fields. OpenRouter web search adds `plugins:[{id:"web", max_results:20}]`; Unsloth search adds its tool fields + `X-Unsloth-Events`. |
 | Model list / connection test | `GET {base URL}/models` | Test, Fetch/Refresh, saving a new connection | That connection's key. |
-| Search service | `POST api.tavily.com/search`, `GET api.search.brave.com/res/v1/web/search`, `POST google.serper.dev/search`, or `GET {user SearXNG}/search` | A searched reply (search on), Test search | Query (rewritten with conversation context for follow-ups), that service's key (SearXNG: none), result count/freshness. |
+| Search service | `POST api.tavily.com/search`, `GET api.search.brave.com/res/v1/web/search`, `POST google.serper.dev/search`, or `GET {user SearXNG}/search` | A searched reply (search on), Test search | Query (some follow-ups rewritten with conversation context; schedule queries date-augmented; model-chosen extra queries), that service's key (SearXNG: none), and per service: Tavily basic depth/no answer box, Brave/Serper count and freshness, SearXNG `format=json&safesearch=1` plus optional time range. |
 | Plugins (MCP) | Catalog: `mcp.context7.com/mcp`, `mcp.deepwiki.com/mcp`, `huggingface.co/mcp`, `docs.mcp.cloudflare.com/mcp`, `mcp.docs.astro.build/mcp`, `api.githubcopilot.com/mcp/readonly`, `mcp.supabase.com/mcp?read_only=true`; or any custom Streamable-HTTP address. OAuth catalog entries (`mcp.vercel.com`, `mcp.notion.com`, `mcp.sentry.dev`) are listed as not supported and are never contacted. | Add/refresh (initialize + tools/list), approved tool call, cancel | That plugin's token/extra headers, `User-Agent: Prizora (Android; MCP client)`, initialize carries client name "Prizora" and app version; tool calls carry the approved arguments. Results go to the chat's model. |
 | Voice server | `POST {voice base}/audio/speech`, `GET {voice base}/audio/voices` (user's Kokoro or other OpenAI-style voice address) | Spoken reply with server voice, Test voice, Get voices | Words being spoken, model/voice/speed, voice key if set (never over plain http to a public host). |
 | Update download | `github.com/Retrozcube/prizora/releases/download/…/Prizora.apk`, redirecting only to `objects.githubusercontent.com` / `release-assets.githubusercontent.com` | Download & install tap | IP, `User-Agent: Prizora-Android`. Size/tag/package/signature checked before install. |

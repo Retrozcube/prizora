@@ -1,15 +1,15 @@
 # Known limits and remaining risks
 
-Updated in search audit round 14 (2026-12-26), against Prizora
-0.99.59. This is the one list of everything the deep-audit
-batches (0.99.14–0.99.59) left open, each either fixed, written
+Updated in search audit round 16 (2026-12-26), against Prizora
+0.99.60. This is the one list of everything the deep-audit
+batches (0.99.14–0.99.60) left open, each either fixed, written
 down here and where a user would meet it, or waiting on a
 decision or a real phone. The per-batch detail is in
 `CHANGELOG.md`; this file is the summary that stays current.
 
 ## Waiting on a real phone (not code)
 
-- **The audit builds are not phone-verified.** 0.99.4–0.99.59
+- **The audit builds are not phone-verified.** 0.99.4–0.99.60
   were verified by the test suite, driven UI tests in a
   headless browser, and code review — not on a physical phone.
   Lifecycle behaviour, safe-area insets, the real keyboard,
@@ -73,6 +73,37 @@ decision or a real phone. The per-batch detail is in
   wrong clock makes "tomorrow at 9" wrong with it, and a
   local time in the DST fall-back overlap is ambiguous; the
   calendar app confirms the final time.
+
+### Web search
+
+- **Search quality is bounded by the service and the model.**
+  Relevance filtering, query rewriting and freshness windows
+  are heuristics (rounds 2–15): a good source can be dropped,
+  a weak one kept, and a small local model can cite loosely
+  or ignore the skim order. On the own-service route citations
+  are repaired to point at real rows, but whether the cited row truly supports the
+  claim is the model's judgement, not something Prizora can
+  prove.
+- **Credits are counted, not guaranteed.** Tavily usage is
+  Prizora's own per-key, per-month count reconciled with the
+  service's report and a manual dashboard sync; searches made
+  outside Prizora, or a provider counting differently, can
+  still make the numbers disagree. Prizora reads no usage for Brave or
+  Serper, so no count is shown for them.
+- **Provider-side search stays whole.** With Unsloth or
+  OpenRouter search the source list is the provider's, capped
+  and deduped but not trimmed to cited rows, because the
+  citation numbers are theirs.
+- **A follow-up the rewrite heuristic picks costs a small
+  model call** before
+  the search; if it fails or invents entities, Prizora falls
+  back to the raw words, which can search worse.
+- **Extra searches are guarded, not free.** With your own
+  service, searches total at most five per reply including the
+  first, and model-chosen extras are refused when they copy
+  private or snippet words; each one that runs can spend a
+  credit. Provider-side search (Unsloth/OpenRouter) has no
+  Prizora-enforced cap — the provider controls it.
 
 ### Plugins and previews
 

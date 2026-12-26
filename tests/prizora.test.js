@@ -5367,8 +5367,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="118"/.test(manifest) && /versionName="0\.99\.59"/.test(manifest),
-     "0.99.59, versionCode 118");
+  ok(/versionCode="119"/.test(manifest) && /versionName="0\.99\.60"/.test(manifest),
+     "0.99.60, versionCode 119");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -5440,7 +5440,7 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
     /* Quick toggle: the + sheet carries this chat's web-search
        switch, and ON shows a pill above the composer. */
     ok(/Web search<\/div><div class="d">/.test(script) &&
-       /no search credits spent/.test(script) &&
+       /Off for this chat/.test(script) &&
        /data-act="pill-search"/.test(script),
        "+ sheet toggle, plain words, pill while search is on");
     ok(/searchUnavailableNoted/.test(script) &&
@@ -13177,6 +13177,30 @@ console.log("batch18 pure: native shapes, capability, error dialects");
        "round15: allowed date words stay free");
   }
 
+
+  /* Round 16: final sweep — search copy/docs accuracy guards. */
+  {
+    const fs16=require("fs");
+    const readme16=fs16.readFileSync("README.md","utf8");
+    const limits16=fs16.readFileSync("docs/KNOWN_LIMITS.md","utf8");
+    const privacy16=fs16.readFileSync("docs/PRIVACY_AND_DATA_SAFETY.md","utf8");
+    ok(readme16.includes("does not fall back mid-reply") &&
+       !readme16.includes("Every searched reply says"),
+       "round16: README search routing/failure copy accurate");
+    ok(limits16.includes("### Web search") &&
+       limits16.includes("five per reply including the") &&
+       limits16.includes("no\n  Prizora-enforced cap"),
+       "round16: known limits carry the search section");
+    ok(privacy16.includes("extra-search queries and results") &&
+       privacy16.includes("max_results:20") &&
+       privacy16.includes("except the Tavily usage check"),
+       "round16: privacy inventory search rows current");
+    ok(html.includes("five searches in total") &&
+       html.includes("provider lists stay whole") &&
+       !html.includes("no search credits spent") &&
+       !html.includes("as unlimited as your server"),
+       "round16: in-app search copy accurate");
+  }
 
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);

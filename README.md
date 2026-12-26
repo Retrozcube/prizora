@@ -53,13 +53,14 @@ provider you chose for it, and there is no Prizora server in between.
   vision model can see what you're holding, double-tap the preview to
   flip front/back, pinch to zoom the camera, or ask it to search the web.
 - **Get answers with sources.** Web search is **off by default** —
-  it can spend your search-service credits, so it runs only when you
-  switch it on: Settings → Web search for the default, the + sheet
-  (or a chat's 3-dots menu) for one chat, the + row in the assistant
-  pill for that chat. It uses your provider's own search where it
-  exists, or your own search key or SearXNG instance, and greetings
-  and small talk never search at all. Every searched reply says
-  which search ran.
+  it can spend your search-service credits, so it runs when switched
+  on in Settings, per chat, in the pill, or by a custom assistant —
+  or once in live talk when you explicitly say "search the web
+  for…". Auto chooses Unsloth/OpenRouter search when that is the
+  connection, otherwise your own search key or SearXNG instance;
+  it does not fall back mid-reply. Greetings and small talk never
+  search at all. A searched reply names the search that ran; a
+  failed search is noted plainly.
 - **Make the model list yours.** Fetch what a server offers, keep only
   the models you want, and rename `gemma-3-12b-it` to just "Gemma".
 - **Long chats that don't fall over.** A context meter that prefers the
@@ -159,8 +160,9 @@ Prizora guesses from the model name and can guess wrong.
 
 Connections are detected sensibly, too: add your Unsloth server as a
 custom provider and, when its key or model names give it away
-(`sk-unsloth-…`, `unsloth/…`), Prizora still recognizes it and uses
-its built-in web search.
+(`sk-unsloth-…`, `unsloth/…`), Prizora still recognizes it, so its
+built-in search is available under the same switches as a named
+Unsloth connection.
 
 ## Plugins & MCP tools
 
@@ -199,7 +201,8 @@ swap in a broader token, let the server redefine the tool, or switch the
 chat from a model at home to a cloud one, and Prizora asks again, saying
 what changed. There is no silent always-allow, plugin results and web
 search snippets are treated as untrusted data rather than instructions
-(snippets ride on your turn, never in the system prompt), and one reply
+(own-service snippets are never put in the system prompt; the
+first rides on your turn, extra searches return as tool results), and one reply
 gets at most six plugin rounds, 16 calls and about 96,000 characters of
 results. Tokens stay on the phone and go only to their own server —
 never to the model, never to another plugin, and never through a
@@ -222,9 +225,10 @@ do it best, small chat models may ignore plugins, and if a provider
 refuses tools Prizora says so and answers without them. Plugins are
 **opt-in per chat** (or per assistant): adding one never changes a chat
 that already exists. With Unsloth, its own built-in web search and
-plugin tools cannot run in one request — your own search service in
-Auto mode runs alongside plugins, and otherwise the chat's 3-dots menu asks
-which one you want, with web search the default. Stop cannot take back
+plugin tools cannot run in one request — with your own service
+(Auto or My-service mode) search and plugins run together;
+otherwise the chat menu's standing choice decides, starting with
+whichever you switched on last. Stop cannot take back
 a call that already finished at the server, a server can change what a
 tool *does* without changing its description between discoveries (the
 token you gave it is still the real boundary), annotations are the
@@ -512,12 +516,13 @@ Android's either way, and fast voice replies skip thinking so answers
 start quickly.
 
 **How does web search work without a Prizora server?**
-It is off until you switch it on (Settings → Web search, the +
-sheet in a chat, or the + row in the assistant pill). Auto mode
-uses your provider's native search first (Unsloth,
-OpenRouter), then your own Tavily / Brave / Serper key (free
-allowances exist; Brave's needs a card on file) or a no-key SearXNG
-instance. Bring your own model, bring your own search — nobody gets
+It is off by default (Settings → Web search, the + sheet in a
+chat, the + row in the assistant pill, a custom assistant's own
+switch, or an explicit spoken "search the web for…" in live
+talk). Auto mode chooses Unsloth/OpenRouter native search when
+that is the connection, otherwise your own Tavily / Brave /
+Serper key (free allowances exist; Brave's needs a card on file)
+or a no-key SearXNG instance; it does not fall back mid-reply. Bring your own model, bring your own search — nobody gets
 a server bill.
 
 **Can the camera really see?**

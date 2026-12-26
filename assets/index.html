@@ -10677,7 +10677,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.59";
+var VERSION = "0.99.60";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -16821,13 +16821,13 @@ function renderSettingsSection(id){
     var svc=s.searchService;
     var modes=[
       {id:"auto",t:"Auto",d:"The provider's own search where it's real (Unsloth, OpenRouter), otherwise your search service."},
-      {id:"provider",t:"Provider's own",d:"Only Unsloth web search or OpenRouter's web plugin. Other connections will say so plainly."},
-      {id:"service",t:"My search service",d:"Always your Tavily, Brave, Serper or SearXNG, with sources handed to the model."}];
+      {id:"provider",t:"Provider's own",d:"Only Unsloth web search or OpenRouter's web plugin. Other connections say so once per chat."},
+      {id:"service",t:"My search service",d:"Your Tavily, Brave, Serper or SearXNG whenever search runs; kept sources are handed to the model."}];
     sectionPage("Web search",
       setIntro("Your provider's search, or a service you bring. Prizora runs no search server.")+
       switchCard(switchRow("Web search","Off by default, so nothing spends your search credits.",
         s.webSearch===true, "toggle-websearch", false,
-        "On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice. Every searched reply says which search ran. Each search pulls up to 20 sources, and the model chooses how many searches a reply needs to verify its answer — one for a simple question, up to 5 when sources conflict or don't cover it. More searches can use more of your search credits (on Tavily, each search is a credit); the sources line under a finished reply shows the sources the answer cited (or the ones kept, when it cited none) and how many searches ran. With your own search service, follow-up questions are rewritten with the conversation first, so 'is he coming back?' searches with the name filled in, and off-topic results are dropped instead of padding the list."))+
+        "On: new chats start searching (a custom assistant's own switch decides its chats). One chat at a time can be changed in the + sheet or its 3-dots menu; chats you already have keep their own choice. A searched reply names the search that ran; a failed search is noted plainly. With your own service, one search runs first — up to 20 sources kept, fewer for schedule questions — and in typed chat the model may add more when sources conflict, five searches in total; provider search is run by the provider. More searches can use more credits (Prizora counts each answered Tavily search, test searches included, as one credit). The sources line under a finished reply shows the sources the answer cited, or the ones kept when it cited none; provider lists stay whole. Some follow-ups are rewritten with the conversation first, so 'is he coming back?' can search with the name filled in, and clearly off-topic results can be dropped instead of padding the list."))+
       setGroup("How it searches")+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+
@@ -16850,11 +16850,11 @@ function renderSettingsSection(id){
           '" placeholder="Paste it here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
           '<button class="btn" data-act="show-field" data-id="svc-key" style="padding:0 13px">Show</button>'+
           '<button class="btn" data-act="copy-field" data-id="svc-key">Copy</button></div>'+
-          '<p class="hint">Stored only on this device, sent only to '+SEARCH_SERVICE_NAMES[svc.kind]+".</p>"+searchUsageHtml(svc))+
+          '<p class="hint">Stored on this device and sent only to '+SEARCH_SERVICE_NAMES[svc.kind]+".</p>"+searchUsageHtml(svc))+
       (searchTest ? (searchTest.busy
           ? '<div class="notice info">Searching for a test result…</div>'
           : '<div class="notice '+(searchTest.ok?"ok":"err")+'">'+esc(searchTest.msg)+"</div>") : "")+
-      '<p class="hint" style="margin-top:12px">Test search runs one real search, so it can spend one credit on a paid service.</p>'+
+      '<p class="hint" style="margin-top:12px">Test search runs one real search (retried once if the service is busy), so it can spend a credit on a paid service.</p>'+
       '<div class="btnrow" style="margin-top:8px">'+
       '<button class="btn" data-act="search-test">Test search</button>'+
       '<button class="btn primary" data-act="search-save">Save</button></div>'+
@@ -17069,7 +17069,7 @@ function renderSettingsSection(id){
     '<p class="small" style="margin:0 0 10px"><b>Updates:</b> after first setup, Prizora asks GitHub for its latest release — once a day on open if you leave that on, or when you tap Check. The check carries no account, device id, version or chat detail; GitHub sees your IP address and the app name, like any website. Downloading an update you tapped for comes from GitHub too. There is no analytics or telemetry anywhere in Prizora, and no Prizora server to send it to.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Plugins:</b> adding or refreshing an MCP server contacts it — with its own token and no other, and Prizora\'s name and version — to list its tools. After that it sees only the tool calls you approved. What it returns goes to the model you are chatting with, so a plugin reading private things is only as private as that model. No tool runs without your yes — and if you soften that to once per tool per chat in Plugins, that one yes is the one that counts.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Files:</b> a PDF or document you attach or share is turned into text on this phone — nothing is uploaded to read it, and the original is not kept. That text then goes to the model you send it to, with every message in that chat, exactly like words you typed. A private document belongs on a model you trust; your own computer counts.</p>'+
-    '<p class="small" style="margin:0 0 10px"><b>Web search:</b> off until you switch it on. Your provider\'s own search runs on that provider; a search service you set up receives the search query, which for a follow-up is rewritten using the conversation so it stands on its own — treat the query as something that service sees. Opening Settings → Web search also asks Tavily for your usage, with your Tavily key, if that is the service you chose. Prizora runs no search server and sees none of it.</p>'+
+    '<p class="small" style="margin:0 0 10px"><b>Web search:</b> off by default; it runs when switched on, or once in live talk when you explicitly ask to search the web. Your provider\'s own search runs on that provider; a search service you set up receives the search query, and some follow-ups are rewritten using the conversation so the query stands on its own — treat the query as something that service sees. Opening Settings → Web search also asks Tavily for your usage, with your Tavily key, if that is the service you chose and a key is saved, at most once a minute. Prizora runs no search server and sees none of it.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Code previews:</b> previewing HTML a model wrote runs it sealed from Prizora — no keys, chats or storage, and addresses naming your phone, home network or Tailscale are blocked (a public name is not DNS-checked, so one that secretly points at a private address is a known gap) — but not from the internet: public scripts, images and fetch in that code can still load, so the servers they name see your IP address and whatever the code sends them. Only preview code you are happy to let talk to the public internet.</p>'+
     '<p class="small" style="margin:0"><b>Everywhere:</b> any server you connect to — model, search, plugin or voice — sees your IP address and when you connected, as with any app. Prizora sends a plain app name, never your phone model or a device id. Plain http to a public host is not encrypted; Prizora warns where a key would travel that way, and a voice key is never sent over it.</p></div>'+
     setGroup("About")+
@@ -17107,7 +17107,7 @@ function refreshSearchUsage(force){
 }
 function searchUsageHtml(svc){
   if(svc.kind==="searxng")
-    return '<p class="hint">Self-hosted, so no credits and no limit to show — searches are as unlimited as your server.</p>';
+    return '<p class="hint">Self-hosted, so no credits to count; Prizora\'s per-reply caps still apply.</p>';
   if(svc.kind!=="tavily")
     return '<p class="hint">'+SEARCH_SERVICE_NAMES[svc.kind]+' doesn\'t offer a usage check Prizora can read — your balance lives on their dashboard.</p>';
   if(!searchKey(svc)) return "";
@@ -17128,7 +17128,7 @@ function searchUsageHtml(svc){
     (d.limit?'<div class="meter" style="padding:6px 0 2px"><span class="track"><span class="fill'+
       (pct>=90?" hot":"")+'" style="display:block;width:'+pct+'%"></span></span>'+
       '<span class="mlabel">'+pct+'%</span></div>':"")+
-    '<p class="hint">Tavily\'s API reports '+fmt(d.apiUsed)+' — it can lag, and credits spent on their dashboard or playground may never show in it. Prizora counted '+fmt(d.local)+' search'+(d.local===1?"":"es")+' in the app this month.'+
+    '<p class="hint">Tavily\'s API reports '+fmt(d.apiUsed)+' — it can lag, and credits spent on their dashboard or playground may never show in it. Prizora counted '+fmt(d.local)+' answered search'+(d.local===1?"":"es")+' for this key this month, pill and test searches included.'+
     (d.synced?" Synced to your dashboard; Prizora keeps pace from there.":" If their dashboard shows a different number, sync it once and Prizora keeps pace from there.")+'</p>'+
     '<div class="keyrow" style="margin:4px 0 8px"><input class="field" id="svc-usage-sync" type="number" value="'+esc(searchSyncDraft)+'" min="0" inputmode="numeric" placeholder="Dashboard shows…" aria-label="Credits used on Tavily dashboard">'+
     '<button class="btn" data-act="search-usage-sync">Sync</button></div>'+
@@ -18146,9 +18146,9 @@ function webOptionHtml(c){
     : {kind:"none"};
   var desc = route.kind==="none" ? "Pick a model first"
     : route.kind==="unavailable" ? "Not set up for this connection"
-    : route.kind==="unsloth" ? "Via Unsloth, with sources"
-    : route.kind==="openrouter" ? "Via OpenRouter, with sources"
-    : route.label.replace("Searched with","Via")+", with sources";
+    : route.kind==="unsloth" ? "Via Unsloth when it searches"
+    : route.kind==="openrouter" ? "Via OpenRouter when it searches"
+    : route.label.replace("Searched with","Via")+" when it searches";
   return '<div class="setitem static"><span class="brand">'+ICON.globe+'</span><span class="grow">'+
     '<div class="t">Web search</div><div class="d">'+esc(desc)+'</div></span>'+
     '<button class="switch'+(c.search?" on":"")+'" role="switch" aria-checked="'+(c.search?"true":"false")+'" data-act="toggle-search" data-id="'+c.id+'" aria-label="Web search in this chat"></button></div>';
@@ -18561,7 +18561,7 @@ function renderOverlay(){
       '<div class="setlist" style="margin-top:12px">'+
       '<div class="setitem static"><span class="brand">'+ICON.globe+'</span><span class="grow">'+
         '<div class="t">Web search</div><div class="d">'+
-        (c.search ? "On for this chat" : "Off — no search credits spent")+'</div></span>'+
+        (c.search ? "On for this chat" : "Off for this chat")+'</div></span>'+
         '<button class="switch'+(c.search?" on":"")+'" role="switch" aria-checked="'+(c.search?"true":"false")+'" data-act="toggle-search" data-id="'+c.id+'" aria-label="Web search in this chat"></button></div>'+
       '<div class="setitem static"><span class="brand">'+ICON.bolt+'</span><span class="grow">'+
         '<div class="t">Fast answer</div><div class="d">Skip thinking</div></span>'+
@@ -18829,7 +18829,7 @@ function renderOverlay(){
     $ov.innerHTML = sheet("Live talk tips",
       ["Just talk — Prizora notices when you finish. <b>Done</b> sends it sooner.",
        "Tap the prism, or <b>Interrupt</b>, to cut the model off mid-sentence.",
-       "Say <b>“search the web for…”</b> to search once. Web search itself lives in Settings → Web search.",
+       "Say <b>“search the web for…”</b> in this live talk to search once with your own service (provider search may run more). Web search itself lives in Settings → Web search.",
        "<b>Camera</b> shows the model one photo with each thing you say. It starts off every call. <b>Double-tap the preview</b> to flip front/back — the button up top right does it too. <b>Pinch</b> to zoom, and tap the zoom pill to go back to 1×.",
        "Everything lands in this chat, so you can read it, copy code, or carry on typing afterwards.",
        "A PDF or file already attached in this chat is in the conversation here too — send it in the chat first, then talk about it. A big file makes every voice reply slower, because it goes again each turn.",

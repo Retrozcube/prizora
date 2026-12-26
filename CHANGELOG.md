@@ -1,5 +1,19 @@
 # Prizora changelog
 
+## 0.99.60 (versionCode 119)
+Search audit round 16, final sweep: full regression suite
+re-run (also under a UTC+13 time zone), and every search claim
+in the README, privacy inventory, known-limits list and in-app
+copy checked against the code and corrected — Auto does not
+fall back mid-reply, a failed search is noted plainly rather
+than naming a service, the own-service cap is five searches
+in total including the first while provider search is
+provider-controlled, Tavily counting is per key/month with
+pill and test searches included, some (not all) follow-ups
+are rewritten, and the live-talk spoken search trigger is
+named wherever "off" is claimed. Known limits gained a web
+search section. 3,389 checks.
+
 ## 0.99.59 (versionCode 118)
 Search audit round 15: Tavily counts get per-key, per-month
 buckets, so switching keys or crossing a month never wipes
