@@ -314,6 +314,23 @@ ok(!P.searchRewriteNeeded("what is the price of a GTX 1080 today?",4),
     "so he's not coming back in 2027","what is the weather tomorrow",
     "is the GTX 1080 still available","news about the team"];
   ok(skip.every(x=>!N(x)),"decision: greetings/explainers/opinions/code/maths skip");
+  /* Round 8 journeys: concept/history/date/maths asks searched. */
+  const skip8=["what is gravity","why is the sky blue","how do magnets work",
+    "who wrote Hamlet","when was the tower built","what is today's date",
+    "what time is it","what is 15% of 200","what is a black hole"];
+  const verify8=["what is the population of France","who is the president",
+    "what time is the game today","what is the exchange rate",
+    "when was the game","why did the guard miss the game"];
+  ok(skip8.every(x=>!N(x)),"round 8: concept/history/date/maths skip the web");
+  ok(verify8.every(x=>N(x)),"round 8: changing facts still verify");
+  const skip8b=["good morning Alex","hello everyone hope you are well",
+    "write a poem about the news","tell me a joke about the weather",
+    "what did I say about the news?","what is 12% of 50 now?"];
+  ok(skip8b.every(x=>!N(x)),"round 8: greeting-name/creative/personal skip despite topic words");
+  ok(/could not check it online/.test(P.webVerifyInstruction("unverified")),
+     "round 8: voice empty/failed search gets an unverified instruction");
+  ok(/could not be reached/.test(P.friendlyHttpError(0,"","search")),
+     "round 8: search offline error is plain");
   ok(verify.every(x=>N(x)),"decision: current/status/follow-up asks verify");
   /* Provider request shapes + key isolation */
   const svc={kind:"tavily",keys:{tavily:"tv",brave:"br",serper:"se"},url:""};
@@ -5315,8 +5332,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="110"/.test(manifest) && /versionName="0\.99\.51"/.test(manifest),
-     "0.99.51, versionCode 110");
+  ok(/versionCode="111"/.test(manifest) && /versionName="0\.99\.52"/.test(manifest),
+     "0.99.52, versionCode 111");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");

@@ -1148,6 +1148,15 @@ public class AssistantDialogTest {
                 && AssistantSearch.needsVerification("thanks, what is the weather today?")
                 && AssistantSearch.needsVerification("hi, search the web for the score"),
                 "a greeting round a factual question still searches");
+        ok(!AssistantSearch.needsVerification("what is gravity")
+                && !AssistantSearch.needsVerification("why is the sky blue")
+                && !AssistantSearch.needsVerification("who wrote Hamlet")
+                && !AssistantSearch.needsVerification("when was the tower built")
+                && !AssistantSearch.needsVerification("what is today's date")
+                && !AssistantSearch.needsVerification("what is 15% of 200")
+                && AssistantSearch.needsVerification("who is the president")
+                && AssistantSearch.needsVerification("what time is the game today"),
+                "round 8: concept/history/date/maths skip, changing facts verify");
         ok(!AssistantSearch.needsVerification("can you fix this code")
                 && !AssistantSearch.needsVerification("how much is 12 times 9"),
                 "polite code and maths asks skip too");

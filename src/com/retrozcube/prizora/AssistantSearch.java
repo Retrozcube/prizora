@@ -1558,7 +1558,7 @@ final class AssistantSearch {
             + "still back anyway anyways hmm uh um appreciate info help "
             + "helping answer answers answering job done work keep "
             + "interesting seriously exactly true fair enough got "
-            + "understood makes sense let think moment hold").split(" ")));
+            + "understood makes sense let think moment hold everyone everybody folks guys").split(" ")));
 
     static boolean isSmallTalk(String text) {
         String norm = AssistantCore.orEmpty(text).toLowerCase(Locale.US)
@@ -1611,6 +1611,17 @@ final class AssistantSearch {
                 && !t.contains("?")
                 && !low.matches(".*\\b(what|who|when|where|why|which|tell|show|give|find|check)\\b.*"))
             return false;
+        if (t.matches("([Hh]i|[Hh]ello|[Hh]ey|[Gg]ood (morning|afternoon|evening))[,!\\s]+[A-Z][a-z]+[!.]*")
+                || low.matches(".*\\b(what did i (say|ask|tell)|do you remember|what do you remember)\\b.*")
+                || low.matches("(please\\s+)?(write|make|create|compose|tell me|give me)\\b[^?]*\\b(poem|joke|story|song|rap|haiku|limerick)\\b.*")
+                || low.matches("(what is|what'?s|how much is|calculate|compute)?\\s*[\\d.,]+\\s*(%|percent) of [\\d.,]+.*"))
+            return false;
+        // Date/time is in the prompt; finished historical facts do
+        // not change (round 8). Anchored: game time still searches.
+        if (low.matches("(what('s| is) (the |today's )?(date|day|time)( today| now)?|what day is it( today)?|what time is it( now)?)[?.!]*")
+                || low.matches("when (was|were) .+ (built|born|died|founded|invented|written|painted|composed|discovered)\\??")
+                || low.matches("who (wrote|invented|painted|composed|discovered|founded)\\b.*"))
+            return false;
         if (low.matches(".*\\b(latest|current(ly)?|newest|today|tonight|yesterday|tomorrow|now|news|price|prices|cost|release[ds]?|launch(ed|es)?|version|update[ds]?|score|weather|forecast|stock|benchmarks?|specs?|available|out yet|who won|status|injured|injury|when (is|does|did|was|will))\\b.*")
                 || low.matches(".*\\b20(2[4-9]|3\\d)\\b.*")) return true;
         String ask = low.replaceFirst("^(hi|hello|hey|thanks|thank you)[,!\\s]+", "")
@@ -1620,17 +1631,26 @@ final class AssistantSearch {
         // Timeless explainers and opinions don't need a paid search
         // (0.99.2); anything current already returned true above.
         if (ask.matches("(please\\s+)?(explain|describe|define)\\b.*")
-                || ask.matches("how does .+ work\\??")
+                || ask.matches("how (do|does|did) .+ (work|function)\\??")
+                || ask.matches("why (is|are|do|does)\\b.*")
                 || ask.matches("(should i|what do you think|do you think|in your opinion|which is better|is it worth)\\b.*"))
             return false;
         if (ask.matches("(what is|what'?s) the capital of\\b.*")) return false;
+        // Short all-lowercase concept ("what is gravity") is not
+        // news; capitalised names and changing answers excluded.
+        if (ask.matches("what (is|are) (a |an |the )?[a-z][a-z' -]{1,40}\\??")
+                && !ask.matches(".*\\b(new|next|upcoming|happening|population|rate|tallest|largest|biggest|richest|fastest|oldest|youngest|leader|president|ceo|king|queen|minister|exchange)\\b.*")
+                && !t.replaceFirst("^(what|What) (is|are) ", "").matches(".*[A-Z].*"))
+            return false;
         if (low.matches(".*\\b(convert|conversion)\\b.*")
                 && low.matches(".*\\d.*")
                 && low.matches(".*\\b(km|miles?|kg|lbs?|pounds?|celsius|fahrenheit|liters?|gallons?|meters?|feet|inches|cm|mm|oz|grams?)\\b.*"))
             return false;
         if (low.matches(".*\\b(poem|story|joke|song|rap|essay|haiku|limerick)\\b.*")) return false;
         if (t.matches("[\\d\\s+\\-*/().,%=x\\u00d7\\u00f7^]+")) return false;
-        if (low.matches("(what is|what'?s|how much is|calculate|compute)?\\s*[\\d.,]+\\s*(\\+|-|\\*|/|x|\\u00d7|\\u00f7|plus|minus|times|divided by|%)\\s*[\\d.,]+.*"))
+        if (low.matches("(what is|what'?s|how much is|calculate|compute)?\\s*[\\d.,]+\\s*(\\+|-|\\*|/|x|\\u00d7|\\u00f7|plus|minus|times|divided by|%)\\s*[\\d.,]+.*")
+                || low.matches("(what is|what'?s|how much is|calculate|compute)?\\s*[\\d.,]+\\s*(%|percent) of [\\d.,]+.*")
+                || low.matches("(what is|what'?s)?\\s*(the )?square root of [\\d.,]+.*"))
             return false;
         if (low.matches(".*\\b(what did i (say|ask|tell)|in this chat|my name|do you remember|what do you remember)\\b.*"))
             return false;

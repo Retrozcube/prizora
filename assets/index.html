@@ -2437,6 +2437,7 @@ function friendlyHttpError(status, bodyText, ctx){
     else if(status===408) lead="The search service took too long to answer. Try again in a moment.";
     else if(status===400||status===422) lead="The search service rejected the query.";
     else if(status>=500) lead="The search service had a problem on its side (error "+status+").";
+    else if(!(status>0)) lead="The search service could not be reached. Check the connection, or try again in a moment.";
     else lead="Web search went wrong (error "+status+").";
     return detail && detail!==lead ? lead+" It said: "+detail : lead;
   }
@@ -5321,7 +5322,7 @@ var SMALL_TALK_WORDS = {};
  "time with about on in of course better still back anyway anyways hmm "+
  "uh um appreciate info help helping answer answers answering job done "+
  "work keep interesting seriously exactly true fair enough got understood "+
- "makes sense let think moment hold").split(" ").forEach(function(w){
+ "makes sense let think moment hold everyone everybody folks guys").split(" ").forEach(function(w){
   SMALL_TALK_WORDS[w]=1; });
 function isSmallTalk(text){
   var words = String(text==null?"":text).toLowerCase()
@@ -5352,6 +5353,25 @@ function needsWebVerification(text){
   if(/^(thanks|thank you|thx|ty)\b/.test(low) && !/\?/.test(t) &&
      !/\b(what|who|when|where|why|which|tell|show|give|find|check)\b/.test(low))
     return false;
+  /* A greeting with a name, a chat-personal ask, a poem/joke and
+     pure maths skip even when a topic word (news, weather, now)
+     rides along (round 8: "what did I say about the news?" was
+     sent to the search service). "Write code for the latest API"
+     still searches: code is not in this list. */
+  if(/^(hi|hello|hey|good (morning|afternoon|evening))[,!\s]+[A-Z][a-z]+[!.]*$/.test(t) ||
+     /\b(what did i (say|ask|tell)|do you remember|what do you remember)\b/.test(low) ||
+     /^(please\s+)?(write|make|create|compose|tell me|give me)\b[^?]*\b(poem|joke|story|song|rap|haiku|limerick)\b/.test(low) ||
+     /^(what is|what'?s|how much is|calculate|compute)?\s*[\d.,]+\s*(%|percent) of [\d.,]+/.test(low))
+    return false;
+  /* The date/time itself is in the system prompt, and a finished
+     historical fact does not change -- neither earns a paid search
+     (round 8 journeys: "what is today's date" and "when was the
+     tower built" both searched, the second via "when was" below).
+     Anchored, so "what time is the game today" still searches. */
+  if(/^(what('s| is) (the |today's )?(date|day|time)( today| now)?|what day is it( today)?|what time is it( now)?)[?.!]*$/.test(low) ||
+     /^when (was|were) .+ (built|born|died|founded|invented|written|painted|composed|discovered)\??$/.test(low) ||
+     /^who (wrote|invented|painted|composed|discovered|founded)\b/.test(low))
+    return false;
   /* Plainly current or checkable wins over the creative/code skips:
      "write code for the latest API" really does need the web. */
   if(/\b(latest|current(ly)?|newest|today|tonight|yesterday|tomorrow|now|news|price|prices|cost|release[ds]?|launch(ed|es)?|version|update[ds]?|score|weather|forecast|stock|benchmarks?|specs?|available|out yet|who won|status|injured|injury|when (is|does|did|was|will))\b/.test(low) ||
@@ -5365,15 +5385,28 @@ function needsWebVerification(text){
      before (0.99.2 audit). Anything current already returned true
      above, so "explain the latest chip" still verifies. */
   if(/^(please\s+)?(explain|describe|define)\b/.test(ask) ||
-     /^how does .+ work\??$/.test(ask) ||
+     /^how (do|does|did) .+ (work|function)\??$/.test(ask) ||
+     /^why (is|are|do|does)\b/.test(ask) ||
      /^(should i|what do you think|do you think|in your opinion|which is better|is it worth)\b/.test(ask))
+    return false;
+  /* "What is gravity / a black hole / the mitochondria" is a
+     concept, not news (round 8: it searched and spent a credit).
+     Only a short all-lowercase subject counts -- a capitalised
+     name may be a person/product whose facts move -- and words
+     whose answer changes (population, superlatives, leaders)
+     are excluded. Anything current already returned true above. */
+  if(/^what (is|are) (a |an |the )?[a-z][a-z' -]{1,40}\??$/.test(ask) &&
+     !/\b(new|next|upcoming|happening|population|rate|tallest|largest|biggest|richest|fastest|oldest|youngest|leader|president|ceo|king|queen|minister|exchange|difference between .+ (latest|new))\b/.test(ask) &&
+     !/[A-Z]/.test(t.replace(/^(what|What) (is|are) /,"")))
     return false;
   if(/^(what is|what'?s) the capital of\b/.test(ask)) return false;
   if(/\b(convert|conversion)\b/.test(low) && /\d/.test(low) &&
      /\b(km|miles?|kg|lbs?|pounds?|celsius|fahrenheit|liters?|gallons?|meters?|feet|inches|cm|mm|oz|grams?)\b/.test(low)) return false;
   if(/\b(poem|story|joke|song|rap|essay|haiku|limerick)\b/.test(low)) return false;
   if(/^[\d\s+\-*/().,%=x×÷^]+$/.test(t) ||
-     /^(what is|what'?s|how much is|calculate|compute)?\s*[\d.,]+\s*(\+|-|\*|\/|x|×|÷|plus|minus|times|divided by|%)\s*[\d.,]+/.test(low))
+     /^(what is|what'?s|how much is|calculate|compute)?\s*[\d.,]+\s*(\+|-|\*|\/|x|×|÷|plus|minus|times|divided by|%)\s*[\d.,]+/.test(low) ||
+     /^(what is|what'?s|how much is|calculate|compute)?\s*[\d.,]+\s*(%|percent) of [\d.,]+/.test(low) ||
+     /^(what is|what'?s)?\s*(the )?square root of [\d.,]+/.test(low))
     return false;
   if(/\b(what did i (say|ask|tell)|in this chat|you (just|already) said|my name|remember (that|when|me)|do you remember|what do you remember)\b/.test(low))
     return false;
@@ -5451,6 +5484,12 @@ function webVerifyInstruction(kind){
       "soon as the answer is verified; every extra search can spend the "+
       "user's search credits. If the results still don't cover it, say so "+
       "plainly instead of guessing from memory."+tail;
+  if(kind==="unverified")
+    return head+"Web search was switched on, but it found nothing or "+
+      "failed, so nothing in this answer is verified. Say plainly, "+
+      "in one short sentence, that you could not check it online, "+
+      "then answer from memory without presenting it as checked "+
+      "or current. Never invent a source or a citation.";
   if(kind==="openrouter")
     return head+"Web search is switched on through your provider, which "+
       "searches and supplies the results itself, because the user wants "+
@@ -10116,7 +10155,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.51";
+var VERSION = "0.99.52";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -12046,7 +12085,7 @@ async function generate(c, opts){
   var searchSnap = route.kind==="service"
     ? searchConfigSnapshot(DB.settings.searchService) : null;
   var searchedQueries = [];   /* queries already paid for this reply */
-  var searchDead = false;     /* final 401/402/403/429: no more tries */
+  var searchDead = false;     /* provider down/refused: no more tries */
   /* Plugins are typed-chat only: a permission sheet mid-sentence
      would wreck live talk, and the Plugins screen says so. */
   var toolset = (opts.voice || continuing || phone.shared.length) ? null : buildToolset(pluginsForChat(c));
@@ -12138,6 +12177,13 @@ async function generate(c, opts){
 
   if(["service","unsloth","openrouter"].indexOf(route.kind)>=0)
     delete c.searchUnavailableNoted;
+  if(route.kind==="service" &&
+     !query.replace(/\b(search|look|up|google|check|online|browse|the|web|internet|for|please)\b/gi,"").replace(/[^a-z0-9]+/gi,"")){
+    /* "Search for <an email/secret>" strips to nothing (round 8):
+       a doomed provider call would still spend the round. */
+    notes.push("Web search didn't run: there was nothing left to search for once private details were removed, so this answer is from the model alone.");
+    route = {kind:"none"};
+  }
   if(route.kind==="unavailable"){
     /* Search starts on now (0.10.5), so a connection with no search
        route must not nag under every reply: say it once per chat and
@@ -12198,7 +12244,7 @@ async function generate(c, opts){
          on top would break the limit the user was promised. */
       searchRounds = 1; msg.searches = 1;
       searchedQueries.push(query);
-      if([401,402,403,429].indexOf(e.status)>=0) searchDead = true;
+      if(!e.status || e.status>=500 || [401,402,403,404,429].indexOf(e.status)>=0) searchDead = true;
       if(!stopRequested) notes.push("Web search failed ("+(e.message||e)+
         "), so this answer is from the model alone.");
     }
@@ -12236,7 +12282,7 @@ async function generate(c, opts){
                                   extra:[webVerifyInstruction(
                                            route.kind==="service"
                                              ? (searchToolOn ? "service-tool"
-                                                : searchContext ? "service" : "none")
+                                                : searchContext ? "service" : "unverified")
                                              : route.kind),
                                          pluginToolCount ? PLUGIN_SYSTEM_NOTE : ""]
                                         .filter(Boolean).join("\n\n")});
@@ -12527,7 +12573,7 @@ async function generate(c, opts){
              failure will fail every retry the same way; four
              more doomed searches only waste minutes. */
           card.state="error";
-          modelText="Web search already failed for this reply with a key, credit or rate-limit error, so that search did not run. Answer with the results you already have, and say plainly what could not be verified.";
+          modelText="Web search already failed for this reply (the service is down, unreachable, or refused the key), so that search did not run. Answer with the results you already have, and say plainly what could not be verified.";
         } else if(searchRounds>=SEARCH_MAX_ROUNDS){
           card.state="error";
           modelText="This reply has reached Prizora's search limit ("+SEARCH_MAX_ROUNDS+
@@ -12596,7 +12642,7 @@ async function generate(c, opts){
               card.resultText="Stopped while this search was running.";
               save(); refreshLive(); break; }
             card.state="error";
-            if([401,402,403,429].indexOf(e.status)>=0) searchDead = true;
+            if(!e.status || e.status>=500 || [401,402,403,404,429].indexOf(e.status)>=0) searchDead = true;
             modelText="That web search failed ("+(e.message||e)+
               "). Answer with the results you already have, and say plainly what could not be verified.";
           }

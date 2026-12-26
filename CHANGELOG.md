@@ -1,5 +1,19 @@
 # Prizora changelog
 
+## 0.99.52 (versionCode 111)
+Search audit round 8: end-to-end journeys. Concept, history,
+date/time and percent-maths asks ("what is gravity", "who wrote
+Hamlet", "what is today's date", "15% of 200") no longer spend a
+search; greetings with a name, poems/jokes about the news, and
+"what did I say about the news?" skip too, while changing facts
+(population, president, game time) still verify -- chat and pill.
+A down or unreachable search provider now trips the circuit
+breaker like a refused key, instead of the model retrying it up
+to five rounds. Voice replies whose search found nothing or
+failed are told to say they could not check online. A search
+whose query strips to nothing private runs no provider call.
+3,272 checks.
+
 ## 0.99.51 (versionCode 110)
 Search audit round 7. The assistant pill web-search switch no
 longer flips mid-reply, and its status says Searching only while
