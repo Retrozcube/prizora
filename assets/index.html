@@ -4166,6 +4166,7 @@ function phoneNegated(t){
     new RegExp("\\bnot\\s+(asking|telling)\\s+you\\s+to\\s+"+V+"\\b").test(t) ||
     new RegExp("\\b(i'd|i\\s+would)\\s+rather\\s+you\\s+(didn't|did\\s+not|don't|do\\s+not)\\s+"+V+"\\b").test(t) ||
     /\b(avoid|skip)\s+(checking|looking|reading|using|sharing|opening|my|the)\b/.test(t) ||
+    /\b(can't|cannot|can\s+not|don't|dont|do\s+not|never)\s+(?:you\s+|u\s+)?(see|read|look\s+at)\s+(my|the|this)\s+screen\b/.test(t) ||
     /\bleave\s+my\s+(texts?|messages?|calendar|schedule|contacts?|location|notifications?|calls?|screen)\b[^.?!]*\balone\b/.test(t) ||
     /\bforget\s+(about\s+)?(my|the)\s+(texts?|messages?|calendar|schedule|contacts?|location|notifications?|calls?|screen)\b/.test(t);
 }
@@ -4185,7 +4186,8 @@ function phoneAccessKinds(text){
     .replace(/(^|[\s(\[{])'[^'\n]*'(?=$|[\s)\]}.,;:!?])/g,"$1 ")+" ";
   if(phoneNegated(t)) return [];
   if(/\b(what does|what is the meaning of|explain the (word|term)|define)\b/.test(t) &&
-     !/\b(my|from|recent|last|missed)\b/.test(t)) return [];
+     !/\b(my|from|recent|last|missed)\b/.test(t) &&
+     !/\b(this say|screen say)\b/.test(t)) return [];
   var out=[];
   function has(re){ return re.test(t); }
   /* "my meeting notes template", "what do I have to do to reset
@@ -4203,7 +4205,13 @@ function phoneAccessKinds(text){
   if(has(/\b(text messages?|texts? from|who texted|my sms|messages? from|my messages|read my texts?)\b/)) out.push("sms");
   if(has(/\b(call log|who called|missed calls?|recent calls?|last call|calls? from)\b/)) out.push("calllog");
   if(has(/\b(screen ?time|app usage|most used apps?|time on my phone|phone usage|which apps? (do i|did i|have i))\b/)) out.push("usage");
-  if(has(/\b(on my screen|this screen|what'?s on (the|this)|tap (the|on|that)|press (the )?(button|back|home)|click (the|on|that)|scroll (down|up)|go back|press back|home screen button)\b/)) out.push("accessibility");
+  /* "Can u see my screen" is the plainest screen ask there is,
+     and it matched nothing before (0.99.67): no "on", no "this".
+     See/read/look-at/describe + my/the/this screen, what's
+     showing, and what app am I in all count; "my screen is
+     cracked" and screen time do not. PhoneAccessCore.java
+     carries the same pattern -- keep them in step. */
+  if(has(/\b(on my screen|this screen(?!\s*time)|what'?s on (the|this|my)? ?screen(?!\s*time)|what is on (the|this|my)? ?screen(?!\s*time)|what'?s showing( on (my|the|this) screen)?|(?:can|could|do|are) (?:you|u) see (my|the|this) screen(?!\s*time)|see (my|the|this) screen(?!\s*time)|(?:read|look at|check|describe) (my|the|this) screen(?!\s*time)|what app am i (in|on)|which app is (open|in front)|what am i looking at|what does this say|what'?s this say|tap (the|on|that)|press (the )?(button|back|home)|click (the|on|that)|scroll (down|up)|go back|press back|home screen button)\b/)) out.push("accessibility");
   return out;
 }
 /* phoneContextFor() and phoneStatus() live in the app section
@@ -11240,7 +11248,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.66";
+var VERSION = "0.99.67";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */

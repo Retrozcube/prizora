@@ -6,6 +6,7 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -65,6 +66,83 @@ public class PrizoraAccessibilityService extends AccessibilityService {
         return instance != null;
     }
 
+    /**
+     * Root of the app the user is asking about (0.99.67). The
+     * assistant pill is Prizora's own window over that app, so
+     * getRootInActiveWindow() alone returned Prizora itself:
+     * "can u see my screen" over the home screen read nothing
+     * and the model said it could not see the screen. Walk the
+     * interactive windows instead -- application windows only,
+     * focused/active/layer order (PhoneAccessCore scores them),
+     * Prizora's own package skipped -- and fall back to the
+     * active window only when no other app is there, so the
+     * honest "Prizora itself is in front" answer still happens.
+     * Caller recycles the returned root.
+     */
+    private AccessibilityNodeInfo foregroundRoot() {
+        List<AccessibilityWindowInfo> windows = null;
+        try {
+            windows = getWindows();
+        } catch (Exception ignored) { }
+        if (windows != null && !windows.isEmpty()) {
+            List<AccessibilityWindowInfo> ranked =
+                    new ArrayList<AccessibilityWindowInfo>(windows);
+            java.util.Collections.sort(ranked,
+                    new java.util.Comparator<AccessibilityWindowInfo>() {
+                        @Override public int compare(
+                                AccessibilityWindowInfo a,
+                                AccessibilityWindowInfo b) {
+                            return PhoneAccessCore.screenWindowScore(
+                                    b.getType()
+                                        == AccessibilityWindowInfo
+                                                .TYPE_APPLICATION,
+                                    b.isFocused(), b.isActive(),
+                                    b.getLayer())
+                                - PhoneAccessCore.screenWindowScore(
+                                    a.getType()
+                                        == AccessibilityWindowInfo
+                                                .TYPE_APPLICATION,
+                                    a.isFocused(), a.isActive(),
+                                    a.getLayer());
+                        }
+                    });
+            AccessibilityNodeInfo chosen = null;
+            for (AccessibilityWindowInfo window : ranked) {
+                if (chosen != null) break;
+                if (PhoneAccessCore.screenWindowScore(
+                        window.getType()
+                            == AccessibilityWindowInfo.TYPE_APPLICATION,
+                        window.isFocused(), window.isActive(),
+                        window.getLayer()) < 0) {
+                    continue;
+                }
+                AccessibilityNodeInfo root = null;
+                try {
+                    root = window.getRoot();
+                } catch (Exception ignored) { }
+                if (root == null) continue;
+                CharSequence pkg = root.getPackageName();
+                if (pkg == null || getPackageName().equals(
+                        pkg.toString())) {
+                    try { root.recycle(); } catch (Exception ignored) { }
+                    continue;
+                }
+                chosen = root;
+            }
+            for (AccessibilityWindowInfo window : windows) {
+                try { window.recycle(); } catch (Exception ignored) { }
+            }
+            if (chosen != null) {
+                return chosen;
+            }
+        }
+        try {
+            return getRootInActiveWindow();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** Package in front right now, or null. */
     static String foregroundPackage() {
         PrizoraAccessibilityService service = instance;
@@ -73,7 +151,7 @@ public class PrizoraAccessibilityService extends AccessibilityService {
         }
         AccessibilityNodeInfo root = null;
         try {
-            root = service.getRootInActiveWindow();
+            root = service.foregroundRoot();
             return root == null || root.getPackageName() == null ? null
                     : root.getPackageName().toString();
         } catch (Exception e) {
@@ -111,7 +189,7 @@ public class PrizoraAccessibilityService extends AccessibilityService {
         List<AccessibilityNodeInfo> borrowed =
                 new ArrayList<AccessibilityNodeInfo>();
         try {
-            root = service.getRootInActiveWindow();
+            root = service.foregroundRoot();
             if (root == null) {
                 return "No app window is in front right now.";
             }
@@ -237,7 +315,7 @@ public class PrizoraAccessibilityService extends AccessibilityService {
             }
             if (text != null && text.trim().length() > 0) {
                 AccessibilityNodeInfo root =
-                        service.getRootInActiveWindow();
+                        service.foregroundRoot();
                 tapRoot = root;
                 if (root == null) {
                     return "No app window is in front right now.";

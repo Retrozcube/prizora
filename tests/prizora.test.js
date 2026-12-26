@@ -5432,8 +5432,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="125"/.test(manifest) && /versionName="0\.99\.66"/.test(manifest),
-     "0.99.66, versionCode 125");
+  ok(/versionCode="126"/.test(manifest) && /versionName="0\.99\.67"/.test(manifest),
+     "0.99.67, versionCode 126");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -7338,6 +7338,19 @@ console.log("phone access (0.11.14)");
   eq(P.phoneAccessKinds("who called me today?"), ["contacts","calllog"].filter(k=>k==="calllog"), "who called is call log");
   eq(P.phoneAccessKinds("what's my screen time?"), ["usage"], "screen time is usage");
   eq(P.phoneAccessKinds("what's on my screen?"), ["accessibility"], "screen question");
+  /* 0.99.67: the plainest screen ask matched nothing, so the
+     model got no screen text and said it could not see it. */
+  for(const q of ["Can u see my screen","can you see my screen?",
+      "do you see the screen","what's on screen?","what is on my screen?",
+      "what's showing?","read my screen","look at this screen",
+      "describe my screen","what app am I in?","what am I looking at?",
+      "what does this say?"])
+    eq(P.phoneAccessKinds(q), ["accessibility"], "0.99.67 screen ask: "+q);
+  for(const q of ["my screen is cracked","how do I fix a broken screen?",
+      "don't look at my screen","you can't see my screen",
+      "can you see my screen time?"])
+    ok(!P.phoneAccessKinds(q).includes("accessibility"),
+       "0.99.67 no screen share: "+q);
   const def=P.defaultSettings().phoneAccess;
   ok(def.calendar===false && def.contacts===false && def.location===false
      && def.notifications===false && def.sms===false && def.calllog===false
@@ -7374,6 +7387,24 @@ console.log("phone access (0.11.14)");
      "Permissions tab in settings");
   ok(/phoneContextFor/.test(html) && /Shared with the model/.test(html),
      "context fetched per question, chip names what was shared");
+  /* 0.99.67: pill over another app must read that app, not
+     Prizora's own overlay window, and the model is told the
+     screen text below is readable. */
+  const a11ySvc=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PrizoraAccessibilityService.java"),"utf8");
+  const a11yCfg=fs.readFileSync(path.join(__dirname,
+    "../res/xml/accessibility_service.xml"),"utf8");
+  const phoneCore=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PhoneAccessCore.java"),"utf8");
+  ok(/flagRetrieveInteractiveWindows/.test(a11yCfg)
+     && /getWindows\(\)/.test(a11ySvc)
+     && /foregroundRoot\(\)/.test(a11ySvc)
+     && /TYPE_APPLICATION/.test(a11ySvc),
+     "0.99.67: interactive windows walked, app underneath the pill");
+  ok(/You CAN read that provided screen/.test(phoneCore)
+     && /do not say/.test(phoneCore)
+     && /"Screen text"/.test(phoneCore),
+     "0.99.67: model told screen text is readable, chip says Screen text");
 
   const cp=require("child_process"), os=require("os");
   const jdk=path.join(__dirname,"../toolchain/jdk/bin");
@@ -13449,6 +13480,90 @@ console.log("batch18 pure: native shapes, capability, error dialects");
        /window\.__prizoraTrimMemory/.test(script) &&
        !/_pzHtml/.test(script),
        "0.99.64: DOM trim, delete purge, trim hook, no duplicate HTML");
+  }
+  /* Screen access (0.99.67, driven): "Can u see my screen" in
+     chat, switch on, must fetch screen text, ride the model
+     request with the can-read framing, and show the chip. */
+  {
+    ["app","overlay","toast","updatebar","undobar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const seed67={
+      connections:[{id:"c1",provider:"custom",name:"My server",
+        baseUrl:"https://example.ts.net/v1",apiKey:"k1",
+        knownModels:["m-example"]}],
+      chats:[{id:"chat1",title:"Chat",connId:"c1",model:"m-example",
+        messages:[],thinking:null,search:false,created:1,updated:2}],
+      memories:[],assistants:[],plugins:[],activeChatId:"chat1",
+      skippedSetup:true,
+      settings:{thinking:"medium",defaultConnId:"c1",
+        defaultModel:"m-example",searchOnByDefaultMigrated:true,
+        searchOffByDefaultMigrated:true,updates:{autoCheck:false},
+        phoneAccess:{calendar:false,contacts:false,location:false,
+          photos:true,notifications:false,sms:false,calllog:false,
+          usage:false,accessibility:true}}};
+    const store67=new Map([["prizora.v1",JSON.stringify(seed67)]]);
+    const reqs67=[], asked67=[];
+    let ctx67=null;
+    const native67={
+      request(id,method,url,headersJson,body,stream){
+        const req={id,method,url,body:body?JSON.parse(body):null,stream};
+        reqs67.push(req);
+        setTimeout(()=>{ ctx67.window.__prizoraEvent(id,"status",
+            b64(JSON.stringify({status:200,headers:{}})));
+          ctx67.window.__prizoraEvent(id,"data",
+            b64(sse("Yes -- I can read the Open button.")));
+          ctx67.window.__prizoraEvent(id,"data",b64("data: [DONE]\n"));
+          ctx67.window.__prizoraEvent(id,"end",b64("")); },5);
+      },
+      cancel(){}, appVersion:()=>"0.99.67", copyText:()=>true,
+      hasPermission:()=>true, keepAwake:()=>{}, notify:()=>{},
+      setSecureWindow:()=>true,
+      phoneStatus:()=>JSON.stringify({calendar:false,contacts:false,
+        location:false,photos:true,notifications:false,sms:false,
+        calllog:false,usage:false,accessibility:true}),
+      phoneOn:()=>true, phoneOff:()=>true,
+      phoneContext:q=>{ asked67.push(q);
+        return JSON.stringify(/see my screen/i.test(q)
+          ? {text:"[Phone data the user allowed Prizora to share "
+              +"for this question. You CAN read that provided "
+              +"screen text -- answer from it, and do not say you "
+              +"cannot see the screen.]\n\nScreen text:\n  Words on "
+              +"the current screen (Example):\n  - [tappable] Open",
+             shared:["Screen text"]}
+          : {text:"",shared:[]}); }
+    };
+    ctx67=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,
+      TextDecoder,TextEncoder,URL,crypto:globalThis.crypto,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store67.has(k)?store67.get(k):null,
+        setItem:(k,v)=>store67.set(k,String(v)),
+        removeItem:k=>store67.delete(k)},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx67.window=ctx67; ctx67.window.PrizoraNative=native67;
+    ctx67.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx67,{filename:"index.html"});
+    registry.get("composer").value="Can u see my screen";
+    fire("composer","input");
+    click({"data-act":"send"});
+    for(let i=0;i<200 && !/Open button/.test(
+        registry.get("app").innerHTML);i++) await sleep(10);
+    ok(asked67.includes("Can u see my screen"),
+       "0.99.67 driven: screen ask reaches native phone context");
+    const sent67=reqs67.length
+      ? JSON.stringify(reqs67[reqs67.length-1].body.messages) : "";
+    ok(/\[tappable\] Open/.test(sent67)
+       && /You CAN read that provided screen text/.test(sent67),
+       "0.99.67 driven: screen text + can-read framing in request");
+    ok(/Shared with the model: Screen text/.test(
+        registry.get("app").innerHTML),
+       "0.99.67 driven: shared chip names Screen text");
+    const saved67=JSON.parse(store67.get("prizora.v1"));
+    ok(!/\[tappable\] Open/.test(JSON.stringify(saved67.chats)),
+       "0.99.67 driven: screen text itself never saved in chat");
   }
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);

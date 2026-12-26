@@ -37,6 +37,49 @@ public class PhoneAccessTest {
                 .equals(Arrays.asList("usage")), "screen time");
         ok(PhoneAccessCore.kindsFor("what's on my screen?")
                 .equals(Arrays.asList("accessibility")), "screen");
+        // 0.99.67: the plainest screen ask matched nothing.
+        String[] screenAsks = {
+            "Can u see my screen", "can you see my screen?",
+            "do you see the screen", "what's on screen?",
+            "what is on my screen?", "what's showing?",
+            "read my screen", "look at this screen",
+            "describe my screen", "what app am I in?",
+            "what am I looking at?", "what does this say?",
+        };
+        for (String q : screenAsks) {
+            ok(PhoneAccessCore.kindsFor(q)
+                    .equals(Arrays.asList("accessibility")),
+                    "0.99.67 screen ask: " + q);
+        }
+        String[] noScreen = {
+            "my screen is cracked",
+            "how do I fix a broken screen?",
+            "don't look at my screen",
+            "you can't see my screen",
+            "can you see my screen time?",
+        };
+        for (String q : noScreen) {
+            ok(!PhoneAccessCore.kindsFor(q).contains("accessibility"),
+                    "0.99.67 no screen share: " + q);
+        }
+        String screenText = PhoneAccessCore.contextText(
+                Arrays.<String[]>asList(new String[]{"accessibility",
+                        "Words on the current screen (Example):\n"
+                        + "- [tappable] Open"}));
+        ok(screenText.contains("You CAN read that provided screen")
+                && screenText.contains("do not say")
+                && screenText.contains("Screen text:")
+                && screenText.contains("[tappable] Open")
+                && "Screen text".equals(
+                        PhoneAccessCore.label("accessibility")),
+                "0.99.67 screen block tells model it can read it");
+        ok(PhoneAccessCore.screenWindowScore(true, true, false, 1)
+                > PhoneAccessCore.screenWindowScore(true, false, true, 99)
+                && PhoneAccessCore.screenWindowScore(true, false, true, 1)
+                > PhoneAccessCore.screenWindowScore(true, false, false, 99)
+                && PhoneAccessCore.screenWindowScore(false, true, true, 99)
+                < 0,
+                "0.99.67 window choice: app only, focused > active > layer");
 
         Map<String, Object> settings = AssistantJson.object(
                 AssistantJson.parse("{\"phoneAccess\":"

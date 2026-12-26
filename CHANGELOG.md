@@ -1,5 +1,26 @@
 # Prizora changelog
 
+## 0.99.67 (versionCode 126)
+Screen access actually answers "can u see my screen". That
+plain ask matched no relevance pattern, so no screen text was
+shared and the model said it could not see the screen even with
+the switch on. See/read/look-at/describe my/the/this screen,
+what's on screen, what's showing, what app am I in, and what
+does this say now count in chat and the assistant pill; a
+cracked screen, screen time, and "don't look at my screen"
+still share nothing. The pill also read Prizora's own overlay
+window instead of the app underneath: the accessibility
+service now walks the interactive windows (application windows
+only, never the keyboard or another overlay, Prizora's own
+package skipped) so the home screen or app behind the pill is
+what gets read, and tap cards bind to that app too. The shared
+block tells the model plainly that the Screen text section is
+what Prizora read from the current screen, that it CAN read
+that provided text and must not claim it cannot see the
+screen, and that it is words only, not a screenshot. The chip
+under the reply reads "Shared with the model: Screen text".
+3,506 checks.
+
 ## 0.99.66 (versionCode 125)
 Thinking effort now depends on the service and model in use.
 The + sheet, Settings -> Thinking and the assistant form show
