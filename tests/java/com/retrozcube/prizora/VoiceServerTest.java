@@ -100,6 +100,16 @@ public class VoiceServerTest {
                 "cloud shape kept");
         ok("".equals(VoiceServerCore.normalizeBaseUrl("ftp://my-pc:8880")),
                 "not a voice server");
+        // Batch 12: embedded credentials stripped, key single-line.
+        ok("https://voice.example/v1".equals(
+                VoiceServerCore.normalizeBaseUrl(
+                        "https://user:pass@voice.example")),
+                "batch12: voice userinfo stripped");
+        VoiceServerCore.Config dirty = VoiceServerCore.config(
+                "https://voice.example", "vk\r\nX-Evil: 1", "", "", 1.0);
+        ok(!VoiceServerCore.headers(dirty).get("Authorization")
+                        .contains("\n"),
+                "batch12: voice key cannot smuggle a header");
         VoiceServerCore.Config c = VoiceServerCore.config(
                 "my-pc:8880", "", "", "", 9.0);
         ok("kokoro".equals(c.model) && "af_heart".equals(c.voice)

@@ -28,6 +28,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.service.voice.VoiceInteractionSession;
 import android.speech.RecognitionListener;
@@ -2728,9 +2729,19 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                                 getContext().getSystemService(
                                         Context.CLIPBOARD_SERVICE);
                         if (clipboard != null) {
-                            clipboard.setPrimaryClip(
-                                    ClipData.newPlainText("Prizora",
-                                            AppActionCore.stripActions(msg.content)));
+                            ClipData clip = ClipData.newPlainText(
+                                    "Prizora",
+                                    AppActionCore.stripActions(msg.content));
+                            // A reply can carry a secret the model
+                            // echoed (batch 12): no clipboard
+                            // preview, as in the main app.
+                            PersistableBundle extras =
+                                    new PersistableBundle();
+                            extras.putBoolean(
+                                    "android.content.extra.IS_SENSITIVE",
+                                    true);
+                            clip.getDescription().setExtras(extras);
+                            clipboard.setPrimaryClip(clip);
                             copy.setText("Copied");
                         }
                     } catch (Exception ignored) { }

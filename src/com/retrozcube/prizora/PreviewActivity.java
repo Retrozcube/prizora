@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -303,7 +304,14 @@ public class PreviewActivity extends Activity {
         ClipboardManager clipboard =
                 (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard != null) {
-            clipboard.setPrimaryClip(ClipData.newPlainText(label, text));
+            ClipData clip = ClipData.newPlainText(label, text);
+            // Model code/errors can carry a secret the model
+            // echoed (batch 12): no clipboard preview, as in the
+            // main app. Literal is EXTRA_IS_SENSITIVE (API 33).
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+            clipboard.setPrimaryClip(clip);
             Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
         }
     }

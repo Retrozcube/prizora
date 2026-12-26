@@ -196,7 +196,12 @@ final class AssistantCore {
                         || c.baseUrl.trim().length() == 0) {
                     continue; // the app drops these too
                 }
-                c.baseUrl = c.baseUrl.trim().replaceAll("/+$", "");
+                // Credentials embedded in an address are secrets,
+                // never part of it (batch 12, as in the app): the
+                // pill reads core.json directly, so it strips them
+                // itself rather than trusting the file.
+                c.baseUrl = stripUrlCredentials(
+                        c.baseUrl.trim().replaceAll("/+$", ""));
                 List<Object> known = AssistantJson.array(m.get("knownModels"));
                 if (known != null) {
                     for (Object k : known) {
@@ -271,7 +276,8 @@ final class AssistantCore {
                         : AssistantJson.string(svc, "apiKey")), opener);
                 config.searchKey = search.value.trim();
                 config.searchKeyLocked = search.locked;
-                config.searchUrl = orEmpty(AssistantJson.string(svc, "url"));
+                config.searchUrl = stripUrlCredentials(
+                        orEmpty(AssistantJson.string(svc, "url")));
             }
             config.phoneAccess.addAll(
                     PhoneAccessCore.enabledKinds(settings));
@@ -867,7 +873,8 @@ final class AssistantCore {
         request.headers.put("Accept", "application/json, text/event-stream");
         request.headers.put("Accept-Encoding", "identity");
         if (conn.apiKey != null && conn.apiKey.length() > 0) {
-            request.headers.put("Authorization", "Bearer " + conn.apiKey);
+            request.headers.put("Authorization",
+                    "Bearer " + cleanHeaderValue(conn.apiKey));
         }
         if (withOptional && "unsloth".equals(searchKind)) {
             request.headers.put("X-Unsloth-Events", "1");
@@ -875,7 +882,7 @@ final class AssistantCore {
         if ("anthropic".equals(provider)) {
             request.headers.put("anthropic-version", "2023-06-01");
             if (conn.apiKey != null && conn.apiKey.length() > 0) {
-                request.headers.put("x-api-key", conn.apiKey);
+                request.headers.put("x-api-key", cleanHeaderValue(conn.apiKey));
             }
         }
         request.body = AssistantJson.write(body);
@@ -1428,20 +1435,62 @@ final class AssistantCore {
     // ------------------------------------------------------------------
     // Plain words for failures, keys never among them
 
+    /** Header values are single-line (batch 12, as MCP already
+     *  was): a key pasted or imported with a newline must not
+     *  smuggle a second header into any request. */
+    static String cleanHeaderValue(String v) {
+        return orEmpty(v).replaceAll("[\\u0000-\\u001f\\u007f]", "")
+                .trim();
+    }
+
+    /** Userinfo and sensitive query parameters out of an address
+     *  (batch 12), mirroring stripUrlCredentials in the app. */
+    static String stripUrlCredentials(String u) {
+        String t = orEmpty(u);
+        t = t.replaceFirst("(?i)^(https?://)[^/@?#]+@", "$1");
+        String hash = "";
+        int hashAt = t.indexOf('#');
+        if (hashAt >= 0) {
+            hash = t.substring(hashAt);
+            t = t.substring(0, hashAt);
+        }
+        int qAt = t.indexOf('?');
+        if (qAt >= 0) {
+            StringBuilder kept = new StringBuilder();
+            for (String part : t.substring(qAt + 1).split("[&;]")) {
+                if (part.length() == 0
+                        || HttpRedirects.sensitiveParamName(
+                                part.split("=", 2)[0])) {
+                    continue;
+                }
+                if (kept.length() > 0) kept.append('&');
+                kept.append(part);
+            }
+            t = t.substring(0, qAt)
+                    + (kept.length() > 0 ? "?" + kept : "");
+        }
+        return t + hash;
+    }
+
     static String redactSecrets(String text, int max) {
         String s = orEmpty(text);
-        s = s.replaceAll("(?i)([\"'](?:api[_-]?key|x-api-key|x-subscription-token|access[_-]?token|auth[_-]?token|token|secret|password|authorization)[\"']\\s*:\\s*[\"'])[^\"']*([\"'])",
+        s = s.replaceAll("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?"
+                        + "(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+                        "[key hidden]")
+                .replaceAll("(?i)([\"'][A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|pass(?:word|wd)?|authorization|credential|private[_-]?key|cookie)[\"']\\s*:\\s*[\"'])[^\"']*([\"'])",
                         "$1[key hidden]$2")
                 .replaceAll("\\bBSA[A-Za-z0-9_-]{10,}\\b", "[key hidden]")
-                .replaceAll("\\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx)[-_A-Za-z0-9]{6,}\\b",
+                .replaceAll("\\b(?:sk-ant|sk-proj|sk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA|ASIA|tvly|pplx|hf|xai|gsk|nvapi|r8)[-_A-Za-z0-9]{6,}\\b",
                         "[key hidden]")
                 .replaceAll("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]{6,}",
                         "Bearer [key hidden]")
                 .replaceAll("(?i)\\bBasic\\s+[A-Za-z0-9+/=_-]{8,}",
                         "Basic [key hidden]")
-                .replaceAll("(?i)([?&](?:api[_-]?key|key|token|access[_-]?token|secret|password|auth)=)[^&\\s\"']+",
+                .replaceAll("(?i)(https?://)[^/@\\s\"']+@",
+                        "$1[key hidden]@")
+                .replaceAll("(?i)([?&;][A-Za-z0-9%_-]*(?:key|token|secret|pass|auth|credential|signature|session|cookie|sig|jwt)[A-Za-z0-9%_-]*=)[^&;\\s\"']+",
                         "$1[key hidden]")
-                .replaceAll("(?i)\\b(x-api-key|x-subscription-token|authorization|api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password)(\\s*[:=]\\s*)[\"']?[^\\s\"',;]{4,}",
+                .replaceAll("(?i)\\b([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|pass(?:word|wd)?|authorization|credential|private[_-]?key|cookie|set-cookie))(\\s*[:=]\\s*)[\"']?[^\\s\"',;]{4,}",
                         "$1$2[key hidden]")
                 .replaceAll("\\b[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b",
                         "[token hidden]");

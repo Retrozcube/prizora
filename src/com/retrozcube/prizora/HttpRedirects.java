@@ -203,17 +203,37 @@ final class HttpRedirects {
         return verb;
     }
 
+    /** A parameter name carrying a credential, however spelled
+     *  (batch 12): client_secret, accessToken, sig, api%5fkey are
+     *  credentials too. Decoded and squashed before judging;
+     *  benign names like read_only survive. Mirrors
+     *  sensitiveParamName in the app. */
+    static boolean sensitiveParamName(String raw) {
+        String name = raw == null ? "" : raw;
+        try {
+            name = java.net.URLDecoder.decode(name, "UTF-8");
+        } catch (Exception ignored) { }
+        name = name.toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
+        return name.contains("key") || name.contains("token")
+                || name.contains("secret") || name.contains("pass")
+                || name.contains("auth") || name.contains("credential")
+                || name.contains("signature") || name.contains("session")
+                || name.contains("cookie") || name.equals("sig")
+                || name.equals("jwt");
+    }
+
     /** Sensitive query values stripped, the rest kept: a redirect
      *  to another server must not carry api_key/token/etc. that the
-     *  first server put in the address. */
+     *  first server put in the address. Semicolons separate
+     *  parameters for some servers, so they separate here too. */
     static URL withoutSensitiveQuery(URL url) {
         String q = url.getQuery();
         if (q == null || q.length() == 0) return url;
         StringBuilder kept = new StringBuilder();
-        for (String part : q.split("&")) {
-            String key = part.split("=", 2)[0].toLowerCase(Locale.US);
-            if (key.matches("api[_-]?key|key|token|access[_-]?token"
-                    + "|auth|secret|password|credential")) {
+        for (String part : q.split("[&;]")) {
+            if (part.length() == 0) continue;
+            String key = part.split("=", 2)[0];
+            if (sensitiveParamName(key)) {
                 continue;
             }
             if (kept.length() > 0) kept.append('&');

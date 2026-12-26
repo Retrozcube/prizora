@@ -409,15 +409,34 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
-                if (url.startsWith("file:///android_asset/") || url.startsWith("about:")) {
+                // Only the bundled page itself may load in this
+                // WebView -- it holds the native bridge (batch 12:
+                // a bare android_asset/ or about: prefix was wider
+                // than the one page the app ships).
+                if (url.equals("file:///android_asset/index.html")
+                        || url.startsWith("file:///android_asset/index.html#")
+                        || url.startsWith("file:///android_asset/index.html?")
+                        || url.equals("about:blank")) {
                     return false;
                 }
-                // External links (docs, model pages, ...) open in the browser
-                // instead of replacing the app.
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-                } catch (Exception ignored) {
-                    // No app can handle it; stay put rather than blank the app.
+                // External links (docs, model pages, ...) open in the
+                // browser instead of replacing the app -- but only
+                // the schemes markdown is allowed to produce. Any
+                // other scheme (intent:, tel:, sms:, file:, content:,
+                // market:) stays put: a rendered link must never be
+                // able to fire an arbitrary app intent.
+                String scheme = request.getUrl().getScheme();
+                if (scheme != null
+                        && (scheme.equalsIgnoreCase("http")
+                            || scheme.equalsIgnoreCase("https")
+                            || scheme.equalsIgnoreCase("mailto"))) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                Uri.parse(url)));
+                    } catch (Exception ignored) {
+                        // No app can handle it; stay put rather than
+                        // blank the app.
+                    }
                 }
                 return true;
             }

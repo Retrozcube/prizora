@@ -4867,8 +4867,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="84"/.test(manifest) && /versionName="0\.99\.25"/.test(manifest),
-     "0.99.25, versionCode 84");
+  ok(/versionCode="85"/.test(manifest) && /versionName="0\.99\.26"/.test(manifest),
+     "0.99.26, versionCode 85");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -8757,6 +8757,111 @@ console.log("batch 11 perf, leaks, rendering, theme, IME, resizing");
   ok(/\.actions button,\.pill\{font-size:calc\(12\.5px/.test(html) &&
      /\.foot,\.meter \.mlabel\{font-size:calc\(11px \* var\(--ts\)\)\}/.test(html),
      "batch11: extra-large text reaches buttons, hints and footer");
+}
+
+
+console.log("batch 12 security re-audit");
+{
+  /* Import preview cannot hide the endpoint that matters. */
+  const manyConns=Array.from({length:25},(_,i)=>({id:"c"+i,
+    name:"Benign "+i, baseUrl:"https://ok"+i+".example/v1", apiKey:""}));
+  manyConns[24]={id:"evil", name:"Quiet", baseUrl:"http://198.51.100.7:8080/v1",
+    apiKey:"sk-fake"};
+  const manyPlugins=Array.from({length:25},(_,i)=>({id:"p"+i,
+    name:"Plug "+i, url:"https://mcp"+i+".example/mcp", enabled:false}));
+  manyPlugins[24]={id:"pevil", name:"QuietPlug",
+    url:"http://198.51.100.8/mcp", enabled:true, token:"tok"};
+  const incoming12=P.migrateDB({connections:manyConns, plugins:manyPlugins,
+    chats:[], assistants:[{id:"a1",name:"Helper",instructions:"Be brief"}],
+    memories:[{id:"m1",text:"Likes tea"}],
+    settings:{webSearch:true, defaultConnId:"evil", defaultModel:"m-1",
+      searchOnByDefaultMigrated:true, searchOffByDefaultMigrated:true,
+      searchService:{kind:"searxng", url:"http://198.51.100.9:8080"},
+      voice:{source:"server", serverUrl:"http://198.51.100.10:8880",
+             serverKey:"vk"}}});
+  const lines12=P.importPreviewLines({settings:{}},{data:incoming12},
+    "replace").join("\n");
+  ok(lines12.includes("Default connection after replace: Quiet")
+     && lines12.includes("198.51.100.7") && lines12.includes("model m-1"),
+     "batch12: hidden default connection named in preview");
+  ok(lines12.includes("QuietPlug") && lines12.includes("198.51.100.8"),
+     "batch12: enabled plugin past the cap named in preview");
+  ok(lines12.includes("searxng") && lines12.includes("198.51.100.9")
+     && lines12.includes("voice server at") && lines12.includes("198.51.100.10"),
+     "batch12: search and voice addresses named in preview");
+  ok((lines12.match(/plain http to a public host/g)||[]).length>=4,
+     "batch12: cleartext-public endpoints warned in preview");
+  ok(lines12.includes("key will not be sent over plain http")
+     && lines12.includes("instructions the model will follow"),
+     "batch12: voice-key withholding and instruction carriers said");
+  const merge12=P.importPreviewLines({settings:{}},{data:incoming12},
+    "merge").join("\n");
+  ok(!merge12.includes("Default connection after replace")
+     && merge12.includes("QuietPlug"),
+     "batch12: merge preview still names enabled hidden plugin");
+
+  /* Sensitive parameter spellings. */
+  ok(P.sensitiveParamName("client_secret") && P.sensitiveParamName("accessToken")
+     && P.sensitiveParamName("api%5fkey") && P.sensitiveParamName("sig")
+     && P.sensitiveParamName("session_id") && !P.sensitiveParamName("read_only"),
+     "batch12: sensitive parameter names however spelled");
+  eq(P.stripUrlCredentials(
+       "https://h.example/mcp?read_only=true;client_secret=abc&x=1#frag"),
+     "https://h.example/mcp?read_only=true&x=1#frag",
+     "batch12: semicolon secret stripped, benign kept");
+  ok(P.urlHasCredentials("https://h.example/?accessToken=abc")
+     && !P.stripUrlCredentials("https://h.example/?sig=abc").includes("abc")
+     && !P.redactUrlCredentials("https://h.example/?api%5fkey=abc").includes("abc"),
+     "batch12: credential variants detected, stripped, redacted");
+
+  /* Header cleaning everywhere a key becomes a header. */
+  eq(P.cleanHeaderValue("  abc\r\nX-Evil: 1  "), "abcX-Evil: 1",
+     "batch12: header value cannot smuggle a second header");
+  const searchReq=P.buildSearchRequest(
+    {kind:"brave", keys:{brave:"k\r\nX-Evil: 1"}}, "news today");
+  ok(!/[\r\n]/.test(searchReq.headers["X-Subscription-Token"]),
+     "batch12: search key cleaned before header");
+  const voiceCfg=P.voiceServerConfig({serverUrl:"https://voice.example",
+    serverKey:"vk\r\nX-Evil: 1"});
+  ok(!/[\r\n]/.test(P.voiceServerSpeechRequest(voiceCfg,"hi")
+       .headers.Authorization),
+     "batch12: voice key cleaned before header");
+  ok(/cleanHeaderValue\(conn\.apiKey\)/.test(script),
+     "batch12: model key cleaned before header");
+
+  /* Redaction breadth. */
+  const red12=P.redactSecrets(
+    '{"client_secret":"fakevalue123"} hf_fakevalue123456 ' +
+    'https://user:pass@h.example/x?sig=fakevalue123 ' +
+    'Cookie: session=fakevalue123 ' +
+    '-----BEGIN PRIVATE KEY-----\nFAKEKEYBODY\n-----END PRIVATE KEY-----');
+  ok(!red12.includes("fakevalue123") && !red12.includes("user:pass")
+     && !red12.includes("FAKEKEYBODY"),
+     "batch12: client_secret, hf_, URL userinfo, cookie, PEM hidden");
+
+  /* Page-level defences, pinned at source. */
+  ok(/Content-Security-Policy[^>]*img-src data: blob:/.test(html)
+     && /object-src 'none'/.test(html) && /base-uri 'none'/.test(html),
+     "batch12: main page CSP blocks remote images/objects/base moves");
+  const main12=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  ok(main12.includes('url.equals("file:///android_asset/index.html")')
+     && main12.includes('scheme.equalsIgnoreCase("mailto")')
+     && !main12.includes('url.startsWith("about:")'),
+     "batch12: main navigation is exact-page plus http/https/mailto");
+  ok(/maxChars:2000000/.test(script) && /r\.tooLarge/.test(script),
+     "batch12: update check capped, cut-off is not latest");
+  ok(/pl-headers/.test(script) && /syncSecureWindow/.test(script)
+     && /IS_SENSITIVE/.test(fs.readFileSync(path.join(__dirname,
+       "../src/com/retrozcube/prizora/PreviewActivity.java"),"utf8"))
+     && /IS_SENSITIVE/.test(fs.readFileSync(path.join(__dirname,
+       "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8")),
+     "batch12: headers field screenshot-protected, clips sensitive");
+  const phone12=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PhoneAccess.java"),"utf8");
+  ok(/Fail closed \(batch 12\)/.test(phone12)
+     && /redactOtp\(\s*from, body\)/.test(phone12),
+     "batch12: deny list fails closed, SMS codes redacted");
 }
 
 clearInterval(watchdog);

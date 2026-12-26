@@ -11,6 +11,16 @@
      its zoom, so a creation can still be inspected up close.) -->
 <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark">
+<!-- Defence in depth (batch 12): the page is bundled and every
+     string in it is escaped, but if anything ever slipped through,
+     it still may not load a remote image (tracking/exfiltration),
+     a plugin, a worker or a form target, or move the base URL.
+     Inline script/style are the app itself; connect stays http(s)
+     for the browser fallback's provider/search/voice fetches.
+     The Android preview is a separate bridge-free WebView; the
+     browser-fallback srcdoc preview inherits this, so its external
+     images stay blocked there too. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob: mediastream:; font-src data:; connect-src http: https:; frame-src 'self' about: data: blob:; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Prizora</title>
 <style>
 :root{
@@ -880,24 +890,61 @@ function withGuessedScheme(u){
    query parameters (?api_key=...) must never ride along in a
    keyless backup, an import preview, or plain storage. The key
    fields exist for exactly this; an address is not a key field. */
+/* Sensitive parameter names, however spelled (batch 12): a server
+   that echoes a credential as client_secret, accessToken, sig or
+   api%5fkey has still echoed a credential. The name is decoded and
+   squashed before judging, and any name carrying key/token/secret/
+   pass/auth/credential/signature/session/cookie counts. Benign
+   names like read_only survive. */
+function sensitiveParamName(raw){
+  var name=String(raw||"");
+  try{ name=decodeURIComponent(name.replace(/\+/g," ")); }catch(e){}
+  name=name.toLowerCase().replace(/[^a-z0-9]/g,"");
+  return /(key|token|secret|pass|auth|credential|signature|session|cookie)/.test(name)
+    || name==="sig" || name==="jwt";
+}
 function urlHasCredentials(u){
   var t=String(u||"");
-  return /^https?:\/\/[^\/@?#]+@/i.test(t) ||
-    /[?&](api[_-]?key|access[_-]?token|auth|token|key|password|secret)=[^&#]/i.test(t);
+  if(/^https?:\/\/[^\/@?#]+@/i.test(t)) return true;
+  var q=t.split("#")[0].split("?")[1];
+  if(!q) return false;
+  return q.split(/[&;]/).some(function(part){
+    var at=part.indexOf("=");
+    return at>0 && part.length>at+1 && sensitiveParamName(part.slice(0,at));
+  });
 }
 function stripUrlCredentials(u){
   var t=String(u||"");
   t=t.replace(/^(https?:\/\/)[^\/@?#]+@/i,"$1");
-  t=t.replace(/([?&])(api[_-]?key|access[_-]?token|auth|token|key|password|secret)=[^&#]*/gi,
-    function(m,sep){ return sep; });
-  t=t.replace(/\?&/,"?").replace(/&&+/g,"&").replace(/[?&]$/,"");
-  return t;
+  var hashAt=t.indexOf("#"), hash=hashAt>=0?t.slice(hashAt):"";
+  if(hashAt>=0) t=t.slice(0,hashAt);
+  var qAt=t.indexOf("?");
+  if(qAt>=0){
+    var kept=t.slice(qAt+1).split(/[&;]/).filter(function(part){
+      return part && !sensitiveParamName(part.split("=")[0]);
+    });
+    t=t.slice(0,qAt)+(kept.length?"?"+kept.join("&"):"");
+  }
+  return t+hash;
 }
 function redactUrlCredentials(u){
   var t=String(u||"");
   t=t.replace(/^(https?:\/\/)[^\/@?#]+@/i,"$1•••@");
-  t=t.replace(/([?&](?:api[_-]?key|access[_-]?token|auth|token|key|password|secret)=)[^&#]*/gi,"$1•••");
-  return t;
+  var hashAt=t.indexOf("#"), hash=hashAt>=0?t.slice(hashAt):"";
+  if(hashAt>=0) t=t.slice(0,hashAt);
+  var qAt=t.indexOf("?");
+  if(qAt>=0){
+    var parts=t.slice(qAt+1).split(/([&;])/), out="";
+    for(var i=0;i<parts.length;i++){
+      var part=parts[i];
+      if(part==="&"||part===";"){ out+=part; continue; }
+      var at=part.indexOf("=");
+      out+=at>0 && sensitiveParamName(part.slice(0,at))
+        ? part.slice(0,at+1)+"•••" : part;
+    }
+    t=t.slice(0,qAt+1)+out;
+  }
+  return t+hash;
 }
 function normalizeBaseUrl(raw, provider){
   var u = String(raw||"").trim().replace(/\s+/g,"").split(/[?#]/)[0];
@@ -1448,16 +1495,26 @@ function thinkingFields(provider, model, level, searchOn){
    capped and anything key-shaped is masked first (0.6.0). Providers
    do echo keys back ("invalid api key sk-..."), and a chat export
    must not carry one because a server was careless. */
+/* Header values are single-line (batch 12, as MCP already was):
+   a key pasted or imported with a newline must not smuggle a
+   second header into any request -- model, search or voice. */
+function cleanHeaderValue(v, max){
+  return String(v==null?"":v).replace(/[\u0000-\u001f\u007f]/g,"")
+    .trim().slice(0, max||8192);
+}
 function redactSecrets(text, max){
   var s = String(text==null?"":text);
-  s = s.replace(/(["'](?:api[_-]?key|x-api-key|x-subscription-token|access[_-]?token|auth[_-]?token|token|secret|password|authorization)["']\s*:\s*["'])[^"']*(["'])/gi,
+  s = s.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+                "[key hidden]")
+       .replace(/(["'][A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|pass(?:word|wd)?|authorization|credential|private[_-]?key|cookie)["']\s*:\s*["'])[^"']*(["'])/gi,
                 "$1[key hidden]$2")
        .replace(/\bBSA[A-Za-z0-9_-]{10,}\b/g,"[key hidden]")
-       .replace(/\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx)[-_A-Za-z0-9]{6,}\b/g,"[key hidden]")
+       .replace(/\b(?:sk-ant|sk-proj|sk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA|ASIA|tvly|pplx|hf|xai|gsk|nvapi|r8)[-_A-Za-z0-9]{6,}\b/g,"[key hidden]")
        .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi,"Bearer [key hidden]")
        .replace(/\bBasic\s+[A-Za-z0-9+/=_-]{8,}/gi,"Basic [key hidden]")
-       .replace(/([?&](?:api[_-]?key|key|token|access[_-]?token|secret|password|auth)=)[^&\s"']+/gi,"$1[key hidden]")
-       .replace(/\b(x-api-key|x-subscription-token|authorization|api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password)(\s*[:=]\s*)["']?[^\s"',;]{4,}/gi,
+       .replace(/(https?:\/\/)[^\/@\s"']+@/gi,"$1[key hidden]@")
+       .replace(/([?&;][A-Za-z0-9%_-]*(?:key|token|secret|pass|auth|credential|signature|session|cookie|sig|jwt)[A-Za-z0-9%_-]*=)[^&;\s"']+/gi,"$1[key hidden]")
+       .replace(/\b([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|pass(?:word|wd)?|authorization|credential|private[_-]?key|cookie|set-cookie))(\s*[:=]\s*)["']?[^\s"',;]{4,}/gi,
                 "$1$2[key hidden]")
        .replace(/\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,"[token hidden]");
   var limit = max>0 ? max : 500;
@@ -3303,10 +3360,10 @@ function buildSearchRequest(service, query){
   if(s.kind==="brave")
     return {method:"GET", stream:false,
       url:"https://api.search.brave.com/res/v1/web/search?count="+SEARCH_MAX_SOURCES+(fresh?"&freshness=pw":"")+"&q="+encodeURIComponent(q),
-      headers:{"Accept":"application/json","X-Subscription-Token":searchKey(s)}, body:""};
+      headers:{"Accept":"application/json","X-Subscription-Token":cleanHeaderValue(searchKey(s))}, body:""};
   if(s.kind==="serper")
     return {method:"POST", stream:false, url:"https://google.serper.dev/search",
-      headers:{"Content-Type":"application/json","X-API-KEY":searchKey(s)},
+      headers:{"Content-Type":"application/json","X-API-KEY":cleanHeaderValue(searchKey(s))},
       body:JSON.stringify(fresh?{q:q, num:SEARCH_MAX_SOURCES, tbs:"qdr:w"}:{q:q, num:SEARCH_MAX_SOURCES})};
   if(s.kind==="searxng"){
     var base = withGuessedScheme(String(s.url||"").trim().split(/[?#]/)[0]
@@ -3318,7 +3375,7 @@ function buildSearchRequest(service, query){
   }
   return {method:"POST", stream:false, url:"https://api.tavily.com/search",
     headers:{"Content-Type":"application/json",
-             "Authorization":"Bearer "+searchKey(s)},
+             "Authorization":"Bearer "+cleanHeaderValue(searchKey(s))},
     body:JSON.stringify(fresh?{query:q, max_results:SEARCH_MAX_SOURCES, search_depth:"basic", include_answer:false, time_range:"week"}:{query:q, max_results:SEARCH_MAX_SOURCES, search_depth:"basic", include_answer:false})};
 }
 /* Result hygiene (0.99.2 audit): providers return the same page
@@ -3558,7 +3615,7 @@ function buildUsageRequest(service){
   var s=service||{};
   if(s.kind!=="tavily" || !searchKey(s)) return null;
   return {method:"GET", stream:false, url:"https://api.tavily.com/usage",
-    headers:{"Accept":"application/json","Authorization":"Bearer "+searchKey(s)}, body:""};
+    headers:{"Accept":"application/json","Authorization":"Bearer "+cleanHeaderValue(searchKey(s))}, body:""};
 }
 function parseTavilyUsage(json){
   if(!json || typeof json!=="object") return null;
@@ -4194,7 +4251,7 @@ function voiceServerConfig(v){
   v = v||{};
   var base = normalizeVoiceServerUrl(v.serverUrl);
   if(!base) return null;
-  var key=String(v.serverKey||"").trim();
+  var key=cleanHeaderValue(v.serverKey);
   var blocked=!!key && cleartextPublicVoice(base);
   return {baseUrl:base, speechUrl:base+"/audio/speech",
     voicesUrl:base+"/audio/voices",
@@ -7517,22 +7574,67 @@ function mergeDbs(current, incoming){
 function importPreviewLines(current, backup, mode){
   var lines = [], d = (backup && backup.data) || {};
   var cur = current || {};
-  function cap(list, fmt){
-    list.slice(0,20).forEach(function(x){ lines.push(fmt(x)); });
-    if(list.length>20) lines.push("…and "+(list.length-20)+" more");
-  }
-  cap(d.connections||[], function(c){
-    return "Connection: "+(c.name||"Unnamed")+" — "+redactUrlCredentials(c.baseUrl||"");
-  });
-  cap(d.plugins||[], function(pl){
-    return "Plugin: "+(pl.name||"Unnamed")+" — "+redactUrlCredentials(pl.url||"")+
-      (pl.enabled===false ? " (off)" : " (on)");
-  });
+  var conns = d.connections||[], plugins = d.plugins||[];
   var inc = (d.settings||{}), mine = (cur.settings||{});
+  /* The preview is the consent screen for a file somebody else may
+     have made (batch 12): nothing security-relevant may hide past
+     the 20-line cap or behind a service name. The default
+     connection/model, every enabled plugin, every cleartext-public
+     endpoint, the search address and the voice server are named
+     outright, however many benign records came first. */
+  function cleartextNote(url, what, hasSecret){
+    if(!cleartextPublicVoice(String(url||"").trim())) return "";
+    return " Warning: "+what+" is plain http to a public host, so "+
+      (hasSecret ? "its key and " : "")+
+      "what you send it would travel unencrypted, readable on the way.";
+  }
+  function connLine(c, label){
+    return label+": "+(c.name||"Unnamed")+" — "+
+      redactUrlCredentials(c.baseUrl||"")+
+      cleartextNote(c.baseUrl, "this connection",
+        !!String(c.apiKey||"").trim());
+  }
+  function pluginLine(pl, label){
+    return label+": "+(pl.name||"Unnamed")+" — "+
+      redactUrlCredentials(pl.url||"")+
+      (pl.enabled===false ? " (off)" : " (on)")+
+      cleartextNote(pl.url, "this plugin",
+        !!String(pl.token||"").trim() ||
+        !!String(pl.headersText||"").trim());
+  }
+  conns.slice(0,20).forEach(function(c){ lines.push(connLine(c,"Connection")); });
+  if(conns.length>20){
+    lines.push("…and "+(conns.length-20)+" more connections");
+    conns.slice(20).forEach(function(c){
+      if(cleartextPublicVoice(String(c.baseUrl||"").trim()) ||
+         (mode==="replace" && inc.defaultConnId && c.id===inc.defaultConnId))
+        lines.push(connLine(c,"Connection (past the list above)"));
+    });
+  }
+  plugins.slice(0,20).forEach(function(pl){ lines.push(pluginLine(pl,"Plugin")); });
+  if(plugins.length>20){
+    lines.push("…and "+(plugins.length-20)+" more plugins");
+    plugins.slice(20).forEach(function(pl){
+      if(pl.enabled!==false ||
+         cleartextPublicVoice(String(pl.url||"").trim()))
+        lines.push(pluginLine(pl,"Plugin (past the list above)"));
+    });
+  }
   var incPhone = inc.phoneAccess||{}, myPhone = mine.phoneAccess||{};
   var phoneOn = Object.keys(incPhone).filter(function(k){
     return incPhone[k]===true; });
   if(mode==="replace"){
+    var defConn = conns.filter(function(c){
+      return inc.defaultConnId && c.id===inc.defaultConnId; })[0] ||
+      conns[0] || null;
+    lines.push(defConn
+      ? "Default connection after replace: "+(defConn.name||"Unnamed")+
+        " — "+redactUrlCredentials(defConn.baseUrl||"")+
+        (inc.defaultModel ? ", model "+inc.defaultModel : "")+
+        ". New chats and the assistant pill will use it."+
+        cleartextNote(defConn.baseUrl, "the default connection",
+          !!String(defConn.apiKey||"").trim())
+      : "Default connection after replace: none in this backup.");
     if(phoneOn.length)
       lines.push("Phone access in this backup is on for: "+
         phoneOn.join(", ")+". It will NOT turn on here — every "+
@@ -7540,10 +7642,24 @@ function importPreviewLines(current, backup, mode){
         "yourself in Settings → Permissions.");
     else lines.push("Phone access: all off in this backup, and "+
       "it stays off here until you turn it on yourself.");
+    var svc = inc.searchService||{};
     lines.push("Web search: "+(inc.webSearch===true?"on":"off")+
       " (here: "+(mine.webSearch===true?"on":"off")+")"+
-      (inc.searchService && inc.searchService.kind
-        ? ", service "+inc.searchService.kind : ""));
+      (svc.kind ? ", service "+svc.kind : "")+
+      (svc.kind==="searxng" && svc.url
+        ? " at "+redactUrlCredentials(svc.url)+
+          cleartextNote(svc.url, "the search server", false) : ""));
+    var vce = inc.voice||{};
+    if(vce.source==="server" && vce.serverUrl)
+      lines.push("Voice: a voice server at "+
+        redactUrlCredentials(vce.serverUrl)+
+        " will speak replies instead of the phone's voice."+
+        cleartextNote(vce.serverUrl, "the voice server",
+          !!String(vce.serverKey||"").trim())+
+        (cleartextPublicVoice(String(vce.serverUrl).trim()) &&
+         String(vce.serverKey||"").trim()
+          ? " Its key will not be sent over plain http." : ""));
+    else lines.push("Voice: the phone's own voice.");
     lines.push("Plugin permissions: "+
       (inc.pluginPermissions==="chat"
         ? "ask once per tool, per chat" : "ask every time")+
@@ -7556,6 +7672,13 @@ function importPreviewLines(current, backup, mode){
       lines.push("Phone access in this backup is on for: "+
         phoneOn.join(", ")+" — merging does not turn it on here.");
   }
+  var asstCount=(d.assistants||[]).length,
+      memCount=(d.memories||[]).length;
+  if(asstCount || memCount)
+    lines.push("Assistants and memories in this backup ("+asstCount+
+      " assistants, "+memCount+" memories) carry instructions the "+
+      "model will follow in future chats. Only import them from a "+
+      "file you trust.");
   if(backup && backup.refusedSecrets)
     lines.push(backup.refusedSecrets+" locked key"+
       (backup.refusedSecrets===1?" was":"s were")+
@@ -8099,7 +8222,8 @@ if(typeof module!=="undefined" && module.exports){
     mergeDbs:mergeDbs, encryptBackup:encryptBackup,
     decryptBackup:decryptBackup, bytesToB64:bytesToB64,
     b64ToBytes:b64ToBytes, BACKUP_FORMAT:BACKUP_FORMAT,
-    redactSecrets:redactSecrets,
+    redactSecrets:redactSecrets,cleanHeaderValue:cleanHeaderValue,
+    sensitiveParamName:sensitiveParamName,
     stripUrlCredentials:stripUrlCredentials,
     urlHasCredentials:urlHasCredentials,
     redactUrlCredentials:redactUrlCredentials,
@@ -8149,7 +8273,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.25";
+var VERSION = "0.99.26";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -8298,6 +8422,12 @@ function syncSecureWindow(){
     var node = document.getElementById(id);
     return node && node.type==="text" && node.value;
   });
+  /* Plugin extra headers (batch 12) are secret text in a textarea
+     that is revealed whenever the section is open -- the same
+     screenshot risk as a shown key, so the same protection. */
+  var headersNode = document.getElementById("pl-headers");
+  if(headersNode && headersNode.value &&
+     headersNode.offsetParent !== null) revealed = true;
   if(revealed!==secureWindowOn){
     secureWindowOn = revealed;
     nativeCall("setSecureWindow", revealed);
@@ -9306,10 +9436,10 @@ function httpRequest(opts){
 }
 function authHeaders(conn, extra){
   var h = {"Content-Type":"application/json", "Accept":"application/json, text/event-stream"};
-  if(conn.apiKey) h["Authorization"] = "Bearer " + conn.apiKey;
+  if(conn.apiKey) h["Authorization"] = "Bearer " + cleanHeaderValue(conn.apiKey);
   if(detectProvider(conn)==="anthropic"){
     h["anthropic-version"] = "2023-06-01";
-    if(conn.apiKey) h["x-api-key"] = conn.apiKey;
+    if(conn.apiKey) h["x-api-key"] = cleanHeaderValue(conn.apiKey);
   }
   if(extra) for(var k in extra) h[k]=extra[k];
   return h;
@@ -12367,10 +12497,16 @@ function checkForUpdates(manual){
   /* Stamped at the start, whatever happens: an offline phone must not
      re-ask GitHub on every open, and a manual check counts for the day. */
   DB.settings.updates.lastCheck = Date.now(); save(); refreshUpdateUi();
+  /* Capped like every other answer (batch 12): a huge or broken
+     release answer must not grow memory unbounded, and a cut-off
+     answer is "couldn't check", never parsed as latest. */
   var req = httpRequest({method:"GET", url:UPDATE_RELEASE_URL, timeoutMs:20000,
+    maxChars:2000000,
     headers:{"Accept":"application/vnd.github+json","User-Agent":"Prizora-Android"}});
   return req.promise.then(function(r){
-    return r.cancelled
+    return r.tooLarge
+      ? {kind:"error", message:"Couldn't check right now — GitHub's answer was too large to read. Try again later."}
+      : r.cancelled
       ? {kind:"error", message:"Couldn't check right now — GitHub took too long to answer. Try again later."}
       : updateCheckOutcome(r.status, r.text, appVersion());
   }, function(){
@@ -14635,7 +14771,7 @@ function renderPluginForm(){
     '<p class="hint">Stored only on this phone, and sent only to this server — never to the model, never to another plugin.</p>'+
     (cleartextKeyWarning(f.url, !!String(f.token||"").trim() || !!String(f.headersText||"").trim())
       ? '<div class="notice err">'+esc(cleartextKeyWarning(f.url, true))+"</div>" : "")+
-    '<details class="think" style="margin-top:16px"'+(f.headersText?" open":"")+'><summary>Advanced: extra headers</summary>'+
+    '<details class="think" id="pl-headers-details" style="margin-top:16px"'+(f.headersText?" open":"")+'><summary>Advanced: extra headers</summary>'+
       '<div class="tin"><textarea class="field" id="pl-headers" rows="3" style="resize:vertical" '+
       'placeholder="X-Api-Key: …&#10;One Name: value per line" autocomplete="off" autocapitalize="off" spellcheck="false">'+
       esc(f.headersText)+"</textarea>"+
@@ -14661,6 +14797,12 @@ function renderPluginForm(){
       '<button class="btn ghost" data-act="plugin-back">Back to plugins</button>'+
     "</div></div></main>";
   if(el("plugin-scroll")) el("plugin-scroll").scrollTop=oldScroll;
+  /* Opening/typing in extra headers reveals secret text (batch 12):
+     keep the screenshot protection in step without a re-render. */
+  var hd=el("pl-headers"), hdet=el("pl-headers-details");
+  if(hd) hd.addEventListener("input", syncSecureWindow);
+  if(hdet) hdet.addEventListener("toggle", syncSecureWindow);
+  syncSecureWindow();
 }
 function persistPluginForm(){ return persistPluginDraft(pluginForm); }
 function persistPluginDraft(f){

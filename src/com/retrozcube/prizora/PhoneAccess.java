@@ -241,7 +241,16 @@ final class PhoneAccess {
                     .getStringSet("kinds",
                             new java.util.HashSet<String>()));
         } catch (Exception e) {
-            return new java.util.HashSet<String>();
+            // Fail closed (batch 12): an unreadable deny list must
+            // not resurrect kinds the user switched off. Every
+            // kind counts as denied until the list reads again;
+            // deny() then records its kind into that full set, and
+            // allow() can only clear the one kind the user just
+            // switched on with a verified save.
+            java.util.Set<String> all =
+                    new java.util.HashSet<String>();
+            for (String kind : PhoneAccessCore.KINDS) all.add(kind);
+            return all;
         }
     }
 
@@ -796,10 +805,16 @@ final class PhoneAccess {
                 }
                 String body = c.getString(1);
                 long date = c.getLong(2);
+                // One-time codes never ride to a model (batch 12,
+                // as notifications already were): "what are my
+                // recent texts" must not hand over a live login
+                // code that happened to be in the inbox.
                 out.append("- ").append(when(date)).append(" from ")
                         .append(from == null ? "unknown" : from)
                         .append(": ")
-                        .append(body == null ? "" : cap(body, 300))
+                        .append(body == null ? ""
+                                : cap(PhoneAccessCore.redactOtp(
+                                        from, body), 300))
                         .append("\n");
                 n++;
             }

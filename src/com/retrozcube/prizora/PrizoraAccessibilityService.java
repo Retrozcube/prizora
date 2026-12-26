@@ -163,7 +163,13 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                 out.append("[Screen text truncated; more is on "
                         + "the screen than shown.]\n");
             }
-            return out.toString().trim();
+            // A live one-time code on screen is not the model's
+            // to receive (batch 12, as with texts/notifications).
+            // Judged over the whole summary: the words and the
+            // digits are often separate lines. Tap-by-words reads
+            // the tree itself and is unaffected.
+            return PhoneAccessCore.redactOtp(label,
+                    out.toString().trim());
         } catch (Exception e) {
             return null;
         } finally {

@@ -195,19 +195,24 @@ final class AssistantSearch {
             r.url = "https://api.search.brave.com/res/v1/web/search?count=" + MAX_SOURCES
                     + (fresh ? "&freshness=pw" : "") + "&q=" + enc(q);
             r.headers.put("Accept", "application/json");
-            r.headers.put("X-Subscription-Token", c.searchKey.trim());
+            r.headers.put("X-Subscription-Token",
+                    AssistantCore.cleanHeaderValue(c.searchKey));
         } else if ("serper".equals(c.searchKind)) {
             r.method = "POST";
             r.url = "https://google.serper.dev/search";
             r.headers.put("Content-Type", "application/json");
-            r.headers.put("X-API-KEY", c.searchKey.trim());
+            r.headers.put("X-API-KEY",
+                    AssistantCore.cleanHeaderValue(c.searchKey));
             Map<String, Object> b = new LinkedHashMap<String, Object>();
             b.put("q", q);
             b.put("num", Long.valueOf(MAX_SOURCES));
             if (fresh) b.put("tbs", "qdr:w");
             r.body = AssistantJson.write(b);
         } else if ("searxng".equals(c.searchKind)) {
-            String base = AssistantCore.orEmpty(c.searchUrl).trim()
+            // Embedded credentials never ride along (batch 12),
+            // with a scheme or without.
+            String base = AssistantCore.stripUrlCredentials(
+                    AssistantCore.orEmpty(c.searchUrl).trim())
                     .split("[?#]")[0].replaceAll("/+$", "");
             if (!base.matches("(?i)^https?://.*")) {
                 String hostPort = base.split("/")[0].toLowerCase(Locale.US)
@@ -245,7 +250,8 @@ final class AssistantSearch {
             r.method = "POST";
             r.url = "https://api.tavily.com/search";
             r.headers.put("Content-Type", "application/json");
-            r.headers.put("Authorization", "Bearer " + c.searchKey.trim());
+            r.headers.put("Authorization", "Bearer "
+                    + AssistantCore.cleanHeaderValue(c.searchKey));
             Map<String, Object> b = new LinkedHashMap<String, Object>();
             b.put("query", q);
             b.put("max_results", Long.valueOf(MAX_SOURCES));

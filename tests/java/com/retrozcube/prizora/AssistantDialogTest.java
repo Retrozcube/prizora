@@ -410,6 +410,21 @@ public class AssistantDialogTest {
         ok(!red.contains("fakevalue123") && !red.contains("BSAfake")
                 && !red.contains("ZmFrZTpmYWtl"),
                 "batch4: Brave/Basic/JSON/header secrets hidden");
+        // Batch 12: redaction breadth + header/URL cleaning parity.
+        String red12 = AssistantCore.redactSecrets(
+                "{\"client_secret\":\"fakevalue123\"} hf_fakevalue123456 "
+                + "https://user:pass@h.example/x?sig=fakevalue123 "
+                + "Cookie: session=fakevalue123", 500);
+        ok(!red12.contains("fakevalue123")
+                && !red12.contains("user:pass"),
+                "batch12: client_secret/hf_/userinfo/cookie hidden");
+        ok("abcX-Evil: 1".equals(
+                AssistantCore.cleanHeaderValue(" abc\r\nX-Evil: 1 ")),
+                "batch12: model key cleaned before header");
+        ok("https://h.example/v1?x=1".equals(
+                AssistantCore.stripUrlCredentials(
+                        "https://user:pass@h.example/v1?client_secret=abc&x=1")),
+                "batch12: pill strips embedded credentials");
         // Batch 4: SSE line cap + accumulate interleave/caps.
         AssistantCore.SseParser flood = new AssistantCore.SseParser();
         flood.push(new String(new char[1100000]).replace('\0', 'x'));

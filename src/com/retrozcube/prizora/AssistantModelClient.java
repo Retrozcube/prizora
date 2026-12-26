@@ -918,13 +918,15 @@ final class AssistantModelClient {
             headers.put("Content-Type", "application/json");
             headers.put("Accept", "application/json");
             if (conn.apiKey != null && conn.apiKey.length() > 0) {
-                headers.put("Authorization", "Bearer " + conn.apiKey);
+                headers.put("Authorization", "Bearer "
+                        + AssistantCore.cleanHeaderValue(conn.apiKey));
             }
             if ("anthropic".equals(
                     AssistantCore.detectProvider(conn, chat.model))) {
                 headers.put("anthropic-version", "2023-06-01");
                 if (conn.apiKey != null && conn.apiKey.length() > 0) {
-                    headers.put("x-api-key", conn.apiKey);
+                    headers.put("x-api-key",
+                        AssistantCore.cleanHeaderValue(conn.apiKey));
                 }
             }
             HttpRedirects.Listener wire = new HttpRedirects.Listener() {

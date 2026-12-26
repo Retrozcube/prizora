@@ -98,7 +98,7 @@ final class VoiceServerCore {
                          String voice, double speed) {
         Config c = new Config();
         c.baseUrl = normalizeBaseUrl(url);
-        c.apiKey = apiKey == null ? "" : apiKey.trim();
+        c.apiKey = AssistantCore.cleanHeaderValue(apiKey);
         c.model = model == null || model.trim().length() == 0
                 ? "kokoro" : model.trim();
         c.voice = voice == null || voice.trim().length() == 0
@@ -127,6 +127,10 @@ final class VoiceServerCore {
             }
         }
         u = u.substring(0, cut);
+        // Embedded credentials are secrets, not part of the
+        // address (batch 12, mirroring the app): userinfo must
+        // not ride to the server or into a stored copy.
+        u = u.replaceFirst("(?i)^(https?://)[^/@]+@", "$1");
         if (u.length() == 0) {
             return "";
         }

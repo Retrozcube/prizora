@@ -1,5 +1,43 @@
 # Prizora changelog
 
+## 0.99.26 (versionCode 85)
+Deep-audit batch 12: security re-audit end to end -- malicious
+model output, malicious backup, malicious MCP/search/plugin
+server, malicious file, network attacker, other apps -- and
+whether the recent fixes compose. The import preview is the
+consent screen for a file somebody else may have made, so
+nothing security-relevant hides past its 20-line cap any more:
+the default connection and model after a replace, every enabled
+plugin, every plain-http-to-a-public-host endpoint, the search
+server address and the voice server are named outright, with
+cleartext warnings, and assistants/memories are flagged as
+instructions the model will follow. Sensitive address parameters
+are recognised however spelled (client_secret, accessToken,
+sig, api%5fkey, semicolon-separated) in backup stripping,
+previews and cross-server redirects alike, and embedded
+credentials are stripped by the pill, search and voice paths
+themselves, not only by the app's migration. Every key that
+becomes a header -- model, search, voice, as MCP already did --
+is single-line cleaned, so a pasted or imported newline cannot
+smuggle a second header. Error redaction now also hides
+client_secret-style labels, more key shapes, URL userinfo,
+cookies and private-key blocks. The main page carries a
+Content-Security-Policy (no remote images, objects, workers,
+form targets or base moves) and its navigation is exact-page
+plus http/https/mailto only, so a rendered link cannot fire an
+arbitrary app intent. The update check is size-capped like
+every other answer. Phone access fails closed if its deny list
+cannot be read, one-time codes are redacted from texts and
+screen summaries as they already were from notifications,
+plugin extra headers get the same screenshot protection as a
+shown key, and pill/preview copies are marked sensitive like
+the main app's. Known limits stay as they were: a preview page
+may still fetch public http(s) (a public name resolving to a
+private address is not DNS-checked), and a model/plugin key
+typed for a public plain-http address is warned about, then
+sent if the user goes ahead.
+2722 checks.
+
 ## 0.99.25 (versionCode 84)
 Deep-audit batch 11: battery and performance, memory leaks,
 network efficiency, startup, large-chat rendering, scrolling,

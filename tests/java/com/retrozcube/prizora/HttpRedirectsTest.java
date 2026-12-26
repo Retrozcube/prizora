@@ -210,6 +210,19 @@ public class HttpRedirectsTest {
                 && !away.path.contains("fakevalue123")
                 && away.path.contains("read_only=true"),
                 "sensitive query token stripped cross-server, plain params kept");
+        // Batch 12: credential spellings and semicolon separators.
+        ok(HttpRedirects.sensitiveParamName("client_secret")
+                && HttpRedirects.sensitiveParamName("accessToken")
+                && HttpRedirects.sensitiveParamName("api%5fkey")
+                && HttpRedirects.sensitiveParamName("sig")
+                && !HttpRedirects.sensitiveParamName("read_only"),
+                "batch12: sensitive names however spelled");
+        String cleaned = HttpRedirects.withoutSensitiveQuery(new java.net.URL(
+                "https://other.example/landed?read_only=true"
+                + ";client_secret=abc&accessToken=def&x=1")).toString();
+        ok(cleaned.contains("read_only=true") && cleaned.contains("x=1")
+                && !cleaned.contains("abc") && !cleaned.contains("def"),
+                "batch12: semicolon/variant secrets stripped cross-server");
 
         /* Cross-server POST: refused whole, body included */
         otherBefore = other.size();

@@ -270,6 +270,12 @@ public class PhoneAccessTest {
         ok(!PhoneAccessCore.redactOtp("Messages",
                 "Your code is 123456").contains("123456"),
                 "stored OTP digits redacted on read");
+        // Batch 12: the same rule over an SMS body / screen summary.
+        ok(!PhoneAccessCore.redactOtp("Bank",
+                "123456 is your verification code").contains("123456")
+                && PhoneAccessCore.redactOtp("Sam",
+                        "meet at 123456 street").contains("123456"),
+                "batch12: SMS/screen codes hidden, addresses kept");
 
         // Batch 6: inbox-style notification lines beat the summary.
         ok(PhoneAccessCore.notificationText("5 new messages",
