@@ -1,5 +1,47 @@
 # Prizora changelog
 
+## 0.99.39 (versionCode 98)
+Deep-audit batch 25, the final sweep: every remaining known
+risk from batches 14-24 verified either fixed or documented,
+and docs/changelog completeness. The consolidated list now
+lives in docs/KNOWN_LIMITS.md -- what still needs a real
+phone (the audit builds, a live voice server, extreme text
+sizes), what waits on a decision (licence, Play Store and
+its targetSdk/bundle/self-update/declaration gaps, hosting
+the privacy draft, obfuscation, the single signing key),
+and the known gaps said plainly (Azure api-version, the
+Anthropic 8192-token cap, capability name-guessing, prompt
+limits, the phone-clock Now line, the plugin tool budget,
+preview DNS, plain-http keys, future-field and downgrade
+drops, size-only save verification, no automatic backup,
+the keystore fallback, renderer-recovery interruption, the
+waiting-file reclaim exception, ack-means-accepted, context
+estimates, and what seeded tests and static proof cannot
+prove). Real finds, all fixed: README and in-app preview
+copy claimed the local network was simply blocked, hiding
+the batch 26 gap that a public name resolving to a private
+address is not DNS-checked -- qualified in the app, README
+and privacy doc; README never mentioned the keystore-
+failure fallback, the Azure gap, the Anthropic cap,
+capability guessing, the tool budget (now also in the app's
+plugin honest-limits copy), the waiting-file exception,
+downgrade field drops, or that a plain-http public key is
+warned about then sent; its build-from-source list omitted
+docs/OBFUSCATION.md. Verified complete: changelog newest-
+first with consecutive versionCodes 1-98 and no silent gap,
+every relative doc link resolves, manifest/page/changelog
+versions agree, every manifest permission and endpoint host
+still in the privacy inventory (re-checked against this
+version, as were the Play and obfuscation docs), settings
+paths and numeric claims (templates, file/source caps,
+phone-access limits, bridge-method count) match the code,
+and no TODOs anywhere. Honest limits: this batch documents
+risks, it does not retire them -- the phone pass and the
+decisions above are still outstanding, and the screenshots
+still show an older version, labelled as such. 3097 checks.
+Same signing key, additive data only. Not yet verified on
+a phone.
+
 ## 0.99.38 (versionCode 97)
 Deep-audit batch 24: chaos/fault injection (random failures at
 every bridge call), partial writes, and clock/timezone fuzz.

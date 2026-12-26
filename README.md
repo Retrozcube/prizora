@@ -87,9 +87,11 @@ provider you chose for it, and there is no Prizora server in between.
   when the model forgot to label it, HTML+CSS+JS replies combined into
   one page, JS with its console output, CSS, SVG and markdown. The
   preview is sealed from Prizora, not from the public internet (no bridge,
-  no keys or app storage, no local network, and WebSockets/WebRTC off;
-  public scripts, images and fetch can still load, so preview code can talk
-  to public servers), shows console errors, and can drop an error back into the chat for the
+  no keys or app storage, addresses naming your phone, home network or
+  Tailscale blocked — a public name is not DNS-checked, so one that
+  secretly points at a private address is a known gap — and
+  WebSockets/WebRTC off; public scripts, images and fetch can still load,
+  so preview code can talk to public servers), shows console errors, and can drop an error back into the chat for the
   model to fix — for you to review and send, never auto-sent.
 - **Plugins & MCP tools, with your permission.** Give the AI live
   documentation (Context7, Cloudflare, Astro), any public GitHub repo
@@ -149,6 +151,11 @@ battery saving can stop both.
 Built in: **OpenAI · Anthropic · Google Gemini · OpenRouter · DeepSeek ·
 Remote Unsloth · llama.cpp · Ollama** — plus **Add your own provider**
 for any OpenAI-compatible API (vLLM, SGLang, Z.ai, and friends).
+One exception: Azure-style addresses that need an `api-version` query
+parameter are not supported yet. Anthropic replies are capped under an
+8192-token budget, so a very long answer can cut off and offer Continue,
+and where a server does not report vision/tools/thinking support,
+Prizora guesses from the model name and can guess wrong.
 
 Connections are detected sensibly, too: add your Unsloth server as a
 custom provider and, when its key or model names give it away
@@ -223,7 +230,9 @@ tool *does* without changing its description between discoveries (the
 token you gave it is still the real boundary), annotations are the
 server's claim rather than something Prizora can verify, and a preview
 that needs a live WebSocket or WebRTC will not connect in the sealed
-screen.
+screen. Tool definitions share a size budget (12k characters each, 64k
+for the offered set), so with many large plugins a wanted tool can be
+left out until unused ones are switched off.
 
 ## Sharing, PDFs and file attachments
 
@@ -236,7 +245,9 @@ question, and send it yourself. If Prizora was already open mid-chat,
 that chat keeps its draft and anything staged in it — a share never
 destroys what you were typing. Staged photos and files are kept
 with their chat, so they are still in the composer after the app
-restarts, exactly like the draft beside them. Replies can be shared back out, and
+restarts, exactly like the draft beside them. (A file still waiting on
+its big-or-scanned choice when Android reclaims the app is the one
+exception; it is not kept.) Replies can be shared back out, and
 whole chats export as markdown. Long-pressing the app icon offers
 **Live talk** and **New chat**, and Settings → Share & shortcuts can
 ask your launcher to pin either one to the home screen.
@@ -405,6 +416,12 @@ service you set up.
 - Code previews are sealed from Prizora but not from the internet:
   public scripts, images and fetch in previewed code can load, so
   those servers see your IP address and whatever the code sends.
+  Addresses naming your phone, home network or Tailscale are blocked,
+  but a public name is not DNS-checked.
+- A key typed for a plain-http public address is warned about, then
+  sent if you go ahead; the voice-server key is never sent that way.
+  Plain http to your own home or Tailscale address is the normal
+  local setup.
 - Cloud backup of app data is disabled, and so is device-to-device
   transfer, so keys move only in a backup file you export yourself
   (below) — and Prizora never sees that file.
@@ -422,7 +439,9 @@ assistants, plugins, memory and settings — not in a single browser
 value with a few-megabyte ceiling. Every save is atomic and keeps the
 previous copy of each file, unchanged chats are not rewritten, and if
 a save ever fails (a full phone, say) a banner stays on screen until
-one really lands. Nothing is ever lost quietly. Updating from an older
+one really lands, so a failed save is never lost quietly. Ordinary
+writes verify the landed size rather than a content hash; exact
+readback guards the places where an old copy is dropped. Updating from an older
 version moves your chats automatically, proves the files read back as
 the same data with every photo present, and keeps the old copy
 untouched until you delete it yourself.
@@ -452,11 +471,20 @@ themselves live in Android's private app storage rather than under
 this encryption. There is no fingerprint gate on the key, on
 purpose, so the assistant still answers when summoned; your phone's
 lock is the gate, so keep a good one on it. Settings → Privacy &
-about says which kind of keystore your phone actually gave Prizora.
+about says which kind of keystore your phone actually gave Prizora —
+including the fallback if a phone's keystore will not work at all,
+where keys stay unencrypted in private storage rather than being lost.
 
 Honest limits: there is no automatic or cloud backup — if the phone is
 gone and you never exported, the chats are gone with it. A very large
-backup is one large JSON file, photos included.
+backup is one large JSON file, photos included. Opening a backup in an
+older Prizora can drop fields that version does not understand —
+anything whose name looks like a secret, and unknown setting values —
+rather than guessing at them.
+
+The full list of what is known not to work, what still needs a real
+phone to prove, and what is waiting on a decision is in
+[docs/KNOWN_LIMITS.md](docs/KNOWN_LIMITS.md).
 
 Prizora is an independent app. Provider and model names and marks are
 used only to identify the services you connect to; no provider
@@ -523,9 +551,11 @@ no third-party libraries — only the Android framework and the JDK:
 - `tests/prizora.test.js` — test suite (`node tests/prizora.test.js`;
   it also compiles and runs the Java tests in `tests/java/`)
 - `build.sh` — aapt2 → javac → d8 → zipalign → apksigner
+- `docs/KNOWN_LIMITS.md` — remaining risks, gaps and open decisions
 - `docs/PLAY_READINESS.md` — what a Play Store release would still need
 - `docs/PRIVACY_AND_DATA_SAFETY.md` — privacy-policy draft, data-safety
   answers, and the network inventory they were written from
+- `docs/OBFUSCATION.md` — why the sideload build is not obfuscated
 
 You need Node (for the tests), a JDK 17 and the Android SDK
 (platform 34, build-tools 34.0.0) under `toolchain/` (not included

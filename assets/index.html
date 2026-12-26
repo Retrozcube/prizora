@@ -9531,7 +9531,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.38";
+var VERSION = "0.99.39";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -15561,7 +15561,7 @@ function renderSettingsSection(id){
     '<p class="small" style="margin:0 0 10px"><b>Plugins:</b> adding or refreshing an MCP server contacts it — with its own token and no other, and Prizora\'s name and version — to list its tools. After that it sees only the tool calls you approved. What it returns goes to the model you are chatting with, so a plugin reading private things is only as private as that model. No tool runs without your yes — and if you soften that to once per tool per chat in Plugins, that one yes is the one that counts.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Files:</b> a PDF or document you attach or share is turned into text on this phone — nothing is uploaded to read it, and the original is not kept. That text then goes to the model you send it to, with every message in that chat, exactly like words you typed. A private document belongs on a model you trust; your own computer counts.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Web search:</b> off until you switch it on. Your provider\'s own search runs on that provider; a search service you set up receives the search query, which for a follow-up is rewritten using the conversation so it stands on its own — treat the query as something that service sees. Opening Settings → Web search also asks Tavily for your usage, with your Tavily key, if that is the service you chose. Prizora runs no search server and sees none of it.</p>'+
-    '<p class="small" style="margin:0 0 10px"><b>Code previews:</b> previewing HTML a model wrote runs it sealed from Prizora — no keys, chats or storage, and your phone, home network and Tailscale are blocked — but not from the internet: public scripts, images and fetch in that code can still load, so the servers they name see your IP address and whatever the code sends them. Only preview code you are happy to let talk to the public internet.</p>'+
+    '<p class="small" style="margin:0 0 10px"><b>Code previews:</b> previewing HTML a model wrote runs it sealed from Prizora — no keys, chats or storage, and addresses naming your phone, home network or Tailscale are blocked (a public name is not DNS-checked, so one that secretly points at a private address is a known gap) — but not from the internet: public scripts, images and fetch in that code can still load, so the servers they name see your IP address and whatever the code sends them. Only preview code you are happy to let talk to the public internet.</p>'+
     '<p class="small" style="margin:0"><b>Everywhere:</b> any server you connect to — model, search, plugin or voice — sees your IP address and when you connected, as with any app. Prizora sends a plain app name, never your phone model or a device id. Plain http to a public host is not encrypted; Prizora warns where a key would travel that way, and a voice key is never sent over it.</p></div>'+
     setGroup("About")+
     '<div class="card small">Prizora '+esc(appVersion())+" — one app, every AI model. Bring your own model: "+
@@ -16359,7 +16359,7 @@ function renderPlugins(){
     "a permission sheet mid-sentence would wreck live talk. Services that need a browser sign-in (OAuth) "+
     "are not supported yet. Servers that only speak stdio, or the older HTTP+SSE transport, cannot run on the "+
     "phone. And the model has to be able to call tools: coding models like Qwen usually do it best, small "+
-    "chat models may ignore plugins or fumble them. Tokens stay on this phone and go only to their own server — a redirect to a different server carries no key, session or arguments. One reply gets at most 16 plugin calls and about 96,000 characters of results. Stop asks the server to cancel too, but it cannot take back a call that already finished there, and a server can change what a tool does without changing its description between discoveries: the token you gave it is still the real boundary.", "Honest limits"));
+    "chat models may ignore plugins or fumble them. Tokens stay on this phone and go only to their own server — a redirect to a different server carries no key, session or arguments. One reply gets at most 16 plugin calls and about 96,000 characters of results, and tool definitions share a size budget, so with many large plugins a wanted tool can be left out until unused ones are switched off. Stop asks the server to cancel too, but it cannot take back a call that already finished there, and a server can change what a tool does without changing its description between discoveries: the token you gave it is still the real boundary.", "Honest limits"));
   var f=el("plugin-search");
   if(f) f.addEventListener("input", (e)=>{
     if(e && e.isComposing) return;
@@ -17295,7 +17295,7 @@ function renderOverlay(){
   }
   if(k==="preview"){
     $ov.innerHTML = sheet("Preview",
-      '<p class="small" style="margin:0 4px 10px">Sealed from Prizora — this code can\'t reach your keys, chats or storage — but not from the internet: public scripts, images and fetch can still load, so code you preview can talk to public servers. In the Android app previews open in a separate bridge-free screen, and your phone, home network and Tailscale stay blocked.</p>'+
+      '<p class="small" style="margin:0 4px 10px">Sealed from Prizora — this code can\'t reach your keys, chats or storage — but not from the internet: public scripts, images and fetch can still load, so code you preview can talk to public servers. In the Android app previews open in a separate bridge-free screen, and addresses naming your phone, home network and Tailscale stay blocked; a public name is not DNS-checked, so one that secretly points at a private address is a known gap.</p>'+
       '<iframe class="previewframe" id="preview-frame" sandbox="allow-scripts" title="Code preview"></iframe>'+
       '<div class="btnrow" style="margin-top:14px"><button class="btn" data-act="preview-reload">Run again</button>'+
       '<button class="btn" data-act="close-overlay">Close</button></div>');

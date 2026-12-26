@@ -4976,8 +4976,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="97"/.test(manifest) && /versionName="0\.99\.38"/.test(manifest),
-     "0.99.38, versionCode 97");
+  ok(/versionCode="98"/.test(manifest) && /versionName="0\.99\.39"/.test(manifest),
+     "0.99.39, versionCode 98");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -11882,6 +11882,89 @@ console.log("batch18 pure: native shapes, capability, error dialects");
     path.join(javaDir24, "AppActionCore.java"), "utf8");
   ok(/now < b\.issuedAt/.test(core24),
      "batch24 java: a binding from the future is refused");
+}
+
+/* Batch 25: final sweep -- remaining known risks from every
+   batch either fixed or documented, docs/changelog complete.
+   Finds pinned here: README and in-app preview copy claimed
+   the local network was simply blocked, hiding the batch 26
+   DNS gap (a public name resolving to a private address is
+   not checked); README never mentioned the keystore-failure
+   fallback, the Azure api-version gap, the Anthropic reply
+   cap, capability name-guessing, the plugin tool budget, the
+   waiting-file reclaim exception, or downgrade field drops;
+   and its build-from-source list omitted docs/OBFUSCATION.md.
+   docs/KNOWN_LIMITS.md now carries the consolidated list. */
+{
+  const read25 = f => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+  const readme25 = read25("README.md");
+  const limits25 = read25("docs/KNOWN_LIMITS.md");
+  const privacy25 = read25("docs/PRIVACY_AND_DATA_SAFETY.md");
+  ok(/not DNS-checked/.test(html) && /not DNS-checked/.test(readme25) &&
+     /not DNS-checked/.test(privacy25) &&
+     !/no local network/.test(readme25),
+     "batch25: preview DNS gap said in app, README and privacy doc");
+  ok(/tool definitions share a size budget/.test(html) &&
+     /12k characters each, 64k/.test(readme25),
+     "batch25: plugin tool budget disclosed in app and README");
+  ok(/api-version/.test(readme25) && /8192-token/.test(readme25) &&
+     /guesses from the model name/.test(readme25),
+     "batch25: Azure gap, Anthropic cap, capability guess in README");
+  ok(/keystore will not work/.test(readme25) &&
+     /big-or-scanned choice/.test(readme25) &&
+     /older Prizora can drop fields/.test(readme25) &&
+     /plain-http public address is warned about/.test(readme25),
+     "batch25: keystore fallback, waiting file, downgrade, http key in README");
+  ["KNOWN_LIMITS", "PLAY_READINESS", "PRIVACY_AND_DATA_SAFETY",
+   "OBFUSCATION"].forEach(d => {
+    ok(readme25.includes("docs/" + d + ".md"),
+       "batch25: README links docs/" + d + ".md");
+  });
+  ["not phone-verified", "Licence", "targetSdk 34", "api-version",
+   "8192", "not DNS-checked", "looks like a secret",
+   "same-length corruption", "No automatic backup",
+   "Renderer recovery", "seeded and deterministic",
+   "demo data"].forEach(s => {
+    ok(limits25.includes(s),
+       "batch25: known-limits list covers \"" + s + "\"");
+  });
+  /* Every relative link in the docs resolves. */
+  const docFiles25 = ["README.md", "CHANGELOG.md",
+    "docs/KNOWN_LIMITS.md", "docs/PLAY_READINESS.md",
+    "docs/PRIVACY_AND_DATA_SAFETY.md", "docs/OBFUSCATION.md"];
+  let broken25 = [];
+  docFiles25.forEach(f => {
+    const dir = path.dirname(path.join(__dirname, "..", f));
+    [...read25(f).matchAll(/\]\(([^)]+)\)|src="([^"]+)"/g)]
+      .map(m => m[1] || m[2])
+      .filter(u => u && !/^(https?:|#|mailto:)/.test(u))
+      .forEach(u => {
+        if (!fs.existsSync(path.join(dir, u.split("#")[0])))
+          broken25.push(f + " -> " + u);
+      });
+  });
+  ok(broken25.length === 0,
+     "batch25: every relative doc link resolves (" +
+     broken25.join(", ") + ")");
+  /* Changelog completeness: newest first, versionCodes
+     consecutive with no silent gap, top entry is this build. */
+  const heads25 = [...read25("CHANGELOG.md")
+    .matchAll(/^## (?:V\d \()?(\d+\.\d+\.\d+)(?:, | \()versionCode (\d+)/gm)]
+    .map(m => [m[1], +m[2]]);
+  ok(heads25.length > 90 &&
+     heads25.every((h, i) => i === 0 || heads25[i - 1][1] === h[1] + 1) &&
+     heads25[heads25.length - 1][1] === 1,
+     "batch25: changelog versionCodes consecutive, newest first");
+  const manifest25 = read25("AndroidManifest.xml");
+  const version25 = /android:versionName="([^"]+)"/.exec(manifest25)[1];
+  const code25 = +/android:versionCode="(\d+)"/.exec(manifest25)[1];
+  ok(heads25[0][0] === version25 && heads25[0][1] === code25 &&
+     html.includes('var VERSION = "' + version25 + '"'),
+     "batch25: manifest, page VERSION and changelog top agree");
+  ok(/re-checked in the batch 25/.test(privacy25) &&
+     /re-checked batch 25/.test(read25("docs/PLAY_READINESS.md")) &&
+     /re-affirmed in the batch 25/.test(read25("docs/OBFUSCATION.md")),
+     "batch25: privacy, Play and obfuscation docs re-checked");
 }
 
 clearInterval(watchdog);

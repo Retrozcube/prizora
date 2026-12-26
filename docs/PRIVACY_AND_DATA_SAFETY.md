@@ -1,6 +1,8 @@
 # Prizora privacy policy draft, data-safety answers, and network inventory
 
-Audit batch 22, 2026-12-25, against Prizora 0.99.36. This is the
+Audit batch 22, 2026-12-25, against Prizora 0.99.36;
+re-checked in the batch 25 final sweep against 0.99.39
+(no endpoint or permission changed in between). This is the
 working draft a Play listing (or any store) would need, written
 from the code, plus the inventory it was written from so the next
 audit can re-check it line by line.
@@ -136,9 +138,11 @@ reach your own computer.
   address and the app name. An update you tap to download comes
   from GitHub, and Android confirms every install.
 - **Code previews.** Previewing HTML a model wrote runs it
-  sealed from Prizora (no keys, chats or storage; your phone,
-  home network and Tailscale are blocked) but not from the
-  internet: public scripts, images and fetch in that code can
+  sealed from Prizora (no keys, chats or storage; addresses
+  naming your phone, home network or Tailscale are blocked,
+  but a public name is not DNS-checked, so one that secretly
+  resolves to a private address is a known gap) but not from
+  the internet: public scripts, images and fetch in that code can
   load, and those servers see your IP address and whatever the
   code sends them.
 - **Other apps, only when you tap.** Action cards (calendar,
@@ -290,7 +294,9 @@ carried to a different server because the first one said so.
   fonts, APIs), with a frozen generic user agent (batch 22),
   third-party cookies refused, no DOM storage/databases/cache,
   WebSockets/WebRTC off, and phone/LAN/link-local/Tailscale
-  addresses blocked by the request filter. Top-frame navigation
+  addresses blocked by name and IP literal in the request
+  filter (public names are not DNS-resolved; see the known
+  gap above and `docs/KNOWN_LIMITS.md`). Top-frame navigation
   away is refused.
 - **Intents on tap:** browser (links), calendar/maps/SMS
   draft/dialer/clock/launcher (action cards), share sheet,
