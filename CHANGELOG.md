@@ -1,5 +1,31 @@
 # Prizora changelog
 
+## 0.99.27 (versionCode 86)
+Deep-audit batch 13: end-to-end journeys, driven through the
+real UI -- first run to connect to chat to search to export to
+backup to restore, the pill, voice, and error recovery (server
+down mid-stream, wrong key, missing model, offline). Two real
+journey breaks fixed. Restoring a backup by merge -- the
+default -- onto a fresh phone left the imported chats in the
+drawer, new chats with no connection, and the empty first chat
+in front: merge now adopts the backup's default connection and
+model and its active chat where this phone has nothing of its
+own to keep, and the import preview names that adoption before
+it happens; a phone with a real default or a real chat keeps
+both, exactly as merge always promised. And model-list work in
+the connection form was not a draft: fetching models against an
+edited-but-unsaved address, or curating the list there, rewrote
+the saved connection even when the user backed out without
+saving, so the picker remembered another server's models for
+the old address. Fetching and curating in the form now stay in
+the form until Save adopts them (a draft fetched list also
+survives going offline before Save). The journeys themselves
+are now driven tests: wrong key at setup and at chat, missing
+model, offline, search down and back, mid-stream drop with the
+partial kept, voice failure and recovery inside one call, pill
+adoption, and the full restore round trip.
+2757 checks.
+
 ## 0.99.26 (versionCode 85)
 Deep-audit batch 12: security re-audit end to end -- malicious
 model output, malicious backup, malicious MCP/search/plugin

@@ -4867,8 +4867,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="85"/.test(manifest) && /versionName="0\.99\.26"/.test(manifest),
-     "0.99.26, versionCode 85");
+  ok(/versionCode="86"/.test(manifest) && /versionName="0\.99\.27"/.test(manifest),
+     "0.99.27, versionCode 86");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -8862,6 +8862,426 @@ console.log("batch 12 security re-audit");
   ok(/Fail closed \(batch 12\)/.test(phone12)
      && /redactOtp\(\s*from, body\)/.test(phone12),
      "batch12: deny list fails closed, SMS codes redacted");
+}
+
+console.log("batch 13 end-to-end journeys");
+{
+  /* Driven journeys, not unit fragments: the real app in the
+     minimal DOM, a simulated native bridge, and servers that
+     misbehave the way real ones do. Each journey starts where a
+     user starts and ends where they would notice. */
+  const make13=(seed,responder,perms)=>{
+    const store=new Map();
+    if(seed!==undefined) store.set("prizora.v1",JSON.stringify(seed));
+    ["app","overlay","toast","updatebar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const reqs=[],files=[],shares=[],tts=[],speech=[]; let ctx=null;
+    const native={
+      request(id,method,url,headersJson,body,stream){
+        const req={id,method,url,headers:JSON.parse(headersJson),
+                   body:body?JSON.parse(body):null,stream};
+        reqs.push(req);
+        const r=responder(req)||{status:200,chunks:[sse("ok"),"data: [DONE]\n"]};
+        if(r.hang) return;
+        setTimeout(()=>{ ctx.window.__prizoraEvent(id,"status",
+            b64(JSON.stringify({status:r.status,headers:r.headers||{}})));
+          (r.chunks||[]).forEach(c=>ctx.window.__prizoraEvent(id,"data",b64(c)));
+          if(r.error) ctx.window.__prizoraEvent(id,"error",b64(r.error));
+          else ctx.window.__prizoraEvent(id,"end",b64("")); }, r.delay||5);
+      },
+      cancel(){}, appVersion:()=>"0.99.27", copyText:()=>true,
+      previewHtml:()=>true,
+      hasPermission:n=>!perms||perms[n]!==false,
+      requestPermission:n=>setTimeout(()=>ctx.window.__prizoraNativeEvent(
+        "permission","result",b64(JSON.stringify(
+          {name:n,granted:!perms||perms[n]!==false}))),1),
+      speechStart:s=>{ speech.push(["start",s]);
+        ctx.window.__prizoraNativeEvent("speech","ready",b64("{}")); },
+      speechStop:()=>speech.push(["stop"]),
+      speechCancel:()=>speech.push(["cancel"]),
+      ttsInit:()=>setTimeout(()=>ctx.window.__prizoraNativeEvent("tts",
+        "voices",b64(JSON.stringify({ready:true,voices:[
+          {name:"en-us-x",label:"English (US)",locale:"en-US",
+           network:false}]}))),1),
+      ttsSpeak:(id,text,rate,v)=>tts.push({id,text,rate,v}),
+      ttsStop:()=>{}, keepAwake:()=>{},
+      shareText:(t,x)=>shares.push({t,x}),
+      saveTextFile:(filename,mime,text)=>{ files.push({filename,mime,text});
+        setTimeout(()=>ctx.window.__prizoraNativeEvent(
+          "file","saved",b64("{}")),1); },
+      exportFile:(kind,action,title,md,id)=>{
+        files.push({filename:"export."+kind,mime:kind,text:md,action});
+        setTimeout(()=>ctx.window.__prizoraNativeEvent("file","saved",
+          b64(JSON.stringify({id,name:"export."+kind}))),1); },
+      notify:()=>{}, setSecureWindow:()=>{},
+      phoneStatus:()=>JSON.stringify({calendar:false,contacts:false,
+        location:false,photos:true,notifications:false,sms:false,
+        calllog:false,usage:false,accessibility:false}),
+      phoneRequest:()=>{},
+      phoneContext:()=>JSON.stringify({text:"",shared:[]})
+    };
+    ctx=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,
+      TextDecoder,TextEncoder,URL,crypto:globalThis.crypto,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store.has(k)?store.get(k):null,
+        setItem:(k,v)=>store.set(k,String(v)),
+        removeItem:k=>store.delete(k)},
+      navigator:{mediaDevices:{getUserMedia:async()=>(
+        {getTracks:()=>[{stop(){}}]})}},
+      Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx.window=ctx; ctx.window.PrizoraNative=native;
+    ctx.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx,{filename:"index.html"});
+    const waitFor=async(fn,what)=>{
+      for(let i=0;i<400;i++){ if(fn()) return; await sleep(10); }
+      throw new Error("batch13 timed out: "+what); };
+    return {ctx,reqs,files,shares,tts,speech,waitFor,
+      db:()=>JSON.parse(store.get("prizora.v1")),
+      app:()=>registry.get("app").innerHTML,
+      ov:()=>registry.get("overlay").innerHTML,
+      toast:()=>registry.get("toast").textContent,
+      chat:function(){ const d=this.db();
+        return d.chats.find(c=>c.id===d.activeChatId)||d.chats[0]; },
+      last:function(){ const c=this.chat();
+        return c.messages[c.messages.length-1]; },
+      send:async text=>{ registry.get("composer").value=text;
+        fire("composer","input"); click({"data-act":"send"}); },
+      ev:(ch,type,obj)=>ctx.window.__prizoraNativeEvent(
+        ch,type,b64(JSON.stringify(obj||{})))};
+  };
+  const seed13=(chatExtra,settingsExtra)=>({
+    connections:[{id:"c1",provider:"custom",name:"My server",
+      baseUrl:"https://example.ts.net/v1",apiKey:"k1",
+      knownModels:["m-example"]}],
+    chats:[Object.assign({id:"chat1",title:"Chat",connId:"c1",
+      model:"m-example",messages:[],thinking:null,fast:false,
+      search:false,created:1,updated:2},chatExtra||{})],
+    memories:[],activeChatId:"chat1",skippedSetup:true,
+    settings:Object.assign({thinking:"medium",defaultConnId:"c1",
+      defaultModel:"m-example",searchOnByDefaultMigrated:true,
+      searchOffByDefaultMigrated:true,updates:{autoCheck:false}},
+      settingsExtra||{})});
+
+  /* Journey 1: first run -> wrong key -> fix -> connect -> chat
+     -> search -> export -> backup -> restore on a fresh phone
+     -> paste the key the keyless backup left out -> chat again. */
+  let keyOk13=false;
+  const J1=make13(undefined,req=>{
+    if(req.url.endsWith("/models"))
+      return keyOk13
+        ? {status:200,chunks:[JSON.stringify(
+            {data:[{id:"m-example"},{id:"m-two"}]})]}
+        : {status:401,chunks:[JSON.stringify(
+            {error:{message:"invalid api key"}})]};
+    if(req.url.includes("api.tavily.com"))
+      return {status:200,chunks:[JSON.stringify({results:[
+        {title:"Story",url:"https://example.com/s",
+         content:"It happened today."}]})]};
+    return {status:200,chunks:[sse("Hello from the model."),
+      "data: [DONE]\n"]};
+  });
+  ok(J1.app().includes("Add your first connection"),
+     "batch13: first run opens on welcome");
+  click({"data-act":"add-conn","data-from":"welcome"});
+  click({"data-act":"pick-provider","data-id":"custom"});
+  registry.get("f-provider").value="custom";
+  registry.get("f-name").value="My server";
+  registry.get("f-url").value="https://example.ts.net/v1";
+  registry.get("f-key").value="wrong-key";
+  click({"data-act":"test-conn"}); await sleep(90);
+  ok(/API key was not accepted/.test(J1.app()),
+     "batch13: wrong key at setup is plain, before saving");
+  keyOk13=true; registry.get("f-key").value="k1";
+  click({"data-act":"test-conn"}); await sleep(90);
+  ok(/It works\. 2 models/.test(J1.app()),
+     "batch13: fixed key tests clean");
+  click({"data-act":"save-conn"}); await sleep(90);
+  ok(J1.ov().includes("m-example"),
+     "batch13: save lands in the model picker");
+  click({"data-act":"pick-model",
+         "data-conn":J1.db().connections[0].id,
+         "data-model":"m-example"});
+  await J1.send("hi there");
+  await J1.waitFor(()=>/Hello from the model/.test(
+    J1.last().content||""),"first chat");
+  ok(J1.chat().title==="hi there",
+     "batch13: first chat answers and titles itself");
+  /* Search, set up the way a user does: Settings, then the
+     per-chat switch in the + sheet. */
+  click({"data-act":"open-settings","data-id":"search"});
+  await sleep(30);
+  registry.get("svc-key").value="tv-key";
+  click({"data-act":"search-save"}); await sleep(30);
+  click({"data-act":"back-chat"}); await sleep(30);
+  click({"data-act":"options"}); await sleep(30);
+  click({"data-act":"toggle-search"}); await sleep(30);
+  await J1.send("what is the latest news today");
+  await J1.waitFor(()=>J1.last().searchLabel==="Searched with Tavily",
+    "searched reply");
+  ok((J1.last().sources||[]).length===1 &&
+     J1.reqs.some(r=>r.url.includes("api.tavily.com")),
+     "batch13: search runs, sources ride the reply");
+  /* Export the reply, then the whole chat. */
+  const expIdx=J1.chat().messages.length-1;
+  click({"data-act":"export-menu","data-i":String(expIdx)});
+  await sleep(30);
+  click({"data-act":"export-file","data-kind":"pdf",
+         "data-how":"save","data-i":String(expIdx)});
+  await sleep(90);
+  ok(J1.files.some(f=>f.filename==="export.pdf" &&
+       /Hello from the model/.test(f.text)),
+     "batch13: reply exports as a PDF file");
+  click({"data-act":"chat-menu","data-id":J1.chat().id});
+  await sleep(30);
+  click({"data-act":"export-chat","data-id":J1.chat().id});
+  await sleep(30);
+  click({"data-act":"export-save","data-id":J1.chat().id});
+  await sleep(90);
+  ok(J1.files.some(f=>/\.md$/.test(f.filename) &&
+       /hi there/.test(f.text)),
+     "batch13: whole chat exports as markdown");
+  /* Backup without keys, restore by merge into a fresh phone. */
+  click({"data-act":"open-settings","data-id":"storage"});
+  await sleep(30);
+  click({"data-act":"backup-export"}); await sleep(120);
+  const backup13=J1.files[J1.files.length-1].text;
+  ok(backup13.includes("prizora-backup") &&
+     !backup13.includes("k1") && !backup13.includes("tv-key"),
+     "batch13: keyless backup carries no keys");
+  const J1b=make13({connections:[],chats:[],activeChatId:null,
+      skippedSetup:true,settings:{updates:{autoCheck:false}}},
+    req=>({status:200,chunks:[sse("Restored and answering."),
+      "data: [DONE]\n"]}));
+  click({"data-act":"open-settings","data-id":"storage"});
+  await sleep(30);
+  const bf13=registry.get("backup-file");
+  bf13.files=[{size:backup13.length,text:async()=>backup13}];
+  fire("backup-file","change"); await sleep(150);
+  ok(/no default connection yet/.test(J1b.app()) &&
+     /My server/.test(J1b.app()),
+     "batch13: merge preview names the default it will adopt");
+  click({"data-act":"backup-apply"}); await sleep(120);
+  ok(J1b.db().settings.defaultConnId===J1.db().connections[0].id &&
+     J1b.db().settings.defaultModel==="m-example",
+     "batch13: merge restore adopts the backup default");
+  click({"data-act":"back-chat"}); await sleep(50);
+  ok(/Hello from the model/.test(J1b.app()),
+     "batch13: restore lands on the imported chat, not an empty one");
+  /* The keyless backup left the key blank: paste it, chat. */
+  click({"data-act":"open-settings","data-id":"connections"});
+  await sleep(30);
+  click({"data-act":"edit-conn",
+         "data-id":J1b.db().connections[0].id});
+  await sleep(30);
+  registry.get("f-provider").value="custom";
+  registry.get("f-key").value="k1";
+  click({"data-act":"save-conn"}); await sleep(60);
+  click({"data-act":"back-chat"}); await sleep(40);
+  await J1b.send("are we back");
+  await J1b.waitFor(()=>/Restored and answering/.test(
+    J1b.last().content||""),"restored chat");
+  ok(J1b.reqs[J1b.reqs.length-1].headers.Authorization==="Bearer k1",
+     "batch13: restored phone chats with the pasted key");
+
+  /* Journey 2: error recovery -- server down mid-stream, a
+     missing model, offline, and a search service that is down.
+     Every failure keeps the question and offers the way back. */
+  let phase13=0;
+  const J2=make13(seed13(),req=>{
+    phase13++;
+    if(phase13===1)
+      return {status:200,chunks:[sse("Partial ans")],
+              error:"Connection reset by peer"};
+    return {status:200,chunks:[sse("Full answer."),"data: [DONE]\n"]};
+  });
+  await J2.send("question one"); await sleep(180);
+  ok(J2.last().content==="Partial ans" &&
+     /dropped mid-reply/.test(J2.last().error||"") &&
+     /Try again/.test(J2.app()),
+     "batch13: mid-stream drop keeps the partial, offers retry");
+  click({"data-act":"regenerate"}); await sleep(220);
+  ok(J2.last().content==="Full answer." &&
+     J2.chat().messages.length===2,
+     "batch13: retry replaces the partial, question kept once");
+  const J2b=make13(seed13({model:"typo-model"}),req=>
+    req.body && req.body.model==="m-example"
+      ? {status:200,chunks:[sse("Right model."),"data: [DONE]\n"]}
+      : {status:404,chunks:[JSON.stringify(
+          {error:{message:"model not found"}})]});
+  await J2b.send("hi model"); await sleep(180);
+  ok(/model was not found/.test(J2b.last().error||""),
+     "batch13: missing model is named plainly");
+  click({"data-act":"models"}); await sleep(50);
+  click({"data-act":"pick-model","data-conn":"c1",
+         "data-model":"m-example"});
+  await sleep(40);
+  click({"data-act":"regenerate"}); await sleep(220);
+  ok(J2b.last().content==="Right model.",
+     "batch13: picking the real model and retrying recovers");
+  let online13=false;
+  const J2c=make13(seed13(),req=> online13
+    ? {status:200,chunks:[sse("Back online."),"data: [DONE]\n"]}
+    : {status:0,chunks:[],error:"ConnectException: refused"});
+  await J2c.send("are you there"); await sleep(200);
+  ok(/refused the connection/.test(J2c.last().error||"") &&
+     J2c.chat().messages[0].content==="are you there",
+     "batch13: offline keeps the question, says what to check");
+  online13=true;
+  click({"data-act":"regenerate"}); await sleep(240);
+  ok(J2c.last().content==="Back online.",
+     "batch13: server back, retry answers");
+  let searchOk13=false;
+  const J2d=make13(seed13({search:true},
+    {searchService:{kind:"tavily",apiKey:"tv",url:"",
+      keys:{tavily:"tv",brave:"",serper:""}}}),req=>{
+    if(req.url.includes("api.tavily.com"))
+      return searchOk13
+        ? {status:200,chunks:[JSON.stringify({results:[
+            {title:"Story",url:"https://example.com/s",
+             content:"It happened today."}]})]}
+        : {status:500,chunks:[JSON.stringify({error:"boom"})]};
+    return {status:200,chunks:[sse("Answer text."),"data: [DONE]\n"]};
+  });
+  await J2d.send("what is the latest news today"); await sleep(450);
+  ok(J2d.last().content==="Answer text." &&
+     /Web search failed/.test(J2d.last().note||""),
+     "batch13: search down still answers, and says so");
+  searchOk13=true;
+  await J2d.send("what is the latest score today"); await sleep(450);
+  ok(J2d.last().searchLabel==="Searched with Tavily" &&
+     (J2d.last().sources||[]).length===1,
+     "batch13: search back, sources return");
+
+  /* Journey 3: voice -- speak, hear the reply, speak again;
+     the server dies for one turn and the call carries on. */
+  let voicePhase13=0;
+  const J3=make13(seed13(),req=>{
+    voicePhase13++;
+    if(voicePhase13===2)
+      return {status:0,chunks:[],error:"ConnectException: refused"};
+    return {status:200,chunks:[
+      sse(voicePhase13===1?"First spoken reply.":"Third reply."),
+      "data: [DONE]\n"]};
+  });
+  click({"data-act":"live"}); await sleep(90);
+  ok(/Listening/.test(J3.app()) && J3.speech.length===1,
+     "batch13: live talk opens listening");
+  J3.ev("speech","final",{text:"first question"});
+  J3.ev("speech","end",{});
+  await J3.waitFor(()=>J3.tts.some(t=>/First spoken/.test(t.text)),
+    "spoken reply");
+  J3.tts.forEach(t=>J3.ev("tts","done",{id:t.id}));
+  await sleep(450);
+  ok(J3.speech.filter(s=>s[0]==="start").length>=2,
+     "batch13: after speaking, it listens again");
+  J3.ev("speech","final",{text:"second question"});
+  J3.ev("speech","end",{});
+  await J3.waitFor(()=>J3.tts.some(t=>/didn't work/.test(t.text)),
+    "spoken apology");
+  ok(J3.chat().messages.some(m=>m.error &&
+       /refused the connection/.test(m.error)),
+     "batch13: voice failure lands in the chat with its reason");
+  J3.tts.forEach(t=>J3.ev("tts","done",{id:t.id}));
+  await sleep(450);
+  J3.ev("speech","final",{text:"third question"});
+  J3.ev("speech","end",{});
+  await J3.waitFor(()=>J3.chat().messages.some(
+    m=>m.content==="Third reply."),"voice recovery");
+  ok(true,"batch13: the call recovers on the next turn");
+  J3.tts.forEach(t=>J3.ev("tts","done",{id:t.id}));
+  await sleep(300);
+  click({"data-act":"live-end"}); await sleep(60);
+  ok(J3.app().includes("composer") &&
+     J3.chat().messages.filter(m=>m.role==="user").length===3,
+     "batch13: ending live talk returns to the same chat");
+
+  /* Journey 4: the pill, from the app's side -- a pill chat is
+     adopted whole, and the session's setup/recovery notices are
+     pinned where they live. */
+  const adopted13=P.adoptAssistantChats(
+    P.migrateDB(seed13()),
+    [{file:"pill1.json",wrapper:{format:"prizora-assistant-chat",
+      revision:1,chat:{id:"pill1",title:"Pill chat",connId:"c1",
+      model:"m-example",
+      messages:[{role:"user",content:"from the pill"},
+                {role:"assistant",content:"pill answer"}],
+      created:1,updated:2}}}],
+    []);
+  ok(adopted13.adopted.length===1,
+     "batch13: a pill chat is adopted into the app");
+  const session13=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8");
+  ok(session13.includes("No connection is set up yet") &&
+     session13.includes("Your question is kept") &&
+     session13.includes("Pick a model"),
+     "batch13: pill setup notices keep the question");
+  ok(/awaitingAnswer && turn == null/.test(session13),
+     "batch13: picking a model in the pill answers the waiting question");
+
+  /* Journey 5: model-list edits against an unsaved address
+     (the batch-13 fixes). Fetching or curating in the form must
+     not rewrite the saved connection until Save. */
+  const J5=make13(seed13(),req=>{
+    if(req.url.includes("other.example"))
+      return {status:200,chunks:[JSON.stringify(
+        {data:[{id:"other-model"}]})]};
+    return {status:200,chunks:[JSON.stringify(
+      {data:[{id:"m-example"}]})]};
+  });
+  click({"data-act":"open-settings","data-id":"connections"});
+  await sleep(30);
+  click({"data-act":"edit-conn","data-id":"c1"}); await sleep(30);
+  registry.get("f-provider").value="custom";
+  registry.get("f-url").value="https://other.example/v1";
+  click({"data-act":"fetch-models-form"}); await sleep(180);
+  ok(J5.app().includes("other-model") &&
+     JSON.stringify(J5.db().connections[0].knownModels)===
+       JSON.stringify(["m-example"]),
+     "batch13: unsaved fetch does not rewrite the saved model list");
+  click({"data-act":"toggle-saved-model","data-model":"other-model"});
+  await sleep(40);
+  click({"data-act":"back-manage"}); await sleep(40);
+  click({"data-act":"back-form"}); await sleep(50);
+  ok(J5.db().connections[0].baseUrl==="https://example.ts.net/v1" &&
+     !J5.db().connections[0].modelsCurated &&
+     !(J5.db().connections[0].savedModels||[]).length,
+     "batch13: backing out keeps curation and address unsaved");
+  /* And saving really adopts both. */
+  click({"data-act":"edit-conn","data-id":"c1"}); await sleep(30);
+  registry.get("f-provider").value="custom";
+  registry.get("f-url").value="https://other.example/v1";
+  click({"data-act":"fetch-models-form"}); await sleep(180);
+  click({"data-act":"toggle-saved-model","data-model":"other-model"});
+  await sleep(40);
+  click({"data-act":"back-manage"}); await sleep(40);
+  registry.get("f-provider").value="custom";
+  click({"data-act":"save-conn"}); await sleep(80);
+  ok(J5.db().connections[0].baseUrl==="https://other.example/v1" &&
+     J5.db().connections[0].modelsCurated &&
+     (J5.db().connections[0].savedModels||[])
+       .some(m=>m.id==="other-model") &&
+     (J5.db().connections[0].knownModels||[]).includes("other-model"),
+     "batch13: Save adopts the fetched list and the curation");
+  /* Merge adoption is only where nothing is kept: a phone with
+     a real default and a real chat keeps both. */
+  const kept13=P.mergeDbs(P.migrateDB(seed13({messages:[
+      {role:"user",content:"mine"}]})),
+    P.migrateDB({connections:[{id:"c9",provider:"custom",
+        name:"Other",baseUrl:"https://other.example/v1",apiKey:""}],
+      chats:[{id:"chat9",title:"Theirs",connId:"c9",model:"m-9",
+        messages:[{role:"user",content:"theirs"}],
+        created:1,updated:2}],
+      activeChatId:"chat9",
+      settings:{defaultConnId:"c9",defaultModel:"m-9",
+        searchOnByDefaultMigrated:true,
+        searchOffByDefaultMigrated:true}}));
+  ok(kept13.settings.defaultConnId==="c1" &&
+     kept13.activeChatId==="chat1",
+     "batch13: merge keeps a real default and active chat");
 }
 
 clearInterval(watchdog);

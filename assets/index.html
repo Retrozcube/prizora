@@ -7559,6 +7559,40 @@ function mergeDbs(current, incoming){
         && String(curVoice.serverUrl||"")===String(incVoice.serverUrl||""))
       curVoice.serverKey=incVoice.serverKey;
   }catch(e){}
+  /* Restore-on-a-new-phone (batch 13): merge is the default, and
+     a fresh install has an empty chat and no default, so merging
+     a backup used to leave the imported chats in the drawer and
+     new chats with no connection at all -- restored, but not
+     usable until the user went hunting. Where this phone has
+     nothing of its own to keep, the backup's default connection
+     and model and its active chat are adopted; a phone with a
+     real default or a chat with anything in it keeps both,
+     exactly as merge always promised. The preview names the
+     adoption (importPreviewLines), so it is never silent. */
+  try{
+    var incSettings = inc.settings||{};
+    var haveDefault = db.settings.defaultConnId &&
+      db.connections.some(function(c){
+        return c.id===db.settings.defaultConnId; });
+    if(!haveDefault && incSettings.defaultConnId &&
+       db.connections.some(function(c){
+         return c.id===incSettings.defaultConnId; })){
+      db.settings.defaultConnId = incSettings.defaultConnId;
+      db.settings.defaultModel = incSettings.defaultModel || null;
+    } else if(haveDefault && !db.settings.defaultModel &&
+       incSettings.defaultConnId===db.settings.defaultConnId &&
+       incSettings.defaultModel)
+      db.settings.defaultModel = incSettings.defaultModel;
+    var curActive = (db.chats||[]).filter(function(c){
+      return c.id===db.activeChatId; })[0];
+    var curEmpty = !curActive ||
+      (!(curActive.messages||[]).length &&
+       !String(curActive.draft||"").trim());
+    var incActive = (db.chats||[]).filter(function(c){
+      return c.id===inc.activeChatId; })[0];
+    if(curEmpty && incActive && (incActive.messages||[]).length)
+      db.activeChatId = incActive.id;
+  }catch(e){}
   db.chats = (db.chats||[]).slice(0,20000);
   db.connections = (db.connections||[]).slice(0,1000);
   db.plugins = (db.plugins||[]).slice(0,500);
@@ -7668,6 +7702,28 @@ function importPreviewLines(current, backup, mode){
   } else {
     lines.push("Merge keeps this phone's settings, phone access "+
       "and web search exactly as they are.");
+    /* Batch 13: the one exception, named before it happens --
+       a phone with no default of its own (a fresh install
+       restoring a backup) adopts the backup's, or the restore
+       lands unusable. */
+    var myConns = cur.connections||[];
+    var myDefault = mine.defaultConnId && myConns.some(function(c){
+      return c.id===mine.defaultConnId; });
+    if(!myDefault && inc.defaultConnId){
+      var adoptConn = conns.filter(function(c){
+        return c.id===inc.defaultConnId; })[0] ||
+        myConns.filter(function(c){
+          return c.id===inc.defaultConnId; })[0] || null;
+      if(adoptConn)
+        lines.push("This phone has no default connection yet, so "+
+          (adoptConn.name||"Unnamed")+" — "+
+          redactUrlCredentials(adoptConn.baseUrl||"")+
+          (inc.defaultModel ? ", model "+inc.defaultModel : "")+
+          " will become the default for new chats and the "+
+          "assistant pill."+
+          cleartextNote(adoptConn.baseUrl, "the default connection",
+            !!String(adoptConn.apiKey||"").trim()));
+    }
     if(phoneOn.length)
       lines.push("Phone access in this backup is on for: "+
         phoneOn.join(", ")+" — merging does not turn it on here.");
@@ -8273,7 +8329,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.26";
+var VERSION = "0.99.27";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -14045,7 +14101,14 @@ function startConnForm(providerId, existing){
   var p = providerOf(providerId);
   form = existing
     ? {id:existing.id, provider:existing.provider, name:existing.name,
-       baseUrl:existing.baseUrl, apiKey:existing.apiKey||"", knownModels:existing.knownModels||[], testing:false, result:null}
+       baseUrl:existing.baseUrl, apiKey:existing.apiKey||"",
+       knownModels:(existing.knownModels||[]).slice(),
+       /* Curation edits in this form are a draft until Save
+          (batch 13): backing out used to keep model-list changes
+          made against an unsaved address. */
+       savedModels:JSON.parse(JSON.stringify(existing.savedModels||[])),
+       modelsCurated:!!existing.modelsCurated,
+       testing:false, result:null}
     : {id:null, provider:p.id, name:p.id==="custom"?"":connectionAutoName({provider:p.id}), baseUrl:p.url,
        apiKey:"", knownModels:[], testing:false, result:null};
   screen="connForm"; render();
@@ -14190,6 +14253,18 @@ function saveConn(){
     if(old){
       if(old.baseUrl!==conn.baseUrl || old.provider!==conn.provider) old.knownModels=[];
       Object.assign(old, {name:conn.name, baseUrl:conn.baseUrl, apiKey:conn.apiKey, provider:conn.provider});
+      if(form.savedModels!==undefined)
+        old.savedModels=normalizeSavedModels(form.savedModels);
+      if(form.modelsCurated!==undefined)
+        old.modelsCurated=!!form.modelsCurated;
+      /* A default model curated away in the form moves the
+         default now, on Save -- not while backing out (batch 13). */
+      if(DB.settings.defaultConnId===old.id && DB.settings.defaultModel &&
+         old.modelsCurated &&
+         !normalizeSavedModels(old.savedModels).some(function(m){
+           return m.id===DB.settings.defaultModel; }))
+        DB.settings.defaultModel =
+          (old.savedModels&&old.savedModels[0]) ? old.savedModels[0].id : null;
       if(testedModels) old.knownModels=testedModels;
       conn=old;
     }
@@ -14218,10 +14293,10 @@ function saveConn(){
 
 /* ---------------- fetch / manage models (0.2.6) ----------------
    Model curation, like other local LLM apps: fetch what the
-   server has, add just the models you want, rename them. Existing
-   connections save every tap immediately; a connection still being
-   added keeps its list in the form draft until Save. */
-function formModelTarget(){ return form && form.id ? (connById(form.id)||form) : form; }
+   server has, add just the models you want, rename them. From the
+   picker, taps save immediately; from the connection form, the
+   list is a form draft until Save (batch 13), new or existing. */
+function formModelTarget(){ return form; }
 function modelsFormSection(){
   var t=formModelTarget()||{}, saved=normalizeSavedModels(t.savedModels);
   var known=(t.knownModels||[]).length;
@@ -14237,15 +14312,27 @@ function modelsFormSection(){
 }
 function manageTarget(){
   if(!modelMgr) return null;
-  return modelMgr.draft ? form : connById(modelMgr.connId);
+  return (modelMgr.draft || modelMgr.returnTo==="connForm")
+    ? form : connById(modelMgr.connId);
 }
 function openModelManage(o){
   o=o||{};
   if(o.returnTo==="connForm") readForm();
-  var t = o.draft ? form : connById(o.connId);
+  var t = (o.draft || o.returnTo==="connForm") ? form : connById(o.connId);
   if(!t) return;
+  /* An edited-but-unsaved address has no fetched list yet: the
+     remembered list belongs to the saved address (batch 13). */
+  var fetched0 = (t.knownModels||[]).slice();
+  if(o.returnTo==="connForm" && form && form.id){
+    var fc0 = formConn(), saved0 = connById(form.id);
+    var ident0 = JSON.stringify([fc0.baseUrl,fc0.apiKey||"",fc0.provider]);
+    if(saved0 && (saved0.baseUrl!==fc0.baseUrl ||
+        (saved0.apiKey||"")!==(fc0.apiKey||"") ||
+        saved0.provider!==fc0.provider) &&
+       form._knownIdentity!==ident0) fetched0 = [];
+  }
   modelMgr={connId:o.connId||null, draft:!!o.draft, returnTo:o.returnTo||"chat",
-    query:"", fetched:(t.knownModels||[]).slice(), fresh:false,
+    query:"", fetched:fetched0, fresh:false,
     loading:false, error:null, manual:""};
   overlay=null; screen="modelManage"; render();
   if(o.autoFetch) fetchManageModels();
@@ -14270,9 +14357,30 @@ function fetchManageModels(){
     if(modelMgr!==mgr) return;
     mgr.loading=false; mgr.fetched=models.slice(); mgr.fresh=true;
     var t=manageTarget();
-    if(t){ t.knownModels=models.slice(0,600);
-      if(mgr.draft) form._knownUrl=conn.baseUrl;
-      else { save(); modelCache[t.id]={state:"ok",models:models,error:null,at:Date.now()}; } }
+    if(t){
+      /* Only the saved connection's own address may persist its
+         model list (batch 13, the fetchModels rule this path
+         bypassed): editing a connection's URL, fetching the new
+         server's models here, then backing out without saving
+         used to leave the new server's models remembered for
+         the old address. An unsaved identity stashes its list
+         on the form instead, identity included, so Save adopts
+         it (and a draft fetched here survives going offline
+         before Save); backing out changes nothing saved. */
+      var savedConn = mgr.draft ? null : connById(mgr.connId);
+      var sameSaved = savedConn && savedConn.baseUrl===conn.baseUrl &&
+        (savedConn.apiKey||"")===(conn.apiKey||"") &&
+        savedConn.provider===conn.provider;
+      if(sameSaved){
+        t.knownModels=models.slice(0,600);
+        save(); modelCache[t.id]={state:"ok",models:models,error:null,at:Date.now()};
+      } else if(form && mgr.returnTo==="connForm"){
+        form.knownModels=models.slice(0,600);
+        form._knownUrl=conn.baseUrl;
+        form._knownIdentity=JSON.stringify(
+          [conn.baseUrl,conn.apiKey||"",conn.provider]);
+      }
+    }
     if(screen==="modelManage") renderModelManage();
   }, e=>{
     if(modelMgr!==mgr) return;
@@ -14280,12 +14388,14 @@ function fetchManageModels(){
     if(screen==="modelManage") renderModelManage();
   });
 }
-function persistManage(){ if(modelMgr && !modelMgr.draft) save(); }
+function persistManage(){
+  if(modelMgr && !modelMgr.draft && modelMgr.returnTo!=="connForm") save();
+}
 function modelInUse(connId, id){
   return DB.chats.some(c=>c.connId===connId && c.model===id);
 }
 function afterSavedModelRemoved(t, id){
-  if(!modelMgr || modelMgr.draft) return;
+  if(!modelMgr || modelMgr.draft || modelMgr.returnTo==="connForm") return;
   /* New chats must not start on a model just removed; chats already
      using it keep it until another model is picked. */
   if(DB.settings.defaultConnId===t.id && DB.settings.defaultModel===id)

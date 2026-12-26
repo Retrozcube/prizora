@@ -595,6 +595,9 @@ public class AssistantDialogTest {
                     && lastBody.contains("enable_thinking")) {
                 status = 400;
                 body = "{\"error\":{\"message\":\"unknown field\"}}";
+            } else if ("missing-model".equals(mode)) {
+                status = 404;
+                body = "{\"error\":{\"message\":\"model not found\"}}";
             } else if ("unauthorized".equals(mode)) {
                 status = 401;
                 body = "{\"error\":{\"message\":\"bad key "
@@ -672,6 +675,29 @@ public class AssistantDialogTest {
                             } catch (InterruptedException ignored) { }
                         }
                         throw new IOException("disconnected");
+                    }
+                };
+            }
+            if ("drop-mid".equals(mode)) {
+                // One token, then the server dies mid-stream.
+                final byte[] first = ("data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"Partial \"}}]}\n\n").getBytes(UTF8);
+                return new InputStream() {
+                    private int at;
+                    @Override public int read() throws IOException {
+                        byte[] one = new byte[1];
+                        int n = read(one, 0, 1);
+                        return n < 0 ? -1 : one[0] & 0xFF;
+                    }
+                    @Override public int read(byte[] b, int off, int len)
+                            throws IOException {
+                        if (at < first.length) {
+                            int n = Math.min(len, first.length - at);
+                            System.arraycopy(first, at, b, off, n);
+                            at += n;
+                            return n;
+                        }
+                        throw new IOException("connection reset");
                     }
                 };
             }
@@ -819,6 +845,28 @@ public class AssistantDialogTest {
         ok(r9.error != null && r9.error.contains("Could not reach")
                 && r9.error.contains("Tailscale"),
                 "offline says what to check, Unsloth included");
+
+        // Batch 13 journeys in the pill: a model that is not
+        // there, and a server that dies mid-reply, both end in a
+        // plain error the dialog can retry from -- partial kept.
+        mode = "missing-model";
+        AssistantCore.Chat c10 = chat("typo-model", "Hi");
+        AssistantCore.Message m10 = new AssistantCore.Message("assistant", "");
+        c10.messages.add(m10);
+        AssistantModelClient.Result r10 =
+                client().send(config, home, c10, m10, false, null);
+        ok(r10.error != null && r10.error.contains("not found")
+                && r10.error.contains("Pick another model"),
+                "batch13 pill: missing model says pick another");
+        mode = "drop-mid";
+        AssistantCore.Chat c11 = chat("m", "Hi");
+        AssistantCore.Message m11 = new AssistantCore.Message("assistant", "");
+        c11.messages.add(m11);
+        AssistantModelClient.Result r11 =
+                client().send(config, home, c11, m11, false, null);
+        ok(r11.error != null && m11.content.contains("Partial")
+                && r11.error.contains("dropped mid-reply"),
+                "batch13 pill: mid-stream drop keeps the partial");
     }
 
     private static void circleTests() {
