@@ -1266,7 +1266,16 @@ final class AssistantModelClient {
                 }
                 String[] reply =
                         AssistantCore.nonStreamReply(whole.toString());
-                return AssistantSearch.cleanRewrite(reply[0], fallback);
+                StringBuilder ctx = new StringBuilder();
+                if (prior != null) {
+                    for (AssistantCore.Message m : prior) {
+                        ctx.append(AssistantCore.orEmpty(m.content))
+                                .append(' ');
+                    }
+                }
+                ctx.append(AssistantCore.orEmpty(latest));
+                return AssistantSearch.cleanRewrite(reply[0], fallback,
+                        ctx.toString(), latest);
             } finally {
                 live = null;
                 try { http.disconnect(); } catch (Exception ignored) { }
@@ -1329,6 +1338,8 @@ final class AssistantModelClient {
                 || !AssistantCore.orEmpty(now.searchUrl)
                         .equals(AssistantCore.orEmpty(snap.searchUrl))
                 || now.searchKeyLocked != snap.searchKeyLocked
+                || !AssistantCore.orEmpty(now.searchMode)
+                        .equals(AssistantCore.orEmpty(snap.searchMode))
                 || (snap.webSearch && !now.webSearch);
     }
 

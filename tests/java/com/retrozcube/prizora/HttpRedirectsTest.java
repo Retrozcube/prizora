@@ -305,6 +305,54 @@ public class HttpRedirectsTest {
         ok("Custom/1.0".equals(landed.headers.get("user-agent")),
                 "batch22: a caller's own User-Agent is kept, any spelling");
 
+        /* Round 11: a server dripping headers for ever is cut
+           off by the watchdog at the read-timeout budget, not
+           held by per-read resets. The fake blocks in
+           getResponseCode until disconnect() lands. */
+        final boolean[] dripCut = { false };
+        HttpRedirects.Opener drip = new HttpRedirects.Opener() {
+            @Override public HttpURLConnection open(URL url) {
+                return new HttpURLConnection(url) {
+                    @Override public void connect() { }
+                    @Override public void disconnect() {
+                        synchronized (dripCut) {
+                            dripCut[0] = true;
+                            dripCut.notifyAll();
+                        }
+                    }
+                    @Override public boolean usingProxy() {
+                        return false;
+                    }
+                    @Override public int getResponseCode()
+                            throws IOException {
+                        synchronized (dripCut) {
+                            long end = System.currentTimeMillis()
+                                    + 10000;
+                            while (!dripCut[0]
+                                    && System.currentTimeMillis()
+                                            < end) {
+                                try { dripCut.wait(100); }
+                                catch (InterruptedException e) { }
+                            }
+                        }
+                        throw new IOException("cut off");
+                    }
+                };
+            }
+        };
+        long dripStart = System.currentTimeMillis();
+        boolean dripThrew = false;
+        try {
+            HttpRedirects.execute("GET", BASE_A + "/plain",
+                    new LinkedHashMap<String, String>(), null,
+                    5000, 300, null, drip);
+        } catch (IOException e) {
+            dripThrew = true;
+        }
+        ok(dripThrew && dripCut[0]
+                && System.currentTimeMillis() - dripStart < 5000,
+                "round11: header drip cut off by watchdog");
+
         System.out.println("HttpRedirects: " + checks + " checks");
     }
 }

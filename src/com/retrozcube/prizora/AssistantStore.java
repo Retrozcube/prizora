@@ -104,6 +104,17 @@ final class AssistantStore {
      * Prizora was never set up, and the dialog says that instead.
      */
     AssistantCore.Config load() {
+        /* Round 11: read under the shared write lock. Unlocked,
+           a load landing in the main app's rename window (core
+           renamed to .bak, temp not yet in) silently read the
+           PREVIOUS save -- stale search provider/key/toggles
+           resurrected in the pill. */
+        synchronized (WRITE_LOCK) {
+            return loadLocked();
+        }
+    }
+
+    private AssistantCore.Config loadLocked() {
         Map<String, Object> core = coreMap();
         if (core == null) {
             AssistantCore.Config config = new AssistantCore.Config();

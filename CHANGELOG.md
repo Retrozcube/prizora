@@ -1,5 +1,22 @@
 # Prizora changelog
 
+## 0.99.55 (versionCode 114)
+Search audit round 11: remaining addendum items. A server
+dripping response headers is cut off by a watchdog at the
+read-timeout budget instead of holding the turn for ever
+(chat, pill, voice). The pill reads its config under the
+shared write lock, so it cannot resurrect the previous save
+from the rename window, and a mid-reply search-mode change
+stops extra searches. A locked (blank) Tavily key no longer
+wipes the stored local/synced count, syncing with no key is
+a no-op, and a null usage answer is unreadable rather than
+a confident zero. Extra searches refuse reordered copied
+private words, query stripping covers more key prefixes,
+JWTs, spaced ID/card numbers and whole passphrases, and a
+rewritten query must be grounded in the conversation --
+invented entities/years and dropped exclusions fall back
+to the raw words. 3,305 checks.
+
 ## 0.99.54 (versionCode 113)
 Search audit round 10: pill parity with the app. "Don't look
 it up" no longer searches in the assistant dialog. An invalid

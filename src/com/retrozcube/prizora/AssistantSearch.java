@@ -308,13 +308,19 @@ final class AssistantSearch {
         String s = AssistantCore.orEmpty(text).replaceAll("\r\n?", "\n")
                 .replaceAll("(?s)```.*?(```|$)", " ")
                 .replaceAll("(?s)~~~.*?(~~~|$)", " ")
-                .replaceAll("\\b(?:sk|ghp|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx|hf|glpat)[-_A-Za-z0-9]{6,}\\b", " ")
+                .replaceAll("\\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|ASIA|tvly|pplx|hf|glpat|xai|gsk|nvapi|r8)[-_A-Za-z0-9]{6,}\\b", " ")
+                .replaceAll("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\b", " ")
+                .replaceAll("(?i)\\bBasic\\s+[A-Za-z0-9+/=]{8,}", " ")
                 .replaceAll("\\bBSA[A-Za-z0-9_-]{16,}\\b", " ")
                 .replaceAll("(?i)\\bBearer\\s+\\S+", " ")
                 .replaceAll("(?i)\\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret)\\s*[:=]\\s*\\S+", " ")
-                .replaceAll("(?i)\\b(?:password|passwd|secret)\\s+is\\s+\\S+", " ")
+                .replaceAll("(?i)\\b(?:password|passwd|secret)\\s+is\\s+.*", " ")
+                .replaceAll("(?i)\\b(?:api[_-]?key|access[_-]?token)\\s+is\\s+\\S+", " ")
                 .replaceAll("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", " ")
-                .replaceAll("\\b\\d{3}-\\d{2}-\\d{4}\\b", " ")
+                .replaceAll("\\b\\d{3}[- ]\\d{2}[- ]\\d{4}\\b", " ")
+                .replaceAll("\\b(?:\\d[ -]?){13,19}\\b", " ")
+                .replaceAll("\\+\\d{1,3}[\\s.-]\\d{2,4}[\\s.-]\\d{3,4}[\\s.-]\\d{3,4}\\b", " ")
+                .replaceAll("\\b\\d{10,11}\\b", " ")
                 .replaceAll("(?:\\+?1[\\s.-]?)?\\(?\\d{3}\\)?[\\s.-]\\d{3}[\\s.-]\\d{4}\\b", " ")
                 .replaceAll("(?i)([?&;][A-Za-z0-9%_-]*(?:key|token|secret|pass|auth|credential|signature|session|cookie|sig|jwt)[A-Za-z0-9%_-]*=)[^&;\\s]+", "$1")
                 .replaceAll("\"[^\"]{41,}\"", " ")
@@ -563,9 +569,33 @@ final class AssistantSearch {
             List<String> untrusted, List<String> allowed) {
         String base = extraQueryProblem(raw, prior);
         if (base.length() > 0) return base;
+        if (untrusted == null || untrusted.isEmpty()) return "";
+        /* Round 11, mirroring the app: reordering defeated the
+           4-gram check. Two or more distinctive words copied
+           from untrusted text the user never used is private
+           in any order. */
+        java.util.Set<String> okWords = new java.util.HashSet<String>();
+        if (allowed != null) for (String a : allowed) {
+            okWords.addAll(searchWords(a));
+        }
+        if (prior != null) for (String a : prior) {
+            okWords.addAll(searchWords(a));
+        }
+        java.util.Set<String> badWords = new java.util.HashSet<String>();
+        for (String a : untrusted) badWords.addAll(searchWords(a));
+        int copied = 0;
+        boolean copiedNumber = false;
+        for (String w : distinctiveTerms(queryFrom(raw))) {
+            if (badWords.contains(w) && !okWords.contains(w)) {
+                copied++;
+                if (w.matches(".*\\d.*")) copiedNumber = true;
+            }
+        }
+        if (copied >= 3 || (copied >= 2 && copiedNumber)) {
+            return "private";
+        }
         List<String> words = searchWords(queryFrom(raw));
-        if (words.size() < 4 || untrusted == null
-                || untrusted.isEmpty()) return "";
+        if (words.size() < 4) return "";
         StringBuilder okB = new StringBuilder(" ");
         if (allowed != null) for (String a : allowed) {
             okB.append(String.join(" ", searchWords(a))).append(" ");
@@ -1430,7 +1460,9 @@ final class AssistantSearch {
                 + "do not fill the results. Output ONLY "
                 + "the query: 3 to 12 words, no quotes, no explanation, "
                 + "no question mark. Do not invent facts that are not in "
-                + "the conversation. If the latest message already stands "
+                + "the conversation. Keep negations and exclusions "
+                + "(not, no, never, without). If the latest message "
+                + "already stands "
                 + "alone, return it cleaned up.";
     }
 
@@ -1454,6 +1486,15 @@ final class AssistantSearch {
     }
 
     static String cleanRewrite(String raw, String fallback) {
+        return cleanRewrite(raw, fallback, null, null);
+    }
+
+    /* Round 11 grounding, mirroring the app: with the
+       conversation in hand, every distinctive word must come
+       from it (or be generic/date), and a negation in the
+       latest message must survive. */
+    static String cleanRewrite(String raw, String fallback,
+            String context, String latest) {
         String text = AssistantCore.orEmpty(raw)
                 .replaceAll("(?is)<think>.*?(</think>|$)", " ");
         List<String> lines = new ArrayList<String>();
@@ -1481,6 +1522,43 @@ final class AssistantSearch {
         if (line.split("\\s+").length > 16) return fallback;
         String q = queryFrom(line);
         if (q.length() < 3 || q.split("\\s+").length < 2) return fallback;
+        if (context != null) {
+            java.util.Set<String> ctx =
+                    new java.util.HashSet<String>(searchWords(context));
+            java.util.Set<String> extra = new java.util.HashSet<String>(
+                    java.util.Arrays.asList("schedule", "upcoming",
+                    "latest", "news", "update", "updates", "timeline",
+                    "return", "returns", "date", "dates", "time",
+                    "today", "tomorrow", "tonight", "season", "game",
+                    "games", "match", "score", "standings", "injury",
+                    "status", "january", "february", "march", "april",
+                    "may", "june", "july", "august", "september",
+                    "october", "november", "december", "jan", "feb",
+                    "mar", "apr", "jun", "jul", "aug", "sep", "sept",
+                    "oct", "nov", "dec"));
+            int year = java.util.Calendar.getInstance()
+                    .get(java.util.Calendar.YEAR);
+            for (String w : distinctiveTerms(q)) {
+                if (ctx.contains(w) || extra.contains(w)) continue;
+                if (w.matches("\\d{4}")) {
+                    int y = Integer.parseInt(w);
+                    if (y >= year - 1 && y <= year + 2) continue;
+                }
+                return fallback;
+            }
+            if (latest != null
+                    && (java.util.regex.Pattern.compile(
+                            "(?i)\\bwithout\\b").matcher(latest).find()
+                        && !java.util.regex.Pattern.compile(
+                            "(?i)\\bwithout\\b").matcher(q).find()
+                        || java.util.regex.Pattern.compile(
+                            "(?i)\\bnot\\b[^.?!]{0,40}\\bbut\\b")
+                            .matcher(latest).find()
+                        && !java.util.regex.Pattern.compile(
+                            "(?i)\\bnot\\b").matcher(q).find())) {
+                return fallback;
+            }
+        }
         return q;
     }
 

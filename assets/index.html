@@ -4239,13 +4239,19 @@ function searchQueryFrom(text){
   var s = String(text==null?"":text).replace(/\r\n?/g,"\n");
   s = s.replace(/```[\s\S]*?(```|$)/g," ").replace(/~~~[\s\S]*?(~~~|$)/g," ");
   /* Secrets and addresses never belong in a search query. */
-  s = s.replace(/\b(?:sk|ghp|github_pat|xox[baprs]|AIza|AKIA|tvly|pplx|hf|glpat)[-_A-Za-z0-9]{6,}\b/g," ")
+  s = s.replace(/\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|ASIA|tvly|pplx|hf|glpat|xai|gsk|nvapi|r8)[-_A-Za-z0-9]{6,}\b/g," ")
+       .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g," ")
+       .replace(/\bBasic\s+[A-Za-z0-9+/=]{8,}/gi," ")
        .replace(/\bBSA[A-Za-z0-9_-]{16,}\b/g," ")
        .replace(/\bBearer\s+\S+/gi," ")
        .replace(/\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|client[_-]?secret)\s*[:=]\s*\S+/gi," ")
-       .replace(/\b(?:password|passwd|secret)\s+is\s+\S+/gi," ")
+       .replace(/\b(?:password|passwd|secret)\s+is\s+.*/gi," ")
+       .replace(/\b(?:api[_-]?key|access[_-]?token)\s+is\s+\S+/gi," ")
        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g," ")
-       .replace(/\b\d{3}-\d{2}-\d{4}\b/g," ")
+       .replace(/\b\d{3}[- ]\d{2}[- ]\d{4}\b/g," ")
+       .replace(/\b(?:\d[ -]?){13,19}\b/g," ")
+       .replace(/\+\d{1,3}[\s.-]\d{2,4}[\s.-]\d{3,4}[\s.-]\d{3,4}\b/g," ")
+       .replace(/\b\d{10,11}\b/g," ")
        .replace(/(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g," ")
        .replace(/([?&;][A-Za-z0-9%_-]*(?:key|token|secret|pass|auth|credential|signature|session|cookie|sig|jwt)[A-Za-z0-9%_-]*=)[^&;\s]+/gi,"$1")
        .replace(/"[^"]{41,}"/g," ").replace(/'[^']{41,}'/g," ")
@@ -4859,13 +4865,14 @@ function buildSearchRewriteMessages(prior, latest, dateText){
       "word schedule, so past events do not fill the results. "+
       "Output ONLY the query: "+
       "3 to 12 words, no quotes, no explanation, no question mark. "+
-      "Do not invent facts that are not in the conversation. If the "+
+      "Do not invent facts that are not in the conversation. "+
+      "Keep negations and exclusions (not, no, never, without). If the "+
       "latest message already stands alone, return it cleaned up."},
     {role:"user", content:"Conversation:\n"+lines.join("\n")+
       "\n\nLatest message: "+String(latest||"").slice(0,600)+
       "\n\nSearch query:"}];
 }
-function cleanSearchRewrite(raw, fallback){
+function cleanSearchRewrite(raw, fallback, context, latest){
   var text = String(raw==null?"":raw)
     .replace(/<think>[\s\S]*?(<\/think>|$)/gi," ");
   var lines = text.split("\n").map(function(l){ return l.trim(); }).filter(Boolean);
@@ -4882,6 +4889,40 @@ function cleanSearchRewrite(raw, fallback){
   if(line.split(/\s+/).length>16) return fallback;
   var q = searchQueryFrom(line);
   if(q.length<3 || q.split(/\s+/).length<2) return fallback;
+  /* Round 11 grounding: the prompt said "do not invent", but
+     nothing checked -- an invented team/year passed and then
+     drove the relevance filter. With the conversation in hand,
+     every distinctive word must come from it (or be a generic
+     search/date word), and a negation in the latest message
+     must survive. No context (old callers/tests): shape only. */
+  if(context!=null){
+    var ctx = {};
+    searchWords(context).forEach(function(w){ ctx[w]=1; });
+    var extra = {schedule:1,upcoming:1,latest:1,news:1,update:1,
+      updates:1,timeline:1,return:1,returns:1,date:1,dates:1,
+      time:1,today:1,tomorrow:1,tonight:1,season:1,game:1,
+      games:1,match:1,score:1,standings:1,injury:1,status:1,
+      january:1,february:1,march:1,april:1,may:1,june:1,july:1,
+      august:1,september:1,october:1,november:1,december:1,
+      jan:1,feb:1,mar:1,apr:1,jun:1,jul:1,aug:1,sep:1,sept:1,
+      oct:1,nov:1,dec:1};
+    var year = new Date().getFullYear();
+    var ungrounded = searchDistinctiveTerms(q).filter(function(w){
+      if(ctx[w] || extra[w]) return false;
+      if(/^\d{4}$/.test(w)){
+        var y=+w; return y<year-1 || y>year+2;
+      }
+      return true;
+    });
+    if(ungrounded.length) return fallback;
+    /* A conversational "he's not coming back" rightly rewrites
+       without the not; an exclusion ("without X", "not X but
+       Y") must not flip into its opposite. */
+    if(latest && (/\bwithout\b/i.test(latest) &&
+                  !/\bwithout\b/i.test(q) ||
+                  /\bnot\b[^.?!]{0,40}\bbut\b/i.test(latest) &&
+                  !/\bnot\b/i.test(q))) return fallback;
+  }
   return q;
 }
 /* Tavily usage (0.11.6): GET /usage with the same Bearer key returns
@@ -4905,22 +4946,30 @@ function parseTavilyUsage(json){
      to add to another total, so the dashboard-matching figure is the
      largest of them, not their sum. */
   var totals=[];
-  function addTotal(v){ v=+v; if(isFinite(v)&&v>=0) totals.push(v); }
+  /* Round 11: null/"" /false used to coerce to a confident 0. */
+  function num(v){
+    if(typeof v==="number") return v;
+    if(typeof v==="string" && v.trim()!=="") return +v;
+    return NaN;
+  }
+  function addTotal(v){ v=num(v); if(isFinite(v)&&v>=0) totals.push(Math.floor(v)); }
   function breakdown(o){
     var fields=["search_usage","extract_usage","crawl_usage","map_usage","research_usage"];
     var sum=0, seen=false;
-    fields.forEach(function(f){ var v=+o[f];
-      if(o[f]!==undefined&&o[f]!==null&&isFinite(v)&&v>=0){ sum+=v; seen=true; } });
+    fields.forEach(function(f){ var v=num(o[f]);
+      if(isFinite(v)&&v>=0){ sum+=Math.floor(v); seen=true; } });
     if(seen) totals.push(sum);
   }
   addTotal(a.plan_usage); addTotal(k.usage);
   breakdown(a); breakdown(k);
   if(!totals.length) return null;
   var used=Math.max.apply(null,totals);
-  var limit=+(a.plan_limit!==undefined?a.plan_limit:k.limit);
+  var limit=num(a.plan_limit);
+  if(!(isFinite(limit)&&limit>0)) limit=num(k.limit);
+  var paygo=num(a.paygo_usage);
   return {plan:String(a.current_plan||"").trim(), used:used,
-    limit:isFinite(limit)&&limit>0?limit:0,
-    paygo:isFinite(+a.paygo_usage)?+a.paygo_usage:0};
+    limit:isFinite(limit)&&limit>0?Math.floor(limit):0,
+    paygo:isFinite(paygo)&&paygo>0?paygo:0};
 }
 function usageKeyTag(key){ /* fingerprint only, never the key itself */
   var h=0; key=String(key||"");
@@ -4956,6 +5005,11 @@ function normalizeTavilyCount(c){
    that is clock skew, and starts clean at the real month. */
 function tavilyCountFor(settings, key, now){
   var c=normalizeTavilyCount(settings && settings.tavilyCount);
+  /* Round 11: a locked key reads blank, and blank used to reset
+     the real key's local/synced count to the empty-key tag --
+     merely merging pill counts or opening usage wiped it. A
+     blank key describes no count; leave the stored one alone. */
+  if(!String(key||"") && c.keyTag && c.keyTag!=="0:0") return c;
   var month=tavilyMonth(now);
   function monthIndex(m){
     var mm=/^(\d{4})-(\d{2})$/.exec(String(m||""));
@@ -5018,7 +5072,8 @@ function mergePendingTavily(backend, db, saveFn){
         } else return merged;
       }
       var svc = db.settings.searchService||{};
-      if(!pend || svc.kind!=="tavily") return merged;
+      if(!pend || svc.kind!=="tavily" || !searchKey(svc))
+        return merged; /* locked/blank key: keep the file, touch nothing */
       var c = tavilyCountFor(db.settings, searchKey(svc));
       /* Entries (round 4): the pill used to keep one slot, so a
          search under a new key/month wiped an unmerged count for
@@ -5076,9 +5131,10 @@ function mergePendingTavily(backend, db, saveFn){
   return merged;
 }
 function syncTavilyCount(settings, key, dashboardUsed, now){
+  if(!String(key||"")) return null;
   var c=tavilyCountFor(settings, key, now);
   var v=Math.floor(+dashboardUsed);
-  if(!isFinite(v) || v<0) return null;
+  if(!isFinite(v) || v<0 || v>1000000) return null;
   c.synced=v; c.syncedLocal=c.local;
   return c;
 }
@@ -5642,6 +5698,27 @@ function extraSearchQueryProblem(raw, prior, untrusted, allowed){
   if(!searchDistinctiveTerms(q).length) return "vague";
   if(isNearDuplicateSearchQuery(q, prior)) return "duplicate";
   var words = searchWords(q);
+  /* Round 11: reordering defeated the 4-gram check ("Alex
+     Example Springfield 998877" passed). Two or more distinctive
+     words copied from untrusted text that the user never used
+     is private whatever order they arrive in. One shared
+     distinctive word is ordinary topical overlap. */
+  if(untrusted && untrusted.length){
+    var okWords = {};
+    searchWords((allowed||[]).join(" ")+" "+(prior||[]).join(" "))
+      .forEach(function(w){ okWords[w]=1; });
+    var badWords = {};
+    searchWords(untrusted.join(" ")).forEach(function(w){
+      badWords[w]=1; });
+    var copied = searchDistinctiveTerms(q).filter(function(w){
+      return badWords[w] && !okWords[w]; });
+    /* Two topical words reused from a snippet is an ordinary
+       verification search; three copied, or two with a number
+       among them (an address/account shape), is private. */
+    if(copied.length>=3 ||
+       (copied.length>=2 && copied.some(function(w){
+         return /\d/.test(w); }))) return "private";
+  }
   if(words.length>=4 && untrusted && untrusted.length){
     var okText = " "+searchWords((allowed||[]).join(" ")+" "+
       (prior||[]).join(" ")).join(" ")+" ";
@@ -10210,7 +10287,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.54";
+var VERSION = "0.99.55";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -12066,7 +12143,9 @@ async function rewriteSearchQuery(conn, model, prior, latest, fallback, setReq, 
     var r = await req.promise;
     if(r.cancelled || r.timedOut || r.status<200 || r.status>=300) return fallback;
     var j = JSON.parse(r.text);
-    return cleanSearchRewrite(wholeReply(j).content, fallback);
+    return cleanSearchRewrite(wholeReply(j).content, fallback,
+      (prior||[]).map(function(m){ return m.content||""; }).join(" ")+
+        " "+(latest||""), latest);
   }catch(e){ return fallback; }
 }
 

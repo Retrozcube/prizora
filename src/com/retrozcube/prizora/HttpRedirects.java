@@ -93,6 +93,55 @@ final class HttpRedirects {
                                      int connectTimeoutMs, int readTimeoutMs,
                                      Listener listener, Opener opener)
             throws IOException {
+        /* Header-drip watchdog (round 11): the read timeout is
+           per socket read, so a server dripping one header byte
+           just inside it held getResponseCode() -- and the whole
+           turn -- for ever; every caller's total deadline was
+           only checked after headers arrived. The header phase
+           (connect, body write, status line, every redirect hop)
+           now gets the read timeout as a TOTAL budget: a daemon
+           disconnects the live connection when it runs out. The
+           body phase after execute() returns is the caller's,
+           with its own deadline checks. */
+        final java.util.concurrent.atomic.AtomicReference<HttpURLConnection>
+                live = new java.util.concurrent.atomic
+                        .AtomicReference<HttpURLConnection>();
+        final java.util.concurrent.atomic.AtomicBoolean done =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        Thread watchdog = null;
+        if (readTimeoutMs > 0) {
+            watchdog = new Thread(new Runnable() {
+                @Override public void run() {
+                    try { Thread.sleep(readTimeoutMs); }
+                    catch (InterruptedException e) { return; }
+                    if (!done.get()) {
+                        HttpURLConnection c = live.get();
+                        if (c != null) {
+                            try { c.disconnect(); }
+                            catch (Exception ignored) { }
+                        }
+                    }
+                }
+            }, "prizora-header-watchdog");
+            watchdog.setDaemon(true);
+            watchdog.start();
+        }
+        try {
+            return executeInner(method, url, headers, body,
+                    connectTimeoutMs, readTimeoutMs, listener, opener,
+                    live);
+        } finally {
+            done.set(true);
+            if (watchdog != null) watchdog.interrupt();
+        }
+    }
+
+    private static HttpURLConnection executeInner(
+            String method, String url, Map<String, String> headers,
+            byte[] body, int connectTimeoutMs, int readTimeoutMs,
+            Listener listener, Opener opener,
+            java.util.concurrent.atomic.AtomicReference<HttpURLConnection>
+                    live) throws IOException {
         String verb = (method == null || method.length() == 0)
                 ? "GET" : method.toUpperCase(Locale.US);
         URL current = new URL(url);
@@ -113,6 +162,7 @@ final class HttpRedirects {
 
         for (int hop = 0; ; hop++) {
             HttpURLConnection conn = opener.open(current);
+            live.set(conn);
             if (listener != null) {
                 listener.opened(conn);
                 if (listener.cancelled()) {

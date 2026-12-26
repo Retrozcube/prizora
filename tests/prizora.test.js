@@ -5366,8 +5366,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="113"/.test(manifest) && /versionName="0\.99\.54"/.test(manifest),
-     "0.99.54, versionCode 113");
+  ok(/versionCode="114"/.test(manifest) && /versionName="0\.99\.55"/.test(manifest),
+     "0.99.55, versionCode 114");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -12749,6 +12749,51 @@ console.log("batch18 pure: native shapes, capability, error dialects");
        client7.includes("msg.searching = true") &&
        client7.includes("serviceConfigured(searchConfig)"),
        "round7: pill toggle locked mid-reply, status follows real search");
+  }
+
+  /* round 11: header drip, locked flag, exfiltration, rewrite */
+  {
+    const hr=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/HttpRedirects.java"),"utf8"),
+          store11=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/AssistantStore.java"),"utf8"),
+          client11=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/AssistantModelClient.java"),"utf8");
+    ok(hr.includes("prizora-header-watchdog") &&
+       store11.includes("synchronized (WRITE_LOCK)") &&
+       client11.includes("now.searchMode"),
+       "round11: header watchdog, locked pill config read, mode recheck");
+  }
+  eq(P.extraSearchQueryProblem("Alex Example Springfield 998877",
+      ["next game"],["Alex Example lives at 123 Main Street Springfield account 998877"],
+      ["next game"]), "private",
+     "round11: reordered copied private words refused");
+  ok(!/998877|Springfield/.test(P.searchQueryFrom(
+       "search xai-abcdefgh12345678 and 123 45 6789 and 4111 1111 1111 1111 please")) &&
+     !/correct|horse/.test(P.searchQueryFrom("my password is correct horse battery")),
+     "round11: key prefixes, spaced ids, passphrase stripped from queries");
+  eq(P.cleanSearchRewrite("Zebra United player return 2099","is he back",
+       "Rovers guard calf injury is he back","is he back"), "is he back",
+     "round11: invented rewrite entity/year falls back");
+  eq(P.cleanSearchRewrite("Rovers guard return timeline","return without surgery",
+       "Rovers guard calf return without surgery","return without surgery"),
+     "return without surgery",
+     "round11: rewrite dropping an exclusion falls back");
+  ok(P.cleanSearchRewrite("Rovers guard return schedule December",
+       "when is he back","Rovers guard calf when is he back",
+       "when is he back").includes("Rovers"),
+     "round11: grounded rewrite still accepted");
+  {
+    const s11={tavilyCount:{keyTag:"9:123",month:P.tavilyMonth?undefined:undefined,
+      local:5,synced:8,syncedLocal:5}};
+    /* month may differ; use sync/display blank-key no-wipe instead */
+    const before=JSON.stringify(s11.tavilyCount);
+    eq(P.syncTavilyCount(s11,"",8), null,
+       "round11: sync with locked/blank key is a no-op");
+    ok(JSON.stringify(s11.tavilyCount)===before,
+       "round11: blank key does not wipe the stored Tavily count");
+    eq(P.parseTavilyUsage({account:{plan_usage:null}}), null,
+       "round11: null usage is unreadable, not a confident zero");
+    eq(P.parseTavilyUsage({account:{plan_usage:3,plan_limit:"abc"},
+      key:{limit:1000}}).limit, 1000,
+       "round11: bad plan limit falls back to key limit");
   }
 
 clearInterval(watchdog);
