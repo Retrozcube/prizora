@@ -233,6 +233,67 @@ final class AssistantStore {
       }
     }
 
+    /** Atomic clear of the Tavily pending file (round 15).
+     * The app merges the count, then asks for the file to be
+     * replaced by the unmerged rest -- but only if the file is
+     * still exactly what the app read. The compare, the
+     * tombstone write, the .bak delete and the final delete
+     * all run under WRITE_LOCK, so a pill search landing
+     * mid-merge either happens before (compare fails, app
+     * re-reads and merges the difference) or after (it reads
+     * the tombstone/rest and counts on top). It can never be
+     * deleted unmerged, and a crash after the tombstone
+     * cannot resurrect the merged count from the .bak: the
+     * tombstone main is authoritative and the app finishes
+     * the cleanup on its next merge. Expected may name the
+     * .bak copy when the main was missing or unreadable. */
+    boolean clearTavilyPending(String expected, String restJson) {
+      synchronized (WRITE_LOCK) {
+        try {
+            if (expected == null || restJson == null) return false;
+            File target = new File(new File(root, "assistant"),
+                    "tavily-pending.json");
+            File bak = new File(target.getPath() + ".bak");
+            String main = readText(target);
+            boolean mainMatches = expected.equals(main);
+            if (!mainMatches) {
+                // The app read the .bak because the main was
+                // missing or corrupt; only then may the .bak
+                // be the expected copy.
+                boolean mainUsable = main != null
+                        && readJson(target) != null;
+                if (mainUsable || !expected.equals(readText(bak))) {
+                    return false;
+                }
+            }
+            if (!writeAtomic(target, restJson.getBytes(UTF8))) {
+                return false;
+            }
+            if (bak.exists() && !bak.delete()) return false;
+            Map<String, Object> rest = AssistantJson.object(AssistantJson.parse(restJson));
+            Object entries = rest == null ? null : rest.get("entries");
+            boolean empty = entries instanceof java.util.List
+                    && ((java.util.List<?>) entries).isEmpty();
+            if (empty && target.exists() && !target.delete()) {
+                return false;
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+      }
+    }
+
+    private String readText(File file) {
+        try {
+            if (!file.isFile() || file.length() > 1048576) return null;
+            return new String(java.nio.file.Files.readAllBytes(
+                    file.toPath()), UTF8);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /**
      * core.json as a map, or null. Phone access reads its toggles.
      * Consent is never read from the .bak (audit 0.99.16): a

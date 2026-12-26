@@ -5367,8 +5367,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="117"/.test(manifest) && /versionName="0\.99\.58"/.test(manifest),
-     "0.99.58, versionCode 117");
+  ok(/versionCode="118"/.test(manifest) && /versionName="0\.99\.59"/.test(manifest),
+     "0.99.59, versionCode 118");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -8008,22 +8008,27 @@ console.log("Deep audit 0.99.14 regressions");
       JSON.stringify({keyTag:tag,month:month,count:2}));
     const before=settings.tavilyCount.local;
     P.mergePendingTavily(be3,{settings},()=>false);
-    ok(be3.files.has("assistant/tavily-pending.json"),
-       "failed save keeps the pending file for the next resume");
+    /* Round 15: tombstone-first clear. A failed save after the
+       clear cannot double-count on the next resume -- the
+       pending file is gone/tombstone, the count is in memory
+       for the next save to persist. */
+    ok(!be3.files.has("assistant/tavily-pending.json"),
+       "failed save after atomic clear leaves no pending to re-merge");
     P.mergePendingTavily(be3,{settings},()=>true);
     eq(settings.tavilyCount.local,before+2,
        "retry after a failed save counts once, not twice");
-    /* Failed save, then one more pill search: diff only. */
+    /* Failed save, then one more pill search: the pill reads
+       the tombstone and counts the new search on top. */
     const be4=mkBackend();
     be4.files.set("assistant/tavily-pending.json",
       JSON.stringify({keyTag:tag,month:month,count:2}));
     const before4=settings.tavilyCount.local;
     P.mergePendingTavily(be4,{settings},()=>false);
     be4.files.set("assistant/tavily-pending.json",
-      JSON.stringify({keyTag:tag,month:month,count:3}));
+      JSON.stringify({entries:[{keyTag:tag,month:month,count:1}]}));
     P.mergePendingTavily(be4,{settings},()=>true);
     eq(settings.tavilyCount.local,before4+3,
-       "pending grown after a failed save merges the diff, not twice");
+       "pill search after a failed save merges on top, not twice");
     /* Entries: another key's pending survives our merge. */
     const be5=mkBackend();
     be5.files.set("assistant/tavily-pending.json",JSON.stringify(
@@ -13073,6 +13078,103 @@ console.log("batch18 pure: native shapes, capability, error dialects");
        session14.includes("awaitingAnswer && chat != null && chat.model != null") &&
        session14.includes("locked || turn != null || awaitingAnswer) return;"),
        "round14: terminal notices clear awaiting, switch/web blocked while awaiting");
+  }
+
+
+  /* round 15: per-key buckets, previous-month pending, atomic
+     clear, in-flight sync, extra-search widening residuals */
+  {
+    const mk15=()=>{ const f=new Map(); return {files:f,
+      read:p=>f.has(p)?f.get(p):null,
+      write:(p,t)=>{ if(f.has(p)) f.set(p+".bak",f.get(p)); f.set(p,String(t)); return true; },
+      del:p=>{ f.delete(p); return true; }}; };
+    /* per-key map: switching keys and back keeps both counts */
+    const set15={searchService:{kind:"tavily",apiKey:"tvly-a",keys:{tavily:"tvly-a"}}};
+    P.noteTavilySearch(set15,"tvly-a"); P.noteTavilySearch(set15,"tvly-a");
+    P.syncTavilyCount(set15,"tvly-a",40);
+    P.noteTavilySearch(set15,"tvly-b");
+    eq(set15.tavilyCount.local,1,"round15: second key starts its own bucket");
+    const dispA=P.displayTavilyUsage({plan:"",limit:1000,paygo:0,used:3},set15,"tvly-a");
+    eq([dispA.used,dispA.local],[40,2],
+       "round15: first key bucket survives the switch, display reads it");
+    P.noteTavilySearch(set15,"tvly-a");
+    eq([set15.tavilyCount.local,set15.tavilyCount.synced],[3,40],
+       "round15: switching back resumes the synced bucket");
+    ok(Object.keys(set15.tavilyCounts).length===2,
+       "round15: one bucket per key in the map");
+    /* hostile map entries cannot plant another key's bucket */
+    const hostile15=P.normalizeTavilyCounts({tavilyCount:{},
+      tavilyCounts:{"9:1|2026-12":{keyTag:"8:2",month:"2026-12",local:99},
+                    "junk":{keyTag:"x",month:"2026-13",local:5}}});
+    eq(Object.keys(hostile15).length,0,
+       "round15: mismatched/invalid buckets are dropped");
+    /* previous-month pending merges into its own bucket */
+    const now15=new Date(); const cur15=set15.tavilyCount.month;
+    const prevDate=new Date(now15.getFullYear(),now15.getMonth()-1,15);
+    const prev15=prevDate.getFullYear()+"-"+String(prevDate.getMonth()+1).padStart(2,"0");
+    const tag15=set15.tavilyCount.keyTag;
+    const bePrev=mk15();
+    bePrev.files.set("assistant/tavily-pending.json",JSON.stringify({entries:[
+      {keyTag:tag15,month:prev15,count:4},
+      {keyTag:tag15,month:cur15,count:1},
+      {keyTag:tag15,month:"2020-01",count:9},
+      {keyTag:"other",month:cur15,count:7}]}));
+    eq(P.mergePendingTavily(bePrev,{settings:set15},()=>true),5,
+       "round15: previous-month and current pending both merge");
+    eq(set15.tavilyCounts[tag15+"|"+prev15].local,4,
+       "round15: previous-month pill searches land in last month's bucket");
+    eq(set15.tavilyCount.local,4,
+       "round15: current bucket only gains the current search");
+    ok(/other/.test(bePrev.files.get("assistant/tavily-pending.json")||"") &&
+       !/2020-01/.test(bePrev.files.get("assistant/tavily-pending.json")||""),
+       "round15: other key kept, stale month pruned");
+    /* atomic clear: tombstone main finishes cleanup, bak cannot
+       resurrect; native compare-and-clear is wired */
+    const beTomb=mk15();
+    beTomb.files.set("assistant/tavily-pending.json",JSON.stringify({entries:[]}));
+    beTomb.files.set("assistant/tavily-pending.json.bak",JSON.stringify({entries:[
+      {keyTag:tag15,month:cur15,count:6}]}));
+    const beforeTomb=set15.tavilyCount.local;
+    eq(P.mergePendingTavily(beTomb,{settings:set15},()=>true),0,
+       "round15: tombstone merges nothing");
+    eq(set15.tavilyCount.local,beforeTomb,
+       "round15: bak behind a tombstone cannot resurrect the count");
+    ok(!beTomb.files.has("assistant/tavily-pending.json") &&
+       !beTomb.files.has("assistant/tavily-pending.json.bak"),
+       "round15: tombstone cleanup finishes both deletes");
+    ok(html.includes("storageClearTavilyPending") &&
+       html.includes("tavilySearchInFlight") &&
+       html.includes("A Tavily search is still running") &&
+       html.includes("replyUntrusted.push(modelText)"),
+       "round15: native atomic clear, in-flight sync guard, plugin tail wired");
+    /* extra-search widening residuals */
+    const un15=["Alex Example lives at 123 Main Street Springfield account 998877"];
+    eq(P.extraSearchQueryProblem("Rovers AlexExampleSpringfield998877",
+        ["Rovers next game"],un15,["Rovers next game"]),"private",
+       "round15: packed camelCase/digit phrase is copied words, refused");
+    eq(P.extraSearchQueryProblem("Rovers Al\u200bex Ex\u200bample Spring\u200bfield",
+        ["Rovers next game"],un15,["Rovers next game"]),"private",
+       "round15: zero-width splits do not hide copied words");
+    eq(P.extraSearchQueryProblem("Rovers Al ex Ex am pl eS pr in gf ie ld",
+        ["Rovers next game"],un15,["Rovers next game"]),"private",
+       "round15: two-letter chunks spend the budget");
+    eq(P.extraSearchQueryProblem("Rovers December 25 2027 January 3 2028",
+        ["Rovers next game"],un15,["Rovers next game"]),"private",
+       "round15: fresh dates spend the budget");
+    eq(P.extraSearchQueryProblem("Bitcoin ETF approval",
+        ["next game"],un15,["next game"]),"private",
+       "round15: generic first query anchors nothing");
+    eq(P.extraSearchQueryProblem("Rovers 998877",
+        ["Rovers next game"],un15,["Rovers next game"]),"private",
+       "round15: lone long copied number refused");
+    eq(P.extraSearchQueryProblem("Rovers Hawks injury",
+        ["Rovers next game"],["Rovers play Hawks, injury report"],
+        ["Rovers next game"]),"",
+       "round15: ordinary topical verification still runs");
+    eq(P.extraSearchQueryProblem("Rovers Hawks December 2026 schedule",
+        ["Rovers schedule December 2026"],un15,
+        ["Rovers schedule December 2026"]),"",
+       "round15: allowed date words stay free");
   }
 
 

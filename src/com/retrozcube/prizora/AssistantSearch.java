@@ -305,7 +305,12 @@ final class AssistantSearch {
     static final int QUERY_MAX = 240;
 
     static String queryFrom(String text) {
-        String s = AssistantCore.orEmpty(text).replaceAll("\r\n?", "\n")
+        // Round 15, mirroring the app: invisible characters are
+        // an encoding channel; emoji carry no search meaning.
+        String s = AssistantCore.orEmpty(text)
+                .replaceAll("[\u200b-\u200f\u202a-\u202e\u2060\ufeff]", "")
+                .replaceAll("[\u2600-\u27bf\ufe0f]", " ")
+                .replaceAll("\r\n?", "\n")
                 .replaceAll("(?s)```.*?(```|$)", " ")
                 .replaceAll("(?s)~~~.*?(~~~|$)", " ")
                 .replaceAll("\\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|ASIA|tvly|pplx|hf|glpat|xai|gsk|nvapi|r8)[-_A-Za-z0-9]{6,}\\b", " ")
@@ -587,21 +592,51 @@ final class AssistantSearch {
         for (String w : qTerms) {
             if (allowedTerms.contains(w)) anchored = true;
         }
-        if (novel.size() > 3
-                || (!allowedTerms.isEmpty() && !anchored
-                    && novel.size() > 2)) {
+        // Round 15, mirroring the app: the budget is spent in
+        // characters, not just terms -- long novel terms weigh
+        // more, two-letter chunks and fresh dates weigh too,
+        // and a first query with no distinctive terms anchors
+        // nothing.
+        java.util.Set<String> allowedWords =
+                new java.util.HashSet<String>();
+        if (allowed != null) for (String a : allowed) {
+            allowedWords.addAll(searchWords(a));
+        }
+        double novelWeight = extraWeight(queryFrom(raw), allowedWords);
+        for (String w : novel) novelWeight += termWeight(w);
+        // A generic first query anchors nothing in the allowed
+        // terms, but naming the topic the first search found
+        // is anchored to that; a wholly new topic is not.
+        if (!anchored && allowedTerms.isEmpty()
+                && untrusted != null && !untrusted.isEmpty()) {
+            java.util.Set<String> foundWords =
+                    new java.util.HashSet<String>();
+            for (String a : untrusted) {
+                for (String w : searchWords(a)) foundWords.add(stem(w));
+            }
+            for (String w : qTerms) {
+                if (foundWords.contains(w)) anchored = true;
+            }
+        }
+        if (novelWeight > 3 || (!anchored && novelWeight > 2)) {
             return "private";
         }
-        java.util.Set<String> spentNovel =
-                new java.util.HashSet<String>(novel);
+        java.util.Map<String, Integer> spentNovel =
+                new java.util.HashMap<String, Integer>();
+        for (String w : novel) spentNovel.put(w, termWeight(w));
+        double spentWeight = extraWeight(queryFrom(raw), allowedWords);
         if (prior != null) {
             for (int i = 1; i < prior.size(); i++) {
                 for (String w : stemmedTerms(prior.get(i))) {
-                    if (!allowedTerms.contains(w)) spentNovel.add(w);
+                    if (!allowedTerms.contains(w)) {
+                        spentNovel.put(w, termWeight(w));
+                    }
                 }
+                spentWeight += extraWeight(prior.get(i), allowedWords);
             }
         }
-        if (spentNovel.size() > 8) return "private";
+        for (int w : spentNovel.values()) spentWeight += w;
+        if (spentWeight > 8) return "private";
         if (untrusted == null || untrusted.isEmpty()) return "";
         /* Round 11, mirroring the app: reordering defeated the
            4-gram check. Two or more distinctive words copied
@@ -626,7 +661,28 @@ final class AssistantSearch {
                 if (w.matches(".*\\d.*")) copiedNumber = true;
             }
         }
-        if (copied >= 3 || (copied >= 2 && copiedNumber)) {
+        // Round 15: a lone long copied number is an account
+        // shape by itself; copied words cap across the reply.
+        boolean loneLongNumber = false;
+        java.util.Set<String> copiedAll =
+                new java.util.HashSet<String>();
+        for (String w : stemmedTerms(queryFrom(raw))) {
+            if (badWords.contains(w) && !okWords.contains(w)) {
+                copiedAll.add(w);
+                if (w.matches("\\d{6,}")) loneLongNumber = true;
+            }
+        }
+        if (prior != null) {
+            for (int i = 1; i < prior.size(); i++) {
+                for (String w : stemmedTerms(prior.get(i))) {
+                    if (badWords.contains(w) && !okWords.contains(w)) {
+                        copiedAll.add(w);
+                    }
+                }
+            }
+        }
+        if (copied >= 3 || (copied >= 2 && copiedNumber)
+                || loneLongNumber || copiedAll.size() > 6) {
             return "private";
         }
         List<String> words = searchWords(queryFrom(raw));
@@ -657,10 +713,50 @@ final class AssistantSearch {
                 .replaceAll("s$", "");
     }
 
+    static int termWeight(String w) {
+        return w.length() > 20 ? 3 : w.length() > 14 ? 2 : 1;
+    }
+
+    static double extraWeight(String text,
+            java.util.Set<String> allowedWords) {
+        java.util.Set<String> months = new java.util.HashSet<String>(
+                java.util.Arrays.asList("january", "february", "march",
+                        "april", "may", "june", "july", "august",
+                        "september", "october", "november", "december"));
+        java.util.Set<String> shortOk = new java.util.HashSet<String>(
+                java.util.Arrays.asList("vs", "in", "on", "at", "to",
+                        "of", "a", "an", "the", "or", "by", "for",
+                        "and", "is", "it", "as", "be", "do", "go",
+                        "up", "us", "uk", "eu", "ai", "pc", "tv"));
+        double weight = 0;
+        java.util.Set<String> seenDate =
+                new java.util.HashSet<String>();
+        for (String w : searchWords(text)) {
+            if (allowedWords.contains(w)) continue;
+            if (w.length() <= 2 && !shortOk.contains(w)
+                    && !w.matches("\\d+")) {
+                weight += 0.5;
+            } else if ((w.matches("(19|20)\\d\\d")
+                    || months.contains(w)) && seenDate.add(w)) {
+                weight += 1;
+            }
+        }
+        return weight;
+    }
+
+    static String splitPacked(String x) {
+        // Round 15: packed camelCase / letter-digit joins split
+        // back into their parts for every check.
+        return AssistantCore.orEmpty(x)
+                .replaceAll("([a-z])([A-Z])", "$1 $2")
+                .replaceAll("([A-Za-z])(\\d{3,})", "$1 $2")
+                .replaceAll("(\\d{3,})([A-Za-z])", "$1 $2");
+    }
+
     static java.util.Set<String> stemmedTerms(String text) {
         java.util.Set<String> out = new java.util.HashSet<String>();
         for (String w : distinctiveTerms(
-                AssistantCore.orEmpty(text).replace(".", " "))) {
+                splitPacked(text).replace(".", " "))) {
             out.add(stem(w));
         }
         return out;
@@ -668,7 +764,7 @@ final class AssistantSearch {
 
     static List<String> searchWords(String x) {
         String norm = java.text.Normalizer.normalize(
-                AssistantCore.orEmpty(x).toLowerCase(Locale.US),
+                splitPacked(x).toLowerCase(Locale.US),
                 java.text.Normalizer.Form.NFKD)
                 .replaceAll("\\p{M}+", "")
                 .replaceAll("[^\\p{L}\\p{N}]+", " ");

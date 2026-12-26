@@ -269,6 +269,35 @@ public class AssistantDialogTest {
         ok(entries2 instanceof java.util.List
                 && ((java.util.List<?>) entries2).size() == 2,
                 "round4: pending entries keep both keys' counts");
+        // Round 15: atomic compare-and-clear. A stale expected
+        // copy (pill counted meanwhile) refuses; the exact copy
+        // clears main and .bak together.
+        String pendingRaw = new String(Files.readAllBytes(
+                new File(concData, "tavily-pending.json").toPath()), UTF8);
+        ok(!pendingStore.clearTavilyPending("{\"entries\":[]}",
+                "{\"entries\":[]}"),
+                "round15: clear with a stale expected copy refuses");
+        ok(pendingStore.clearTavilyPending(pendingRaw,
+                "{\"entries\":[]}")
+                && !new File(concData, "tavily-pending.json").exists()
+                && !new File(concData, "tavily-pending.json.bak").exists(),
+                "round15: atomic clear removes main and bak together");
+        java.util.List<String> un15 = java.util.Arrays.asList(
+                "Alex Example lives at 123 Main Street Springfield account 998877");
+        java.util.List<String> prior15 = java.util.Arrays.asList(
+                "Rovers next game");
+        ok("private".equals(AssistantSearch.extraQueryProblem(
+                "Rovers AlexExampleSpringfield998877", prior15, un15, prior15))
+                && "private".equals(AssistantSearch.extraQueryProblem(
+                "Bitcoin ETF approval", java.util.Arrays.asList("next game"),
+                un15, java.util.Arrays.asList("next game")))
+                && "private".equals(AssistantSearch.extraQueryProblem(
+                "Rovers 998877", prior15, un15, prior15))
+                && "".equals(AssistantSearch.extraQueryProblem(
+                "Rovers Hawks injury", prior15,
+                java.util.Arrays.asList("Rovers play Hawks, injury report"),
+                prior15)),
+                "round15: pill extra-search gate mirrors the app");
     }
 
     private static void requestTests() {

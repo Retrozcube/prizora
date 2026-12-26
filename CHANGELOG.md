@@ -1,5 +1,27 @@
 # Prizora changelog
 
+## 0.99.59 (versionCode 118)
+Search audit round 15: Tavily counts get per-key, per-month
+buckets, so switching keys or crossing a month never wipes
+another bucket, and a search counts to the key it spent on
+even if the service changed mid-flight. Pill searches from
+last month merge into last month's bucket instead of sitting
+unmerged until evicted; stale and malformed pending entries
+are pruned. The pending clear is atomic: a native
+compare-and-clear under the shared write lock, tombstone
+first, so a pill search mid-merge is never deleted unmerged
+and a crash cannot double-count or resurrect the count from
+the .bak. A dashboard sync waits while a Tavily search is in
+flight, and a stale usage fetch cannot land after a sync.
+Extra searches: packed camelCase/digit phrases, zero-width
+splits, two-letter chunks and fresh dates all spend the
+novel-term budget; a generic first query anchors nothing
+unless the extra names the topic the first search found; a
+lone long copied number is refused and copied words cap
+across the reply. Plugin results the model saw in full --
+including the tail the stored card truncates -- join the
+untrusted corpus. Chat and pill. 3,385 checks.
+
 ## 0.99.58 (versionCode 117)
 Search audit round 14: the clean retry keeps its promises. A
 refused thinking field no longer takes Unsloth's tools switch

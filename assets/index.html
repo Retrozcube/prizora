@@ -2746,6 +2746,11 @@ function defaultSettings(){
        counter in the response agreeing on 3), so the display shows
        both numbers and never under-reports a synced total. */
     tavilyCount:{keyTag:"", month:"", local:0, synced:0, syncedLocal:0},
+    /* Round 15: one bucket per key and month ("tag|month"), so
+       switching keys (or a month boundary, or timezone travel)
+       never wipes another bucket. tavilyCount above stays as the
+       mirror of the bucket last touched, for older readers. */
+    tavilyCounts:{},
     /* 0.11.1: the phone's voice, or a voice server the user brings
        (Kokoro on their own computer). Blank address, phone default:
        Prizora has no voice server, exactly like it has no models. */
@@ -2960,6 +2965,7 @@ function migrateDB(d){
   svc.apiKey = svc.keys[svc.kind] || "";
   if(typeof svc.url==="string") svc.url = stripUrlCredentials(svc.url).slice(0,2000);
   else svc.url = "";
+  d.settings.tavilyCounts = normalizeTavilyCounts(d.settings);
   d.settings.tavilyCount = normalizeTavilyCount(d.settings.tavilyCount);
   d.chats = d.chats.filter(function(c){ return c && typeof c==="object"; });
   d.chats.forEach(function(c){
@@ -4236,7 +4242,14 @@ function routeSearch(o){
    hard. Short ordinary questions pass through essentially unchanged. */
 var SEARCH_QUERY_MAX = 240;
 function searchQueryFrom(text){
-  var s = String(text==null?"":text).replace(/\r\n?/g,"\n");
+  /* Round 15: zero-width/tag characters are an invisible
+     encoding channel and split copied words past the checks;
+     emoji/symbols carry no search meaning. Strip both before
+     anything else sees the query. */
+  var s = String(text==null?"":text)
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u{E0000}-\u{E007f}]/gu,"")
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu," ")
+    .replace(/\r\n?/g,"\n");
   s = s.replace(/```[\s\S]*?(```|$)/g," ").replace(/~~~[\s\S]*?(~~~|$)/g," ");
   /* Secrets and addresses never belong in a search query. */
   s = s.replace(/\b(?:sk|ghp|gho|github_pat|xox[baprs]|AIza|AKIA|ASIA|tvly|pplx|hf|glpat|xai|gsk|nvapi|r8)[-_A-Za-z0-9]{6,}\b/g," ")
@@ -5003,25 +5016,87 @@ function normalizeTavilyCount(c){
    the synced dashboard total twice. A stored month one step ahead
    of the local month is kept and counted into; further ahead than
    that is clock skew, and starts clean at the real month. */
+function tavilyMonthIndex(m){
+  var mm=/^(\d{4})-(\d{2})$/.exec(String(m||""));
+  return mm ? (+mm[1])*12+(+mm[2])-1 : null;
+}
+function tavilyBucketKey(tag, month){ return tag+"|"+month; }
+/* Round 15: the count map. Keys are "keyTag|month"; every value
+   is a normalised count whose keyTag/month match its map key
+   (a hostile import cannot plant a bucket under another key).
+   Bounded: at most 16 buckets, the mirror bucket always kept.
+   The legacy single tavilyCount seeds the map on first sight. */
+function normalizeTavilyCounts(settings){
+  var out={};
+  if(!settings || typeof settings!=="object") return out;
+  var raw=settings.tavilyCounts;
+  if(raw && typeof raw==="object" && !Array.isArray(raw)){
+    Object.keys(raw).slice(0,64).forEach(function(k){
+      var c=normalizeTavilyCount(raw[k]);
+      if(!c.keyTag || !c.month) return;
+      if(tavilyBucketKey(c.keyTag,c.month)!==k) return;
+      if(Object.keys(out).length<16) out[k]=c;
+    });
+  }
+  var mirror=normalizeTavilyCount(settings.tavilyCount);
+  if(mirror.keyTag && mirror.month){
+    var mk=tavilyBucketKey(mirror.keyTag,mirror.month);
+    if(!out[mk] && Object.keys(out).length<16) out[mk]=mirror;
+    else if(out[mk] && mirror.local>out[mk].local &&
+            mirror.synced===out[mk].synced)
+      out[mk]=mirror; /* mirror was touched after the map copy */
+  }
+  return out;
+}
 function tavilyCountFor(settings, key, now){
-  var c=normalizeTavilyCount(settings && settings.tavilyCount);
+  var mirror=normalizeTavilyCount(settings && settings.tavilyCount);
   /* Round 11: a locked key reads blank, and blank used to reset
      the real key's local/synced count to the empty-key tag --
      merely merging pill counts or opening usage wiped it. A
      blank key describes no count; leave the stored one alone. */
-  if(!String(key||"") && c.keyTag && c.keyTag!=="0:0") return c;
+  if(!String(key||"") && mirror.keyTag && mirror.keyTag!=="0:0")
+    return mirror;
   var month=tavilyMonth(now);
-  function monthIndex(m){
-    var mm=/^(\d{4})-(\d{2})$/.exec(String(m||""));
-    return mm ? (+mm[1])*12+(+mm[2])-1 : null;
+  var tag=usageKeyTag(key);
+  var counts=normalizeTavilyCounts(settings);
+  /* Timezone travel: a bucket one month ahead of the local
+     month is this key's current bucket (flying west across a
+     boundary is not a new month); further ahead is clock skew
+     and is ignored, not counted into. A previous-month bucket
+     is kept untouched -- pill searches from last month merge
+     into it, and flying back shows it again. */
+  var current=tavilyMonthIndex(month);
+  var ahead=counts[tavilyBucketKey(tag,
+    monthFromIndex(current+1))];
+  var c=ahead || counts[tavilyBucketKey(tag,month)];
+  if(!c) c={keyTag:tag, month:month, local:0, synced:0, syncedLocal:0};
+  /* Prune buckets that can never show again (older than last
+     month, or implausibly future), keeping the map bounded. */
+  Object.keys(counts).forEach(function(k){
+    var mi=tavilyMonthIndex(counts[k].month);
+    if(mi===null || mi<current-1 || mi>current+1) delete counts[k];
+  });
+  counts[tavilyBucketKey(c.keyTag,c.month)]=c;
+  if(settings){
+    settings.tavilyCounts=counts;
+    settings.tavilyCount=c;
   }
-  var stored=monthIndex(c.month), current=monthIndex(month);
-  var keep = c.keyTag===usageKeyTag(key) && stored!==null &&
-    (stored===current || stored===current+1);
-  if(!keep)
-    c={keyTag:usageKeyTag(key), month:month, local:0, synced:0, syncedLocal:0};
-  if(settings) settings.tavilyCount=c;
   return c;
+}
+function monthFromIndex(idx){
+  var y=Math.floor(idx/12), m=idx-y*12+1;
+  return y+"-"+("0"+m).slice(-2);
+}
+/* The bucket for one key in one named month (previous-month
+   pill merges), creating it if needed, without moving the
+   mirror or touching any other bucket. */
+function tavilyBucketFor(settings, tag, month){
+  var counts=normalizeTavilyCounts(settings);
+  var k=tavilyBucketKey(tag,month);
+  if(!counts[k])
+    counts[k]={keyTag:tag, month:month, local:0, synced:0, syncedLocal:0};
+  if(settings) settings.tavilyCounts=counts;
+  return counts[k];
 }
 function noteTavilySearch(settings, key, now){
   var c=tavilyCountFor(settings, key, now);
@@ -5050,7 +5125,7 @@ var USAGE_RESPONSE_MAX = 200000;    /* one usage answer, read at most */
    count the pill added meanwhile is merged, not deleted; a save
    that fails keeps the file for the next resume without counting
    twice in this session. */
-var mergedPendingMark = "";
+var mergedPendingMarks = {};
 function mergePendingTavily(backend, db, saveFn){
   if(!backend || !db || !db.settings) return 0;
   var merged = 0;
@@ -5074,95 +5149,133 @@ function mergePendingTavily(backend, db, saveFn){
       var svc = db.settings.searchService||{};
       if(!pend || svc.kind!=="tavily" || !searchKey(svc))
         return merged; /* locked/blank key: keep the file, touch nothing */
-      /* Entries (round 4): the pill used to keep one slot, so a
-         search under a new key/month wiped an unmerged count for
-         the old one. The file may now hold several entries; only
-         the matching one merges, the rest stay for their turn.
-         Round 14: peek first -- tavilyCountFor resets a stored
-         count whose key differs, so merely merging while another
-         key is showing used to wipe that key's count even when
-         nothing matched. It is only called once a matching
-         entry exists. */
+      /* Entries (round 4): only this key's entries merge; the
+         rest stay for their turn. Round 15: this key's entries
+         for last month, this month and the timezone-ahead month
+         each merge into their own per-key/month bucket -- a
+         pill search on the last day of a month used to sit
+         unmerged for ever once the month turned, then be
+         evicted. Older than last month can never show again
+         and is pruned; malformed entries are pruned too, so
+         the file cannot grow a permanent rest. */
       var entries = Array.isArray(pend.entries) ? pend.entries
         : [{keyTag:pend.keyTag, month:pend.month, count:pend.count}];
-      var wantTag = usageKeyTag(searchKey(svc));
-      var storedCount = normalizeTavilyCount(db.settings.tavilyCount);
-      var wantMonth = tavilyMonth();
-      if(storedCount.keyTag===wantTag && storedCount.month){
-        var mi = function(m){ var mm=/^(\d{4})-(\d{2})$/.exec(m);
-          return mm ? (+mm[1])*12+(+mm[2])-1 : null; };
-        var si = mi(storedCount.month), ci = mi(wantMonth);
-        if(si!==null && ci!==null && (si===ci || si===ci+1))
-          wantMonth = storedCount.month;
+      /* A tombstone main (empty entries) is a clear that died
+         halfway: finish it -- the .bak still holds the merged
+         count and must not resurrect it. */
+      if(!fromBak && Array.isArray(pend.entries) && !entries.length){
+        if(backend.del("assistant/tavily-pending.json.bak"))
+          backend.del("assistant/tavily-pending.json");
+        mergedPendingMarks = {};
+        return merged;
       }
+      var wantTag = usageKeyTag(searchKey(svc));
+      var current = tavilyMonthIndex(tavilyMonth());
       function normCount(v){
         v = Math.floor(+v);
         return isFinite(v) && v>0 ? Math.min(10000, v) : 0;
       }
-      var mine = null, rest = [];
+      var mine = {}, rest = [], pruned = false;
       entries.forEach(function(e){
-        if(e && e.keyTag===wantTag && e.month===wantMonth){
-          /* Round 12: duplicate entries for one key/month are
-             mirrors of one count (the pill writer incremented
-             every duplicate), not separate counts. Merging the
-             first and leaving the rest merged the same searches
-             again next resume. Take the largest mirror, drop
-             them all. Round 14: counts are normalised before
-             the max, so an invalid duplicate (NaN, Infinity)
-             cannot suppress or inflate a valid one. */
-          if(!mine || normCount(e.count) > normCount(mine.count)) mine = e;
-        } else if(e) rest.push(e);
-      });
-      if(!mine) return merged; /* another key/month: leave it */
-      var c = tavilyCountFor(db.settings, searchKey(svc));
-      var count = normCount(mine.count);
-      function clearMerged(){
-        /* Round 14: write/delete results are checked. A failed
-           clear keeps the mark and the file, so the retry merges
-           only the difference instead of claiming cleared. Rest
-           entries are preserved wherever the merged entry was
-           read from, and the stale .bak mirror goes after the
-           rest write so it cannot resurrect the merged count. */
-        var ok;
-        if(rest.length){
-          ok = !!backend.write("assistant/tavily-pending.json",
-            JSON.stringify({entries:rest}));
-          if(ok) ok = !!backend.del("assistant/tavily-pending.json.bak");
-        } else {
-          ok = !!backend.del("assistant/tavily-pending.json");
-          if(ok) ok = !!backend.del("assistant/tavily-pending.json.bak");
+        var mi = e ? tavilyMonthIndex(e.month) : null;
+        if(!e || typeof e.keyTag!=="string" || !e.keyTag || mi===null){
+          pruned = true; return;
         }
-        if(ok) mergedPendingMark = "";
-        return ok;
+        if(e.keyTag===wantTag && mi>=current-1 && mi<=current+1){
+          /* Duplicate entries for one key/month are mirrors of
+             one count: take the largest normalised mirror, drop
+             them all (rounds 12/14). */
+          if(!mine[e.month] ||
+             normCount(e.count) > normCount(mine[e.month].count))
+            mine[e.month] = e;
+        } else if(e.keyTag===wantTag && mi<current-1){
+          pruned = true; /* stale month: can never show again */
+        } else rest.push(e);
+      });
+      var mineMonths = Object.keys(mine);
+      if(!mineMonths.length){
+        /* Nothing to merge. If a clear died after its tombstone
+           write but before the .bak delete, finish that delete
+           (the marks say a merge already happened this session);
+           a pruned-only file is rewritten without the junk. */
+        if(Object.keys(mergedPendingMarks).length){
+          if(backend.del("assistant/tavily-pending.json.bak"))
+            mergedPendingMarks = {};
+        } else if(pruned && !fromBak){
+          backend.write("assistant/tavily-pending.json",
+            JSON.stringify({entries:rest}));
+        }
+        return merged;
       }
-      if(count<=0){ clearMerged(); return merged; }
-      /* Diff-only retry (round 4): the mark records how much of
-         this pending total is already in local memory. A failed
-         save followed by one more pill search used to re-add the
-         full new total on top of the part already added. */
-      var markPrefix = mine.keyTag+"|"+mine.month+"|";
-      var already = mergedPendingMark.indexOf(markPrefix)===0
-        ? Math.min(count, +mergedPendingMark.slice(markPrefix.length)||0)
-        : 0;
-      if(count>already){
-        c.local += count-already; merged += count-already;
-        mergedPendingMark = markPrefix+count;
+      /* Diff-only retry (round 4): marks record how much of
+         each pending total is already in local memory, so a
+         failed save or clear retries the difference only. */
+      mineMonths.forEach(function(month){
+        var count = normCount(mine[month].count);
+        var markKey = wantTag+"|"+month;
+        var already = Math.min(count, mergedPendingMarks[markKey]||0);
+        if(count>already){
+          var bucket = month===tavilyMonth() ||
+              tavilyMonthIndex(month)===current+1
+            ? tavilyCountFor(db.settings, searchKey(svc))
+            : tavilyBucketFor(db.settings, wantTag, month);
+          /* tavilyCountFor may land on the ahead bucket; if it
+             landed on a different month than this entry, use
+             the entry's own bucket instead. */
+          if(bucket.month!==month)
+            bucket = tavilyBucketFor(db.settings, wantTag, month);
+          bucket.local += count-already;
+          merged += count-already;
+          mergedPendingMarks[markKey] = count;
+        }
+      });
+      /* Atomic clear (round 15): tombstone first, then save.
+         The native clear compares the file under the shared
+         write lock, so a pill search landing mid-merge is
+         never deleted unmerged -- the compare fails, the loop
+         re-reads and merges the difference. A crash after the
+         tombstone cannot double-count (the tombstone main is
+         authoritative, the .bak is cleaned on the next merge);
+         a crash before it leaves the file whole. The old
+         save-then-delete order double-counted on a crash in
+         between. */
+      /* Fallback (no native compare-and-clear): re-read first,
+         so a count added mid-merge loops for the difference
+         instead of being overwritten by the tombstone. The
+         native path compares under the write lock. */
+      if(!backend.clearPending && !fromBak){
+        var beforeClear = backend.read("assistant/tavily-pending.json");
+        if(beforeClear!==raw) continue;
       }
-      if(saveFn && !saveFn()) return merged; /* file stays; retry later */
-      var again = backend.read("assistant/tavily-pending.json");
-      if(fromBak || again===raw){ clearMerged(); return merged; }
-      /* The pill counted more while we merged: loop and take
-         only the difference (the mark knows what is already in),
-         unless the file changed to another key/month. */
-      var next;
-      try{ next = JSON.parse(again||"null"); }catch(e){ return merged; }
-      var nextEntries = next && Array.isArray(next.entries)
-        ? next.entries
-        : next ? [{keyTag:next.keyTag, month:next.month,
-                   count:next.count}] : [];
-      var stillMine = nextEntries.some(function(e){
-        return e && e.keyTag===c.keyTag && e.month===c.month; });
-      if(!stillMine) return merged;
+      var cleared;
+      if(backend.clearPending)
+        cleared = !!backend.clearPending(raw,
+          JSON.stringify({entries:rest}));
+      else {
+        cleared = !!backend.write("assistant/tavily-pending.json",
+          JSON.stringify({entries:rest}));
+        if(cleared)
+          cleared = !!backend.del("assistant/tavily-pending.json.bak");
+        if(cleared && !rest.length)
+          cleared = !!backend.del("assistant/tavily-pending.json");
+      }
+      if(!cleared){
+        /* File changed under us (pill counted more) or a write
+           failed: save what merged, loop for the difference.
+           Marks keep the retry diff-only. */
+        if(saveFn) saveFn();
+        var again = backend.read("assistant/tavily-pending.json");
+        if(again===raw) return merged; /* write failure, not a race */
+        continue;
+      }
+      mergedPendingMarks = {};
+      if(saveFn && !saveFn()){
+        /* Pending is cleared but the count is only in memory:
+           any later save persists it. Say merged; the file is
+           a tombstone/rest, never a double count. */
+        return merged;
+      }
+      return merged;
     }
   }catch(e){}
   return merged;
@@ -5185,8 +5298,10 @@ function displayTavilyUsage(api, settings, key, now){
   /* Round 14: showing usage for another key must not wipe the
      stored count -- the reset tavilyCountFor would persist
      happens on a copy, never on the real settings. */
-  var c=tavilyCountFor({tavilyCount:settings && settings.tavilyCount},
-                       key, now);
+  var copy={tavilyCount:settings && settings.tavilyCount,
+            tavilyCounts:JSON.parse(JSON.stringify(
+              (settings && settings.tavilyCounts)||{}))};
+  var c=tavilyCountFor(copy, key, now);
   var syncedTotal = c.synced>=0 && c.keyTag ? c.synced+Math.max(0,c.local-c.syncedLocal) : 0;
   return {plan:api.plan, limit:api.limit, paygo:api.paygo,
     used:Math.max(api.used, c.local, syncedTotal),
@@ -5719,8 +5834,19 @@ function isNearDuplicateSearchQuery(q, prior){
     return Math.min(a.length,b.length)>=3 && union>0 && inter/union>=0.75;
   });
 }
+function splitPackedWords(x){
+  /* Round 15: "AlexExampleSpringfield998877" is four words
+     packed into one token; camelCase and letter/digit joins
+     split back into their parts for every check below. */
+  return String(x||"")
+    .replace(/([a-z])([A-Z])/g,"$1 $2")
+    /* Only long digit runs split: "topic1" and "S26" are one
+       term, "Springfield998877" is a word plus a number. */
+    .replace(/([A-Za-z])(\d{3,})/g,"$1 $2")
+    .replace(/(\d{3,})([A-Za-z])/g,"$1 $2");
+}
 function searchWords(x){
-  return String(x||"").toLowerCase().normalize("NFKD")
+  return splitPackedWords(x).toLowerCase().normalize("NFKD")
     .replace(/[\u0300-\u036f]/g,"")
     .replace(/[^\p{L}\p{N}]+/gu," ").split(/\s+/).filter(Boolean);
 }
@@ -5753,7 +5879,7 @@ function extraSearchQueryProblem(raw, prior, untrusted, allowed){
   }
   function termsOf(text){
     var out={};
-    searchDistinctiveTerms(String(text||"").replace(/\./g," "))
+    searchDistinctiveTerms(splitPackedWords(text).replace(/\./g," "))
       .forEach(function(w){ out[stem(w)]=1; });
     return out;
   }
@@ -5761,16 +5887,62 @@ function extraSearchQueryProblem(raw, prior, untrusted, allowed){
   var qTerms = Object.keys(termsOf(q));
   var novel = qTerms.filter(function(w){ return !allowedTerms[w]; });
   var anchored = qTerms.some(function(w){ return allowedTerms[w]; });
-  if(novel.length>3 ||
-     (Object.keys(allowedTerms).length && !anchored && novel.length>2))
+  /* Round 15: the budget is spent in characters, not just
+     terms. A long novel term (a packed phrase, a CJK run)
+     weighs more; two-letter chunks and fresh dates -- both
+     invisible to distinctive terms -- weigh too, or they are
+     a free channel around the budget. A first query with no
+     distinctive terms anchors nothing, so the unanchored cap
+     applies there too. */
+  function termWeight(w){ return w.length>20?3 : w.length>14?2 : 1; }
+  var allowedWords = {};
+  searchWords((allowed||[]).join(" ")).forEach(function(w){
+    allowedWords[w]=1; });
+  var MONTH_WORDS = {january:1,february:1,march:1,april:1,may:1,
+    june:1,july:1,august:1,september:1,october:1,november:1,
+    december:1};
+  var SHORT_OK = {vs:1,in:1,on:1,at:1,to:1,of:1,a:1,an:1,the:1,
+    or:1,by:1,for:1,and:1,is:1,it:1,as:1,be:1,do:1,go:1,up:1,
+    us:1,uk:1,eu:1,ai:1,pc:1,tv:1};
+  function extraWeight(text){
+    var weight = 0, seenDate = {};
+    searchWords(text).forEach(function(w){
+      if(allowedWords[w]) return;
+      if(w.length<=2 && !SHORT_OK[w] && !/^\d+$/.test(w)) weight+=0.5;
+      else if(/^(19|20)\d\d$/.test(w) || MONTH_WORDS[w]){
+        if(!seenDate[w]){ seenDate[w]=1; weight+=1; }
+      }
+    });
+    return weight;
+  }
+  var novelWeight = novel.reduce(function(n,w){
+    return n+termWeight(w); },0) + extraWeight(q);
+  /* A generic first query ("latest score") anchors nothing in
+     the allowed terms, but an extra search naming the topic
+     the first search actually found is anchored to that --
+     while a wholly new topic (nothing in the results either)
+     stays unanchored and capped at two. */
+  if(!anchored && !Object.keys(allowedTerms).length &&
+     untrusted && untrusted.length){
+    var foundWords = {};
+    searchWords(untrusted.join(" ")).forEach(function(w){
+      foundWords[stem(w)]=1; });
+    if(qTerms.some(function(w){ return foundWords[w]; }))
+      anchored = true;
+  }
+  if(novelWeight>3 || (!anchored && novelWeight>2))
     return "private";
   var spentNovel = {};
   (prior||[]).slice(1).forEach(function(priorQ){
     Object.keys(termsOf(priorQ)).forEach(function(w){
-      if(!allowedTerms[w]) spentNovel[w]=1; });
+      if(!allowedTerms[w]) spentNovel[w]=termWeight(w); });
   });
-  novel.forEach(function(w){ spentNovel[w]=1; });
-  if(Object.keys(spentNovel).length>8) return "private";
+  novel.forEach(function(w){ spentNovel[w]=termWeight(w); });
+  var spentWeight = Object.keys(spentNovel).reduce(function(n,w){
+    return n+spentNovel[w]; },0);
+  (prior||[]).slice(1).forEach(function(priorQ){
+    spentWeight += extraWeight(priorQ); });
+  if(spentWeight + extraWeight(q) > 8) return "private";
   /* Round 11: reordering defeated the 4-gram check ("Alex
      Example Springfield 998877" passed). Two or more distinctive
      words copied from untrusted text that the user never used
@@ -5793,10 +5965,23 @@ function extraSearchQueryProblem(raw, prior, untrusted, allowed){
       return badWords[w] && !okWords[w]; });
     /* Two topical words reused from a snippet is an ordinary
        verification search; three copied, or two with a number
-       among them (an address/account shape), is private. */
+       among them (an address/account shape), is private.
+       Round 15: a lone long copied number is an account shape
+       by itself, and copied words are capped across the whole
+       reply, so two-per-hop cannot walk a name, street and
+       account number out in four hops. */
     if(copied.length>=3 ||
        (copied.length>=2 && copied.some(function(w){
-         return /\d/.test(w); }))) return "private";
+         return /\d/.test(w); })) ||
+       copied.some(function(w){ return /^\d{6,}$/.test(w); }))
+      return "private";
+    var copiedAll = {};
+    copied.forEach(function(w){ copiedAll[w]=1; });
+    (prior||[]).slice(1).forEach(function(priorQ){
+      Object.keys(termsOf(priorQ)).forEach(function(w){
+        if(badWords[w] && !okWords[w]) copiedAll[w]=1; });
+    });
+    if(Object.keys(copiedAll).length>6) return "private";
   }
   if(words.length>=4 && untrusted && untrusted.length){
     var okText = " "+searchWords((allowed||[]).join(" ")).join(" ")+" ";
@@ -10315,7 +10500,7 @@ if(typeof module!=="undefined" && module.exports){
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
-    buildSearchRequest:buildSearchRequest,searchFreshnessWindow:searchFreshnessWindow,extraSearchQueryProblem:extraSearchQueryProblem,isNearDuplicateSearchQuery:isNearDuplicateSearchQuery,dateAwareSearchQuery:dateAwareSearchQuery,isScheduleSearchQuery:isScheduleSearchQuery,sourceDateClass:sourceDateClass,SEARCH_SCHEDULE_MAX_SOURCES:SEARCH_SCHEDULE_MAX_SOURCES,fixWeekdays:fixWeekdays,weekdayAnchors:weekdayAnchors,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,secretBind:secretBind,
+    buildSearchRequest:buildSearchRequest,searchFreshnessWindow:searchFreshnessWindow,extraSearchQueryProblem:extraSearchQueryProblem,isNearDuplicateSearchQuery:isNearDuplicateSearchQuery,dateAwareSearchQuery:dateAwareSearchQuery,isScheduleSearchQuery:isScheduleSearchQuery,sourceDateClass:sourceDateClass,SEARCH_SCHEDULE_MAX_SOURCES:SEARCH_SCHEDULE_MAX_SOURCES,fixWeekdays:fixWeekdays,weekdayAnchors:weekdayAnchors,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,normalizeTavilyCounts:normalizeTavilyCounts,tavilyCountFor:tavilyCountFor,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,secretBind:secretBind,
     searchContextText:searchContextText,SEARCH_CONTEXT_TOTAL_MAX:SEARCH_CONTEXT_TOTAL_MAX,providerErrorText:providerErrorText,reasoningDetailsText:reasoningDetailsText,refusalTextOf:refusalTextOf,deltaTextOf:deltaTextOf,validateToolArgs:validateToolArgs,parseSearchTrigger:parseSearchTrigger,normalizeSourceUrl:normalizeSourceUrl,cleanSourceText:cleanSourceText,SEARCH_CONTEXT_MAX:SEARCH_CONTEXT_MAX,
     SEARCH_MAX_SOURCES:SEARCH_MAX_SOURCES,SEARCH_MAX_ROUNDS:SEARCH_MAX_ROUNDS,webSearchTool:webSearchTool,
     filterRelevantSources:filterRelevantSources,cleanSourceDate:cleanSourceDate,cleanSourceUrl:cleanSourceUrl,citedSourceNumbers:citedSourceNumbers,trimSourcesToCited:trimSourcesToCited,stripFakeCitations:stripFakeCitations,searchDistinctiveTerms:searchDistinctiveTerms,
@@ -10492,7 +10677,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.58";
+var VERSION = "0.99.59";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -10742,6 +10927,8 @@ function nativeStorageBackend(){
       return v===undefined||v===null ? null : String(v); },
     write:function(p,t){ return !!nativeCall("storageWrite",p,t); },
     del:function(p){ return !!nativeCall("storageDelete",p); },
+    clearPending:function(expected,rest){
+      return !!nativeCall("storageClearTavilyPending",expected,rest); },
     list:function(p){ try{ var v=JSON.parse(nativeCall("storageList",p)||"[]");
       return Array.isArray(v)?v:[]; }catch(e){ return []; } },
     readB64:function(p){ var v=nativeCall("storageReadBase64",p);
@@ -12099,6 +12286,7 @@ var attachmentTargets = []; /* FIFO chat ids, one per picker operation */
 var attachmentTextCache = {};
 var searchTest = null;      /* {busy, ok, msg} */
 var searchUsage = null;     /* {keyTag, busy, data, err, at} Tavily only */
+var searchUsageSeq = 0;     /* round 15: sync invalidates a stale fetch */
 var searchSyncDraft = "";   /* dashboard number being typed; a usage
                                re-render must not wipe it (round 7) */
 var dictation = null;
@@ -12285,8 +12473,17 @@ function buildHistory(c, opts){
   });
   return merged;
 }
+var tavilySearchInFlight = 0;
 async function runSearchService(query, setReq, isStopped, snap){
   snap = snap || searchConfigSnapshot(DB.settings.searchService);
+  /* Round 15: a dashboard sync while a Tavily search is in
+     flight cannot know whether the typed number includes it,
+     so the sync waits (see search-usage-sync). */
+  if(snap.kind==="tavily") tavilySearchInFlight++;
+  try{ return await runSearchServiceInner(query, setReq, isStopped, snap); }
+  finally{ if(snap.kind==="tavily") tavilySearchInFlight--; }
+}
+async function runSearchServiceInner(query, setReq, isStopped, snap){
   var svc = snapshotService(snap);
   /* One retry on a rate-limit or busy answer (0.99.2): those are
      transient and uncharged, unlike a timeout, which may already
@@ -12302,9 +12499,12 @@ async function runSearchService(query, setReq, isStopped, snap){
        (round 4): count it before throwing. Counting against a
        snapshot key the user has since replaced would wipe the
        new key's totals, so that case is skipped, not reset. */
-    if(snap.kind==="tavily" && r.status>=200 && r.status<300 &&
-       searchKey(DB.settings.searchService)===snap.key &&
-       DB.settings.searchService.kind==="tavily"){
+    /* Round 15: count to the snapshot key's own bucket even if
+       the service/key changed mid-flight -- the credit was
+       spent on that key, and per-key buckets mean counting it
+       cannot wipe the new key's total (the old guard skipped
+       the count entirely). */
+    if(snap.kind==="tavily" && r.status>=200 && r.status<300 && snap.key){
       noteTavilySearch(DB.settings, snap.key); save();
       r.counted = true;
     }
@@ -12446,6 +12646,10 @@ async function generate(c, opts){
   var searchSnap = route.kind==="service"
     ? searchConfigSnapshot(DB.settings.searchService) : null;
   var searchedQueries = [];   /* queries already paid for this reply */
+  var replyUntrusted = [];    /* round 15: full model-visible tool
+                                 text, incl. plugin tails the stored
+                                 card truncates -- the extra-search
+                                 gate must see what the model saw */
   var searchDead = false;     /* provider down/refused: no more tries */
   /* Plugins are typed-chat only: a permission sheet mid-sentence
      would wreck live talk, and the Plugins screen says so. */
@@ -12915,8 +13119,9 @@ async function generate(c, opts){
           ? searchQueryFrom(parsed.args.query) : "";
         var sqProblem = parsed.ok
           ? extraSearchQueryProblem(parsed.args.query, searchedQueries,
-              [searchContext].concat((msg.toolActivity||[])
-                .map(function(t){ return (t.contextText||"")+" "+(t.resultText||""); })),
+              [searchContext].concat(replyUntrusted,
+                (msg.toolActivity||[]).map(function(t){
+                  return (t.contextText||"")+" "+(t.resultText||""); })),
               [query])
           : "empty";
         card.argsSummary = sq || "unreadable query";
@@ -13161,6 +13366,7 @@ async function generate(c, opts){
                 defangPrizoraMarker(
                   truncateToolText(got.text, Math.max(0, allowed)));
               card.resultText = truncateToolText(got.text, PLUGIN_STORED_CHARS);
+              replyUntrusted.push(modelText);
             }catch(e){
               currentReq = null;
               if(stopRequested){
@@ -16879,6 +17085,7 @@ function refreshSearchUsage(force){
     if(searchUsage.busy) return;
     if(!force && now-searchUsage.at<60000) return;
   }
+  var seq=++searchUsageSeq;
   searchUsage={keyTag:tag, busy:true, data:(searchUsage&&searchUsage.keyTag===tag)?searchUsage.data:null, err:"", at:now};
   var req=httpRequest(Object.assign(req0,
     {timeoutMs:15000, maxChars:USAGE_RESPONSE_MAX}));
@@ -16888,11 +17095,11 @@ function refreshSearchUsage(force){
     else if(r.status<200||r.status>=300) err="Couldn't check usage (Tavily said "+r.status+"). Search still works.";
     else { try{ data=parseTavilyUsage(JSON.parse(r.text)); }catch(e){}
       if(!data) err="Tavily answered, but Prizora couldn't read the usage."; }
-    if(!searchUsage || searchUsage.keyTag!==tag) return;
+    if(!searchUsage || searchUsage.keyTag!==tag || seq!==searchUsageSeq) return;
     searchUsage={keyTag:tag, busy:false, data:data||searchUsage.data, err:err, at:Date.now()};
     if(screen==="settings" && settingsSection==="search"){ readSearchFields(); renderSettings(); }
   }, function(){
-    if(!searchUsage || searchUsage.keyTag!==tag) return;
+    if(!searchUsage || searchUsage.keyTag!==tag || seq!==searchUsageSeq) return;
     searchUsage={keyTag:tag, busy:false, data:searchUsage.data,
       err:"Couldn't check usage just now. Search still works.", at:Date.now()};
     if(screen==="settings" && settingsSection==="search"){ readSearchFields(); renderSettings(); }
@@ -20317,13 +20524,16 @@ document.addEventListener("click", function(e){
       var v=el("svc-usage-sync") ? el("svc-usage-sync").value.trim() : "";
       if(v==="" || !/^\d+$/.test(v) || +v>1000000)
         toast("Type the number Tavily's dashboard shows first");
+      else if(tavilySearchInFlight>0)
+        toast("A Tavily search is still running — sync once it finishes, so the number lines up");
       else {
         /* Round 14: pill searches merge first, so the sync
            baseline includes them; success is claimed only when
            the save lands, and the typed number stays on failure. */
         mergePendingTavily(storageBackend, DB, save);
         if(syncTavilyCount(s, searchKey(s.searchService), +v)){
-          if(save()){ searchSyncDraft="";
+          if(save()){ searchSyncDraft=""; searchUsageSeq++;
+            if(searchUsage) searchUsage.busy=false;
             toast("Synced to your Tavily dashboard"); }
           else toast("That sync could not be saved — the number is kept here, try again");
         }

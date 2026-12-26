@@ -4712,6 +4712,15 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean storageClearTavilyPending(String expected,
+                                                  String restJson) {
+            // One fixed file, compare-and-clear under the shared
+            // write lock (round 15); JS cannot aim this elsewhere.
+            return new AssistantStore(getFilesDir())
+                    .clearTavilyPending(expected, restJson);
+        }
+
+        @JavascriptInterface
         public long storageSize(String relative) {
             File file = storageFile(relative);
             return file != null && file.isFile() ? file.length() : -1;
