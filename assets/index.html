@@ -2181,6 +2181,7 @@ function migrateDB(d){
     c.pinned = c.pinned===true;   /* a stored "false" string is not a pin */
     if(typeof c.draft!=="string") c.draft="";
     if(c.draft.length>200000) c.draft = c.draft.slice(0,200000);
+    c.staged = normalizeStaged(c.staged);   /* batch 14: unsent attachments persist */
     if(c.lastCompactAttemptTokens===undefined) c.lastCompactAttemptTokens=null;
     /* 0.5.1 additive: condense archives + auto-compact hysteresis.
        Older chats simply have no archives (their summaries were made
@@ -6901,6 +6902,11 @@ function referencedMedia(db){
     ((c && c.condenseArchives)||[]).forEach(function(a){
       (a.media||[]).forEach(function(n){ if(n) out[n]=1; });
     });
+    /* A staged photo is referenced exactly like a sent one
+       (batch 14): backups carry it, sweeps never eat it. */
+    (stagedOf(c).photos||[]).forEach(function(u){
+      var n = mediaRefName(u); if(n) out[n]=1;
+    });
   });
   return out;
 }
@@ -7040,9 +7046,8 @@ function undoCondenseInChat(chat, archiveId, archivedMessages){
    save as failed, so a retry can still succeed. */
 function extractMedia(backend, db){
   var written = 0, failed = 0;
-  eachChatMessage(db, function(m){
-    if(!Array.isArray(m.images)) return;
-    m.images = m.images.map(function(u){
+  function extractList(list){
+    return list.map(function(u){
       var p = parseImageDataUrl(u);
       if(!p) return u;
       var name = hashText(p.b64)+"-"+p.bytes+"."+p.ext;
@@ -7057,6 +7062,16 @@ function extractMedia(backend, db){
       if(backend.writeB64("media/"+name, p.b64)){ written++; return MEDIA_REF+name; }
       failed++; return u;
     });
+  }
+  eachChatMessage(db, function(m){
+    if(Array.isArray(m.images)) m.images = extractList(m.images);
+  });
+  /* Staged photos leave the JSON for files too (batch 14), so a
+     chat file never carries a megabyte of unsent picture. */
+  ((db && db.chats)||[]).forEach(function(c){
+    var st = stagedOf(c);
+    if(Array.isArray(st.photos) && st.photos.length)
+      c.staged.photos = extractList(st.photos);
   });
   return {written:written, failed:failed};
 }
@@ -7901,6 +7916,31 @@ function normalizeAttachment(f){
   if(send > 0 && send < chars) out.sendChars = send;
   return out;
 }
+/* Staged composer attachments (batch 14): what is attached but
+   not sent yet rides on its chat, like the draft beside it, so a
+   restart -- Android reclaiming the app while it sat in the
+   background is the ordinary case -- no longer silently drops a
+   photo or file the composer was holding. Same caps as sending:
+   three photos, five files, records normalised exactly as a sent
+   message's are, so an imported or hand-edited staged list can
+   never smuggle a shape the composer would not have made. */
+function normalizeStaged(x){
+  var out = {photos:[], files:[]};
+  if(!x || typeof x!=="object" || Array.isArray(x)) return out;
+  if(Array.isArray(x.photos))
+    out.photos = x.photos.filter(function(u){
+      return typeof u==="string" && u.length<=16000000 &&
+        (u.indexOf("data:image/")===0 || mediaRefName(u));
+    }).slice(0,3);
+  if(Array.isArray(x.files))
+    out.files = x.files.map(normalizeAttachment).filter(Boolean)
+      .slice(0, ATTACHMENT_MAX_FILES);
+  return out;
+}
+function stagedOf(c){
+  return (c && c.staged && typeof c.staged==="object" &&
+          !Array.isArray(c.staged)) ? c.staged : {photos:[], files:[]};
+}
 function attachmentSendChars(f){
   var chars = Math.max(0, +((f||{}).chars)||0);
   var send = Math.round(+((f||{}).sendChars)||0);
@@ -8020,6 +8060,9 @@ function referencedAttachments(db){
   ((db && db.chats)||[]).forEach(function(c){
     ((c && c.condenseArchives)||[]).forEach(function(a){
       (a.files||[]).forEach(function(n){ if(n) out[n]=1; });
+    });
+    (stagedOf(c).files||[]).forEach(function(f){
+      if(f && f.stored) out[f.stored]=1;
     });
   });
   return out;
@@ -8306,6 +8349,7 @@ if(typeof module!=="undefined" && module.exports){
     ASSISTANT_INSTRUCTIONS_MAX:ASSISTANT_INSTRUCTIONS_MAX,
     ATTACHMENT_MAX_FILES:ATTACHMENT_MAX_FILES, filesOf:filesOf,
     normalizeAttachment:normalizeAttachment,
+    normalizeStaged:normalizeStaged,stagedOf:stagedOf,
     attachmentSendChars:attachmentSendChars,
     attachmentTokens:attachmentTokens,
     attachmentSummary:attachmentSummary,
@@ -8329,7 +8373,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.27";
+var VERSION = "0.99.28";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -8819,6 +8863,7 @@ function newChat(){
   var c = {id:uid(), title:"New chat", connId:DB.settings.defaultConnId,
            model:DB.settings.defaultModel, messages:[], thinking:null,
            fast:false, search:DB.settings.webSearch===true, plugins:null, pluginGrants:[], pinned:false, draft:"",
+           staged:{photos:[], files:[]},
            lastCompactAttemptTokens:null, created:Date.now(), updated:Date.now()};
   if(!connById(c.connId)){ c.connId = DB.connections[0] ? DB.connections[0].id : null; c.model=null; }
   DB.chats.unshift(c); DB.activeChatId=c.id; save(); return c;
@@ -12055,20 +12100,51 @@ function addPhotoFiles(files){
    chat: switching away and back -- which a share does on purpose --
    never throws a draft, a photo or a file away. */
 function stashStaged(){
-  if(pendingChatId)
-    stagedByChat[pendingChatId] = {photos:pendingPhotos, files:pendingFiles};
+  if(!pendingChatId) return;
+  stagedByChat[pendingChatId] = {photos:pendingPhotos, files:pendingFiles};
+  /* Persist on the chat itself (batch 14): the draft beside these
+     attachments already survived a restart, and the chips
+     silently not surviving was the inconsistency. Saving here
+     covers every staging path -- picker, share, remove, a
+     decision made -- because they all end in a stash. A save
+     that fails says so through the usual storage banner, and
+     the attachments stay staged in memory either way. */
+  var c = chatById(pendingChatId);
+  if(c){
+    c.staged = {photos:pendingPhotos, files:pendingFiles};
+    save();
+    /* A native save rewrites data URLs to media references in
+       place on the chat; re-sync so the composer and the chat
+       never hold two diverging lists. */
+    if(pendingChatId===c.id && c.staged){
+      pendingPhotos = c.staged.photos || [];
+      pendingFiles = c.staged.files || [];
+      stagedByChat[c.id] = {photos:pendingPhotos, files:pendingFiles};
+    }
+  }
 }
 function stageFor(c){
   if(!c || pendingChatId===c.id) return;
   stashStaged();
-  var staged = stagedByChat[c.id] || {photos:[], files:[]};
-  pendingPhotos = staged.photos; pendingFiles = staged.files;
+  /* The chat's own persisted list is the truth (batch 14); the
+     in-memory map only mirrors it for the sweep checks. */
+  if(!c.staged || typeof c.staged!=="object" || Array.isArray(c.staged))
+    c.staged = normalizeStaged(c.staged);
+  if(!Array.isArray(c.staged.photos)) c.staged.photos = [];
+  if(!Array.isArray(c.staged.files)) c.staged.files = [];
+  pendingPhotos = c.staged.photos; pendingFiles = c.staged.files;
   pendingChatId = c.id;
+  stagedByChat[c.id] = {photos:pendingPhotos, files:pendingFiles};
 }
 function clearStaged(){
   pendingPhotos = []; pendingFiles = [];
-  if(pendingChatId)
+  if(pendingChatId){
     stagedByChat[pendingChatId] = {photos:pendingPhotos, files:pendingFiles};
+    var c = chatById(pendingChatId);
+    if(c) c.staged = {photos:pendingPhotos, files:pendingFiles};
+    /* No save here: the send that cleared this saves the chat
+       with its new message in the same breath. */
+  }
 }
 /* A document's text, on demand and cached: a chat can name a book
    without holding it in memory until a request needs it. */
@@ -12145,6 +12221,10 @@ function attachmentStoredReferenced(stored, kind){
       filesOf(m).forEach(function(f){ if(f.stored===stored) found=true; });
       (m.photos||[]).forEach(function(ph){ if(String(ph).indexOf(stored)>=0) found=true; });
     });
+    (stagedOf(chat).files||[]).forEach(function(f){
+      if(f && f.stored===stored) found=true; });
+    (stagedOf(chat).photos||[]).forEach(function(ph){
+      if(String(ph).indexOf(stored)>=0) found=true; });
   });
   Object.keys(stagedByChat||{}).forEach(function(id){
     var st=stagedByChat[id]||{};
@@ -13169,6 +13249,9 @@ function applyImportInner(backup, mode, ownSafetyCopy){
       if(!m.files.length) delete m.files;
     }
   });
+  (incoming.chats||[]).forEach(function(c){
+    c.staged = normalizeStaged(c.staged);   /* batch 14 */
+  });
   if(storageBackend && storageMode==="native"){
     var names = Object.keys(media), mediaRename = {};
     for(var i=0;i<names.length;i++){
@@ -13202,6 +13285,10 @@ function applyImportInner(backup, mode, ownSafetyCopy){
           if(Array.isArray(a.media))
             a.media = a.media.map(function(n){ return mediaRename[n]||n; });
         });
+        c.staged.photos = c.staged.photos.map(function(u){
+          var n = mediaRefName(u);
+          return n && mediaRename[n] ? MEDIA_REF+mediaRename[n] : u;
+        });
       });
     }
     eachChatMessage(incoming, function(m){
@@ -13213,6 +13300,14 @@ function applyImportInner(backup, mode, ownSafetyCopy){
         m.hadPhoto = true; return false;
       });
       if(!m.images.length) delete m.images;
+    });
+    /* A staged photo the backup did not carry is dropped from
+       the composer, not left as a chip that sends nothing. */
+    (incoming.chats||[]).forEach(function(c){
+      c.staged.photos = c.staged.photos.filter(function(u){
+        var n = mediaRefName(u);
+        return !n || storageBackend.size("media/"+n)>=0;
+      });
     });
     var fileNames = Object.keys(backupFiles), fileRename = {};
     for(var j=0;j<fileNames.length;j++){
@@ -13239,11 +13334,21 @@ function applyImportInner(backup, mode, ownSafetyCopy){
           if(Array.isArray(a.files))
             a.files = a.files.map(function(n){ return fileRename[n]||n; });
         });
+        c.staged.files.forEach(function(f){
+          if(f.stored && fileRename[f.stored]) f.stored = fileRename[f.stored];
+        });
       });
     }
     eachChatMessage(incoming, function(m){
       filesOf(m).forEach(function(f){
         if(f.stored && storageBackend.size("attachments/"+f.stored)<0) f.missing = true;
+        else if(f.stored) delete f.missing;
+      });
+    });
+    (incoming.chats||[]).forEach(function(c){
+      c.staged.files.forEach(function(f){
+        if(f.stored && storageBackend.size("attachments/"+f.stored)<0)
+          f.missing = true;
         else if(f.stored) delete f.missing;
       });
     });
@@ -13282,6 +13387,18 @@ function applyImportInner(backup, mode, ownSafetyCopy){
         } else f.missing = true;
       });
     });
+    (incoming.chats||[]).forEach(function(c){
+      c.staged.photos = c.staged.photos.map(function(u){
+        var n = mediaRefName(u);
+        return n ? (media[n] || mediaDataUrl(u)) : u;
+      }).filter(Boolean);
+      c.staged.files.forEach(function(f){
+        if(!f.stored) return;
+        if(typeof backupFiles[f.stored]==="string"){
+          f.text = backupFiles[f.stored]; delete f.stored; delete f.missing;
+        } else f.missing = true;
+      });
+    });
   }
   DB = migrateDB(mode==="merge" ? mergeDbs(previousDB, incoming)
                                 : carryOverKeys(previousDB, incoming));
@@ -13297,6 +13414,12 @@ function applyImportInner(backup, mode, ownSafetyCopy){
   storageCache = {hashes:{}}; mediaCache = {}; attachmentTextCache = {};
   if(!save())
     return rollback("The backup could not be saved, so the import was rolled back — your chats are as they were. Free some space and try again.");
+  /* Staged attachments reload from the imported chats (batch 14):
+     the composer's in-memory lists belonged to the database this
+     import just replaced, and a later stash would have written
+     them over the imported chat's own staged list. */
+  pendingPhotos = []; pendingFiles = []; pendingChatId = null;
+  stagedByChat = {};
   if(DB.settings.phoneAccess)
     Object.keys(DB.settings.phoneAccess).forEach(function(k){
       if(DB.settings.phoneAccess[k]===true){
@@ -16890,6 +17013,11 @@ async function toggleDictation(autoSend){
       chat.draft=dictationDraft(dictation, chat.draft||"", text||"");
       var ta=el("composer");
       if(ta && activeChat()===chat){ ta.value=chat.draft; autoGrow(ta); syncComposer(); }
+      /* Heard words persist like typed ones (batch 14): the same
+         debounced flush, so an app reclaim mid-dictation keeps
+         what was already heard instead of only what a stop saved. */
+      clearTimeout(draftSaveTimer);
+      draftSaveTimer=setTimeout(flushDraft, 250);
     }
     if(type==="partial") apply(p.text);
     else if(type==="final"){ if(String(p.text||"").trim()) apply(p.text); }
@@ -17601,8 +17729,14 @@ document.addEventListener("click", function(e){
       stashStaged(); renderChat(true); break; }
     case "add-files":
       overlay=null; renderOverlay(); pickFilesUi(); break;
-    case "remove-file":
-      pendingFiles.splice(+t.getAttribute("data-i"),1); stashStaged(); renderChat(true); break;
+    case "remove-file": {
+      /* Bounded like remove-photo (batch 14): splice(-1,1) quietly
+         removed the LAST file, so a stale index took the wrong
+         attachment away instead of none. */
+      var rfi=+t.getAttribute("data-i");
+      if(rfi>=0 && rfi<pendingFiles.length && rfi%1===0)
+        pendingFiles.splice(rfi,1);
+      stashStaged(); renderChat(true); break; }
     case "file-view-pending": {
       var pvf=pendingFiles[+t.getAttribute("data-i")];
       if(pvf){ overlay={kind:"fileView", file:pvf}; renderOverlay(); } break; }
@@ -17814,6 +17948,10 @@ document.addEventListener("click", function(e){
       break;
     case "condense-cancel": if(busyTask && busyTask.cancel) busyTask.cancel(); break;
     case "archives-open":
+      /* A stale id names no chat (batch 14): showing the active
+         chat's archives under that tap would offer undo/delete
+         for originals the user never asked about. */
+      if(id && !chatById(id)) break;
       if(id) activateChat(chatById(id));
       overlay={kind:"archives"}; renderOverlay(); break;
     case "archive-view": overlay={kind:"archiveView", id:id}; renderOverlay(); break;

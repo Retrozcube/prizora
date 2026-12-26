@@ -234,7 +234,9 @@ it opens a **new chat with everything staged in the composer and
 nothing sent**, so you choose the model or assistant, type your
 question, and send it yourself. If Prizora was already open mid-chat,
 that chat keeps its draft and anything staged in it — a share never
-destroys what you were typing. Replies can be shared back out, and
+destroys what you were typing. Staged photos and files are kept
+with their chat, so they are still in the composer after the app
+restarts, exactly like the draft beside them. Replies can be shared back out, and
 whole chats export as markdown. Long-pressing the app icon offers
 **Live talk** and **New chat**, and Settings → Share & shortcuts can
 ask your launcher to pin either one to the home screen.

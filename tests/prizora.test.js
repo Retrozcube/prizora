@@ -4867,8 +4867,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="86"/.test(manifest) && /versionName="0\.99\.27"/.test(manifest),
-     "0.99.27, versionCode 86");
+  ok(/versionCode="87"/.test(manifest) && /versionName="0\.99\.28"/.test(manifest),
+     "0.99.28, versionCode 87");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -9282,6 +9282,591 @@ console.log("batch 13 end-to-end journeys");
   ok(kept13.settings.defaultConnId==="c1" &&
      kept13.activeChatId==="chat1",
      "batch13: merge keeps a real default and active chat");
+}
+
+console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
+{
+  /* Every control driven through the real UI, then the app is
+     "restarted" -- a fresh page over the same stored database --
+     and the control must still show what was chosen. Chat ops,
+     the composer and the drawer get the same treatment. */
+  const make14=(store,responder,opts)=>{
+    opts=opts||{};
+    ["app","overlay","toast","updatebar","undobar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const reqs=[],files=[],shares=[],tts=[],speech=[],copies=[],calls=[];
+    const phone=Object.assign({calendar:false,contacts:false,
+      location:false,photos:true,notifications:false,sms:false,
+      calllog:false,usage:false,accessibility:false},opts.phone||{});
+    let ctx=null;
+    const native={
+      request(id,method,url,headersJson,body,stream){
+        const req={id,method,url,headers:JSON.parse(headersJson),
+                   body:body?JSON.parse(body):null,stream};
+        reqs.push(req);
+        const r=(responder&&responder(req))||
+          {status:200,chunks:[sse("Answer."),"data: [DONE]\n"]};
+        if(r.hang) return;
+        setTimeout(()=>{ ctx.window.__prizoraEvent(id,"status",
+            b64(JSON.stringify({status:r.status,headers:r.headers||{}})));
+          (r.chunks||[]).forEach(c=>ctx.window.__prizoraEvent(id,"data",b64(c)));
+          if(r.error) ctx.window.__prizoraEvent(id,"error",b64(r.error));
+          else ctx.window.__prizoraEvent(id,"end",b64("")); }, r.delay||5);
+      },
+      cancel(){}, appVersion:()=>"0.99.28",
+      copyText:t=>{ copies.push(t); return true; },
+      previewHtml:()=>true,
+      hasPermission:()=>true,
+      requestPermission:n=>setTimeout(()=>ctx.window.__prizoraNativeEvent(
+        "permission","result",b64(JSON.stringify({name:n,granted:true}))),1),
+      speechStart:s=>{ speech.push(["start",s]);
+        ctx.window.__prizoraNativeEvent("speech","ready",b64("{}")); },
+      speechStop:()=>speech.push(["stop"]),
+      speechCancel:()=>speech.push(["cancel"]),
+      ttsInit:()=>setTimeout(()=>ctx.window.__prizoraNativeEvent("tts",
+        "voices",b64(JSON.stringify({ready:true,voices:[
+          {name:"en-us-x",label:"English (US)",locale:"en-US",network:false},
+          {name:"en-gb-x",label:"English (UK)",locale:"en-GB",network:true}]}))),1),
+      ttsSpeak:(id,text,rate,v)=>tts.push({id,text,rate,v}),
+      ttsStop:()=>{}, keepAwake:()=>{},
+      shareText:(t,x)=>shares.push({t,x}),
+      saveTextFile:(filename,mime,text)=>{ files.push({filename,mime,text});
+        setTimeout(()=>ctx.window.__prizoraNativeEvent(
+          "file","saved",b64("{}")),1); },
+      exportFile:(kind,action,title,md,id)=>{
+        files.push({filename:"export."+kind,mime:kind,text:md,action});
+        setTimeout(()=>ctx.window.__prizoraNativeEvent("file","saved",
+          b64(JSON.stringify({id,name:"export."+kind}))),1); },
+      notify:()=>{}, setSecureWindow:()=>{},
+      phoneStatus:()=>JSON.stringify(phone),
+      phoneRequest:kind=>{ calls.push(["phoneRequest",kind]);
+        phone[kind]=true;
+        setTimeout(()=>ctx.window.__prizoraNativeEvent("phone","result",
+          b64(JSON.stringify({kind,granted:true}))),5); },
+      phoneOn:kind=>{ calls.push(["phoneOn",kind]); phone[kind]=true; return true; },
+      phoneOff:kind=>{ calls.push(["phoneOff",kind]); phone[kind]=false; return true; },
+      phoneContext:()=>JSON.stringify({text:"",shared:[]}),
+      pickPhotos:()=>calls.push(["pickPhotos"]),
+      pickFiles:()=>calls.push(["pickFiles"]),
+      assistantStatus:()=>JSON.stringify({state:"other",current:"Other"}),
+      circleToAsk:()=>!!opts.circle,
+      setCircleToAsk:v=>{ opts.circle=v; calls.push(["setCircle",v]); },
+      circleOnOpen:()=>!!opts.circleOpen,
+      setCircleOnOpen:v=>{ opts.circleOpen=v; calls.push(["setCircleOpen",v]); },
+      pinShortcut:v=>{ calls.push(["pin",v]); return "asked"; }
+    };
+    ctx=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,
+      TextDecoder,TextEncoder,URL,crypto:globalThis.crypto,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store.has(k)?store.get(k):null,
+        setItem:(k,v)=>store.set(k,String(v)),
+        removeItem:k=>store.delete(k)},
+      navigator:{mediaDevices:{getUserMedia:async()=>(
+        {getTracks:()=>[ {stop(){}} ]})}},
+      Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx.window=ctx; ctx.window.PrizoraNative=native;
+    ctx.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx,{filename:"index.html"});
+    const waitFor=async(fn,what)=>{
+      for(let i=0;i<300;i++){ if(fn()) return; await sleep(10); }
+      throw new Error("batch14 timed out: "+what); };
+    return {ctx,reqs,files,shares,tts,speech,copies,calls,phone,waitFor,
+      db:()=>JSON.parse(store.get("prizora.v1")),
+      app:()=>registry.get("app").innerHTML,
+      ov:()=>registry.get("overlay").innerHTML,
+      toast:()=>registry.get("toast").textContent,
+      chat:function(id){ const d=this.db();
+        return d.chats.find(c=>c.id===(id||d.activeChatId))||d.chats[0]; },
+      last:function(){ const c=this.chat();
+        return c.messages[c.messages.length-1]; },
+      send:async text=>{ registry.get("composer").value=text;
+        fire("composer","input"); click({"data-act":"send"}); },
+      ev:(ch,type,obj)=>ctx.window.__prizoraNativeEvent(
+        ch,type,b64(JSON.stringify(obj||{})))};
+  };
+  const seed14=(chatExtra,settingsExtra,extra)=>Object.assign({
+    connections:[{id:"c1",provider:"custom",name:"My server",
+      baseUrl:"https://example.ts.net/v1",apiKey:"k1",
+      knownModels:["m-example","m-two"]}],
+    chats:[Object.assign({id:"chat1",title:"First chat",connId:"c1",
+      model:"m-example",messages:[
+        {role:"user",content:"q1"},
+        {role:"assistant",content:"a1",model:"m-example"},
+        {role:"user",content:"q2"},
+        {role:"assistant",content:"a2 cut",model:"m-example",
+         truncated:true}],
+      thinking:null,fast:false,search:false,created:1,updated:2},
+      chatExtra||{}),
+      {id:"chat2",title:"Second chat",connId:"c1",model:"m-two",
+       messages:[{role:"user",content:"other"}],thinking:null,
+       fast:false,search:false,pinned:false,created:3,updated:4}],
+    memories:[{id:"mem1",text:"Likes tea",created:1,updated:1}],
+    assistants:[],plugins:[{id:"p1",name:"Docs",
+      url:"https://mcp.example/mcp",enabled:true,
+      tools:[{name:"lookup",enabled:true}]}],
+    activeChatId:"chat1",skippedSetup:true,
+    settings:Object.assign({thinking:"medium",defaultConnId:"c1",
+      defaultModel:"m-example",searchOnByDefaultMigrated:true,
+      searchOffByDefaultMigrated:true,updates:{autoCheck:false}},
+      settingsExtra||{})},extra||{});
+  const open14=id=>click({"data-act":"open-settings","data-id":id});
+
+  /* Pure staged normalisation (batch 14 fix). */
+  {
+    const st=P.normalizeStaged({photos:[
+        "data:image/jpeg;base64,AAA","prizora-media:pic-1.jpg",
+        "https://evil.example/x.jpg","data:image/jpeg;base64,BBB",
+        "data:image/jpeg;base64,CCC"],
+      files:[{name:"a.txt",kind:"text",chars:3,text:"abc"},
+             {name:"b.txt",stored:"../escape.txt",chars:3},
+             null,"junk"]});
+    eq([st.photos.length,st.files.length,st.files[1].stored],
+       [3,2,undefined],
+       "batch14: staged caps at 3 photos/5 files, bad refs dropped");
+    eq(P.normalizeStaged("junk"),{photos:[],files:[]},
+       "batch14: garbage staged list is empty, never a crash");
+    const refDb={chats:[{messages:[],staged:{
+      photos:["prizora-media:staged-1.jpg"],
+      files:[{name:"s.txt",stored:"staged-1.txt",chars:3}]}}]};
+    ok(P.referencedMedia(refDb)["staged-1.jpg"] &&
+       P.referencedAttachments(refDb)["staged-1.txt"],
+       "batch14: staged media/files count as referenced (backup, sweep)");
+  }
+
+  /* Settings: every control, then restart. */
+  const storeS=new Map([["prizora.v1",JSON.stringify(seed14())]]);
+  const optsS={};
+  const S=make14(storeS,req=>{
+    if(req.url.includes("/usage"))
+      return {status:200,chunks:[JSON.stringify({key:{usage:3},
+        account:{current_plan:"Researcher",plan_usage:3,plan_limit:1000}})]};
+    if(req.url.includes("api.tavily.com"))
+      return {status:200,chunks:[JSON.stringify({results:[
+        {title:"Story",url:"https://example.com/s",content:"It happened."}]})]};
+    if(req.url.includes("voice.example"))
+      return {status:200,chunks:[JSON.stringify(
+        {voices:[{id:"af_heart"},{id:"am_adam"}]})]};
+    return {status:200,chunks:[sse("Answer."),"data: [DONE]\n"]};
+  },optsS);
+  open14("thinking"); click({"data-act":"set-thinking","data-v":"high"});
+  open14("textsize"); click({"data-act":"set-textsize","data-v":"extra"});
+  open14("compact"); click({"data-act":"toggle-compact"});
+  registry.get("compact-pct").value="60";
+  fire("compact-pct","input"); fire("compact-pct","change");
+  click({"data-act":"toggle-compact"});
+  open14("context"); registry.get("ctx-limit").value="32768";
+  click({"data-act":"ctx-save"});
+  open14("memory"); registry.get("memory-new").value="Prefers short answers";
+  click({"data-act":"memory-add"});
+  const mem14=S.db().memories.find(m=>/short/.test(m.text));
+  click({"data-act":"memory-edit","data-id":mem14.id});
+  registry.get("memory-field").value="Prefers very short answers";
+  click({"data-act":"memory-save","data-id":mem14.id});
+  open14("search"); await sleep(40);
+  click({"data-act":"toggle-websearch"});
+  click({"data-act":"search-mode","data-v":"service"});
+  click({"data-act":"search-kind","data-v":"brave"});
+  registry.get("svc-key").value="brave-key";
+  click({"data-act":"search-save"}); await sleep(40);
+  click({"data-act":"search-kind","data-v":"searxng"});
+  registry.get("svc-url").value="https://search.example.com";
+  click({"data-act":"search-save"}); await sleep(40);
+  click({"data-act":"search-kind","data-v":"tavily"});
+  registry.get("svc-key").value="tv-key";
+  click({"data-act":"search-save"}); await sleep(160);
+  if(registry.get("svc-usage-sync")){
+    registry.get("svc-usage-sync").value="8";
+    click({"data-act":"search-usage-sync"}); }
+  open14("voice"); await sleep(80);
+  click({"data-act":"voice-pick","data-v":"en-gb-x"});
+  registry.get("voice-rate").value="1.5";
+  fire("voice-rate","input"); fire("voice-rate","change");
+  click({"data-act":"toggle-fastvoice"});
+  click({"data-act":"voice-source","data-v":"server"}); await sleep(40);
+  registry.get("vs-url").value="https://voice.example:8880";
+  fire("vs-url","change");
+  registry.get("vs-key").value="vk1"; fire("vs-key","change");
+  registry.get("vs-model").value="kokoro"; fire("vs-model","change");
+  registry.get("vs-voice").value="am_adam"; fire("vs-voice","change");
+  open14("notifications"); click({"data-act":"toggle-notify"});
+  await sleep(60);
+  open14("permissions");
+  click({"data-act":"toggle-phone","data-id":"photos"});
+  click({"data-act":"toggle-phone","data-id":"photos"});
+  click({"data-act":"toggle-phone","data-id":"calendar"});
+  await sleep(90);
+  click({"data-act":"toggle-phone","data-id":"sms"}); await sleep(90);
+  click({"data-act":"toggle-phone","data-id":"sms"}); await sleep(40);
+  open14("updates"); click({"data-act":"toggle-auto-update"});
+  open14("plugins"); click({"data-act":"plugin-perm-mode","data-v":"chat"});
+  open14("assistant"); await sleep(40);
+  click({"data-act":"toggle-circle"});
+  click({"data-act":"toggle-circle-open"});
+  open14("assistants"); click({"data-act":"asst-new"}); await sleep(40);
+  registry.get("asst-name").value="Helper One";
+  registry.get("asst-instructions").value="Be brief.";
+  click({"data-act":"asst-toggle-fast"});
+  click({"data-act":"asst-toggle-search"});
+  click({"data-act":"asst-save"}); await sleep(60);
+  open14("connections"); click({"data-act":"edit-conn","data-id":"c1"});
+  await sleep(40);
+  registry.get("f-provider").value="custom";
+  registry.get("f-name").value="Renamed server";
+  click({"data-act":"save-conn"}); await sleep(60);
+  click({"data-act":"back-chat"}); await sleep(40);
+  click({"data-act":"models"}); await sleep(40);
+  click({"data-act":"pick-model","data-conn":"c1","data-model":"m-two"});
+  await sleep(60);
+  const beforeS=S.db().settings;
+  ok(beforeS.thinking==="high" && beforeS.textSize==="extra" &&
+     beforeS.autoCompact===true && beforeS.autoCompactPct===60 &&
+     beforeS.contextLimits["c1|m-example"]===32768 &&
+     beforeS.webSearch===true && beforeS.searchMode==="service" &&
+     beforeS.searchService.keys.brave==="brave-key" &&
+     beforeS.searchService.keys.tavily==="tv-key" &&
+     beforeS.searchService.url==="https://search.example.com" &&
+     beforeS.voice.name==="en-gb-x" && beforeS.voice.rate===1.5 &&
+     beforeS.voice.fastVoice===false &&
+     beforeS.voice.source==="server" &&
+     /voice\.example/.test(beforeS.voice.serverUrl) &&
+     beforeS.voice.serverVoice==="am_adam" &&
+     beforeS.notifications===true &&
+     beforeS.phoneAccess.calendar===true &&
+     beforeS.phoneAccess.sms===false &&
+     beforeS.phoneAccess.photos===true &&
+     beforeS.updates.autoCheck===true &&
+     beforeS.pluginPermissions==="chat",
+     "batch14: every settings control saved its choice");
+  /* Restart: fresh page, same store, same native phone state. */
+  const S2=make14(storeS,req=>({status:200,
+    chunks:[sse("After restart."),"data: [DONE]\n"]}),
+    Object.assign(optsS,{phone:S.phone}));
+  await sleep(80);
+  const afterS=S2.db().settings;
+  ok(JSON.stringify(afterS)===JSON.stringify(beforeS) &&
+     S2.db().memories.some(m=>/very short/.test(m.text)) &&
+     S2.db().assistants.length===1 &&
+     S2.db().assistants[0].fast===true &&
+     S2.db().connections[0].name==="Renamed server" &&
+     S2.chat().model==="m-two" &&
+     S2.db().settings.defaultModel==="m-two",
+     "batch14: settings, memory, assistant, connection, model survive restart");
+  open14("thinking");
+  ok(/High[\s\S]{0,220}&#10003;/.test(S2.app()),
+     "batch14: restarted Thinking shows the chosen level checked");
+  open14("voice"); await sleep(80);
+  ok(S2.app().includes("voice.example") &&
+     registry.get("voice-rate").value==="1.5",
+     "batch14: restarted Voice shows server and speed");
+  open14("search"); await sleep(80);
+  ok(registry.get("svc-key").value==="tv-key",
+     "batch14: restarted Search shows the saved key");
+  open14("compact");
+  ok(registry.get("compact-pct").value==="60",
+     "batch14: restarted Auto-compact shows the chosen percent");
+  open14("context");
+  ok(registry.get("ctx-limit").value==="",
+     "batch14: context limit is per model (m-two has none set)");
+  open14("permissions");
+  ok(/Calendar[\s\S]{0,900}switch on/.test(S2.app()),
+     "batch14: restarted Permissions shows calendar on");
+  open14("assistant"); await sleep(40);
+  ok(optsS.circle===true && optsS.circleOpen===true &&
+     /Circle to Ask[\s\S]{0,500}switch on/.test(S2.app()),
+     "batch14: Circle toggles persist in the shell across restart");
+
+  /* Chat ops: continue, regenerate, edit, copy/share/export,
+     condense + archive undo, offline honesty. */
+  const prose14="The valley, the river crossing and the score screen "+
+    "were mapped in detail, and saving was talked through. ";
+  const storeC=new Map([["prizora.v1",JSON.stringify(seed14())]]);
+  let phase14=0, online14=true;
+  const C=make14(storeC,req=>{
+    if(!online14)
+      return {status:0,chunks:[],error:"ConnectException: refused"};
+    if(req.body && req.body.stream===false)
+      return {status:200,chunks:[JSON.stringify({choices:[{message:{
+        content:"## State\nA valley game with a river crossing and a "+
+          "score screen; saving is the open problem and short "+
+          "answers are preferred. Next step is a save button."},
+        finish_reason:"stop"}]})]};
+    phase14++;
+    return {status:200,chunks:[sse("Reply "+phase14+"."),
+      "data: [DONE]\n"]};
+  });
+  click({"data-act":"continue-reply"}); await sleep(280);
+  ok(C.last().content==="a2 cutReply 1." && !C.last().truncated,
+     "batch14: Continue extends the cut-off reply in place");
+  click({"data-act":"regenerate"}); await sleep(280);
+  ok(C.last().content==="Reply 2." && C.chat().messages.length===4,
+     "batch14: Regenerate replaces only the last reply");
+  click({"data-act":"edit-msg","data-i":"0"});
+  ok(/removes everything after/.test(C.ov()),
+     "batch14: editing an earlier message warns it truncates");
+  registry.get("edit-field").value="q1 edited";
+  click({"data-act":"save-edit"}); await sleep(280);
+  eq(C.chat().messages.map(m=>m.content),["q1 edited","Reply 3."],
+     "batch14: edit-and-resend truncates and answers the edit");
+  await C.send("q3"); await sleep(280);
+  const editIdx=C.chat().messages.length-2;
+  click({"data-act":"edit-msg","data-i":String(editIdx)});
+  registry.get("edit-field").value="q3 edited";
+  click({"data-act":"save-edit"}); await sleep(280);
+  eq(C.chat().messages.map(m=>m.content),
+     ["q1 edited","Reply 3.","q3 edited","Reply 5."],
+     "batch14: editing the last question resends just that turn");
+  const lastIdx=C.chat().messages.length-1;
+  click({"data-act":"copy-msg","data-i":String(lastIdx)});
+  click({"data-act":"share-msg","data-i":String(lastIdx)});
+  ok(C.copies[C.copies.length-1]==="Reply 5." &&
+     C.shares[C.shares.length-1].x==="Reply 5.",
+     "batch14: copy and share carry the reply text");
+  for(const kind of ["pdf","docx","xlsx"]){
+    click({"data-act":"export-menu","data-i":String(lastIdx)});
+    click({"data-act":"export-file","data-kind":kind,
+           "data-how":"save","data-i":String(lastIdx)});
+    await sleep(90); }
+  click({"data-act":"export-menu","data-i":String(lastIdx)});
+  click({"data-act":"export-file","data-kind":"pdf",
+         "data-how":"share","data-i":String(lastIdx)}); await sleep(90);
+  click({"data-act":"export-menu","data-i":String(lastIdx)});
+  click({"data-act":"export-file","data-kind":"pdf",
+         "data-how":"preview","data-i":String(lastIdx)}); await sleep(90);
+  eq(C.files.map(f=>f.filename+"."+f.action),
+     ["export.pdf.save","export.docx.save","export.xlsx.save",
+      "export.pdf.share","export.pdf.preview"],
+     "batch14: reply export saves/shares/previews every kind");
+  online14=false;
+  click({"data-act":"regenerate"}); await sleep(380);
+  ok(C.last().content==="Reply 5." &&
+     /previous chat is kept/.test(C.toast()),
+     "batch14: offline regenerate keeps the reply and says so");
+  online14=true;
+  /* Condense a long chat, view the archive, undo it. */
+  const storeK=new Map([["prizora.v1",JSON.stringify(seed14({
+    messages:[
+      {role:"user",content:"Start. "+prose14.repeat(8)},
+      {role:"assistant",content:"Built. "+prose14.repeat(8)},
+      {role:"user",content:"Score? "+prose14.repeat(8)},
+      {role:"assistant",content:"Fixed. "+prose14.repeat(8)},
+      {role:"user",content:"Saving? "+prose14.repeat(6)},
+      {role:"assistant",content:"Next. "+prose14.repeat(6)},
+      {role:"user",content:"Palette?"},
+      {role:"assistant",content:"Blue, decided."}]},
+    {autoCompact:false}))]]);
+  const K=make14(storeK,req=> req.body && req.body.stream===false
+    ? {status:200,chunks:[JSON.stringify({choices:[{message:{
+        content:"## State\nA valley game with a river crossing and a "+
+          "score screen; saving is the open problem and the blue "+
+          "palette won. Next step is a save button that reloads."},
+        finish_reason:"stop"}]})]}
+    : {status:200,chunks:[sse("Answer."),"data: [DONE]\n"]});
+  click({"data-act":"drawer"});
+  click({"data-act":"chat-menu","data-id":"chat1"});
+  click({"data-act":"condense","data-id":"chat1"});
+  ok(/Nothing is deleted/.test(K.ov()),
+     "batch14: condense explains the archive before running");
+  click({"data-act":"condense-yes"}); await sleep(500);
+  const arch14=(K.chat().condenseArchives||[])[0];
+  ok(K.chat().messages.some(m=>m.role==="summary") && !!arch14,
+     "batch14: condense lands a summary with an archive");
+  click({"data-act":"archive-view","data-id":arch14.id});
+  ok(/Start\./.test(K.ov()),
+     "batch14: archived originals are viewable");
+  click({"data-act":"archive-undo","data-id":arch14.id});
+  await sleep(250);
+  ok(K.chat().messages.length===8 &&
+     !(K.chat().condenseArchives||[]).length &&
+     /Blue, decided/.test(K.last().content),
+     "batch14: archive undo restores the original chat");
+  click({"data-act":"archives-open","data-id":"no-such-chat"});
+  ok(!/Condensed originals/.test(K.ov()),
+     "batch14: a stale archives tap opens nothing");
+
+  /* Composer + sheet, attachments, dictation, restart. */
+  const storeP=new Map([["prizora.v1",JSON.stringify(seed14())]]);
+  const Pp=make14(storeP,req=>({status:200,
+    chunks:[sse("Seen."),"data: [DONE]\n"]}));
+  click({"data-act":"options"});
+  ok(/Add &amp; options/.test(Pp.ov()) && /Photos/.test(Pp.ov()) &&
+     /Web search/.test(Pp.ov()),
+     "batch14: + sheet holds photos, files, search, fast, thinking");
+  click({"data-act":"toggle-fast"});
+  click({"data-act":"chat-thinking","data-v":"low"});
+  click({"data-act":"toggle-fast"});
+  click({"data-act":"toggle-search","data-id":"chat1"});
+  ok(/isn&#39;t set up/.test(Pp.ov()) && Pp.chat().search===false,
+     "batch14: search switch without a route prompts, stays off");
+  click({"data-act":"close-overlay"});
+  ok(Pp.chat().thinking==="low" && Pp.chat().fast===false,
+     "batch14: + sheet choices land on this chat");
+  registry.get("composer").value="look at these";
+  fire("composer","input");
+  click({"data-act":"options"}); click({"data-act":"add-photos"});
+  Pp.ev("attachments","working",{});
+  click({"data-act":"send"}); await sleep(80);
+  ok(/Still loading that attachment/.test(Pp.toast()) &&
+     Pp.chat().messages.length===4,
+     "batch14: send waits while an attachment loads");
+  Pp.ev("attachments","picked",{
+    photos:[{ref:"data:image/jpeg;base64,AAA",name:"a.jpg"},
+            {ref:"data:image/jpeg;base64,BBB",name:"b.jpg"}],
+    files:[{name:"notes.txt",kind:"text",bytes:20,chars:11,
+            tokens:3,text:"hello notes"}]});
+  await sleep(60);
+  ok((Pp.app().match(/remove-photo/g)||[]).length===2 &&
+     Pp.app().includes("notes.txt"),
+     "batch14: picked photo and file stage as chips");
+  click({"data-act":"remove-photo","data-i":"0"});
+  click({"data-act":"remove-file","data-i":"-1"});
+  click({"data-act":"remove-file","data-i":"99"});
+  ok((Pp.app().match(/remove-photo/g)||[]).length===1 &&
+     Pp.app().includes("notes.txt"),
+     "batch14: stale remove indexes take nothing away");
+  click({"data-act":"file-view-pending","data-i":"0"});
+  ok(/hello notes/.test(Pp.ov()), "batch14: staged file is viewable");
+  click({"data-act":"file-copy"});
+  ok(Pp.copies[Pp.copies.length-1]==="hello notes",
+     "batch14: staged file text copies");
+  click({"data-act":"close-overlay"});
+  click({"data-act":"drawer"});
+  click({"data-act":"open-chat","data-id":"chat2"});
+  ok(!Pp.app().includes("notes.txt") &&
+     !Pp.app().includes("remove-photo"),
+     "batch14: staged attachments do not leak into another chat");
+  click({"data-act":"drawer"});
+  click({"data-act":"open-chat","data-id":"chat1"});
+  ok(Pp.app().includes("notes.txt") &&
+     registry.get("composer").value==="look at these",
+     "batch14: staged attachments and draft wait in their chat");
+  /* Restart with chips staged: the batch-14 fix. (Let the draft
+     debounce flush first: the old page's timers are still alive
+     in this harness, unlike a real restart.) */
+  await sleep(420);
+  const Pp2=make14(storeP,req=>({status:200,
+    chunks:[sse("Seen after restart."),"data: [DONE]\n"]}));
+  await sleep(80);
+  ok(Pp2.app().includes("notes.txt") &&
+     Pp2.app().includes("remove-photo") &&
+     registry.get("composer").value==="look at these" &&
+     Pp2.chat().thinking==="low",
+     "batch14: staged photo/file, draft and thinking survive restart");
+  click({"data-act":"send"}); await sleep(380);
+  const sent14=Pp2.chat().messages[Pp2.chat().messages.length-2];
+  ok(sent14.content==="look at these" &&
+     (sent14.images||[]).length===1 &&
+     (sent14.files||[]).length===1 &&
+     Pp2.last().content==="Seen after restart.",
+     "batch14: sending after restart carries the staged attachments");
+  const Pp3=make14(storeP,req=>({status:200,
+    chunks:[sse("x"),"data: [DONE]\n"]}));
+  await sleep(80);
+  ok(!Pp3.app().includes('data-act="remove-file"') &&
+     !Pp3.app().includes("remove-photo") &&
+     !(Pp3.chat().staged.photos||[]).length &&
+     !(Pp3.chat().staged.files||[]).length,
+     "batch14: sent attachments do not stage themselves again");
+  /* Dictation: partials persist, final lands, error keeps draft. */
+  click({"data-act":"dictate"}); await sleep(90);
+  let sess14=Pp3.speech[Pp3.speech.length-1][1];
+  Pp3.ev("speech","partial",{session:sess14,text:"hello wor"});
+  await sleep(420);
+  ok(/hello wor/.test(Pp3.chat().draft||""),
+     "batch14: dictated partials persist without waiting for stop");
+  Pp3.ev("speech","final",{session:sess14,text:"hello world today"});
+  Pp3.ev("speech","end",{session:sess14}); await sleep(100);
+  ok(Pp3.chat().draft==="hello world today",
+     "batch14: dictation final lands in the draft");
+  click({"data-act":"dictate"}); await sleep(90);
+  sess14=Pp3.speech[Pp3.speech.length-1][1];
+  Pp3.ev("speech","error",{session:sess14,restartable:true});
+  await sleep(80);
+  ok(Pp3.chat().draft==="hello world today",
+     "batch14: a dictation error keeps the existing draft");
+
+  /* Drawer: search, pin, rename, export, per-chat switches,
+     open/new/delete, draft isolation. */
+  const storeD=new Map([["prizora.v1",JSON.stringify(seed14({},
+    {webSearch:true,searchService:{kind:"tavily",apiKey:"tv",
+      keys:{tavily:"tv",brave:"",serper:""}}}))]]);
+  const D=make14(storeD,req=>({status:200,
+    chunks:[sse("Answer."),"data: [DONE]\n"]}));
+  click({"data-act":"drawer"});
+  ok(D.ov().includes("First chat") && D.ov().includes("Second chat"),
+     "batch14: drawer lists the chats");
+  registry.get("chat-search").value="Second";
+  fire("chat-search","input"); await sleep(300);
+  ok(D.ov().includes("Second chat") && !D.ov().includes("First chat"),
+     "batch14: drawer search filters");
+  click({"data-act":"clear-chat-search"}); await sleep(60);
+  click({"data-act":"chat-menu","data-id":"chat2"});
+  click({"data-act":"toggle-search","data-id":"chat2"});
+  click({"data-act":"toggle-plugins","data-id":"chat2"});
+  ok(D.chat("chat2").search===true && D.chat("chat2").plugins===true &&
+     D.chat("chat1").search===false,
+     "batch14: chat-menu switches change that chat, not the open one");
+  click({"data-act":"pin-chat","data-id":"chat2"});
+  ok(D.chat("chat2").pinned===true && D.ov().includes("Second chat"),
+     "batch14: pin lands and returns to the drawer");
+  click({"data-act":"chat-menu","data-id":"chat2"});
+  click({"data-act":"rename-chat","data-id":"chat2"});
+  registry.get("rename-field").value="  Renamed   chat  ";
+  click({"data-act":"save-rename","data-id":"chat2"});
+  ok(D.chat("chat2").title==="Renamed chat",
+     "batch14: rename tidies and saves");
+  click({"data-act":"drawer"});
+  click({"data-act":"chat-menu","data-id":"chat2"});
+  click({"data-act":"export-chat","data-id":"chat2"});
+  click({"data-act":"export-copy","data-id":"chat2"});
+  click({"data-act":"drawer"});
+  click({"data-act":"chat-menu","data-id":"chat2"});
+  click({"data-act":"export-chat","data-id":"chat2"});
+  click({"data-act":"export-save","data-id":"chat2"}); await sleep(90);
+  click({"data-act":"drawer"});
+  click({"data-act":"chat-menu","data-id":"chat2"});
+  click({"data-act":"export-chat","data-id":"chat2"});
+  click({"data-act":"export-share","data-id":"chat2"});
+  ok(/Renamed chat/.test(D.copies[D.copies.length-1]) &&
+     /\.md$/.test(D.files[D.files.length-1].filename) &&
+     /Renamed chat/.test(D.shares[D.shares.length-1].x),
+     "batch14: chat export copies, saves and shares as markdown");
+  click({"data-act":"drawer"});
+  click({"data-act":"open-chat","data-id":"chat2"});
+  registry.get("composer").value="draft in second";
+  fire("composer","input"); await sleep(420);
+  click({"data-act":"drawer"});
+  click({"data-act":"open-chat","data-id":"chat1"});
+  const draftBack=registry.get("composer").value;
+  click({"data-act":"drawer"});
+  click({"data-act":"open-chat","data-id":"chat2"});
+  ok(draftBack==="" &&
+     registry.get("composer").value==="draft in second",
+     "batch14: drafts stay with their chat in the drawer");
+  click({"data-act":"new-chat"}); await sleep(60);
+  ok(D.chat().messages.length===0 && D.chat().search===true &&
+     D.chat().model==="m-example",
+     "batch14: new chat inherits default model and search switch");
+  const newId14=D.db().activeChatId;
+  click({"data-act":"drawer"});
+  click({"data-act":"chat-menu","data-id":newId14});
+  click({"data-act":"ask-delete-chat","data-id":newId14});
+  ok(/Delete chat/.test(D.ov()),
+     "batch14: menu delete asks first");
+  click({"data-act":"confirm-yes"}); await sleep(60);
+  ok(!D.db().chats.some(c=>c.id===newId14) &&
+     D.db().chats.length===2,
+     "batch14: confirmed delete removes the chat");
+  const D2=make14(storeD,req=>({status:200,
+    chunks:[sse("x"),"data: [DONE]\n"]}));
+  await sleep(80);
+  ok(D2.chat("chat2").pinned===true &&
+     D2.chat("chat2").title==="Renamed chat" &&
+     D2.chat("chat2").draft==="draft in second",
+     "batch14: pin, rename and draft survive restart");
 }
 
 clearInterval(watchdog);

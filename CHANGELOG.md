@@ -1,5 +1,43 @@
 # Prizora changelog
 
+## 0.99.28 (versionCode 87)
+Deep-audit batch 14: every Settings control driven and then
+restart-simulated (a fresh page over the same stored database),
+chat operations, the composer and + sheet, attachments,
+dictation, and the drawer. The real find was in the composer:
+a draft survived a restart, but a photo or file staged beside
+it did not -- Android reclaiming the app in the background
+silently dropped the chips. Staged attachments now ride on
+their chat like the draft, normalised to the same caps as a
+sent message (three photos, five files), extracted to media
+files on a native save, counted as referenced so backups carry
+them and housekeeping sweeps never eat them, renamed and
+missing-checked on import like sent attachments, and reloaded
+from the imported chats after an import instead of the old
+database's in-memory lists writing over them. Sending clears
+them, so a sent attachment never stages itself again. Two
+smaller stale-tap fixes ride along: removing a staged file
+with a stale index took the last file away (splice(-1,1))
+instead of none, the way removing a photo already refused;
+and a stale Condensed-originals tap opened the active chat's
+archives, offering undo/delete for originals nobody asked
+about. Dictated words now persist on the same debounced flush
+as typed ones, so an app reclaim mid-dictation keeps what was
+already heard. Everything else held: thinking, text size,
+auto-compact and its percent, context limits, memory, web
+search mode/service/keys, voice pick/speed/server, fast
+voice, notifications, every phone-access switch, update
+checking, plugin permission mode, Circle to Ask, assistants,
+connections and model choice all survive a restart showing
+what was chosen; edit/regenerate/continue/condense with
+archive undo, copy/share/export in every kind, offline
+regenerate keeping the reply, drawer search/pin/rename/
+export/per-chat switches/drafts, and new-chat defaults all
+behave. Honest limit: a file still waiting on its big-or-
+scanned choice when the app is reclaimed is not kept -- only
+attachments already staged in the composer are.
+2809 checks.
+
 ## 0.99.27 (versionCode 86)
 Deep-audit batch 13: end-to-end journeys, driven through the
 real UI -- first run to connect to chat to search to export to
