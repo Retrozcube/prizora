@@ -1,5 +1,23 @@
 # Prizora changelog
 
+## 0.99.49 (versionCode 108)
+Search audit round 5, chat and assistant pill. The pill now
+actually trims its sources to the ones the answer cited (the
+route reset after the pre-search meant it never did).
+Attached and consecutive citations ("claim[3]", "[3][4]")
+count again, while "arr[2]" stays an index and "a wrapped numeric link"
+stays a link. A hostile snippet can no longer talk the model
+into searching for words copied from results or tool output --
+queries leave the phone, so verbatim runs the user never asked
+about are refused. Provider frames only inject citable sources
+on a provider-search route, never when search is off or the
+user's own service ran. Double-encoded entities stay literal,
+secret-named URL parameters (client_secret, signatures,
+fragment tokens) are blanked, source text cannot forge a
+markdown link, only date-shaped provider dates survive, long
+off-topic answer-box rows face relevance like everything else,
+and U+2028/U+2029 are stripped. 3,260 checks.
+
 ## 0.99.48 (versionCode 107)
 Search audit round 4: citations, credits and hostile results,
 chat and assistant pill. A model citing [99] when eight sources

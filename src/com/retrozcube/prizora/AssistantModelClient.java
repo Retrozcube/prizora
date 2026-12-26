@@ -280,6 +280,8 @@ final class AssistantModelClient {
             msg.searchLabel = null;
         }
         final String searchKind = route.kind;
+        currentProviderSearch = "unsloth".equals(searchKind)
+                || "openrouter".equals(searchKind);
         final String context = searchContext;
         // AI-chosen extra searches (0.99.1), typed dialog only: the
         // first search above is guaranteed, then the model may call
@@ -455,8 +457,15 @@ final class AssistantModelClient {
                                 q = AssistantSearch.queryFrom(rawQ);
                             }
                         } catch (Exception ignored) { }
+                        java.util.List<String> allowedQ =
+                                new java.util.ArrayList<String>();
+                        AssistantCore.Message lastUser = chat.lastUser();
+                        if (lastUser != null) {
+                            allowedQ.add(lastUser.content);
+                        }
                         String problem = AssistantSearch
-                                .extraQueryProblem(rawQ, searchedQueries);
+                                .extraQueryProblem(rawQ, searchedQueries,
+                                        gatheredContexts, allowedQ);
                         if ("empty".equals(problem)
                                 || "vague".equals(problem)) {
                             modelText = "That web_search call did not run: "
@@ -470,6 +479,13 @@ final class AssistantModelClient {
                                     + "with a short query of public search "
                                     + "terms only, or answer with the "
                                     + "results you already have.";
+                        } else if ("private".equals(problem)) {
+                            modelText = "That web_search call did not run: "
+                                    + "its query copies words from search "
+                                    + "results, and queries go to a search "
+                                    + "service. Call again with short public "
+                                    + "search terms of your own, or answer "
+                                    + "with the results you already have.";
                         } else if ("duplicate".equals(problem)) {
                             // The same search again buys the same
                             // sources (0.99.2, near-duplicates
@@ -746,7 +762,10 @@ final class AssistantModelClient {
                 && msg.content.length() > 0) {
             msg.content = AssistantSearch.fixWeekdays(msg.content);
         }
-        if ("service".equals(searchKind) && !result.cancelled
+        // Route was reset after the pre-search, so searchKind is
+        // never "service" here (round 5): the pill never trimmed.
+        // serviceLabel is the surviving evidence.
+        if (serviceLabel != null && !result.cancelled
                 && result.error == null && msg.content.length() > 0) {
             AssistantSearch.trimSourcesToCited(msg);
         }
@@ -789,6 +808,7 @@ final class AssistantModelClient {
         String finishReason;
         boolean sawDelta;
         boolean sawSearch;
+        boolean providerSearch;
         boolean cancelled;
         boolean capped;
         String baseUrl;
@@ -796,11 +816,14 @@ final class AssistantModelClient {
                 new java.util.ArrayList<AssistantCore.ToolCall>();
     }
 
+    private boolean currentProviderSearch;
+
     private Attempt attempt(AssistantCore.Request request,
                             final AssistantCore.Message msg,
                             final Listener listener) throws Exception {
         final Attempt attempt = new Attempt();
         attempt.baseUrl = request.url.replaceAll("/chat/completions$", "");
+        attempt.providerSearch = currentProviderSearch;
         HttpRedirects.Listener wire = new HttpRedirects.Listener() {
             @Override public boolean cancelled() {
                 return cancelled.get();
@@ -927,8 +950,17 @@ final class AssistantModelClient {
                 }
                 changed = true;
             } else if ("tool".equals(e.type)) {
+                // Provider frames only count on a provider-search
+                // route (round 5): otherwise any server could
+                // inject citable sources into a search-off reply.
+                if (!attempt.providerSearch) continue;
                 attempt.sawSearch = true;
                 for (AssistantSearch.Source src : e.sources) {
+                    src.url = AssistantSearch.cleanUrl(src.url);
+                    src.title = AssistantSearch.cleanText(
+                            src.title, 200);
+                    if (src.title.length() == 0) src.title = src.url;
+                    if (!src.url.matches("(?i)^https?://.*")) continue;
                     boolean seen = attempt.baseUrl != null
                             && src.url.startsWith(attempt.baseUrl);
                     for (AssistantSearch.Source have : msg.sources) {

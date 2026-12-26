@@ -31,6 +31,30 @@ final class AssistantSearch {
     // the finished answer cited, in citation order, each keeping
     // its original number so [7] still points at row 7. No
     // citations keeps the kept list and the plain label.
+    // Citation or not (round 5, mirroring the app): "claim[3]"
+    // and "[3][4]" are citations; a short identifier ("arr[2]")
+    // is an index, "[3](url)" and "[[1]](url)" are links.
+    static boolean citationTokenSkip(String text, int start, int end) {
+        if (start > 0) {
+            char before = text.charAt(start - 1);
+            if (before == '[') return true;
+            if (Character.isLetterOrDigit(before) || before == '_'
+                    || before == '$') {
+                int i = start - 1;
+                while (i >= 0 && (Character.isLetterOrDigit(
+                        text.charAt(i)) || text.charAt(i) == '_'
+                        || text.charAt(i) == '$')) i--;
+                String w = text.substring(i + 1, start);
+                if (w.length() <= 3
+                        || w.matches(".*[0-9_$].*")
+                        || w.matches(".*[a-z][A-Z].*")) return true;
+            }
+        }
+        if (end < text.length() && text.charAt(end) == '(') return true;
+        return end + 1 < text.length() && text.charAt(end) == ']'
+                && text.charAt(end + 1) == '(';
+    }
+
     static java.util.List<Integer> citedSourceNumbers(String content,
                                                       int max) {
         String text = (content == null ? "" : content)
@@ -42,15 +66,7 @@ final class AssistantSearch {
                 "\\[(\\d{1,3}(?:\\s*[,\\u2013-]\\s*\\d{1,3})*)\\]")
                 .matcher(text);
         while (m.find()) {
-            // "arr[3]" is an index, "[3](url)" a markdown link --
-            // neither is a citation (round 4, mirroring the app).
-            if (m.start() > 0) {
-                char before = text.charAt(m.start() - 1);
-                if (Character.isLetterOrDigit(before) || before == '_'
-                        || before == ']' || before == ')') continue;
-            }
-            if (m.end() < text.length()
-                    && text.charAt(m.end()) == '(') continue;
+            if (citationTokenSkip(text, m.start(), m.end())) continue;
             for (String part : m.group(1).split(",")) {
                 String[] range = part.split("[\u2013-]");
                 int lo, hi;
@@ -104,14 +120,7 @@ final class AssistantSearch {
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
             String replacement = m.group();
-            boolean skip = false;
-            if (m.start() > 0) {
-                char before = part.charAt(m.start() - 1);
-                if (Character.isLetterOrDigit(before) || before == '_'
-                        || before == ']' || before == ')') skip = true;
-            }
-            if (m.end() < part.length()
-                    && part.charAt(m.end()) == '(') skip = true;
+            boolean skip = citationTokenSkip(part, m.start(), m.end());
             if (!skip) {
                 java.util.List<Integer> keep =
                         new java.util.ArrayList<Integer>();
@@ -476,6 +485,51 @@ final class AssistantSearch {
         return "";
     }
 
+    // Snippet-to-tool exfiltration (round 5, mirroring the app):
+    // a verbatim 4+ word run from untrusted text that the user
+    // never asked about must not leave the phone as a query.
+    static String extraQueryProblem(String raw, List<String> prior,
+            List<String> untrusted, List<String> allowed) {
+        String base = extraQueryProblem(raw, prior);
+        if (base.length() > 0) return base;
+        List<String> words = searchWords(queryFrom(raw));
+        if (words.size() < 4 || untrusted == null
+                || untrusted.isEmpty()) return "";
+        StringBuilder okB = new StringBuilder(" ");
+        if (allowed != null) for (String a : allowed) {
+            okB.append(String.join(" ", searchWords(a))).append(" ");
+        }
+        if (prior != null) for (String a : prior) {
+            okB.append(String.join(" ", searchWords(a))).append(" ");
+        }
+        StringBuilder badB = new StringBuilder(" ");
+        for (String a : untrusted) {
+            badB.append(String.join(" ", searchWords(a))).append(" ");
+        }
+        String okText = okB.toString(), badText = badB.toString();
+        for (int i = 0; i + 4 <= words.size(); i++) {
+            String gram = " " + String.join(" ",
+                    words.subList(i, i + 4)) + " ";
+            if (badText.contains(gram) && !okText.contains(gram)) {
+                return "private";
+            }
+        }
+        return "";
+    }
+
+    static List<String> searchWords(String x) {
+        String norm = java.text.Normalizer.normalize(
+                AssistantCore.orEmpty(x).toLowerCase(Locale.US),
+                java.text.Normalizer.Form.NFKD)
+                .replaceAll("\\p{M}+", "")
+                .replaceAll("[^\\p{L}\\p{N}]+", " ");
+        List<String> out = new ArrayList<String>();
+        for (String w : norm.split("\\s+")) {
+            if (w.length() > 0) out.add(w);
+        }
+        return out;
+    }
+
     static String dateAwareQuery(String query, Date now) {
         String q = queryFrom(query);
         if (q.length() == 0) return q;
@@ -722,9 +776,10 @@ final class AssistantSearch {
                 // app): invisibles and entity-encoded brackets
                 // could forge a trusted marker the plain regex
                 // never saw. Strip, decode, defang role markers.
-                .replaceAll("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\uFEFF]", "")
+                .replaceAll("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F\\u200B-\\u200F\\u2028\\u2029\\u202A-\\u202E\\u2060-\\u2064\\uFEFF]", "")
+                // &amp; last (round 5): double-encoded entities
+                // stay literal instead of forging a marker.
                 .replaceAll("(?i)&nbsp;", " ")
-                .replaceAll("(?i)&amp;", "&")
                 .replaceAll("(?i)&lt;", "<")
                 .replaceAll("(?i)&gt;", ">")
                 .replaceAll("(?i)&quot;", "\"")
@@ -732,8 +787,12 @@ final class AssistantSearch {
                 .replaceAll("(?i)&#0*91;|&#x0*5b;|&lsqb;", "[")
                 .replaceAll("(?i)&#0*93;|&#x0*5d;|&rsqb;", "]")
                 .replaceAll("(?i)&#0*58;|&#x0*3a;|&colon;", ":")
+                .replaceAll("(?i)&amp;", "&")
                 .replaceAll("(?i)[\\[\\uFF3B]\\s*(?:Prizora|system|user|assistant)\\s*[:\\uFF1A]",
                         "[web page:")
+                // No forged markdown links from source text.
+                .replaceAll("\\]\\s*\\(", "] (")
+                .replaceAll("\\]\\s*\\[", "] [")
                 .replaceAll("\\s+", " ").trim();
         return t.length() > max ? t.substring(0, max) : t;
     }
@@ -743,11 +802,27 @@ final class AssistantSearch {
         // Whitespace/control inside a URL is never part of it
         // (batch 19): a hostile result URL carrying a newline
         // could forge a fresh line in the search context.
-        String u = url.replaceAll("[\\s\\u0000-\\u001F\\u007F]+", "");
+        String u = url.replaceAll("[\\s\\u0000-\\u001F\\u007F\\u2028\\u2029]+", "");
         if (u.length() > 1000) u = u.substring(0, 1000);
         u = u.replaceFirst("(?i)^(https?://)[^/@\\s]+@", "$1");
-        u = u.replaceAll("(?i)([?&](?:api[_-]?key|access[_-]?token|token|key|auth|password|secret|signature|sig)=)[^&\\s]*", "$1");
+        u = u.replaceAll("(?i)([?&#;](?:[A-Za-z0-9]+[-_])*(?:key|token|secret|pass(?:word|wd)?|auth|credential|signature|session|cookie|sig|jwt)(?:[-_][A-Za-z0-9]+)*=)[^&#;\\s]*", "$1");
         return u;
+    }
+
+    // Only date-shaped provider text survives (round 5).
+    static String cleanDate(String x) {
+        String d = cleanText(x, 40);
+        if (d.length() == 0) return "";
+        String[] ok = {
+            "\\d{4}-\\d{2}-\\d{2}([T ]\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?(Z|[+-]\\d{2}:?\\d{2})?)?",
+            "(?i)(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.? \\d{1,2}(st|nd|rd|th)?,? \\d{4}",
+            "(?i)\\d{1,2}(st|nd|rd|th)? (jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?,? \\d{4}",
+            "\\d{1,2}/\\d{1,2}/\\d{2,4}",
+            "(?i)(today|yesterday|tomorrow)",
+            "(?i)\\d+ (second|minute|hour|day|week|month|year)s? ago",
+            "(?i)(an?|one) (hour|day|week|month|year) ago"};
+        for (String p : ok) if (d.matches(p)) return d;
+        return "";
     }
 
     static String registrableDomain(String host) {
@@ -998,7 +1073,7 @@ final class AssistantSearch {
                     if (d == null) d = AssistantJson.string(r, "date");
                     if (d == null) d = AssistantJson.string(r, "age");
                     if (d == null) d = AssistantJson.string(r, "page_age");
-                    prev.date = cleanText(d, 40);
+                    prev.date = cleanDate(d);
                 }
                 if (Boolean.TRUE.equals(r.get("_head"))) prev.head = true;
                 if ("Answer".equals(prev.title)
@@ -1020,7 +1095,7 @@ final class AssistantSearch {
             if (date == null) date = AssistantJson.string(r, "date");
             if (date == null) date = AssistantJson.string(r, "age");
             if (date == null) date = AssistantJson.string(r, "page_age");
-            src.date = cleanText(date, 40);
+            src.date = cleanDate(date);
             Object sc = r.get("score");
             if (sc instanceof Number) {
                 src.score = ((Number) sc).doubleValue();
@@ -1132,10 +1207,8 @@ final class AssistantSearch {
         }
         List<Source> out = new ArrayList<Source>();
         for (Source r : results) {
-            if (r.head) {   // service's direct answer, as in the app
-                out.add(r);
-                continue;
-            }
+            // Head rows (round 5): a terse direct answer survives,
+            // a long one must share a distinctive word. 
             // Only Tavily's score is a 0-1 relevance figure;
             // SearXNG's is an engine-weight sum on its own scale.
             Double score = "tavily".equals(kind)
@@ -1153,6 +1226,11 @@ final class AssistantSearch {
                 if (score == null || score.doubleValue() >= MIN_SCORE) {
                     out.add(r);
                 }
+                continue;
+            }
+            if (r.head && r.snippet.length() <= 80
+                    && r.title.length() <= 80) {
+                out.add(r);
                 continue;
             }
             /* Word boundaries and diacritics, as in the app
@@ -1212,7 +1290,7 @@ final class AssistantSearch {
             if ((score != null ? hits >= 1
                         : hits >= (terms.size() >= 4 ? 2 : 1))
                     || (score != null && score.doubleValue() >= 0.5)
-                    || (score == null && terms.size() < 3)) {
+                    || (score == null && terms.size() < 3 && !r.head)) {
                 out.add(r);
             }
         }
@@ -1441,8 +1519,8 @@ final class AssistantSearch {
             // not only where results were parsed, as in the app.
             b.append(keptNums.get(i)).append(". ")
                     .append(cleanText(r.title, 200));
-            if (r.date.length() > 0) {
-                b.append(" (").append(cleanText(r.date, 40)).append(")");
+            if (cleanDate(r.date).length() > 0) {
+                b.append(" (").append(cleanDate(r.date)).append(")");
             }
             b.append("\n   ").append(cleanUrl(r.url));
             String snip = r.snippet;
