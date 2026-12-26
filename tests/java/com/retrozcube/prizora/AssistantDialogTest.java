@@ -1603,6 +1603,50 @@ public class AssistantDialogTest {
         ok(keptSched.size() == AssistantSearch.SCHEDULE_MAX_SOURCES
                 && keptSched.get(0).url.contains("future.example"),
                 "pill: schedule round capped at 8, future source first");
+        // 0.99.63: near-identical sources collapse in the pill too.
+        String dupSched = "{\"results\":["
+                + "{\"title\":\"Rovers Upcoming 2026 Schedule\","
+                + "\"url\":\"https://a.example/sched\",\"content\":\"Rovers "
+                + "upcoming schedule Dec 26 2026 at Wizards Dec 27 2026 "
+                + "at Pistons Dec 29 2026 vs Bulls tickets\",\"score\":0.9},"
+                + "{\"title\":\"Rovers schedule and tickets\","
+                + "\"url\":\"https://b.example/sched\",\"content\":\"Rovers "
+                + "upcoming schedule Dec 26 2026 at Wizards Dec 27 2026 "
+                + "at Pistons Dec 29 2026 vs Bulls tickets buy seats\","
+                + "\"score\":0.85},"
+                + "{\"title\":\"Rovers injury report\","
+                + "\"url\":\"https://d.example/injury\",\"content\":\"Rovers "
+                + "guard calf injury update return timeline practice "
+                + "report this week\",\"score\":0.7}]}";
+        java.util.List<AssistantSearch.Source> deduped =
+                AssistantSearch.parse("tavily", dupSched,
+                        "next Rovers game schedule upcoming",
+                        dec25.getTime());
+        ok(deduped.size() == 2
+                && deduped.get(0).url.contains("a.example")
+                && deduped.get(0).snippet.contains("buy seats")
+                && deduped.get(1).url.contains("d.example"),
+                "pill: near-identical schedule copies collapse, "
+                        + "longer snippet merged");
+        AssistantSearch.Source negA = new AssistantSearch.Source(
+                "Guard return", "https://a.example/x");
+        negA.snippet = "The guard will return to the Rovers lineup "
+                + "this week after calf injury";
+        AssistantSearch.Source negB = new AssistantSearch.Source(
+                "Guard return", "https://b.example/x");
+        negB.snippet = "The guard will not return to the Rovers "
+                + "lineup this week after calf injury";
+        AssistantSearch.Source dateB = new AssistantSearch.Source(
+                "Rovers next game", "https://c.example/x");
+        dateB.snippet = "Rovers next game Dec 27 2026 at Wizards "
+                + "arena tickets schedule";
+        AssistantSearch.Source dateA = new AssistantSearch.Source(
+                "Rovers next game", "https://d.example/x");
+        dateA.snippet = "Rovers next game Dec 26 2026 at Wizards "
+                + "arena tickets schedule";
+        ok(!AssistantSearch.nearIdentical(negA, negB)
+                && !AssistantSearch.nearIdentical(dateA, dateB),
+                "pill: negation and date disagreements never merge");
         ok("Saturday, December 26, 2026".equals(AssistantSearch.fixWeekdays(
                         "Tuesday, December 26, 2026"))
                 && "Tuesday, December 26".equals(AssistantSearch.fixWeekdays(

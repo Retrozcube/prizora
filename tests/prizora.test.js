@@ -577,6 +577,67 @@ eq(P.webSearchTool().function.name,"web_search","the client search tool is web_s
     "Rovers history documentary");
   ok(many.length>8,"non-schedule query keeps the 20-source cap");
 }
+/* 0.99.63: near-identical sources collapse before the model sees
+   them (all models, not one model's thinking style). Generic
+   names only. */
+{
+  const sched="Rovers upcoming schedule Dec 26 2026 at Wizards "+
+    "Dec 27 2026 at Pistons Dec 29 2026 vs Bulls tickets";
+  const rows=[
+    {title:"Rovers Upcoming 2026 Schedule",url:"https://a.example/sched",
+     content:sched,score:0.9},
+    {title:"Rovers schedule and tickets",url:"https://b.example/sched",
+     content:sched+" buy seats",score:0.85},
+    {title:"Rovers Upcoming Schedule",url:"https://c.example/sched",
+     content:"Rovers upcoming schedule Dec 26 2026 at Wizards "+
+       "Dec 27 2026 at Pistons Dec 29 2026 vs Bulls",score:0.8},
+    {title:"Rovers injury report",url:"https://d.example/injury",
+     content:"Rovers guard calf injury update return timeline "+
+       "practice report this week",score:0.7}];
+  const kept=P.parseSearchResults("tavily",{results:rows},
+    "next Rovers game schedule upcoming December 2026",
+    new Date(2026,11,25));
+  eq(kept.map(r=>r.url),["https://a.example/sched","https://d.example/injury"],
+     "near-identical schedule copies collapse to the best-ranked one");
+  ok(/buy seats/.test(kept[0].snippet),
+     "the longer duplicate snippet is merged into the kept source");
+  const ctx=P.searchContextText("next Rovers game",kept,"Searched with Tavily");
+  ok(/1\. Rovers Upcoming/.test(ctx) && /2\. Rovers injury/.test(ctx) &&
+     !/3\./.test(ctx),
+     "citations renumber with no gaps after dedupe");
+  /* Different facts survive however similar the wording. */
+  ok(!P.sourcesNearIdentical(
+    {title:"Rovers next game",snippet:"Rovers next game Dec 26 2026 at Wizards arena tickets schedule"},
+    {title:"Rovers next game",snippet:"Rovers next game Dec 27 2026 at Wizards arena tickets schedule"}),
+    "disagreeing dates are never merged");
+  ok(!P.sourcesNearIdentical(
+    {title:"Guard return",snippet:"The guard will return to the Rovers lineup this week after calf injury"},
+    {title:"Guard return",snippet:"The guard will not return to the Rovers lineup this week after calf injury"}),
+    "a negation difference is never merged");
+  ok(!P.sourcesNearIdentical(
+    {title:"Final",snippet:"Rovers beat Hawks 104 98 in the final game tonight at home"},
+    {title:"Final",snippet:"Hawks beat Rovers 104 98 in the final game tonight at home"}),
+    "same words, opposite result: shingles keep both");
+  ok(!P.sourcesNearIdentical(
+    {title:"Rovers win",snippet:"Rovers guard scored thirty points in a home win over Hawks tonight"},
+    {title:"Rovers win",snippet:"Rovers center grabbed twenty rebounds in a road win over Celtics tonight"}),
+    "same topic, different facts: both kept");
+  /* Diverse later sources fill slots duplicates would waste:
+     8 schedule copies + 8 distinct pages, schedule cap is 8. */
+  const many=[];
+  for(let i=0;i<8;i++) many.push({title:"Rovers Upcoming 2026 Schedule",
+    url:"https://copy"+i+".example/sched",content:sched,score:0.9});
+  for(let i=0;i<8;i++) many.push({title:"Rovers report "+i,
+    url:"https://div"+i+".example/x",
+    content:"Rovers topic"+i+" detail"+i+" angle"+i+" note"+i+
+      " item"+i+" point"+i+" fact"+i+" update"+i,score:0.6});
+  const filled=P.parseSearchResults("tavily",{results:many},
+    "next Rovers game schedule upcoming December 2026",
+    new Date(2026,11,25));
+  eq(filled.length,8,"schedule cap still filled after dedupe");
+  eq(filled.filter(r=>/copy/.test(r.url)).length,1,
+     "one copy kept, diverse sources take the freed slots");
+}
 ok(/conflict/.test(P.webSearchTool().function.description),
    "the tool says when another search is worth it");
 /* Round 3 provider edges: freshness intent, Brave news merge,
@@ -5367,8 +5428,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="121"/.test(manifest) && /versionName="0\.99\.62"/.test(manifest),
-     "0.99.62, versionCode 121");
+  ok(/versionCode="122"/.test(manifest) && /versionName="0\.99\.63"/.test(manifest),
+     "0.99.63, versionCode 122");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");

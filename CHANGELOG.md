@@ -1,5 +1,20 @@
 # Prizora changelog
 
+## 0.99.63 (versionCode 122)
+Near-identical search sources collapse before the model sees
+them, in chat and the assistant pill, for every model: different
+sites returning the same schedule list or syndicated text with a
+word or two changed used to reach the model as separate sources,
+and it reviewed every copy in its thinking. Word-shingle
+similarity keeps the best-ranked copy (merging the longer snippet
+or a date from the copies dropped) and lets diverse sources take
+the freed slots; an extra search re-finding wording already shown
+maps to the earlier citation number instead of sending it again.
+Sources whose numbers disagree (a different date, score, or
+model number) or that disagree on a negation are different facts
+and never merge, and neither do same-words opposite results.
+Citations renumber with no gaps. 3,446 checks.
+
 ## 0.99.62 (versionCode 121)
 Search audit round 18, fuzzing the extra-search
 exfiltration guard and citation trimming against hostile

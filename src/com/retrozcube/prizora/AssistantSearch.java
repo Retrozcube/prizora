@@ -1723,6 +1723,139 @@ final class AssistantSearch {
         return any ? 2 : 1;
     }
 
+    // Near-identical source dedupe (0.99.63), mirroring the app:
+    // different sites return the same schedule list or syndicated
+    // text with a word or two changed, and the model reviews every
+    // copy in its thinking. Word-shingle overlap (same wording, same
+    // order) collapses copies to the best-ranked one before the
+    // model sees them, merging the longer snippet, a date, or a
+    // head flag. Sources whose numbers disagree (different date,
+    // score, model number) or that disagree on a negation are
+    // different facts and never merge. Runs before numbering, so
+    // citations renumber with no gaps.
+    private static final java.util.Set<String> SIM_STOP =
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+            ("the a an and or of to in on at for with by from as is are "
+            + "was were be been it its this that these those he she they "
+            + "them his her their you your we our i me my").split(" ")));
+
+    private static final class Similarity {
+        final java.util.List<String> toks = new ArrayList<String>();
+        final java.util.Set<String> tokenSet =
+                new java.util.HashSet<String>();
+        final java.util.Set<String> shingles =
+                new java.util.HashSet<String>();
+        final java.util.Set<String> numbers =
+                new java.util.HashSet<String>();
+        boolean negated;
+    }
+
+    private static Similarity similarityOf(Source r) {
+        Similarity s = new Similarity();
+        String text = java.text.Normalizer.normalize(
+                (AssistantCore.orEmpty(r == null ? "" : r.title) + " "
+                        + AssistantCore.orEmpty(
+                                r == null ? "" : r.snippet))
+                        .toLowerCase(Locale.US),
+                java.text.Normalizer.Form.NFKD)
+                .replaceAll("\\p{M}+", "");
+        for (String w : text.replaceAll("[^\\p{L}\\p{N}]+", " ")
+                .split("\\s+")) {
+            if (w.length() == 0 || SIM_STOP.contains(w)) continue;
+            s.toks.add(w);
+            s.tokenSet.add(w);
+            if (w.matches(".*\\d.*")) s.numbers.add(w);
+            if (w.matches("no|not|never|without|none|neither|nor|"
+                    + "cannot|cant|wont|isnt|arent|wasnt|werent|dont|"
+                    + "doesnt|didnt")) {
+                s.negated = true;
+            }
+        }
+        for (int i = 0; i + 2 < s.toks.size(); i++) {
+            s.shingles.add(s.toks.get(i) + " " + s.toks.get(i + 1)
+                    + " " + s.toks.get(i + 2));
+        }
+        return s;
+    }
+
+    private static int overlap(java.util.Set<String> a,
+                               java.util.Set<String> b) {
+        int n = 0;
+        for (String k : a) if (b.contains(k)) n++;
+        return n;
+    }
+
+    static boolean nearIdentical(Source a, Source b) {
+        return nearIdentical(similarityOf(a), similarityOf(b));
+    }
+
+    private static boolean nearIdentical(Similarity A, Similarity B) {
+        if (A.toks.isEmpty() || B.toks.isEmpty()) return false;
+        if (!A.numbers.isEmpty() && !B.numbers.isEmpty()
+                && !B.numbers.containsAll(A.numbers)
+                && !A.numbers.containsAll(B.numbers)) {
+            return false;   // disagreeing numbers: different facts
+        }
+        if (A.negated != B.negated) return false;
+        if (A.toks.equals(B.toks)) return A.toks.size() >= 4;
+        int minTok = Math.min(A.tokenSet.size(), B.tokenSet.size());
+        if (minTok < 8) {
+            return minTok >= 5
+                    && A.tokenSet.size() == B.tokenSet.size()
+                    && overlap(A.tokenSet, B.tokenSet) == minTok;
+        }
+        int tokInter = overlap(A.tokenSet, B.tokenSet);
+        double tokContain = (double) tokInter / minTok;
+        double tokJaccard = (double) tokInter
+                / (A.tokenSet.size() + B.tokenSet.size() - tokInter);
+        int minSh = Math.min(A.shingles.size(), B.shingles.size());
+        if (minSh == 0) return false;
+        int shInter = overlap(A.shingles, B.shingles);
+        double shContain = (double) shInter / minSh;
+        double shJaccard = (double) shInter
+                / (A.shingles.size() + B.shingles.size() - shInter);
+        // Shingles required, not just shared words: "Rovers beat
+        // Hawks 104 98" vs the reverse shares every word and is
+        // the opposite fact.
+        return (shContain >= 0.8 && tokContain >= 0.8)
+                || (shJaccard >= 0.65 && tokJaccard >= 0.7)
+                || (tokContain >= 0.95 && shContain >= 0.7);
+    }
+
+    static java.util.List<Source> dedupeSimilar(
+            java.util.List<Source> results) {
+        java.util.List<Source> kept = new ArrayList<Source>();
+        java.util.List<Similarity> sims = new ArrayList<Similarity>();
+        for (Source r : results) {
+            if (r == null) continue;
+            Similarity sim = similarityOf(r);
+            boolean dup = false;
+            for (int i = 0; i < kept.size(); i++) {
+                if (nearIdentical(sims.get(i), sim)) {
+                    Source keep = kept.get(i);
+                    if (r.snippet.length() > keep.snippet.length()) {
+                        keep.snippet = r.snippet;
+                    }
+                    if (keep.date.length() == 0) keep.date = r.date;
+                    if (r.head) keep.head = true;
+                    if ("Answer".equals(keep.title)
+                            && r.title.length() > 0
+                            && !"Answer".equals(r.title)) {
+                        keep.title = r.title;
+                    }
+                    sims.set(i, similarityOf(keep));
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                kept.add(r);
+                sims.add(sim);
+            }
+        }
+        return kept;
+    }
+
     static List<Source> parse(String kind, String json) {
         return parse(kind, json, null);
     }
@@ -1902,6 +2035,9 @@ final class AssistantSearch {
                         }
                     });
         }
+        // Collapse near-identical copies (0.99.63) after relevance
+        // and schedule ranking, before the caps, as in the app.
+        kept = dedupeSimilar(kept);
         Map<String, Integer> domains = new LinkedHashMap<String, Integer>();
         List<Source> capped = new ArrayList<Source>();
         for (Source src : kept) {

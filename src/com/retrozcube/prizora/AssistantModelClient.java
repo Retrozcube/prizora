@@ -682,21 +682,38 @@ final class AssistantModelClient {
                                 }
                                 // Number by row in the reply's
                                 // sources list (0.99.2), so [n]
-                                // citations match the list.
+                                // citations match the list. A result
+                                // near-identical to one already shown
+                                // this reply (0.99.63) maps to the
+                                // earlier number and is not sent again.
                                 java.util.Set<Integer> newNums =
                                         new java.util.HashSet<Integer>();
+                                java.util.List<AssistantSearch.Source> fresh =
+                                        new java.util.ArrayList<AssistantSearch.Source>();
+                                int priorCount = msg.sources.size();
+                                int dupCount = 0;
                                 for (AssistantSearch.Source src : found) {
                                     int at = -1;
-                                    for (int i = 0; i < msg.sources.size(); i++) {
+                                    boolean duplicate = false;
+                                    for (int i = 0; i < priorCount; i++) {
                                         if (AssistantSearch.normalizeUrl(
                                                 msg.sources.get(i).url)
                                                 .equals(AssistantSearch
-                                                        .normalizeUrl(src.url))) {
+                                                        .normalizeUrl(src.url))
+                                                || AssistantSearch.nearIdentical(
+                                                        msg.sources.get(i),
+                                                        src)) {
                                             at = i;
+                                            duplicate = true;
                                             break;
                                         }
                                     }
-                                    if (at < 0 && msg.sources.size()
+                                    if (duplicate) {
+                                        dupCount++;
+                                        src.num = at + 1;
+                                        continue;
+                                    }
+                                    if (msg.sources.size()
                                             < AssistantSearch.MAX_SOURCES
                                             * AssistantSearch.MAX_ROUNDS) {
                                         msg.sources.add(src);
@@ -706,13 +723,22 @@ final class AssistantModelClient {
                                     // List full: num -1, left out of the
                                     // context, never renumbered (batch 4).
                                     src.num = at < 0 ? -1 : at + 1;
+                                    fresh.add(src);
                                 }
                                 msg.searchLabel = serviceLabel;
                                 if (!found.isEmpty() && searchNote != null
                                         && searchNote.contains("model alone")) {
                                     searchNote = null;
                                 }
-                                if (found.isEmpty()) {
+                                if (fresh.isEmpty() && !found.isEmpty()) {
+                                    modelText = "[Web search for \"" + q
+                                            + "\" found only sources "
+                                            + "near-identical to ones already "
+                                            + "shown above, so nothing new was "
+                                            + "added. Answer with the results "
+                                            + "you already have, citing the "
+                                            + "earlier numbers.]";
+                                } else if (found.isEmpty()) {
                                     modelText = "[Web search for \"" + q
                                             + "\" found nothing. Answer with "
                                             + "what you have and say plainly "
@@ -720,7 +746,7 @@ final class AssistantModelClient {
                                 } else if (AssistantSearch.CONTEXT_TOTAL_MAX
                                         - searchContextUsed <= 0) {
                                     modelText = "[Web search for \"" + q
-                                            + "\" found " + found.size()
+                                            + "\" found " + fresh.size()
                                             + " source(s), but this reply's "
                                             + "search-context budget is full, "
                                             + "so they were left out and are "
@@ -732,11 +758,22 @@ final class AssistantModelClient {
                                     AssistantSearch.ContextInfo info =
                                             new AssistantSearch.ContextInfo();
                                     modelText = AssistantSearch.contextText(
-                                            q, found, serviceLabel,
+                                            q, fresh, serviceLabel,
                                             Math.min(AssistantSearch.CONTEXT_MAX,
                                                     AssistantSearch.CONTEXT_TOTAL_MAX
                                                             - searchContextUsed),
                                             info);
+                                    if (dupCount > 0) {
+                                        modelText += "\n\n[Prizora: "
+                                                + dupCount
+                                                + " near-duplicate source"
+                                                + (dupCount == 1 ? "" : "s")
+                                                + " from this search matched "
+                                                + "sources already shown above "
+                                                + "and were left out; cite the "
+                                                + "earlier number if you use "
+                                                + "that information.]";
+                                    }
                                     searchContextUsed += modelText.length();
                                     gatheredContexts.add(modelText);
                                     java.util.Set<Integer> dropNew =

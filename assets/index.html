@@ -4643,6 +4643,118 @@ function cleanSourceDate(x){
   if(/^(an?|one) (hour|day|week|month|year) ago$/i.test(d)) return d;
   return "";
 }
+/* Near-identical source dedupe (0.99.63): different sites often
+   return the same schedule list or syndicated text with a word or
+   two changed, and the model then dutifully reviews every copy in
+   its thinking -- on a real phone test, seven snippets all saying
+   the same two fixture dates. That is not a one-model quirk:
+   every model pays the tokens and the confusion. Sources whose
+   title+snippet wording is near-identical (word-shingle overlap,
+   so mere same-topic sources survive) collapse to the best-ranked
+   copy before the model sees them, merging the longer snippet,
+   a date, or a head-row flag from the copies dropped. Two guards
+   keep genuinely different facts: sources whose numbers disagree
+   (a different date, score, or model number on each side) are
+   never merged, and neither are sources that disagree on a
+   negation ("will return" vs "will not return"). Dedupe runs
+   before numbering, so citations renumber cleanly with no gaps. */
+var SOURCE_SIM_STOP = Object.create(null);
+("the a an and or of to in on at for with by from as is are was were "+
+ "be been it its this that these those he she they them his her their "+
+ "you your we our i me my").split(" ")
+ .forEach(function(w){ SOURCE_SIM_STOP[w]=1; });
+function sourceSimilarity(r){
+  var text = String((r&&r.title)||"")+" "+String((r&&r.snippet)||"");
+  var toks = text.toLowerCase().normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g,"")
+    .replace(/[^\p{L}\p{N}]+/gu," ").split(/\s+/)
+    .filter(function(w){ return w && !SOURCE_SIM_STOP[w]; });
+  var tokenSet=Object.create(null), shingles=Object.create(null),
+      numbers=Object.create(null), negated=false;
+  toks.forEach(function(w){
+    tokenSet[w]=1;
+    if(/\d/.test(w)) numbers[w]=1;
+    if(/^(no|not|never|without|none|neither|nor|cannot|cant|wont|isnt|arent|wasnt|werent|dont|doesnt|didnt)$/.test(w))
+      negated=true;
+  });
+  for(var i=0;i+2<toks.length;i++)
+    shingles[toks[i]+" "+toks[i+1]+" "+toks[i+2]]=1;
+  return {toks:toks, tokenSet:tokenSet, shingles:shingles,
+          numbers:numbers, negated:negated,
+          tokenCount:Object.keys(tokenSet).length,
+          shingleCount:Object.keys(shingles).length};
+}
+function simOverlap(a, b){
+  var inter=0;
+  for(var k in a) if(b[k]) inter++;
+  return inter;
+}
+function sourcesNearIdentical(a, b){
+  var A = a && a._sim ? a._sim : sourceSimilarity(a);
+  var B = b && b._sim ? b._sim : sourceSimilarity(b);
+  if(!A.toks.length || !B.toks.length) return false;
+  /* Disagreeing numbers are different facts, however similar the
+     wording: Dec 26 vs Dec 27, 104 vs 107, phone 16 vs 17. A
+     one-sided extra number (a year in one title) still merges --
+     the longer snippet is kept, so nothing is lost. */
+  var aNums=Object.keys(A.numbers), bNums=Object.keys(B.numbers);
+  if(aNums.length && bNums.length){
+    var aSub=aNums.every(function(n){ return B.numbers[n]; });
+    var bSub=bNums.every(function(n){ return A.numbers[n]; });
+    if(!aSub && !bSub) return false;
+  }
+  if(A.negated!==B.negated) return false;
+  if(A.toks.join(" ")===B.toks.join(" ")) return A.toks.length>=4;
+  var minTok=Math.min(A.tokenCount,B.tokenCount);
+  if(minTok<8){
+    /* Short sources: only an identical word set merges (the same
+       headline with no snippet, twice). Anything looser would
+       collapse distinct short answers on a shared topic. */
+    return minTok>=5 && A.tokenCount===B.tokenCount &&
+      simOverlap(A.tokenSet,B.tokenSet)===minTok;
+  }
+  var tokInter=simOverlap(A.tokenSet,B.tokenSet);
+  var tokContain=tokInter/minTok;
+  var tokJaccard=tokInter/(A.tokenCount+B.tokenCount-tokInter);
+  var minSh=Math.min(A.shingleCount,B.shingleCount);
+  if(!minSh) return false;
+  var shInter=simOverlap(A.shingles,B.shingles);
+  var shContain=shInter/minSh;
+  var shJaccard=shInter/(A.shingleCount+B.shingleCount-shInter);
+  /* Shingle overlap is required, not just shared words: "Rovers
+     beat Hawks 104 98" and "Hawks beat Rovers 104 98" share every
+     word and are opposite facts. Same wording in the same order
+     is the syndicated-copy signature. */
+  return (shContain>=0.8 && tokContain>=0.8) ||
+         (shJaccard>=0.65 && tokJaccard>=0.7) ||
+         (tokContain>=0.95 && shContain>=0.7);
+}
+function mergeDuplicateSource(keep, dup){
+  if(String(dup.snippet||"").length>String(keep.snippet||"").length)
+    keep.snippet=dup.snippet;
+  if(!keep.date && dup.date) keep.date=dup.date;
+  if(dup.head) keep.head=true;
+  if(keep.title==="Answer" && dup.title && dup.title!=="Answer")
+    keep.title=dup.title;
+  delete keep._sim;   /* snippet may have grown; recompute lazily */
+}
+function dedupeSimilarSources(results){
+  var kept=[];
+  (results||[]).forEach(function(r){
+    if(!r) return;
+    r._sim=sourceSimilarity(r);
+    for(var i=0;i<kept.length;i++){
+      if(sourcesNearIdentical(kept[i], r)){
+        mergeDuplicateSource(kept[i], r);
+        kept[i]._sim=sourceSimilarity(kept[i]);
+        return;
+      }
+    }
+    kept.push(r);
+  });
+  kept.forEach(function(r){ delete r._sim; });
+  return kept;
+}
 function parseSearchResults(kind, json, query, now){
   var rows=[];
   if(!json || typeof json!=="object") return rows;
@@ -4728,6 +4840,11 @@ function parseSearchResults(kind, json, query, now){
     ranked.sort(function(a,b){ return a.cls-b.cls || a.i-b.i; });
     relevant = ranked.map(function(e){ return e.r; });
   }
+  /* Collapse near-identical copies (0.99.63) after relevance and
+     schedule ranking, so the copy kept is the best-ranked one, and
+     before the caps, so a diverse later source can take the slot
+     a duplicate would have wasted. */
+  relevant = dedupeSimilarSources(relevant);
   var domains=Object.create(null), out=[];
   relevant.forEach(function(r){
     if(out.length>=cap) return;
@@ -10819,7 +10936,7 @@ if(typeof module!=="undefined" && module.exports){
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
-    buildSearchRequest:buildSearchRequest,searchFreshnessWindow:searchFreshnessWindow,extraSearchQueryProblem:extraSearchQueryProblem,isNearDuplicateSearchQuery:isNearDuplicateSearchQuery,dateAwareSearchQuery:dateAwareSearchQuery,isScheduleSearchQuery:isScheduleSearchQuery,sourceDateClass:sourceDateClass,SEARCH_SCHEDULE_MAX_SOURCES:SEARCH_SCHEDULE_MAX_SOURCES,fixWeekdays:fixWeekdays,weekdayAnchors:weekdayAnchors,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,normalizeTavilyCounts:normalizeTavilyCounts,tavilyCountFor:tavilyCountFor,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,secretBind:secretBind,
+    buildSearchRequest:buildSearchRequest,searchFreshnessWindow:searchFreshnessWindow,extraSearchQueryProblem:extraSearchQueryProblem,isNearDuplicateSearchQuery:isNearDuplicateSearchQuery,dateAwareSearchQuery:dateAwareSearchQuery,isScheduleSearchQuery:isScheduleSearchQuery,sourceDateClass:sourceDateClass,SEARCH_SCHEDULE_MAX_SOURCES:SEARCH_SCHEDULE_MAX_SOURCES,fixWeekdays:fixWeekdays,weekdayAnchors:weekdayAnchors,parseSearchResults:parseSearchResults,dedupeSimilarSources:dedupeSimilarSources,sourcesNearIdentical:sourcesNearIdentical,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,normalizeTavilyCounts:normalizeTavilyCounts,tavilyCountFor:tavilyCountFor,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,secretBind:secretBind,
     searchContextText:searchContextText,SEARCH_CONTEXT_TOTAL_MAX:SEARCH_CONTEXT_TOTAL_MAX,providerErrorText:providerErrorText,reasoningDetailsText:reasoningDetailsText,refusalTextOf:refusalTextOf,deltaTextOf:deltaTextOf,validateToolArgs:validateToolArgs,parseSearchTrigger:parseSearchTrigger,normalizeSourceUrl:normalizeSourceUrl,cleanSourceText:cleanSourceText,SEARCH_CONTEXT_MAX:SEARCH_CONTEXT_MAX,
     SEARCH_MAX_SOURCES:SEARCH_MAX_SOURCES,SEARCH_MAX_ROUNDS:SEARCH_MAX_ROUNDS,webSearchTool:webSearchTool,
     filterRelevantSources:filterRelevantSources,cleanSourceDate:cleanSourceDate,cleanSourceUrl:cleanSourceUrl,citedSourceNumbers:citedSourceNumbers,trimSourcesToCited:trimSourcesToCited,stripFakeCitations:stripFakeCitations,searchDistinctiveTerms:searchDistinctiveTerms,
@@ -10996,7 +11113,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.62";
+var VERSION = "0.99.63";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -12965,6 +13082,11 @@ async function generate(c, opts){
   var searchSnap = route.kind==="service"
     ? searchConfigSnapshot(DB.settings.searchService) : null;
   var searchedQueries = [];   /* queries already paid for this reply */
+  var replySearchSources = []; /* sources the model has actually
+                                  seen this reply, with snippets, so
+                                  an extra search re-finding the same
+                                  wording (0.99.63) does not send it
+                                  a second time under a new number */
   var replyUntrusted = [];    /* round 15: full model-visible tool
                                  text, incl. plugin tails the stored
                                  card truncates -- the extra-search
@@ -13113,6 +13235,9 @@ async function generate(c, opts){
         searchContextUsed += searchContext.length;
         serviceSources = serviceSources.filter(function(src,i){
           return firstInfo.kept.indexOf(i+1)>=0; });
+        results.forEach(function(r,i){
+          if(firstInfo.kept.indexOf(i+1)>=0){
+            r.num=i+1; replySearchSources.push(r); } });
         if(firstInfo.dropped.length)
           notes.push(firstInfo.dropped.length+" search source"+
             (firstInfo.dropped.length===1?" was":"s were")+
@@ -13500,10 +13625,23 @@ async function generate(c, opts){
               save(); refreshLive(); break; }
             /* Number each result by its row in the reply's sources
                list (0.99.2), so [n] citations match the list even
-               when a round re-finds an earlier source. */
+               when a round re-finds an earlier source. A result
+               near-identical to one the model already saw this
+               reply (0.99.63) -- same page or same wording on
+               another site -- is not sent again: it maps to the
+               earlier number and stays out of this round's block. */
+            var dupCount=0;
             found.forEach(function(fr){
               var at = msg.sources.findIndex(x=>normalizeSourceUrl(sourceUrl(x))===normalizeSourceUrl(fr.url));
-              fr.isNewSource=false;
+              fr.isNewSource=false; fr.isDuplicateSource=false;
+              if(at<0){
+                var seenDup = replySearchSources.find(function(prev){
+                  return sourcesNearIdentical(prev, fr); });
+                if(seenDup){ at=seenDup.num-1; fr.isDuplicateSource=true; }
+              } else fr.isDuplicateSource =
+                replySearchSources.some(function(prev){
+                  return prev.num===at+1; });
+              if(fr.isDuplicateSource) dupCount++;
               if(at<0 && msg.sources.length<SEARCH_MAX_SOURCES*SEARCH_MAX_ROUNDS){
                 msg.sources.push({title:fr.title, url:fr.url});
                 at = msg.sources.length-1;
@@ -13511,35 +13649,53 @@ async function generate(c, opts){
               }
               fr.num = at<0 ? 0 : at+1;
             });
+            var freshFound = found.filter(function(fr){
+              return !fr.isDuplicateSource; });
             msg.searchLabel = route.label;
             if(found.length)
               notes = notes.filter(function(n){ return !/model alone/.test(n); });
             card.state="done";
-            card.resultText = found.length+" source"+(found.length===1?"":"s")+
-              " kept after filtering for \""+sq+"\"";
-            if(found.length){
+            card.resultText = freshFound.length+" source"+
+              (freshFound.length===1?"":"s")+
+              " kept after filtering for \""+sq+"\""+
+              (dupCount ? " ("+dupCount+" near-duplicate"+
+                (dupCount===1?"":"s")+" of sources already shown)" : "");
+            if(freshFound.length){
               var remaining=SEARCH_CONTEXT_TOTAL_MAX-searchContextUsed;
               if(remaining<=0){
-                modelText="[Web search for \""+sq+"\" found "+found.length+
+                modelText="[Web search for \""+sq+"\" found "+freshFound.length+
                   " source(s), but this reply's search-context budget is full, "+
                   "so they were left out and are not in the sources list. "+
                   "Do not cite them. Answer with the results you already have.]";
                 var dropNums={};
-                found.forEach(function(fr){ if(fr.isNewSource) dropNums[fr.num]=1; });
+                freshFound.forEach(function(fr){ if(fr.isNewSource) dropNums[fr.num]=1; });
                 msg.sources=msg.sources.filter(function(src,i){ return !dropNums[i+1]; });
               }else{
                 var ctxInfo={};
-                modelText=searchContextText(sq, found, route.label, 0,
+                modelText=searchContextText(sq, freshFound, route.label, 0,
                   Math.min(SEARCH_CONTEXT_MAX, remaining), ctxInfo);
+                if(dupCount)
+                  modelText += "\n\n[Prizora: "+dupCount+
+                    " near-duplicate source"+(dupCount===1?"":"s")+
+                    " from this search matched sources already shown "+
+                    "above and were left out; cite the earlier number "+
+                    "if you use that information.]";
                 searchContextUsed+=modelText.length;
                 var dropNew={};
-                found.forEach(function(fr){
+                freshFound.forEach(function(fr){
                   if(fr.isNewSource && ctxInfo.kept.indexOf(fr.num)<0)
-                    dropNew[fr.num]=1; });
+                    dropNew[fr.num]=1;
+                  else if(ctxInfo.kept.indexOf(fr.num)>=0)
+                    replySearchSources.push(fr); });
                 if(Object.keys(dropNew).length)
                   msg.sources=msg.sources.filter(function(src,i){
                     return !dropNew[i+1]; });
               }
+            }else if(found.length){
+              modelText="[Web search for \""+sq+"\" found only sources "+
+                "near-identical to ones already shown above, so nothing "+
+                "new was added. Answer with the results you already "+
+                "have, citing the earlier numbers.]";
             }else{
               modelText="[Web search for \""+sq+"\" found nothing. Answer with what you have and say plainly what could not be verified.]";
             }
