@@ -246,7 +246,8 @@ final class AssistantCore {
         Map<String, Object> settings = AssistantJson.object(core.get("settings"));
         if (settings != null) {
             String thinking = AssistantJson.string(settings, "thinking");
-            if ("none".equals(thinking) || "low".equals(thinking)
+            if ("none".equals(thinking) || "minimal".equals(thinking)
+                    || "low".equals(thinking)
                     || "medium".equals(thinking) || "high".equals(thinking)
                     || "extra".equals(thinking)) {
                 config.thinking = thinking;
@@ -696,15 +697,23 @@ final class AssistantCore {
                                               String level, boolean searchOn) {
         // A bogus stored level never reaches the provider verbatim
         // (batch 16, as the app has mapped it since batch 6).
-        if (!"none".equals(level) && !"low".equals(level)
-                && !"medium".equals(level) && !"high".equals(level)
-                && !"extra".equals(level)) {
+        if (!"none".equals(level) && !"minimal".equals(level)
+                && !"low".equals(level) && !"medium".equals(level)
+                && !"high".equals(level) && !"extra".equals(level)) {
             level = "medium";
         }
         Map<String, Object> f = new LinkedHashMap<String, Object>();
+        // Only a level this service/model really offers is sent
+        // (0.99.66, as the app): llama.cpp is on/off, Gemini 3
+        // adds minimal, DeepSeek tops out at max, and a stored
+        // choice from another service maps to the nearest level.
+        String eff = effectiveThinkingLevel(provider, model, level);
+        if (eff == null) {
+            return f;
+        }
         if ("unsloth".equals(provider)) {
-            f.put("enable_thinking", Boolean.valueOf(!"none".equals(level)));
-            f.put("reasoning_effort", "extra".equals(level) ? "high" : level);
+            f.put("enable_thinking", Boolean.valueOf(!"none".equals(eff)));
+            f.put("reasoning_effort", eff);
             if (searchOn) {
                 // Unsloth's own web search, the app's exact fields.
                 f.put("enable_tools", Boolean.TRUE);
@@ -718,39 +727,28 @@ final class AssistantCore {
             }
             return f;
         }
-        // Each provider's own dialect (batch 18, as the app):
-        // Gemini/Ollama reasoning_effort, DeepSeek none/medium/max,
-        // Anthropic's thinking budget (reasoning_effort is ignored
-        // there), llama.cpp chat-template kwargs.
-        String effort = "extra".equals(level) ? "high" : level;
-        String m = orEmpty(model).toLowerCase(Locale.US);
-        if ("openrouter".equals(provider) || "ollama".equals(provider)) {
-            f.put("reasoning_effort", effort);
+        if ("openrouter".equals(provider)) {
+            f.put("reasoning_effort",
+                    "extra".equals(eff) ? "xhigh" : eff);
+        } else if ("ollama".equals(provider)
+                || "gemini".equals(provider)) {
+            f.put("reasoning_effort", eff);
         } else if ("deepseek".equals(provider)) {
-            f.put("reasoning_effort", "extra".equals(level) ? "max"
-                    : "medium".equals(level) ? "high" : level);
-        } else if ("gemini".equals(provider)) {
-            if (!"none".equals(level)) {
-                f.put("reasoning_effort", effort);
-            } else if (m.contains("gemini-2.5") && !m.contains("pro")) {
-                f.put("reasoning_effort", "none");
-            } else {
-                // Cannot switch thinking off: the lowest level.
-                f.put("reasoning_effort", "low");
-            }
+            f.put("reasoning_effort",
+                    "extra".equals(eff) ? "max" : eff);
         } else if ("anthropic".equals(provider)) {
             Map<String, Object> thinking =
                     new LinkedHashMap<String, Object>();
-            if ("none".equals(level)) {
+            if ("none".equals(eff)) {
                 // Said out loud, not left to a model default.
                 thinking.put("type", "disabled");
                 f.put("thinking", thinking);
             } else {
                 thinking.put("type", "enabled");
                 thinking.put("budget_tokens", Long.valueOf(
-                        "low".equals(level) ? 1024
-                        : "medium".equals(level) ? 2048
-                        : "high".equals(level) ? 4096 : 6144));
+                        "low".equals(eff) ? 1024
+                        : "medium".equals(eff) ? 2048
+                        : "high".equals(eff) ? 4096 : 6144));
                 f.put("thinking", thinking);
                 f.put("max_tokens", Long.valueOf(8192));
             }
@@ -758,27 +756,108 @@ final class AssistantCore {
             // Top level and template kwargs both: llama.cpp, vLLM
             // and Unsloth-style servers each read a different seat.
             f.put("enable_thinking",
-                    Boolean.valueOf(!"none".equals(level)));
-            f.put("reasoning_effort", effort);
+                    Boolean.valueOf(!"none".equals(eff)));
+            f.put("reasoning_effort", eff);
             Map<String, Object> kwargs =
                     new LinkedHashMap<String, Object>();
             kwargs.put("enable_thinking",
-                    Boolean.valueOf(!"none".equals(level)));
-            kwargs.put("reasoning_effort", effort);
+                    Boolean.valueOf(!"none".equals(eff)));
+            kwargs.put("reasoning_effort", eff);
             f.put("chat_template_kwargs", kwargs);
-        } else if ("openai".equals(provider)
-                && OPENAI_THINKING_MODEL.matcher(orEmpty(model)).find()) {
-            if (!"none".equals(level)) {
-                f.put("reasoning_effort", effort);
-            } else if (m.matches(".*gpt-5\\.[1-9].*")) {
-                // GPT-5.1 and later take a real off.
-                f.put("reasoning_effort", "none");
-            } else {
-                // o-series / GPT-5.0 cannot switch off: lowest.
-                f.put("reasoning_effort", "low");
-            }
+        } else if ("openai".equals(provider)) {
+            f.put("reasoning_effort",
+                    "extra".equals(eff) ? "xhigh" : eff);
         }
         return f;
+    }
+
+    private static int thinkingRank(String level) {
+        if ("none".equals(level)) return 0;
+        if ("minimal".equals(level)) return 1;
+        if ("low".equals(level)) return 2;
+        if ("medium".equals(level)) return 3;
+        if ("high".equals(level)) return 4;
+        if ("extra".equals(level)) return 5;
+        return 3;
+    }
+
+    /** The levels a service/model really offers, as the app. */
+    static String[] thinkingOptions(String provider, String model) {
+        String m = orEmpty(model).toLowerCase(Locale.US);
+        if ("llamacpp".equals(provider)) {
+            return m.contains("gpt-oss")
+                    ? new String[]{"low", "medium", "high"}
+                    : new String[]{"none", "medium"};
+        }
+        if ("unsloth".equals(provider)) {
+            return new String[]{"none", "low", "medium", "high"};
+        }
+        if ("ollama".equals(provider)) {
+            return m.contains("gpt-oss")
+                    ? new String[]{"low", "medium", "high"}
+                    : new String[]{"none", "low", "medium", "high"};
+        }
+        if ("gemini".equals(provider)) {
+            if (m.contains("gemini-3") && m.contains("pro")) {
+                return new String[]{"low", "high"};
+            }
+            if (m.contains("gemini-3")) {
+                return new String[]{"minimal", "low", "medium", "high"};
+            }
+            if (m.contains("gemini-2.5") && !m.contains("pro")) {
+                return new String[]{"none", "low", "medium", "high"};
+            }
+            return new String[]{"low", "medium", "high"};
+        }
+        if ("openai".equals(provider)) {
+            if (!OPENAI_THINKING_MODEL.matcher(orEmpty(model)).find()) {
+                return new String[0];
+            }
+            if (m.matches(".*gpt-5\\.[2-9].*")) {
+                return new String[]{"none", "low", "medium", "high",
+                        "extra"};
+            }
+            if (m.matches(".*gpt-5\\.[1-9].*")) {
+                return new String[]{"none", "low", "medium", "high"};
+            }
+            if (m.contains("gpt-5")) {
+                return new String[]{"minimal", "low", "medium", "high"};
+            }
+            return new String[]{"low", "medium", "high"};
+        }
+        if ("anthropic".equals(provider)) {
+            return new String[]{"none", "low", "medium", "high",
+                    "extra"};
+        }
+        if ("deepseek".equals(provider)) {
+            return new String[]{"none", "high", "extra"};
+        }
+        if ("openrouter".equals(provider)) {
+            return new String[]{"none", "minimal", "low", "medium",
+                    "high", "extra"};
+        }
+        return new String[]{"none", "minimal", "low", "medium",
+                "high", "extra"};
+    }
+
+    /** Stored choice mapped to the nearest offered level. */
+    static String effectiveThinkingLevel(String provider, String model,
+                                         String level) {
+        String[] options = thinkingOptions(provider, model);
+        if (options.length == 0) {
+            return null;
+        }
+        String best = options[0];
+        int bestDist = 99;
+        for (String o : options) {
+            int d = Math.abs(thinkingRank(o) - thinkingRank(level));
+            if (d < bestDist || (d == bestDist
+                    && thinkingRank(o) > thinkingRank(best))) {
+                best = o;
+                bestDist = d;
+            }
+        }
+        return best;
     }
 
     static final String VOICE_INSTRUCTION =

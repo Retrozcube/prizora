@@ -1,5 +1,20 @@
 # Prizora changelog
 
+## 0.99.66 (versionCode 125)
+Thinking effort now depends on the service and model in use.
+The + sheet, Settings -> Thinking and the assistant form show
+that service's real levels with its own labels: llama.cpp is
+Off/On (gpt-oss Low/Medium/High), Unsloth and Ollama are
+None/Low/Medium/High, Gemini 3 Flash adds Minimal and Gemini 3
+Pro is Low/High, DeepSeek is None/High/Max, Anthropic tops out
+at Max, OpenRouter at XHigh, and OpenAI follows the model
+(GPT-5.0 starts at Minimal, GPT-5.1 can switch off, GPT-5.2
+adds Extra high; models with no thinking level show none).
+A stored choice from another service maps to the nearest level
+the current one offers, with a note saying so, and is kept for
+services that do offer it. Chat and the assistant pill send
+only levels the service really takes. 3,464 checks.
+
 ## 0.99.65 (versionCode 124)
 Thinking effort audited, and the Fast answer switch removed --
 it only ever meant No thinking, so old Fast chats and assistants

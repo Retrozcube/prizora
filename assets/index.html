@@ -2216,50 +2216,127 @@ function renderMarkdown(src, opts){
    Any 400 with optional fields present triggers one clean retry
    without them (see sendChat), so a model that refuses its own
    provider's dialect still answers. */
+var THINKING_RANK = {none:0, minimal:1, low:2, medium:3, high:4, extra:5};
+/* The levels a service/model really offers (0.99.66), with the
+   labels that service uses. Stored choices stay in the shared
+   none..extra scale; effectiveThinkingLevel maps one onto the
+   nearest level the current service has, so switching service
+   never sends a level it does not take and never loses the
+   choice -- switching back shows the original again.
+   - llama.cpp: the chat template's on/off switch (gpt-oss
+     templates take low/medium/high instead, and cannot be off).
+   - Unsloth / Ollama: none/low/medium/high.
+   - Gemini: 2.5 Flash can be off; Pro cannot. Gemini 3 Flash
+     adds Minimal; Gemini 3 Pro is Low or High only.
+   - OpenAI: GPT-5.1+ can be off, GPT-5.0 starts at Minimal,
+     o-series Low-High, GPT-5.2+ adds Extra high (xhigh).
+   - Anthropic: off, then budgets up to Max.
+   - DeepSeek: off, High, Max (it maps anything lower to High).
+   - OpenRouter: none/minimal/low/medium/high/xhigh.
+   - Custom gateway / unknown: the shared scale, remembered
+     but not sent (see the note). */
+function thinkingOptions(provider, model, caps){
+  if(caps && caps.thinking===false) return [];
+  var m = String(model||"").toLowerCase();
+  function opts(list){ return list.map(function(o){
+    return {id:o[0], label:o[1], d:o[2]||""}; }); }
+  var off=["none","No thinking","Answers straight away"],
+      minimal=["minimal","Minimal","The least thinking it takes"],
+      low=["low","Low","A little thought first"],
+      medium=["medium","Medium","A good balance"],
+      high=["high","High","Thinks harder, takes longer"];
+  if(provider==="llamacpp"){
+    if(/gpt-oss/.test(m)) return opts([low,medium,high]);
+    return opts([["none","Off","Answers straight away"],
+                 ["medium","On","The model's own thinking, as its template sets it"]]);
+  }
+  if(provider==="unsloth" || provider==="ollama"){
+    if(provider==="ollama" && /gpt-oss/.test(m)) return opts([low,medium,high]);
+    return opts([off,low,medium,high]);
+  }
+  if(provider==="gemini"){
+    if(/gemini-3/.test(m) && /pro/.test(m)) return opts([low,high]);
+    if(/gemini-3/.test(m)) return opts([minimal,low,medium,high]);
+    if(/gemini-2\.5/.test(m) && !/pro/.test(m))
+      return opts([off,low,medium,high]);
+    return opts([low,medium,high]);
+  }
+  if(provider==="openai"){
+    if(!/(^|[\/\-_:])(o[134]|gpt-5)/i.test(String(model||""))) return [];
+    if(/gpt-5\.[2-9]/.test(m))
+      return opts([off,low,medium,high,
+        ["extra","Extra high","The most thinking available"]]);
+    if(/gpt-5\.[1-9]/.test(m)) return opts([off,low,medium,high]);
+    if(/gpt-5/.test(m)) return opts([minimal,low,medium,high]);
+    return opts([low,medium,high]);  /* o-series */
+  }
+  if(provider==="anthropic")
+    return opts([off,low,medium,high,
+      ["extra","Max","The most thinking available"]]);
+  if(provider==="deepseek")
+    return opts([off,high,["extra","Max","The most thinking available"]]);
+  if(provider==="openrouter")
+    return opts([off,minimal,low,medium,high,
+      ["extra","XHigh","The most thinking available"]]);
+  return opts([off,minimal,low,medium,high,
+    ["extra","Extra","The most thinking available"]]);
+}
+function effectiveThinkingLevel(provider, model, level, caps){
+  var options = thinkingOptions(provider, model, caps);
+  if(!options.length) return null;
+  if(THINKING_RANK[level]===undefined) level = "medium";
+  var best = options[0], bestDist = 99;
+  options.forEach(function(o){
+    var d = Math.abs(THINKING_RANK[o.id]-THINKING_RANK[level]);
+    /* Ties go to the higher level: Minimal on a service with
+       only Off/Low still thinks a little, Medium on Gemini 3
+       Pro (Low/High) thinks properly. */
+    if(d<bestDist || (d===bestDist &&
+       THINKING_RANK[o.id]>THINKING_RANK[best.id])){
+      best=o; bestDist=d;
+    }
+  });
+  return best.id;
+}
 function thinkingFields(provider, model, level, searchOn){
   /* An imported chat could carry any string here (batch 6); a bogus
      level went to the provider verbatim and 400ed every reply. */
-  if(["none","low","medium","high","extra"].indexOf(level)<0) level="medium";
-  var f = {}, m = String(model||"").toLowerCase();
+  if(THINKING_RANK[level]===undefined) level="medium";
+  var f = {};
+  /* Only a level this service/model really has is ever sent. */
+  var eff = effectiveThinkingLevel(provider, model, level);
+  if(eff===null) return f;
   if(provider==="unsloth"){
-    f.enable_thinking = level!=="none";
-    f.reasoning_effort = level==="extra" ? "high" : level;
+    f.enable_thinking = eff!=="none";
+    f.reasoning_effort = eff;
     if(searchOn){ f.enable_tools=true; f.enabled_tools=["web_search"]; f.permission_mode="off"; }
     else { f.enable_tools=false; f.enabled_tools=[]; }
     return f;
   }
-  var eff = level==="extra" ? "high" : level;
-  if(provider==="openrouter" || provider==="ollama")
+  if(provider==="openrouter")
+    f.reasoning_effort = eff==="extra" ? "xhigh" : eff;
+  else if(provider==="ollama")
     f.reasoning_effort = eff;
   else if(provider==="deepseek")
-    f.reasoning_effort = level==="extra" ? "max"
-      : level==="medium" ? "high" : level;
-  else if(provider==="gemini"){
-    if(level!=="none") f.reasoning_effort = eff;
-    else if(/gemini-2\.5/.test(m) && !/pro/.test(m))
-      f.reasoning_effort = "none";
-    else f.reasoning_effort = "low";  /* cannot switch off: least */
-  }
+    f.reasoning_effort = eff==="extra" ? "max" : eff;
+  else if(provider==="gemini")
+    f.reasoning_effort = eff;
   else if(provider==="anthropic"){
-    if(level==="none") f.thinking = {type:"disabled"};
+    if(eff==="none") f.thinking = {type:"disabled"};
     else {
-      var budget = {low:1024, medium:2048, high:4096, extra:6144}[level];
+      var budget = {low:1024, medium:2048, high:4096, extra:6144}[eff];
       f.thinking = {type:"enabled", budget_tokens:budget};
       f.max_tokens = 8192;
     }
   }
   else if(provider==="llamacpp"){
-    f.enable_thinking = level!=="none";
+    f.enable_thinking = eff!=="none";
     f.reasoning_effort = eff;
-    f.chat_template_kwargs = {enable_thinking: level!=="none",
+    f.chat_template_kwargs = {enable_thinking: eff!=="none",
                               reasoning_effort: eff};
   }
-  else if(provider==="openai" &&
-          /(^|[\/\-_:])(o[134]|gpt-5)/i.test(String(model||""))){
-    if(level!=="none") f.reasoning_effort = eff;
-    else if(/gpt-5\.[1-9]/.test(m)) f.reasoning_effort = "none";
-    else f.reasoning_effort = "low";  /* cannot switch off: least */
-  }
+  else if(provider==="openai")
+    f.reasoning_effort = eff==="extra" ? "xhigh" : eff;
   return f;
 }
 /* Provider error text is shown to the user and kept in chats, so it is
@@ -2293,34 +2370,32 @@ function redactSecrets(text, max){
 }
 /* A thinking level some providers never receive should say so where it
    is chosen, not silently do nothing (0.6.0). Null when the level
-   really is sent. */
+   really is sent as chosen. */
 function thinkingSupportNote(provider, model, level, caps){
-  level = ["none","low","medium","high","extra"].indexOf(level)>=0
-    ? level : "medium";
+  level = THINKING_RANK[level]!==undefined ? level : "medium";
   /* The server itself said this model does not think (batch 18):
      that beats every provider-level guess below. */
-  if(caps && caps.thinking===false && level!=="none")
-    return "This model told Prizora it does not do thinking, so the choice above is remembered but the model will answer its own way.";
-  /* None sent as the lowest level (the model cannot switch
-     thinking off) still earns its honest note, even though a
-     field really is sent. */
-  if(level==="none" && provider==="gemini" &&
-     !(/gemini-2\.5/.test(String(model||"").toLowerCase()) &&
-       !/pro/.test(String(model||"").toLowerCase())))
-    return "This Gemini model cannot switch thinking off, so No thinking sends the lowest level instead \u2014 it will still think a little. Low, Medium and High are sent as chosen.";
-  if(level==="none" && provider==="openai" &&
-     /(^|[\/\-_:])(o[134]|gpt-5)/i.test(String(model||"")) &&
-     !/gpt-5\.[1-9]/.test(String(model||"").toLowerCase()))
-    return "This OpenAI model cannot switch thinking off, so No thinking sends the lowest level instead \u2014 it will still think a little. Only GPT-5.1 and later take a real off.";
+  if(caps && caps.thinking===false)
+    return "This model told Prizora it does not do thinking, so it will answer its own way.";
+  var options = thinkingOptions(provider, model, caps);
+  if(!options.length){
+    if(provider==="openai")
+      return "This OpenAI model does not take a thinking level from Prizora, so it answers its own way. o-series and GPT-5 models do take one.";
+    return "This model does not take a thinking level from Prizora, so it answers its own way.";
+  }
+  var eff = effectiveThinkingLevel(provider, model, level, caps);
+  var effLabel = options.filter(function(o){return o.id===eff;})[0].label;
+  if(level==="none" && eff!=="none")
+    return "This model cannot switch thinking off, so No thinking sends "+effLabel+" instead \u2014 it will still think a little.";
   var fields = thinkingFields(provider, model, level, false);
-  if(fields.reasoning_effort!==undefined ||
-     fields.enable_thinking!==undefined ||
-     fields.thinking!==undefined ||
-     fields.chat_template_kwargs!==undefined)
-    return null;
-  if(provider==="openai")
-    return "This OpenAI model does not take a thinking level from Prizora, so the choice above is remembered but not sent. o-series and GPT-5 models do take one.";
-  return "This connection's API does not take a thinking level Prizora can rely on, so the choice is remembered but not sent. The model still thinks however it was set up.";
+  if(fields.reasoning_effort===undefined &&
+     fields.enable_thinking===undefined &&
+     fields.thinking===undefined &&
+     fields.chat_template_kwargs===undefined)
+    return "This connection's API does not take a thinking level Prizora can rely on, so the choice is remembered but not sent. The model still thinks however it was set up.";
+  if(eff!==level)
+    return "That level is not one this service offers, so Prizora sends the nearest one, "+effLabel+". Your choice is kept for services that do offer it.";
+  return null;
 }
 /* Plain http with a key: fine on a private network the user controls,
    a real leak anywhere else. Said once, where the key is typed. */
@@ -2924,7 +2999,7 @@ function migrateDB(d){
   /* Poisoned/imported settings must render sane tabs, never
      undefined/NaN or armed non-boolean switches. */
   if(["auto","provider","service"].indexOf(d.settings.searchMode)<0) d.settings.searchMode="auto";
-  if(["none","low","medium","high","extra"].indexOf(d.settings.thinking)<0) d.settings.thinking="medium";
+  if(["none","minimal","low","medium","high","extra"].indexOf(d.settings.thinking)<0) d.settings.thinking="medium";
   d.settings.webSearch = d.settings.webSearch===true;
   d.settings.autoCompact = d.settings.autoCompact!==false;
   d.settings.notifications = d.settings.notifications===true;
@@ -3099,7 +3174,7 @@ function migrateDB(d){
     delete c.fast;
     c.search = c.search===true;  /* 0.11.5: off unless switched on */
     if(typeof c.searchUnavailableNoted!=="string") delete c.searchUnavailableNoted;
-    if(["none","low","medium","high","extra"].indexOf(c.thinking)<0)
+    if(["none","minimal","low","medium","high","extra"].indexOf(c.thinking)<0)
       c.thinking=null;
     /* 0.3.0 additive: which assistant a chat uses, plus a snapshot so
        the chat keeps working if that assistant is later deleted. */
@@ -6853,7 +6928,7 @@ function normalizeAssistant(a){
     model:(typeof a.model==="string" && a.model) ? a.model.slice(0,500) : null,
     modelTyped:!!a.modelTyped,
     thinking:a.fast===true ? "none"
-      : ["none","low","medium","high","extra"].indexOf(a.thinking)>=0 ? a.thinking : null,
+      : ["none","minimal","low","medium","high","extra"].indexOf(a.thinking)>=0 ? a.thinking : null,
     search:!!a.search, plugins:a.plugins===true,
     /* 0.6.0: null = every plugin that is on, a list = just those. */
     pluginIds:Array.isArray(a.pluginIds)
@@ -10971,7 +11046,7 @@ if(typeof module!=="undefined" && module.exports){
   module.exports={escapeHtml:escapeHtml,normalizeBaseUrl:normalizeBaseUrl,parseModels:parseModels,
     detectBrand:detectBrand,prettyModel:prettyModel,extractUrls:extractUrls,
     createSSEParser:createSSEParser,renderMarkdown:renderMarkdown,renderInline:renderInline,
-    thinkingFields:thinkingFields,friendlyHttpError:friendlyHttpError,friendlyNetworkError:friendlyNetworkError,
+    thinkingFields:thinkingFields,thinkingOptions:thinkingOptions,effectiveThinkingLevel:effectiveThinkingLevel,friendlyHttpError:friendlyHttpError,friendlyNetworkError:friendlyNetworkError,
     migrateDB:migrateDB,defaultSettings:defaultSettings,estimateTokens:estimateTokens,
     messageTokens:messageTokens,chatTokens:chatTokens,fmtTokens:fmtTokens,
     contextLimitFromModel:contextLimitFromModel,parseModelMeta:parseModelMeta,
@@ -11165,16 +11240,18 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.65";
-var THINKING = [
-  {id:"none",   label:"No thinking", d:"Answers straight away"},
-  {id:"low",    label:"Low",         d:"A little thought first"},
-  {id:"medium", label:"Medium",      d:"A good balance"},
-  {id:"high",   label:"High",        d:"Thinks harder, takes longer"},
-  {id:"extra",  label:"Extra",       d:"The most thinking available"}
-];
-function thinkingLabel(id){
-  for(var i=0;i<THINKING.length;i++) if(THINKING[i].id===id) return THINKING[i].label;
+var VERSION = "0.99.66";
+/* The shared scale. What a chat actually offers depends on its
+   service/model (thinkingOptions, pure section): llama.cpp is
+   Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
+var THINKING = thinkingOptions("custom", null);
+function thinkingLabel(id, provider, model){
+  var options = provider ? thinkingOptions(provider, model) : THINKING;
+  var eff = provider ? effectiveThinkingLevel(provider, model, id) : id;
+  for(var i=0;i<options.length;i++)
+    if(options[i].id===eff) return options[i].label;
+  for(var j=0;j<THINKING.length;j++)
+    if(THINKING[j].id===id) return THINKING[j].label;
   return "Medium";
 }
 
@@ -15032,9 +15109,13 @@ function setActionsBusy(busy){
 }
 function pillsHtml(c){
   var pills = "";
-  if(c.thinking && c.thinking!==(DB.settings.thinking||"medium"))
-    pills += '<span class="pill" data-act="options">Thinking: '+esc(thinkingLabel(c.thinking))+
+  if(c.thinking && c.thinking!==(DB.settings.thinking||"medium")){
+    var pillConn=connById(c.connId);
+    pills += '<span class="pill" data-act="options">Thinking: '+
+      esc(thinkingLabel(c.thinking,
+        pillConn ? detectProvider(pillConn,c.model) : null, c.model))+
              '<button data-act="pill-thinking" aria-label="Reset thinking">&times;</button></span>';
+  }
   /* 0.11.5: search is off by default, so ON is the state worth
      showing -- a pill above the composer, one tap to switch it
      back off. The + sheet and the chat's 3-dots menu hold the
@@ -17054,6 +17135,9 @@ function setIcon(color, paths){
 }
 function settingsSections(){
   var c=ensureChat(), ctx=chatContext(c), s=DB.settings;
+  var thinkConn=connById(s.defaultConnId) || connById(c.connId);
+  var thinkModel=(thinkConn && s.defaultConnId===thinkConn.id && s.defaultModel) ||
+                 (thinkConn && c.connId===thinkConn.id ? c.model : null);
   var svc = searchServiceConfigured(s.searchService)
     ? SEARCH_SERVICE_NAMES[s.searchService.kind] : "none set up";
   return [
@@ -17076,7 +17160,9 @@ function settingsSections(){
      d:"Context limit and the meter",
      v:ctx.limit ? fmtTokens(ctx.limit)+" tokens" : "Limit unknown", k:"tokens window limit meter"},
     {id:"thinking", t:"Thinking", icon:ICON.bolt,
-     d:"Effort for chats without their own level", v:thinkingLabel(s.thinking||"medium"),
+     d:"Effort for chats without their own level",
+     v:thinkingLabel(s.thinking||"medium",
+       thinkConn ? detectProvider(thinkConn,thinkModel) : null, thinkModel),
      k:"reasoning effort none"},
     {id:"compact", t:"Auto-compact", icon:ICON.compress,
      d:"Condense long chats before they overflow",
@@ -17358,12 +17444,32 @@ function renderSettingsSection(id){
     return;
   }
   if(id==="thinking"){
+    /* The levels shown are the default service/model's own
+       (0.99.66): llama.cpp Off/On, Gemini its levels, and so
+       on. A stored level that service does not offer shows as
+       its nearest, and is kept for services that offer it. */
+    var dConn=connById(s.defaultConnId) || connById(c.connId);
+    var dModel=(dConn && s.defaultConnId===dConn.id && s.defaultModel) ||
+               (dConn && c.connId===dConn.id ? c.model : null);
+    var dProvider=dConn ? detectProvider(dConn,dModel) : "custom";
+    var dCaps=dConn && dModel
+      ? s.modelCapabilities[dConn.id+"|"+dModel] : null;
+    var dOptions=thinkingOptions(dProvider,dModel,dCaps);
+    var dLevel=s.thinking||"medium";
+    var dEff=effectiveThinkingLevel(dProvider,dModel,dLevel,dCaps);
+    var dNote=dConn
+      ? thinkingSupportNote(dProvider,dModel,dLevel,dCaps) : null;
     return sectionPage("Thinking",
-      setIntro("Chats without their own level follow this, new ones included. Change it in any chat with the + button.")+
-      '<div class="stack">'+THINKING.map(t=>
-        '<button class="row" data-act="set-thinking" data-v="'+t.id+'"><span class="grow">'+
-        '<div class="t">'+t.label+'</div><div class="d">'+t.d+"</div></span>"+
-        ((s.thinking||"medium")===t.id?'<span class="check">&#10003;</span>':"")+"</button>").join("")+"</div>");
+      setIntro("Chats without their own level follow this, new ones included. Change it in any chat with the + button."+
+        (dConn ? " These are "+providerOf(dProvider).name+
+          (dModel ? " ("+dModel+")" : "")+" levels." : ""))+
+      (dOptions.length
+        ? '<div class="stack">'+dOptions.map(t=>
+            '<button class="row" data-act="set-thinking" data-v="'+t.id+'"><span class="grow">'+
+            '<div class="t">'+t.label+'</div><div class="d">'+t.d+"</div></span>"+
+            (dEff===t.id?'<span class="check">&#10003;</span>':"")+"</button>").join("")+"</div>"
+        : "")+
+      (dNote ? '<p class="hint" style="margin-top:12px">'+esc(dNote)+"</p>" : ""));
   }
   if(id==="compact"){
     var ctx2=chatContext(c);
@@ -18132,7 +18238,8 @@ function assistantBlurb(a){
   if(a.connId) bits.push(conn ? (a.model ? modelDisplayName(conn,a.model)+" · "+connectionLabel(conn)
                                           : connectionLabel(conn))
                               : "connection gone");
-  if(a.thinking) bits.push("Thinking "+thinkingLabel(a.thinking).toLowerCase());
+  if(a.thinking) bits.push("Thinking "+thinkingLabel(a.thinking,
+    conn ? detectProvider(conn,a.model) : null, a.model).toLowerCase());
   if(a.search) bits.push("web search");
   if(a.plugins===true) bits.push("plugins");
   return bits.join(" · ") || "Uses the chat's model";
@@ -18289,10 +18396,20 @@ function renderAssistantForm(){
         ? " — too long to save as-is; Prizora will not quietly cut it off, so trim it first." : ".")+"</p>"+
     connPart+
     modelPart+
-    '<label class="fl">Thinking effort</label><div class="choices">'+
+    '<label class="fl">Thinking effort'+
+      (conn ? " \u00b7 "+esc(providerOf(detectProvider(conn,f.model)).name) : "")+
+      '</label><div class="choices">'+
       '<button class="choice'+(!f.thinking?" on":"")+'" data-act="asst-thinking" data-v="">Chat default</button>'+
-      THINKING.map(t=>'<button class="choice'+(f.thinking===t.id?" on":"")+
+      (conn ? thinkingOptions(detectProvider(conn,f.model),f.model)
+            : THINKING).map(t=>'<button class="choice'+
+        (f.thinking && effectiveThinkingLevel(
+           conn ? detectProvider(conn,f.model) : "custom",
+           f.model, f.thinking)===t.id ? " on" : "")+
         '" data-act="asst-thinking" data-v="'+t.id+'">'+t.label+"</button>").join("")+"</div>"+
+    (conn && f.thinking && thinkingSupportNote(
+        detectProvider(conn,f.model), f.model, f.thinking)
+      ? '<p class="hint">'+esc(thinkingSupportNote(
+          detectProvider(conn,f.model), f.model, f.thinking))+"</p>" : "")+
     '<div style="margin-top:16px">'+switchCard(
     switchRow("Web search","Start its chats with web search on", !!f.search, "asst-toggle-search")+
     switchRow("Plugins","Switch MCP plugins on in its chats", f.plugins===true, "asst-toggle-plugins", false,
@@ -19115,6 +19232,11 @@ function renderOverlay(){
     var visionWarn = !!(c.model && !modelMaySeePictures(c.model, caps));
     var tn = conn
       ? thinkingSupportNote(detectProvider(conn,c.model), c.model, level, caps) : null;
+    var thinkOptions = conn
+      ? thinkingOptions(detectProvider(conn,c.model), c.model, caps) : THINKING;
+    var thinkEff = conn
+      ? effectiveThinkingLevel(detectProvider(conn,c.model), c.model, level, caps)
+      : level;
     var pickerOn = phoneAccessOn(DB.settings, "photos");
     $ov.innerHTML = sheet("Add & options", '<div class="opt">'+
       (pickerOn ? "" : '<p class="hint" style="margin:0 4px 10px">Photos &amp; files are off in Settings \u2192 Permissions.</p>')+
@@ -19144,10 +19266,14 @@ function renderOverlay(){
         '<div class="t">Web search</div><div class="d">'+
         (c.search ? "On for this chat" : "Off for this chat")+'</div></span>'+
         '<button class="switch'+(c.search?" on":"")+'" role="switch" aria-checked="'+(c.search?"true":"false")+'" data-act="toggle-search" data-id="'+c.id+'" aria-label="Web search in this chat"></button></div>'+
-      '<div class="optthink"><div class="t">Thinking effort</div>'+
-      '<div class="choices">'+
-        THINKING.map(t=>'<button class="choice'+(level===t.id?" on":"")+'" data-act="chat-thinking" data-v="'+t.id+
-          '" aria-label="'+t.label+'">'+(t.id==="none"?"None":t.label)+"</button>").join("")+"</div></div>"+
+      '<div class="optthink"><div class="t">Thinking effort'+
+      (conn ? " \u00b7 "+esc(providerOf(detectProvider(conn,c.model)).name) : "")+
+      '</div>'+
+      (thinkOptions.length
+        ? '<div class="choices">'+
+            thinkOptions.map(t=>'<button class="choice'+(thinkEff===t.id?" on":"")+'" data-act="chat-thinking" data-v="'+t.id+
+              '" aria-label="'+t.label+'">'+(t.label==="No thinking"?"None":t.label)+"</button>").join("")+"</div>"
+        : "")+"</div>"+
       "</div>"+
       (tn ? '<p class="hint" style="margin:8px 4px 0">'+esc(tn)+"</p>" : "")+
       "</div>");

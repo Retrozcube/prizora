@@ -127,7 +127,9 @@ provider you chose for it, and there is no Prizora server in between.
   read on the phone, with scanned PDFs offered as page photos for a
   vision model. Long-press the icon for Live talk and New chat.
 - **The everyday stuff, done right.** Streaming replies, thinking
-  effort (None really switches thinking off where the model allows),
+  effort in each service's own levels (llama.cpp Off/On, Gemini
+  Minimal-High, DeepSeek up to Max; None really switches thinking
+  off where the model allows),
   edit and regenerate that never give up the old
   reply until the new one lands, a Continue button on replies cut off
   at a token limit, photo attachments,

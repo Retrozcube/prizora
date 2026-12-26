@@ -625,7 +625,7 @@ public class AssistantDialogTest {
                         .get("reasoning_effort"))
                 && "none".equals(AssistantCore.thinkingFields(
                         "openai", "gpt-5.1", "none").get("reasoning_effort"))
-                && "low".equals(AssistantCore.thinkingFields(
+                && "minimal".equals(AssistantCore.thinkingFields(
                         "openai", "gpt-5", "none").get("reasoning_effort"))
                 && Boolean.FALSE.equals(AssistantCore.thinkingFields(
                         "llamacpp", "gemma-example", "none")
@@ -643,6 +643,18 @@ public class AssistantDialogTest {
                 && "max".equals(AssistantCore.thinkingFields(
                         "deepseek", "d", "extra").get("reasoning_effort")),
                 "batch18: thinking in each provider's own dialect");
+        ok(AssistantCore.thinkingOptions("llamacpp", "gemma-example").length == 2
+                && "medium".equals(AssistantCore.effectiveThinkingLevel(
+                        "llamacpp", "gemma-example", "extra"))
+                && "none".equals(AssistantCore.effectiveThinkingLevel(
+                        "llamacpp", "gemma-example", "minimal"))
+                && "minimal".equals(AssistantCore.effectiveThinkingLevel(
+                        "gemini", "gemini-3-flash", "none"))
+                && "high".equals(AssistantCore.effectiveThinkingLevel(
+                        "deepseek", "d", "low"))
+                && "xhigh".equals(AssistantCore.thinkingFields(
+                        "openrouter", "m", "extra").get("reasoning_effort")),
+                "0.99.66: pill levels match the app per service");
         AssistantCore.SseParser anth = new AssistantCore.SseParser();
         List<AssistantCore.Event> anthEvents = anth.push(
                 "event: content_block_start\n"

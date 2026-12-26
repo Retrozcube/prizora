@@ -5432,8 +5432,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="124"/.test(manifest) && /versionName="0\.99\.65"/.test(manifest),
-     "0.99.65, versionCode 124");
+  ok(/versionCode="125"/.test(manifest) && /versionName="0\.99\.66"/.test(manifest),
+     "0.99.66, versionCode 125");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -6316,9 +6316,10 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
        if(ov.includes('data-act="'+a+'"')) throw new Error("+ sheet still carries "+a); });
     ok((ov.match(/class="setlist"/g)||[]).length===2 && !/groupt/.test(ov),
        "two small cards, no group labels, no scrolling menu of settings");
-    ok((ov.match(/data-act="chat-thinking"/g)||[]).length===5 &&
-       /aria-label="No thinking">None</.test(ov) && /optthink/.test(ov),
-       "five thinking levels in one row, full name for a screen reader");
+    ok((ov.match(/data-act="chat-thinking"/g)||[]).length===6 &&
+       /aria-label="No thinking">None</.test(ov) && /optthink/.test(ov) &&
+       /Thinking effort/.test(ov),
+       "0.99.66: the shared six levels in one row, full name for a screen reader");
     ok(!/quietly retries without them/.test(ov) && !/shrunk on this phone\. Sent/.test(ov),
        "the paragraphs are gone from the rows");
   }
@@ -10128,6 +10129,9 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   registry.get("asst-name").value="Helper One";
   registry.get("asst-instructions").value="Be brief.";
   ok(!/Fast answer/.test(S.app()),"0.99.65: assistant form has no Fast answer switch");
+  ok(/Thinking effort/.test(S.app()) && />Off</.test(S.app()) &&
+     />On</.test(S.app()),
+     "0.99.66: assistant form shows its service's levels");
   click({"data-act":"asst-thinking","data-v":"none"});
   click({"data-act":"asst-toggle-search"});
   click({"data-act":"asst-save"}); await sleep(60);
@@ -10176,8 +10180,9 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
      S2.db().settings.defaultModel==="m-two",
      "batch14: settings, memory, assistant, connection, model survive restart");
   open14("thinking");
-  ok(/High[\s\S]{0,220}&#10003;/.test(S2.app()),
-     "batch14: restarted Thinking shows the chosen level checked");
+  ok(/>On<[\s\S]{0,220}&#10003;/.test(S2.app()) &&
+     /llama\.cpp/.test(S2.app()),
+     "0.99.66: restarted Thinking shows llama.cpp On checked for stored High");
   open14("voice"); await sleep(80);
   ok(S2.app().includes("voice.example") &&
      registry.get("voice-rate").value==="1.5",
@@ -10315,6 +10320,9 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   ok(/Add &amp; options/.test(Pp.ov()) && /Photos/.test(Pp.ov()) &&
      /Web search/.test(Pp.ov()),
      "batch14: + sheet holds photos, files, search, thinking");
+  ok(/Thinking effort/.test(Pp.ov()) && />Off</.test(Pp.ov()) &&
+     />On</.test(Pp.ov()) && !/>Extra</.test(Pp.ov()),
+     "0.99.66: + sheet shows llama.cpp Off/On for a local server");
   click({"data-act":"chat-thinking","data-v":"low"});
   click({"data-act":"toggle-search","data-id":"chat1"});
   ok(/isn&#39;t set up/.test(Pp.ov()) && Pp.chat().search===false,
@@ -11337,8 +11345,8 @@ console.log("batch18 pure: native shapes, capability, error dialects");
       {thinking:{type:"disabled"}},
       {enable_thinking:false,reasoning_effort:"none",
        chat_template_kwargs:{enable_thinking:false,reasoning_effort:"none"}},
-      {enable_thinking:true,reasoning_effort:"low",
-       chat_template_kwargs:{enable_thinking:true,reasoning_effort:"low"}},
+      {enable_thinking:true,reasoning_effort:"medium",
+       chat_template_kwargs:{enable_thinking:true,reasoning_effort:"medium"}},
       {reasoning_effort:"none"},{reasoning_effort:"high"},
       {reasoning_effort:"max"},{}],
      "batch18+0.99.65: thinking fields per provider dialect, none really off where supported");
@@ -11347,15 +11355,15 @@ console.log("batch18 pure: native shapes, capability, error dialects");
       P.thinkingFields("openai","o3","none"),
       P.thinkingFields("openai","gpt-4o","none"),
       P.thinkingFields("unsloth","gemma-example","none",false)],
-     [{reasoning_effort:"none"},{reasoning_effort:"low"},
+     [{reasoning_effort:"none"},{reasoning_effort:"minimal"},
       {reasoning_effort:"low"},{},
       {enable_thinking:false,reasoning_effort:"none",
        enable_tools:false,enabled_tools:[]}],
      "0.99.65: OpenAI none is real on GPT-5.1+, lowest elsewhere, Unsloth off is explicit");
   ok(P.thinkingSupportNote("gemini","gemini-2.5-flash","none")===null &&
-     /cannot switch thinking off, so No thinking sends the lowest/.test(
+     /cannot switch thinking off, so No thinking sends (Minimal|Low) instead/.test(
        P.thinkingSupportNote("gemini","gemini-3-flash","none")) &&
-     /cannot switch thinking off, so No thinking sends the lowest/.test(
+     /cannot switch thinking off, so No thinking sends (Minimal|Low) instead/.test(
        P.thinkingSupportNote("openai","gpt-5","none")) &&
      P.thinkingSupportNote("openai","gpt-5.1","none")===null &&
      P.thinkingSupportNote("llamacpp","gemma-example","none")===null &&
@@ -11363,6 +11371,43 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      /does not do thinking/.test(
        P.thinkingSupportNote("ollama","m","high",{thinking:false})),
      "batch18: thinking note matches what is really sent");
+  /* 0.99.66: levels depend on the service/model, stored choice
+     maps to the nearest offered level when switching. */
+  eq([P.thinkingOptions("llamacpp","gemma-example").map(o=>o.label),
+      P.thinkingOptions("llamacpp","gpt-oss-20b").map(o=>o.label),
+      P.thinkingOptions("unsloth","m").map(o=>o.label),
+      P.thinkingOptions("gemini","gemini-3-flash").map(o=>o.label),
+      P.thinkingOptions("gemini","gemini-3-pro").map(o=>o.label),
+      P.thinkingOptions("gemini","gemini-2.5-flash").map(o=>o.label),
+      P.thinkingOptions("deepseek","d").map(o=>o.label),
+      P.thinkingOptions("anthropic","claude-x").map(o=>o.label),
+      P.thinkingOptions("openai","gpt-5").map(o=>o.label),
+      P.thinkingOptions("openai","gpt-4o").map(o=>o.label),
+      P.thinkingOptions("ollama","m",{thinking:false})],
+     [["Off","On"],["Low","Medium","High"],
+      ["No thinking","Low","Medium","High"],
+      ["Minimal","Low","Medium","High"],["Low","High"],
+      ["No thinking","Low","Medium","High"],
+      ["No thinking","High","Max"],
+      ["No thinking","Low","Medium","High","Max"],
+      ["Minimal","Low","Medium","High"],[],[]],
+     "0.99.66: each service/model offers its real levels");
+  eq([P.effectiveThinkingLevel("llamacpp","gemma-example","extra"),
+      P.effectiveThinkingLevel("llamacpp","gemma-example","minimal"),
+      P.effectiveThinkingLevel("gemini","gemini-3-pro","medium"),
+      P.effectiveThinkingLevel("gemini","gemini-3-flash","none"),
+      P.effectiveThinkingLevel("deepseek","d","low"),
+      P.effectiveThinkingLevel("unsloth","m","extra"),
+      P.thinkingFields("openrouter","m","extra").reasoning_effort,
+      P.thinkingFields("openai","gpt-5.2","extra").reasoning_effort,
+      P.thinkingFields("gemini","gemini-3-flash","none").reasoning_effort],
+     ["medium","none","high","minimal","high","high",
+      "xhigh","xhigh","minimal"],
+     "0.99.66: stored level maps safely across services");
+  ok(/nearest one, High/.test(
+       P.thinkingSupportNote("unsloth","m","extra")) &&
+     P.thinkingSupportNote("llamacpp","gemma-example","medium")===null,
+     "0.99.66: mapped level is explained, offered level is silent");
 
   /* Model list dialects + reported capability. */
   eq(P.parseModels({models:[
