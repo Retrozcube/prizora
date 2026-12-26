@@ -1,5 +1,36 @@
 # Prizora changelog
 
+## 0.99.25 (versionCode 84)
+Deep-audit batch 11: battery and performance, memory leaks,
+network efficiency, startup, large-chat rendering, scrolling,
+keyboard/IME, split-screen/foldable resizing, theme contrast
+and large font scaling. A long chat no longer builds every
+message on open: the newest 60 render, "Show earlier messages"
+widens the window a page at a time with the scroll anchor kept,
+so markdown parsing and synchronous photo reads for thousands
+of old messages are gone from startup and Settings returns.
+The rendered-markdown cache is bounded (160 replies, about 4M
+characters) instead of keeping every reply's HTML for the
+session, token estimates are memoised per message so the
+context meter stops re-reading the whole history on every
+send, and per-chat scroll/window state is pruned when a chat
+is deleted. The spectrum strip drifts by transform instead of
+repainting every frame, and backgrounding pauses every CSS
+animation (the WebView stays unpaused so replies can finish
+and notify). Contrast: faint text now clears 4.5:1 on the
+lightest surface too (it was 4.37:1), and white text on the
+primary gradient, chosen chips and the destructive red clears
+4.5:1 (was 4.35:1 and 3.91:1). Enter confirming an IME
+candidate on a hardware or foldable keyboard no longer sends
+the draft, the chat scroll listener is passive, and fold/
+unfold, split-screen dividers, hardware keyboards and Android
+font/display-size changes resize the app instead of recreating
+it and losing a streaming reply. Extra-large text now reaches
+message buttons, hints, timestamps and the footer. Network
+was already lean: non-streaming requests allow gzip, only
+streams ask for identity so tokens are not buffered.
+2695 checks.
+
 ## 0.99.24 (versionCode 83)
 Deep-audit batch 10: concurrency re-audit, regression hunt over
 0.99.14-0.99.23, test-suite quality, build reproducibility, APK

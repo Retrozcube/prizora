@@ -15,7 +15,7 @@
 <style>
 :root{
   --bg:#0b0b12; --bg2:#11111c; --surface:#171725; --surface2:#1e1e30; --surface3:#26263c;
-  --line:#2a2a42; --text:#f2f1fa; --muted:#a7a5c2; --faint:#8b89a6; /* 4.5:1+ on every surface (batch 5) */
+  --line:#2a2a42; --text:#f2f1fa; --muted:#a7a5c2; --faint:#9694b5; /* 4.5:1+ on every surface incl. surface3 (batch 11; was 4.37:1 there) */
   --violet:#7c5cff; --violet2:#9d85ff; --indigo:#4f46e5; --amber:#ffb224;
   --red:#ff5a5a; --green:#34d399; --blue:#4da3ff; --radius:20px;
   --sat:env(safe-area-inset-top,0px); --sab:env(safe-area-inset-bottom,0px);
@@ -42,14 +42,22 @@ a{color:var(--violet2)}
    rainbows in one 200% strip, so the loop has no seam and no jump.
    Fourteen seconds a cycle -- a drift, not a light show. Paused when
    the app is hidden, off for reduced motion. */
-.spectrum{height:3px;flex:none;background-size:200% 100%;
+/* Transform, not background-position (batch 11): the old drift
+   repainted the strip every frame for as long as the app was open.
+   A 200%-wide pseudo sliding -50% is compositor work only, and the
+   two identical rainbows still loop with no seam. */
+.spectrum{height:3px;flex:none;position:relative;overflow:hidden}
+.spectrum::before{content:"";position:absolute;top:0;bottom:0;left:0;width:200%;
   background-image:linear-gradient(90deg,
     #ff5a5a,#ffb224 14%,#34d399 26%,#4da3ff 38%,#7c5cff 45%,#ff5a5a 50%,
     #ffb224 64%,#34d399 76%,#4da3ff 88%,#7c5cff 95%,#ff5a5a);
-  animation:spectrum-drift 14s linear infinite}
-@keyframes spectrum-drift{from{background-position:0% 0}to{background-position:100% 0}}
-body.hidden .spectrum{animation-play-state:paused}
-@media (prefers-reduced-motion:reduce){.spectrum{animation:none}}
+  animation:spectrum-drift 14s linear infinite;will-change:transform}
+@keyframes spectrum-drift{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+@media (prefers-reduced-motion:reduce){.spectrum::before{animation:none}}
+/* Backgrounded, nothing animates (batch 11): the WebView is
+   deliberately not paused so a reply can finish and notify, but
+   dots, cursors, halos and bars kept animating unseen. */
+body.hidden *,body.hidden *::before,body.hidden *::after{animation-play-state:paused!important}
 /* ---------- header ---------- */
 header{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(--sat)) calc(10px + var(--sar)) 8px calc(10px + var(--sal));
   background:rgba(11,11,18,.88);border-bottom:1px solid rgba(42,42,66,.7);z-index:5}
@@ -88,7 +96,7 @@ h2{font-size:19px;margin:26px 0 10px;letter-spacing:-.2px}
 .btn svg{width:20px;height:20px;flex:none}
 .btn.settingspill{align-self:flex-start;width:auto;max-width:100%;min-height:50px;padding:10px 20px 10px 16px;border-radius:999px;justify-content:flex-start;font-size:15px;background:var(--surface2)}
 .btn.settingspill svg{width:20px;height:20px;flex:none;color:var(--muted)}
-.btn.primary{background:linear-gradient(135deg,#7c5cff,#5b3df0);border-color:transparent;color:#fff;
+.btn.primary{background:linear-gradient(135deg,#6d4cf5,#5b3df0);border-color:transparent;color:#fff;
   box-shadow:0 8px 24px rgba(124,92,255,.35)}
 .btn.ghost{background:transparent}
 .btn.danger{color:#ff8a8a;border-color:rgba(255,90,90,.35);background:rgba(255,90,90,.07)}
@@ -133,7 +141,7 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
 .choices{display:flex;flex-wrap:wrap;gap:8px}
 .choice{padding:11px 15px;min-height:46px;border-radius:999px;background:var(--surface2);
   border:1px solid var(--line);font-weight:620;font-size:14.5px;color:var(--muted)}
-.choice.on{background:var(--violet);color:#fff;border-color:transparent}
+.choice.on{background:#6d4cf5;color:#fff;border-color:transparent}
 /* ---------- welcome / empty ---------- */
 .hero{padding:calc(34px + var(--sat)) calc(22px + var(--sar)) calc(24px + var(--sab)) calc(22px + var(--sal));max-width:560px;margin:0 auto;width:100%;
   display:flex;flex-direction:column;min-height:100%}
@@ -297,7 +305,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .plus{width:44px;height:44px;flex:none;border-radius:50%;display:grid;place-items:center;color:var(--muted);font-size:26px;font-weight:300}
 .plus:active{background:var(--surface2);color:var(--text)}
 .send{width:48px;height:48px;flex:none;border-radius:50%;display:grid;place-items:center;color:#fff;
-  background:linear-gradient(135deg,#7c5cff,#5b3df0);box-shadow:0 6px 18px rgba(124,92,255,.4);
+  background:linear-gradient(135deg,#6d4cf5,#5b3df0);box-shadow:0 6px 18px rgba(124,92,255,.4);
   transition:opacity .15s,transform .08s}
 .send:active{transform:scale(.93)}
 .send[disabled]{opacity:.32;box-shadow:none}
@@ -328,7 +336,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
   padding:0 18px;background:#8c2b31;color:#fff;font-size:13.5px;font-weight:720;
   opacity:0;transition:opacity .12s,background .12s}
 .chatswipe.swiping .swipedel{opacity:1}
-.chatswipe.armed .swipedel{background:#e5484d}
+.chatswipe.armed .swipedel{background:#c93a40}
 .swipedel span{display:flex;align-items:center;gap:7px}
 .swipedel svg{width:19px;height:19px;flex:none}
 .chatrow{position:relative;display:flex;align-items:center;gap:4px;border-radius:15px;
@@ -457,7 +465,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .roundbtn:active{background:var(--surface2);color:var(--text)}
 .roundbtn svg{width:21px;height:21px}
 .roundbtn.listening{color:#fff;background:var(--red);animation:pulse 1.1s infinite}
-.livebtn{background:linear-gradient(135deg,#7c5cff,#5b3df0);color:#fff;width:48px;height:48px;
+.livebtn{background:linear-gradient(135deg,#6d4cf5,#5b3df0);color:#fff;width:48px;height:48px;
   box-shadow:0 6px 18px rgba(124,92,255,.4)}
 .pill{cursor:pointer}
 input[type=range]{width:100%;accent-color:var(--violet);height:44px}
@@ -595,7 +603,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
   font-size:13.5px;font-weight:720;font-variant-numeric:tabular-nums;
   pointer-events:none;opacity:0;transition:opacity .25s}
 .camzoom.on{opacity:1;pointer-events:auto}
-.camzoom:active{background:rgba(124,92,255,.82)}
+.camzoom:active{background:rgba(91,61,240,.92)}
 .live.cam-on .stage{justify-content:flex-end;z-index:2;
   /* the stage floats over the preview; let pinches fall through to the
      camera except on the things that are really tappable/scrollable */
@@ -615,8 +623,8 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
   background:rgba(30,30,48,.92);border:1px solid var(--line);color:var(--text)}
 .lctl .circ svg{width:25px;height:25px}
 .lctl .cap{font-size:11px;color:var(--muted);text-align:center;line-height:1.2}
-.lctl.on .circ{background:var(--violet);border-color:transparent;color:#fff}
-.lctl.main .circ{width:70px;height:70px;background:linear-gradient(135deg,#7c5cff,#5b3df0);border-color:transparent;color:#fff;
+.lctl.on .circ{background:#6d4cf5;border-color:transparent;color:#fff}
+.lctl.main .circ{width:70px;height:70px;background:linear-gradient(135deg,#6d4cf5,#5b3df0);border-color:transparent;color:#fff;
   box-shadow:0 10px 26px rgba(124,92,255,.45)}
 .lctl.end .circ{background:#e5484d;border-color:transparent;color:#fff}
 .lctl[disabled],.lctl.disabled{opacity:.38;pointer-events:none}
@@ -635,7 +643,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .updatebanner .t{font-weight:680;font-size:15px}
 .updatebanner .d{font-size:12.5px;color:var(--muted);line-height:1.35}
 .updatebanner .view{flex:none;min-height:44px;padding:9px 16px;border-radius:999px;
-  font-weight:700;font-size:14px;background:var(--violet);color:#fff}
+  font-weight:700;font-size:14px;background:#6d4cf5;color:#fff}
 .updatebanner .x{flex:none;width:42px;height:44px;display:grid;place-items:center;
   color:var(--muted);border-radius:12px}
 .updatebanner .x svg{width:19px;height:19px}
@@ -676,7 +684,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
   color:var(--muted);letter-spacing:.1px}
 .codetab.on{background:var(--surface3);color:var(--text)}
 .codetab.previewtab{color:#d8cfff;background:rgba(124,92,255,.16)}
-.codetab.previewtab:active{background:var(--violet);color:#fff}
+.codetab.previewtab:active{background:#6d4cf5;color:#fff}
 .codebar{gap:8px;flex-wrap:wrap}
 .codebar .clang{color:var(--faint)}
 .codebar .copycode{min-height:44px;font-size:13px}
@@ -708,7 +716,7 @@ select.field{appearance:none;-webkit-appearance:none}
 .plusbtn{width:46px;height:46px;flex:none;border-radius:50%;display:grid;place-items:center;
   background:rgba(124,92,255,.16);border:1px solid rgba(124,92,255,.5);color:#d8cfff;
   font-size:24px;font-weight:350;line-height:1}
-.plusbtn:active{background:var(--violet);color:#fff}
+.plusbtn:active{background:#6d4cf5;color:#fff}
 .addedbtn{flex:none;min-height:44px;padding:9px 14px;border-radius:999px;font-weight:700;
   font-size:13.5px;background:rgba(52,211,153,.13);border:1px solid rgba(52,211,153,.45);color:#7fe3c0}
 .soonbtn{flex:none;min-height:44px;padding:9px 13px;border-radius:999px;font-weight:680;
@@ -754,7 +762,7 @@ select.field{appearance:none;-webkit-appearance:none}
 .storagebanner .t{font-weight:740;font-size:15px}
 .storagebanner .d{font-size:12.5px;color:var(--muted);line-height:1.4}
 .storagebanner .view{flex:none;min-height:44px;padding:9px 14px;border-radius:999px;
-  font-weight:700;font-size:14px;background:#e5484d;color:#fff}
+  font-weight:700;font-size:14px;background:#c93a40;color:#fff} /* white on #e5484d was 3.91:1 (batch 11) */
 .storagebanner .view.alt{background:var(--surface3);color:var(--text)}
 .storagebanner .x{flex:none;width:42px;height:44px;font-size:22px;color:var(--muted)}
 .usagerow{display:flex;align-items:baseline;gap:10px;padding:9px 2px;
@@ -782,6 +790,18 @@ input,textarea,select,.field{font-size:calc(16px * var(--ts))}
 .body h1{font-size:calc(22px * var(--ts))}.body h2{font-size:calc(19px * var(--ts))}
 .body h3{font-size:calc(17px * var(--ts))}.body h4{font-size:calc(16px * var(--ts))}
 .meta-note,.statline,.sources a,details.think .tin,.toolcard .tin{font-size:calc(12.5px * var(--ts))}
+/* Secondary text scales too (batch 11): at Extra-large the reply
+   grew but its buttons, timestamps and hints stayed 11-12px. */
+.actions button,.pill{font-size:calc(12.5px * var(--ts))}
+.chatrow .d,.modelbtn .cname,.live .ltop .cname,label.fl{font-size:calc(12px * var(--ts))}
+.foot,.meter .mlabel{font-size:calc(11px * var(--ts))}
+.hint,.setitem .d,.modelrow .d,.plugrow .d,.toolrow .d{font-size:calc(12.5px * var(--ts))}
+.choice{font-size:calc(14.5px * var(--ts))}
+.menuitem .d,.setdet .d,.sources summary{font-size:calc(13px * var(--ts))}
+.earlierbtn{align-self:center;min-height:44px;padding:9px 18px;border-radius:999px;
+  background:var(--surface2);border:1px solid var(--line);color:var(--muted);
+  font-size:calc(13px * var(--ts));font-weight:680}
+.earlierbtn:active{background:var(--surface3);color:var(--text)}
 .captions .ai{font-size:calc(18.5px * var(--ts))}
 .captions .you{font-size:calc(16px * var(--ts))}
 h1{font-size:calc(28px * var(--ts))}h2{font-size:calc(19px * var(--ts))}
@@ -2290,8 +2310,68 @@ function estimateTokens(text){
   }
   return Math.ceil(rest/4 + dense/3 + cjk/1.5 + script/2.2 + astral);
 }
+/* Large-chat window (batch 11): a chat may hold 50,000 messages,
+   and renderChat used to build every one -- markdown, photos read
+   synchronously from their files, action cards -- on open, on
+   return from Settings, on every full render. Only the newest
+   window is built; "Show earlier messages" widens it a window at
+   a time, and the scroll anchor keeps the reader's place. */
+var CHAT_WINDOW = 60;
+function chatWindowStart(total, start){
+  total = Math.max(0, Math.floor(+total||0));
+  if(total <= CHAT_WINDOW) return 0;
+  if(start==null || !isFinite(+start)) return total - CHAT_WINDOW;
+  return Math.min(Math.max(0, Math.floor(+start)), total - 1);
+}
+function chatWindowEarlier(total, start){
+  return Math.max(0, chatWindowStart(total, start) - CHAT_WINDOW);
+}
+/* Bounded LRU (batch 11): the rendered-markdown cache was a WeakMap
+   keyed by messages that live in the database for the whole
+   session, so every reply ever rendered kept its HTML forever.
+   Entries and total characters are both capped; oldest go first. */
+function createLruCache(maxEntries, maxChars){
+  var map = new Map(), chars = 0;
+  return {
+    get:function(k){
+      if(!map.has(k)) return undefined;
+      var v = map.get(k); map.delete(k); map.set(k, v); return v;
+    },
+    set:function(k, v, size){
+      size = Math.max(0, Math.floor(+size||0));
+      if(map.has(k)){ chars -= map.get(k)._lruSize||0; map.delete(k); }
+      if(size > maxChars) return;
+      v._lruSize = size; map.set(k, v); chars += size;
+      while(map.size > maxEntries || chars > maxChars){
+        var oldest = map.keys().next().value;
+        chars -= map.get(oldest)._lruSize||0; map.delete(oldest);
+      }
+    },
+    size:function(){ return map.size; },
+    chars:function(){ return chars; }
+  };
+}
+/* Token estimates, memoised per message (batch 11): the context
+   meter and auto-compact re-estimated every character of the whole
+   history on every send. A message object lives in the database,
+   so a WeakMap entry is one small number; the stored fingerprint
+   is checked, so an edited message is never served stale. */
+var messageTokenCache = (typeof WeakMap!=="undefined") ? new WeakMap() : null;
 function messageTokens(m, countImages){
   if(!m) return 0;
+  var files = filesOf(m);
+  var finger = files.map(function(f){
+    return (f.missing?1:0)+":"+(+f.chars||0)+":"+(+f.tokens||0);
+  }).join(",");
+  var imgKey = countImages===false ? 0
+    : (Array.isArray(m.images) ? Math.min(3,m.images.length)
+       : (m.hadPhoto ? 1 : 0));
+  if(messageTokenCache){
+    var hit = messageTokenCache.get(m);
+    if(hit && hit.content===(m.content||"") &&
+       hit.tool===m.toolActivity && hit.finger===finger &&
+       hit.img===imgKey) return hit.t;
+  }
   var t = 4 + estimateTokens(m.content||"");        /* role/turn overhead */
   if(m.toolActivity) t += estimateTokens(flattenToolActivity(m.toolActivity));
   /* Attached files go again with every request (0.7.0), unlike
@@ -2303,6 +2383,9 @@ function messageTokens(m, countImages){
     if(Array.isArray(m.images)) t += Math.min(3,m.images.length)*1000;
     else if(m.hadPhoto) t += 1000;
   }
+  if(messageTokenCache)
+    messageTokenCache.set(m, {content:m.content||"", tool:m.toolActivity,
+      finger:finger, img:imgKey, t:t});
   return t;
 }
 /* What the NEXT request really carries, not just the transcript
@@ -7921,6 +8004,8 @@ if(typeof module!=="undefined" && module.exports){
     looksVisionCapable:looksVisionCapable,codeWrapHtml:codeWrapHtml,previewDocument:previewDocument,withPreviewHook:withPreviewHook,
     sourceUrl:sourceUrl,sourceLabel:sourceLabel,sourceDisplay:sourceDisplay,searchKey:searchKey,withGuessedScheme:withGuessedScheme,
     scrollDistanceFromBottom:scrollDistanceFromBottom,nextPinnedToBottom:nextPinnedToBottom,
+    CHAT_WINDOW:CHAT_WINDOW,chatWindowStart:chatWindowStart,
+    chatWindowEarlier:chatWindowEarlier,createLruCache:createLruCache,
     normalizeSavedModels:normalizeSavedModels,savedModelOf:savedModelOf,
     modelDisplayName:modelDisplayName,addSavedModel:addSavedModel,
     removeSavedModel:removeSavedModel,renameSavedModel:renameSavedModel,
@@ -8064,7 +8149,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.24";
+var VERSION = "0.99.25";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -9507,6 +9592,7 @@ var dictation = null;
 var refreshTimer = null;
 var chatViewId = null;      /* chat whose DOM is currently on screen */
 var chatScrollById = {};    /* id -> {pinned, touching, anchor, top} */
+var chatWindowById = {};    /* id -> first rendered message index (batch 11) */
 var scrollCaptureTimer = null;
 var L = null;               /* live call */
 var modelMgr = null;        /* manage-models screen state */
@@ -11048,7 +11134,7 @@ function archivedMessageHtml(c, m){
     : (m.model ? modelDisplayName(connById(c.connId), m.model) : "Assistant");
   var photos = (m.images && m.images.length)
     ? '<div class="photos">'+m.images.map(function(u){ var d=mediaDataUrl(u);
-        return d ? '<img src="'+esc(d)+'" alt="Archived photo" style="width:132px;height:132px;object-fit:cover;border-radius:16px">'
+        return d ? '<img loading="lazy" decoding="async" src="'+esc(d)+'" alt="Archived photo" style="width:132px;height:132px;object-fit:cover;border-radius:16px">'
                  : '<span class="photonote">Photo file missing</span>'; }).join("")+"</div>"
     : (m.hadPhoto ? '<div class="photonote">Camera photo shown in live talk</div>' : "");
   return '<div class="archivemsg"><div class="who2">'+esc(who)+"</div>"+photos+
@@ -11132,13 +11218,16 @@ function renderWelcome(){
    fence and preview document in the chat. A message whose content
    string is the same object it was renders from here; streaming
    messages are never cached, and any edit is a new string. */
-var bodyCache = (typeof WeakMap!=="undefined") ? new WeakMap() : null;
+/* Bounded (batch 11): 160 replies / ~4M characters of HTML, then
+   the oldest go. The WeakMap before it kept every rendered reply
+   for the session, because its keys live in the database. */
+var bodyCache = createLruCache(160, 4000000);
 function cachedMarkdown(m){
-  if(!bodyCache || !m) return renderMarkdown(m && stripAppActions(m.content));
+  if(!m) return renderMarkdown(m && stripAppActions(m.content));
   var hit = bodyCache.get(m);
   if(hit && hit.content===m.content) return hit.html;
   var html = renderMarkdown(stripAppActions(m.content));
-  bodyCache.set(m, {content:m.content, html:html});
+  bodyCache.set(m, {content:m.content, html:html}, html.length);
   return html;
 }
 function sourcesHtml(m){
@@ -11337,7 +11426,11 @@ function restoreChatAnchor(c, st){
   if(!nodes.length) return false;
   var node = null;
   nodes.forEach(function(n){ if(+n.getAttribute("data-msg")===st.anchor.idx) node=n; });
-  if(!node) node = nodes[Math.min(Math.max(st.anchor.idx,0), nodes.length-1)];
+  if(!node){ /* anchor outside the rendered window: nearest after it */
+    node = nodes[nodes.length-1];
+    for(var j=0;j<nodes.length;j++)
+      if(+nodes[j].getAttribute("data-msg") >= st.anchor.idx){ node=nodes[j]; break; }
+  }
   /* Anchor by MESSAGE, not pixels: heights may have changed (stats
      arrived, keyboard resized), but what he was reading has not. */
   sc.scrollTop += (node.getBoundingClientRect().top - sc.getBoundingClientRect().top) - st.anchor.delta;
@@ -11363,8 +11456,13 @@ function appendMessageInPlace(c, idx){
   var nodes = [];
   for(var i=0;i<msgs.children.length;i++)
     if(msgs.children[i].hasAttribute && msgs.children[i].hasAttribute("data-msg")) nodes.push(msgs.children[i]);
-  if(nodes.length < idx) return false;             /* out of sync: caller falls back */
-  nodes.slice(idx).forEach(function(n){ msgs.removeChild(n); });  /* regenerate: old reply */
+  /* Windowed (batch 11): nodes start at the window's first index,
+     not at 0. A gap before idx means out of sync, as before. */
+  if(nodes.length && +nodes[nodes.length-1].getAttribute("data-msg") < idx-1)
+    return false;
+  nodes.forEach(function(n){
+    if(+n.getAttribute("data-msg") >= idx) msgs.removeChild(n);
+  });  /* regenerate: old reply */
   var node = htmlToNode(messageHtml(c, c.messages[idx], idx));
   if(!node) return false;
   msgs.appendChild(node);
@@ -11494,7 +11592,17 @@ function renderChat(keepScroll){
           '<button class="btn primary" data-act="models" style="margin-top:16px">Choose a model</button>')+
       "</div>";
   } else {
-    body = '<div class="msgs" id="msgs">'+c.messages.map((m,i)=>messageHtml(c,m,i)).join("")+
+    /* Only the newest window is built (batch 11). A fresh render
+       (chat open, send fallback) starts at the last window; a
+       keep-scroll render keeps however far the reader widened it. */
+    if(!keepScroll) delete chatWindowById[c.id];
+    var winStart = chatWindowStart(c.messages.length, chatWindowById[c.id]);
+    chatWindowById[c.id] = winStart;
+    body = '<div class="msgs" id="msgs">'+
+      (winStart>0
+        ? '<button class="earlierbtn" data-act="show-earlier">Show earlier messages ('+
+          winStart+' more)</button>' : "")+
+      c.messages.slice(winStart).map((m,i)=>messageHtml(c,m,winStart+i)).join("")+
       busyLineHtml(c)+
       "</div>";
   }
@@ -11528,7 +11636,10 @@ function renderChat(keepScroll){
   });
   ta.addEventListener("blur", flushDraft);
   ta.addEventListener("keydown", e=>{
-    if(e.key==="Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches){
+    /* isComposing (batch 11): Enter confirms an IME candidate on
+       a hardware/foldable keyboard; it must not send the draft. */
+    if(e.key==="Enter" && !e.shiftKey && !e.isComposing && e.keyCode!==229 &&
+       window.matchMedia("(pointer:fine)").matches){
       e.preventDefault(); sendCurrent();
     }
   });
@@ -11543,7 +11654,7 @@ function renderChat(keepScroll){
     syncJumpButton(c);
     clearTimeout(scrollCaptureTimer);
     scrollCaptureTimer = setTimeout(captureChatScroll, 150);
-  });
+  }, {passive:true});  /* never preventDefault: scroll need not wait for JS (batch 11) */
   /* A finger on the chat pauses stream-following at once, so a token
      can never yank the view out from under a scroll that just began. */
   sc.addEventListener("touchstart", function(){ st.touching = true; }, {passive:true});
@@ -14921,6 +15032,8 @@ function commitPendingChatDelete(){
   (p.chat.condenseArchives||[]).forEach(function(a){
     deleteCondenseArchiveFile(archiveBackend(), p.chat.id, a.id); });
   delete stagedByChat[p.chat.id];
+  delete chatScrollById[p.chat.id];   /* per-chat UI state dies with it (batch 11) */
+  delete chatWindowById[p.chat.id];
 }
 function swipeDeleteChat(id){
   commitPendingChatDelete();          /* one Undo at a time */
@@ -16569,7 +16682,7 @@ document.addEventListener("click", function(e){
     if(String(ref||"").indexOf("pz:")===0){
       /* Evicted from the bounded store: drop rendered caches and
          rebuild this chat, which re-registers its blocks. */
-      bodyCache = (typeof WeakMap!=="undefined") ? new WeakMap() : null;
+      bodyCache = createLruCache(160, 4000000);  /* fresh, still bounded (batch 11) */
       if(screen==="chat") renderChat(true);
       toast("That code block was rebuilt — tap it again");
       return "";
@@ -17137,6 +17250,8 @@ document.addEventListener("click", function(e){
         run:function(){
           var gone=(ch2&&ch2.condenseArchives)||[];
           DB.chats=DB.chats.filter(x=>x.id!==id);
+          delete stagedByChat[id]; delete chatScrollById[id];
+          delete chatWindowById[id];
           if(DB.activeChatId===id) DB.activeChatId=DB.chats[0]?DB.chats[0].id:null;
           if(save()) gone.forEach(function(a){
             deleteCondenseArchiveFile(archiveBackend(), id, a.id); });
@@ -17458,6 +17573,13 @@ document.addEventListener("click", function(e){
       setTimeout(()=>{ var ta=el("composer"); if(ta){ ta.focus(); ta.setSelectionRange(ta.value.length,ta.value.length); } },40); break;
     case "jump-bottom":
       scrollStateFor(c.id).pinned = true; scrollToBottom(); syncJumpButton(c); break;
+    case "show-earlier": {
+      /* Widen the window a page at a time (batch 11); the anchor
+         capture inside renderChat keeps the reader's place. */
+      chatWindowById[c.id] = chatWindowEarlier(c.messages.length,
+        chatWindowById[c.id]);
+      scrollStateFor(c.id).pinned = false;
+      renderChat(true); break; }
     case "send": sendCurrent(); break;
     case "stop": if(stream && stream.cancel) stream.cancel(); break;
     case "dictate": toggleDictation(); break;
@@ -17683,6 +17805,11 @@ if(window.visualViewport){
     var c=activeChat();
     if(screen==="chat" && c && chatViewId===c.id && scrollStateFor(c.id).pinned) scrollToBottom(); };
   window.visualViewport.addEventListener("resize", fit); fit();
+  /* Split-screen divider drags and fold/unfold (batch 11): some
+     WebViews report those as a window resize only, and the inline
+     height fit() set would otherwise be stale. */
+  window.addEventListener("resize", fit);
+  window.addEventListener("orientationchange", fit);
 }
 initTTS();
 mergePendingTavily(storageBackend, DB, save);

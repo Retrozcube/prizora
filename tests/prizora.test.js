@@ -4867,8 +4867,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="83"/.test(manifest) && /versionName="0\.99\.24"/.test(manifest),
-     "0.99.24, versionCode 83");
+  ok(/versionCode="84"/.test(manifest) && /versionName="0\.99\.25"/.test(manifest),
+     "0.99.25, versionCode 84");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -5689,7 +5689,7 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
        "the pill rainbow drifts right to left, seamless, resting when hidden");
     ok(/spectrum-drift 14s linear infinite/.test(html) &&
        /prefers-reduced-motion/.test(html) &&
-       /body\.hidden \.spectrum/.test(html),
+       /body\.hidden \*/.test(html),
        "and the app header wears the same slow cycle");
   }
 
@@ -8140,7 +8140,7 @@ console.log("batch 5 fuzz/perf/a11y (0.99.19)");
      && /\.codebar \.copycode\{min-height:44px/.test(html),
      "batch5: switch/message/code targets are 44px");
   ok(/:focus-visible\{outline:2px/.test(html),"batch5: keyboard focus is visible");
-  ok(/--faint:#8b89a6/.test(html),"batch5: faint text meets 4.5:1 on surfaces");
+  ok(/--faint:#9694b5/.test(html),"batch5: faint text meets 4.5:1 on surfaces");
   for(const id of ["set-search","chat-search","memory-new","compact-pct","voice-rate"])
     ok(html.includes('id="'+id+'" aria-label='),"batch5: field labelled: "+id);
   /* Process death: a pending reply saved before the kill comes
@@ -8670,6 +8670,93 @@ console.log("batch 10 concurrency, regression, build, manifest");
      "batch10: shared write, deny-list and location locks exist");
   ok(/if \(!exportInFlight\)/.test(main10),
      "batch10: export finish is exactly-once");
+}
+
+console.log("batch 11 perf, leaks, rendering, theme, IME, resizing");
+{
+  /* Windowed chat rendering: newest 60 by default, widen a page
+     at a time, never negative or past the end. */
+  eq([P.chatWindowStart(0), P.chatWindowStart(60), P.chatWindowStart(61),
+      P.chatWindowStart(50000), P.chatWindowStart(500, 10),
+      P.chatWindowStart(500, -5), P.chatWindowStart(500, 9999),
+      P.chatWindowStart(500, NaN)],
+     [0, 0, 1, 49940, 10, 0, 499, 440],
+     "batch11: chat window starts at the newest page, clamped");
+  eq([P.chatWindowEarlier(500, 440), P.chatWindowEarlier(500, 30),
+      P.chatWindowEarlier(50, 0)],
+     [380, 0, 0], "batch11: show-earlier widens one page, floors at 0");
+  ok(/data-act="show-earlier"/.test(html) &&
+     /c\.messages\.slice\(winStart\)/.test(script) &&
+     !/c\.messages\.map\(\(m,i\)=>messageHtml/.test(script),
+     "batch11: renderChat builds only the window, with a way back");
+  ok(/case "show-earlier"/.test(script) &&
+     /chatWindowEarlier\(c\.messages\.length/.test(script),
+     "batch11: show-earlier action widens and keeps the anchor");
+
+  /* Bounded LRU: entries, characters, recency, oversize refused. */
+  const lru = P.createLruCache(3, 100);
+  lru.set("a", {v:1}, 40); lru.set("b", {v:2}, 40); lru.set("c", {v:3}, 40);
+  ok(lru.size()===2 && lru.get("a")===undefined && lru.chars()===80,
+     "batch11: LRU evicts oldest over the character budget");
+  lru.get("b"); lru.set("d", {v:4}, 40);
+  ok(lru.get("c")===undefined && lru.get("b").v===2 && lru.get("d").v===4,
+     "batch11: LRU keeps recently used entries");
+  lru.set("big", {v:9}, 101);
+  ok(lru.get("big")===undefined, "batch11: an oversize entry is not cached");
+  ok(/createLruCache\(160, 4000000\)/.test(script) &&
+     !/var bodyCache = \(typeof WeakMap/.test(script),
+     "batch11: rendered-markdown cache is bounded, not session-long");
+
+  /* Token memo: same object, edited content never stale. */
+  const tm = {role:"assistant", content:"hello world this is a reply"};
+  const t1 = P.messageTokens(tm);
+  ok(P.messageTokens(tm)===t1, "batch11: token estimate is stable");
+  tm.content = "hello world this is a much longer reply with more words in it";
+  ok(P.messageTokens(tm) > t1,
+     "batch11: edited message is re-estimated, not served stale");
+  const ti = {role:"user", content:"look", images:["a","b","c","d"]};
+  ok(P.messageTokens(ti) - P.messageTokens(ti, false) === 3000,
+     "batch11: image counting variant is not confused with plain");
+
+  /* Contrast pins (computed ratios in the batch report): faint on
+     surface3, white on the primary gradient start and on the
+     destructive red all clear 4.5:1 now. */
+  ok(/--faint:#9694b5/.test(html) &&
+     !/linear-gradient\(135deg,#7c5cff/.test(html) &&
+     /linear-gradient\(135deg,#6d4cf5,#5b3df0\)/.test(html) &&
+     !/background:#e5484d;color:#fff/.test(html),
+     "batch11: faint, primary and destructive colours clear 4.5:1");
+
+  /* Battery: spectrum is transform-only, hidden pauses everything. */
+  ok(/\.spectrum::before\{[^}]*animation:spectrum-drift/.test(html) &&
+     /@keyframes spectrum-drift\{from\{transform:translateX\(0\)\}/.test(html) &&
+     !/background-position:0% 0/.test(html),
+     "batch11: spectrum drift is compositor transform, not repaint");
+  ok(/body\.hidden \*,body\.hidden \*::before/.test(html),
+     "batch11: backgrounded app pauses every CSS animation");
+
+  /* IME + scroll + resizing. */
+  ok(/e\.key==="Enter" && !e\.shiftKey && !e\.isComposing && e\.keyCode!==229/.test(script),
+     "batch11: Enter confirming an IME candidate does not send");
+  ok(/\}, \{passive:true\}\);  \/\* never preventDefault/.test(script),
+     "batch11: chat scroll listener is passive");
+  ok(/window\.addEventListener\("resize", fit\)/.test(script) &&
+     /window\.addEventListener\("orientationchange", fit\)/.test(script),
+     "batch11: split-screen/fold resize refits the app height");
+  const manifest11 = fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
+  const cc = manifest11.match(/android:configChanges="([^"]+)"/g) || [];
+  ok(cc.length===4 && cc.every(x=>/smallestScreenSize/.test(x) &&
+       /fontScale/.test(x) && /density/.test(x) && /keyboard\|/.test(x)),
+     "batch11: fold, split, keyboard and font/display changes resize, not recreate");
+
+  /* Leaks: per-chat UI state pruned on both delete paths; text
+     size reaches secondary text. */
+  ok((script.match(/delete chatWindowById\[/g)||[]).length>=2 &&
+     (script.match(/delete chatScrollById\[/g)||[]).length>=2,
+     "batch11: per-chat scroll/window state dies with the chat");
+  ok(/\.actions button,\.pill\{font-size:calc\(12\.5px/.test(html) &&
+     /\.foot,\.meter \.mlabel\{font-size:calc\(11px \* var\(--ts\)\)\}/.test(html),
+     "batch11: extra-large text reaches buttons, hints and footer");
 }
 
 clearInterval(watchdog);
