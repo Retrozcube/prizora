@@ -149,8 +149,8 @@ final class AssistantModelClient {
         int searchContextUsed = 0;
         java.util.List<String> gatheredContexts =
                 new java.util.ArrayList<String>();
-        java.util.Set<String> searchedQueries =
-                new java.util.HashSet<String>();
+        java.util.List<String> searchedQueries =
+                new java.util.ArrayList<String>();
         if (searchOn) {
             String provider = AssistantCore.detectProvider(conn, chat.model);
             route = AssistantSearch.route(searchConfig, provider);
@@ -214,8 +214,7 @@ final class AssistantModelClient {
                     }
                     searchRounds = 1;
                     msg.searches = 1;
-                    searchedQueries.add(query.toLowerCase(
-                            java.util.Locale.US).replaceAll("[^\\p{L}\\p{N}]+", " ").trim());
+                    searchedQueries.add(query);
                     if (!found.isEmpty()) {
                         for (int i = 0; i < found.size(); i++) {
                             found.get(i).num = i + 1;
@@ -247,8 +246,7 @@ final class AssistantModelClient {
                     // credit, and five more would break the limit.
                     searchRounds = 1;
                     msg.searches = 1;
-                    searchedQueries.add(query.toLowerCase(
-                            java.util.Locale.US).replaceAll("[^\\p{L}\\p{N}]+", " ").trim());
+                    searchedQueries.add(query);
                     searchNote = "Web search failed ("
                             + AssistantCore.redactSecrets(
                                     String.valueOf(e.getMessage()), 200)
@@ -437,27 +435,38 @@ final class AssistantModelClient {
                                 + "with what you have.";
                     } else {
                         String q = "";
+                        String rawQ = null;
                         try {
                             java.util.Map<String, Object> args =
                                     AssistantJson.object(AssistantJson.parse(
                                             call.arguments));
                             Object rawQuery = args == null ? null
                                     : args.get("query");
-                            q = rawQuery instanceof String
-                                    ? AssistantSearch.queryFrom((String) rawQuery)
-                                    : "";
+                            if (rawQuery instanceof String) {
+                                rawQ = (String) rawQuery;
+                                q = AssistantSearch.queryFrom(rawQ);
+                            }
                         } catch (Exception ignored) { }
-                        if (q.length() == 0) {
+                        String problem = AssistantSearch
+                                .extraQueryProblem(rawQ, searchedQueries);
+                        if ("empty".equals(problem)
+                                || "vague".equals(problem)) {
                             modelText = "That web_search call did not run: "
-                                    + "it needs a short query string. Answer "
+                                    + "it needs a short query naming the "
+                                    + "specific thing to verify. Answer "
                                     + "with the results you already have, or "
                                     + "call again with a query.";
-                        } else if (searchedQueries.contains(q.toLowerCase(
-                                java.util.Locale.US)
-                                .replaceAll("[^\\p{L}\\p{N}]+", " ").trim())) {
-                            // The same query again buys the same
-                            // sources (0.99.2): spend nothing.
-                            modelText = "That exact search already ran "
+                        } else if ("long".equals(problem)) {
+                            modelText = "That web_search call did not run: "
+                                    + "the query was too long. Call again "
+                                    + "with a short query of public search "
+                                    + "terms only, or answer with the "
+                                    + "results you already have.";
+                        } else if ("duplicate".equals(problem)) {
+                            // The same search again buys the same
+                            // sources (0.99.2, near-duplicates
+                            // round 3): spend nothing.
+                            modelText = "That search already ran "
                                     + "for this reply, so it did not run "
                                     + "again and no credit was spent. "
                                     + "Search with a different, sharper "
@@ -473,9 +482,7 @@ final class AssistantModelClient {
                         } else {
                             searchRounds++;
                             msg.searches = searchRounds;
-                            searchedQueries.add(q.toLowerCase(
-                                    java.util.Locale.US)
-                                    .replaceAll("[^\\p{L}\\p{N}]+", " ").trim());
+                            searchedQueries.add(q);
                             msg.searching = true;
                             if (listener != null) {
                                 listener.onDelta();

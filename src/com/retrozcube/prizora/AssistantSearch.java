@@ -109,6 +109,7 @@ final class AssistantSearch {
         String date = "";
         double score = -1;   // service relevance, -1 = not given
         int num = 0;   // reply-wide source number, 0 = positional
+        boolean head = false;   // service's direct answer (round 3)
 
         Source(String title, String url) {
             this.title = title;
@@ -258,14 +259,130 @@ final class AssistantSearch {
 
     static boolean isScheduleQuery(String q) {
         q = AssistantCore.orEmpty(q);
+        // "how to schedule a cron job" is a how-to, not a fixture
+        // list (round 3, as in the app).
+        if (Pattern.compile("^\\s*how\\s+(to|do|does|can)\\b",
+                Pattern.CASE_INSENSITIVE).matcher(q).find()
+                && !Pattern.compile("\\b(next|upcoming)\\b",
+                Pattern.CASE_INSENSITIVE).matcher(q).find()) {
+            return false;
+        }
         return (Pattern.compile(
-                "\\b(next|upcoming|schedule|fixtures?|when (is|does|do|will))\\b",
+                "\\b(next|upcoming|when (is|does|do|will))\\b",
                 Pattern.CASE_INSENSITIVE).matcher(q).find()
                 && Pattern.compile(
                 "\\b(game|match|fixture|schedule|event|concert|show|race|fight|tournament|season|release|episode|flight|train|bus)\\b",
                 Pattern.CASE_INSENSITIVE).matcher(q).find())
-                || Pattern.compile("\\b(schedule|fixtures?)\\b",
+                || Pattern.compile("\\b\\w+\\s+(schedule|fixtures?)\\b",
+                Pattern.CASE_INSENSITIVE).matcher(q).find()
+                || Pattern.compile("\\b(schedule|fixtures?)\\s+(for|of)\\b",
+                Pattern.CASE_INSENSITIVE).matcher(q).find()
+                || Pattern.compile("^\\s*(schedule|fixtures?)\\s*[?.!]*\\s*$",
                 Pattern.CASE_INSENSITIVE).matcher(q).find();
+    }
+
+    // Freshness by intent, not keyword alone (round 3, as in the
+    // app): "how to update Windows" and "current account" earned a
+    // week window that hid the right pages; "breaking"/"live"
+    // earned none. "week", "month", or "".
+    static String freshnessWindow(String query) {
+        String q = AssistantCore.orEmpty(query).toLowerCase(Locale.US);
+        if (Pattern.compile("\\b(today|tonight|yesterday|latest|breaking|"
+                + "live|recent|recently|right now|this week)\\b")
+                .matcher(q).find()) {
+            return "week";
+        }
+        boolean instructional = Pattern.compile(
+                "^\\s*(how\\s+(to|do|does|can)|tutorial|guide to|"
+                + "history of|meaning of|definition of)\\b")
+                .matcher(q).find()
+                || Pattern.compile("\\b(history|meaning|definition|"
+                + "calculated|how it works)\\b").matcher(q).find();
+        if (instructional) return "";
+        if (Pattern.compile("\\b(news|scores?|weather|forecast|"
+                + "stock price|share price|price of|current price|"
+                + "update on|updates on|injury update|status update)\\b")
+                .matcher(q).find()) {
+            return "week";
+        }
+        int words = q.trim().length() == 0 ? 0
+                : q.trim().split("\\s+").length;
+        if (Pattern.compile("\\bprice\\b").matcher(q).find()
+                && words <= 7) {
+            return "week";
+        }
+        if (Pattern.compile("\\b(update|updates)\\b").matcher(q).find()
+                && words <= 6) {
+            return "week";
+        }
+        if (isScheduleQuery(q)) return "month";
+        return "";
+    }
+
+    // Extra-search validation (round 3, as in the app): short,
+    // names something distinctive, differs from every query
+    // already paid for this reply (reordered / one generic word
+    // added still counts as the same search).
+    static List<String> queryTokens(String q) {
+        java.util.Set<String> stop = new java.util.HashSet<String>(
+                java.util.Arrays.asList(("the a an of to in on for with "
+                + "is are was were what when where who how which after "
+                + "before january february march april may june july "
+                + "august september october november december jan feb "
+                + "mar apr jun jul aug sep sept oct nov dec").split(" ")));
+        String norm = java.text.Normalizer.normalize(
+                AssistantCore.orEmpty(q).toLowerCase(Locale.US),
+                java.text.Normalizer.Form.NFKD).replaceAll("\\p{M}+", "");
+        List<String> out = new ArrayList<String>();
+        for (String w : norm.replaceAll("[^\\p{L}\\p{N}.]+", " ")
+                .split("\\s+")) {
+            w = w.replaceAll("^\\.+|\\.+$", "");
+            if (w.length() == 0 || stop.contains(w) || out.contains(w)
+                    || w.matches("(19|20)\\d\\d")
+                    || w.matches("\\d{1,2}")) {
+                continue;
+            }
+            out.add(w);
+        }
+        return out;
+    }
+
+    static boolean nearDuplicateQuery(String q, List<String> prior) {
+        List<String> a = queryTokens(q);
+        if (a.isEmpty() || prior == null) return false;
+        for (String p : prior) {
+            List<String> b = queryTokens(p);
+            if (b.isEmpty()) continue;
+            int inter = 0;
+            for (String w : a) if (b.contains(w)) inter++;
+            int min = Math.min(a.size(), b.size());
+            int union = a.size() + b.size() - inter;
+            if (inter == min && Math.abs(a.size() - b.size()) <= 1
+                    && min >= 2) {
+                return true;
+            }
+            if (min >= 3 && union > 0
+                    && (double) inter / union >= 0.75) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String extraQueryProblem(String raw, List<String> prior) {
+        if (raw == null) return "empty";
+        if (raw.length() > 300
+                || raw.trim().split("\\s+").length > 32) {
+            return "long";
+        }
+        String q = queryFrom(raw);
+        if (q.length() < 3
+                || !Pattern.compile("[\\p{L}\\p{N}]").matcher(q).find()) {
+            return "empty";
+        }
+        if (distinctiveTerms(q).isEmpty()) return "vague";
+        if (nearDuplicateQuery(q, prior)) return "duplicate";
+        return "";
     }
 
     static String dateAwareQuery(String query, Date now) {
@@ -380,14 +497,10 @@ final class AssistantSearch {
         /* Freshness parity with the app (audit 0.99.16): a
            time-sensitive ask is limited to the past week on every
            service, not just in the web UI. */
-        boolean fresh = Pattern.compile(
-                "\\b(latest|today|tonight|yesterday|news|score|price|"
-                + "current|update|weather|forecast)\\b",
-                Pattern.CASE_INSENSITIVE).matcher(q).find();
+        String window = freshnessWindow(q);
+        boolean fresh = "week".equals(window);
         // Schedule pages: month window, not week (0.99.44).
-        boolean scheduleFresh = !fresh && Pattern.compile(
-                "\\b(next|upcoming|schedule|fixtures?)\\b",
-                Pattern.CASE_INSENSITIVE).matcher(q).find();
+        boolean scheduleFresh = "month".equals(window);
         AssistantCore.Request r = new AssistantCore.Request();
         r.body = "";
         if ("brave".equals(c.searchKind)) {
@@ -681,11 +794,18 @@ final class AssistantSearch {
             Map<String, Object> web = AssistantJson.object(j.get("web"));
             List<Object> webRows = web == null ? null
                     : AssistantJson.array(web.get("results"));
-            if (webRows != null) rows.addAll(webRows);
             Map<String, Object> news = AssistantJson.object(j.get("news"));
             List<Object> newsRows = news == null ? null
                     : AssistantJson.array(news.get("results"));
-            if (newsRows != null) rows.addAll(newsRows);
+            // News after 20 web rows never survived the cap
+            // (round 3): fresh asks lead with news, as in the app.
+            if ("week".equals(freshnessWindow(query))) {
+                if (newsRows != null) rows.addAll(newsRows);
+                if (webRows != null) rows.addAll(webRows);
+            } else {
+                if (webRows != null) rows.addAll(webRows);
+                if (newsRows != null) rows.addAll(newsRows);
+            }
         } else if ("serper".equals(kind)) {
             List<Object> organic = AssistantJson.array(j.get("organic"));
             if (organic != null) rows.addAll(organic);
@@ -701,6 +821,9 @@ final class AssistantSearch {
                 String snip = AssistantJson.string(answer, "snippet");
                 row.put("snippet", snip == null
                         ? AssistantJson.stringOr(answer, "answer", "") : snip);
+                row.put("date",
+                        AssistantJson.stringOr(answer, "date", ""));
+                row.put("_head", Boolean.TRUE);
                 rows.add(0, row);
             }
             Map<String, Object> kg = AssistantJson.object(j.get("knowledgeGraph"));
@@ -712,6 +835,7 @@ final class AssistantSearch {
                         ? AssistantJson.stringOr(kg, "descriptionLink", "") : link);
                 row.put("snippet",
                         AssistantJson.stringOr(kg, "description", ""));
+                row.put("_head", Boolean.TRUE);
                 rows.add(0, row);
             }
         } else {
@@ -728,6 +852,7 @@ final class AssistantSearch {
                         if (a instanceof String) {
                             row.put("url", "");
                             row.put("content", a);
+                            row.put("_head", Boolean.TRUE);
                         } else {
                             Map<String, Object> am = AssistantJson.object(a);
                             if (am == null) continue;
@@ -737,6 +862,7 @@ final class AssistantSearch {
                             row.put("content", c == null
                                     ? AssistantJson.stringOr(am, "content", "")
                                     : c);
+                            row.put("_head", Boolean.TRUE);
                         }
                         head.add(row);
                     }
@@ -744,7 +870,7 @@ final class AssistantSearch {
                 }
             }
         }
-        java.util.Set<String> seen = new java.util.HashSet<String>();
+        Map<String, Source> seen = new LinkedHashMap<String, Source>();
         for (Object item : rows) {
             if (out.size() >= 200) break;   // filter first, cap after
             Map<String, Object> r = AssistantJson.object(item);
@@ -754,8 +880,35 @@ final class AssistantSearch {
             url = cleanUrl(url);
             if (url == null || !url.matches("(?i)^https?://.*")) continue;
             String key = normalizeUrl(url);
-            if (seen.contains(key)) continue;
-            seen.add(key);
+            Source prev = seen.get(key);
+            if (prev != null) {
+                // Same page twice: merge, as in the app (round 3).
+                String snip = AssistantJson.string(r, "content");
+                if (snip == null) snip = AssistantJson.string(r, "snippet");
+                if (snip == null) {
+                    snip = AssistantJson.string(r, "description");
+                }
+                snip = cleanText(snip, 600);
+                if (snip.length() > prev.snippet.length()) {
+                    prev.snippet = snip;
+                }
+                if (prev.date.length() == 0) {
+                    String d = AssistantJson.string(r, "published_date");
+                    if (d == null) d = AssistantJson.string(r, "publishedDate");
+                    if (d == null) d = AssistantJson.string(r, "date");
+                    if (d == null) d = AssistantJson.string(r, "age");
+                    if (d == null) d = AssistantJson.string(r, "page_age");
+                    prev.date = cleanText(d, 40);
+                }
+                if (Boolean.TRUE.equals(r.get("_head"))) prev.head = true;
+                if ("Answer".equals(prev.title)
+                        && AssistantJson.string(r, "title") != null) {
+                    String t = cleanText(
+                            AssistantJson.string(r, "title"), 200);
+                    if (t.length() > 0) prev.title = t;
+                }
+                continue;
+            }
             String title = cleanText(AssistantJson.stringOr(r, "title", url), 200);
             Source src = new Source(title.length() == 0 ? url : title, url);
             String snippet = AssistantJson.string(r, "content");
@@ -772,6 +925,8 @@ final class AssistantSearch {
             if (sc instanceof Number) {
                 src.score = ((Number) sc).doubleValue();
             }
+            src.head = Boolean.TRUE.equals(r.get("_head"));
+            seen.put(key, src);
             out.add(src);
         }
         List<Source> kept = filterRelevant(out, query, kind);
@@ -877,6 +1032,10 @@ final class AssistantSearch {
         }
         List<Source> out = new ArrayList<Source>();
         for (Source r : results) {
+            if (r.head) {   // service's direct answer, as in the app
+                out.add(r);
+                continue;
+            }
             // Only Tavily's score is a 0-1 relevance figure;
             // SearXNG's is an engine-weight sum on its own scale.
             Double score = "tavily".equals(kind)

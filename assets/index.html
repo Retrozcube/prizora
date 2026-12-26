@@ -4355,9 +4355,37 @@ function waitingHint(elapsedMs, local){
    chat never makes. */
 function isScheduleSearchQuery(q){
   q = String(q||"");
-  return (/\b(next|upcoming|schedule|fixtures?|when (is|does|do|will))\b/i.test(q) &&
+  /* "how to schedule a cron job" is a how-to, not a fixture list
+     (round 3): the verb schedule used to trigger date-aware terms
+     and a month freshness window that hid the evergreen answer. */
+  if(/^\s*how\s+(to|do|does|can)\b/i.test(q) &&
+     !/\b(next|upcoming)\b/i.test(q)) return false;
+  return (/\b(next|upcoming|when (is|does|do|will))\b/i.test(q) &&
     /\b(game|match|fixture|schedule|event|concert|show|race|fight|tournament|season|release|episode|flight|train|bus)\b/i.test(q)) ||
-    /\b(schedule|fixtures?)\b/i.test(q);
+    /\b\w+\s+(schedule|fixtures?)\b/i.test(q) ||
+    /\b(schedule|fixtures?)\s+(for|of)\b/i.test(q) ||
+    /^\s*(schedule|fixtures?)\s*[?.!]*\s*$/i.test(q);
+}
+/* Freshness by intent, not by keyword alone (round 3): "how to
+   update Windows", "current account vs savings" and "history of
+   the news" all earned a week window that hid the right pages,
+   while "breaking" and "live" earned none. Week for explicit
+   recency and live-data asks, month for fixture lists (schedule
+   pages are updated within the month, rarely published this
+   week), nothing otherwise. */
+function searchFreshnessWindow(query){
+  var q = String(query||"").toLowerCase();
+  if(/\b(today|tonight|yesterday|latest|breaking|live|recent|recently|right now|this week)\b/.test(q))
+    return "week";
+  var instructional = /^\s*(how\s+(to|do|does|can)|tutorial|guide to|history of|meaning of|definition of)\b/.test(q) ||
+    /\b(history|meaning|definition|calculated|how it works)\b/.test(q);
+  if(instructional) return "";
+  if(/\b(news|scores?|weather|forecast|stock price|share price|price of|current price|update on|updates on|injury update|status update)\b/.test(q))
+    return "week";
+  if(/\bprice\b/.test(q) && q.split(/\s+/).length<=7) return "week";
+  if(/\b(update|updates)\b/.test(q) && q.split(/\s+/).length<=6) return "week";
+  if(isScheduleSearchQuery(q)) return "month";
+  return "";
 }
 function dateAwareSearchQuery(query, now){
   var q = searchQueryFrom(query);
@@ -4388,11 +4416,8 @@ function dateAwareSearchQuery(query, now){
 }
 function buildSearchRequest(service, query){
   var q = dateAwareSearchQuery(query), s = service||{};   /* capped here too, whoever called */
-  var fresh = /\b(latest|today|tonight|yesterday|news|score|price|current|update|weather|forecast)\b/i.test(q);
-  /* Schedule pages are rarely published this week but are updated
-     within the month; a week window can empty the results, a
-     month window still drops last season's pages. */
-  var scheduleFresh = !fresh && /\b(next|upcoming|schedule|fixtures?)\b/i.test(q);
+  var window_ = searchFreshnessWindow(q);
+  var fresh = window_==="week", scheduleFresh = window_==="month";
   if(s.kind==="brave")
     return {method:"GET", stream:false,
       url:"https://api.search.brave.com/res/v1/web/search?count="+SEARCH_MAX_SOURCES+(fresh?"&freshness=pw":scheduleFresh?"&freshness=pm":"")+"&q="+encodeURIComponent(q),
@@ -4522,23 +4547,35 @@ function parseSearchResults(kind, json, query, now){
   var rows=[];
   if(!json || typeof json!=="object") return rows;
   if(kind==="brave"){
-    rows = ((json.web && json.web.results) || []).concat(
-      (json.news && json.news.results) || []);
+    var webRows = (json.web && json.web.results) || [];
+    var newsRows = (json.news && json.news.results) || [];
+    /* News appended after 20 web rows never survived the cap
+       (round 3): on a fresh ask the news block leads, otherwise
+       web leads and news fills the tail. */
+    rows = searchFreshnessWindow(query)==="week"
+      ? newsRows.concat(webRows) : webRows.concat(newsRows);
   }
   else if(kind==="serper"){
     rows = (json.organic || []).slice();
     if(Array.isArray(json.topStories)) rows=json.topStories.concat(rows);
+    /* The answer box / knowledge graph are the service's direct
+       answer to this query (round 3): mark them head rows so the
+       lexical relevance filter cannot drop a terse answer ("42")
+       for sharing no distinctive word with the question. They
+       still need a real link to be citable, still dedupe, and
+       still count against the caps. */
     if(json.answerBox && (json.answerBox.link||json.answerBox.title))
       rows.unshift({title:json.answerBox.title||"Answer", link:json.answerBox.link||"",
-        snippet:json.answerBox.snippet||json.answerBox.answer||""});
+        snippet:json.answerBox.snippet||json.answerBox.answer||"",
+        date:json.answerBox.date||"", _head:true});
     if(json.knowledgeGraph && json.knowledgeGraph.title)
       rows.unshift({title:json.knowledgeGraph.title,
         link:json.knowledgeGraph.website||json.knowledgeGraph.descriptionLink||"",
-        snippet:json.knowledgeGraph.description||""});
+        snippet:json.knowledgeGraph.description||"", _head:true});
   }
   else rows = json.results || [];                       /* tavily + searxng */
   if(kind==="searxng" && Array.isArray(json.answers))
-    rows=json.answers.map(function(a){ return {title:"Answer", url:a.url||"", content:a.answer||a.content||""}; }).concat(rows);
+    rows=json.answers.map(function(a){ return {title:"Answer", url:a.url||"", content:a.answer||a.content||"", _head:true}; }).concat(rows);
   if(!Array.isArray(rows)) return [];
   var seen={}, candidates=[];
   rows.forEach(function(r){
@@ -4546,15 +4583,26 @@ function parseSearchResults(kind, json, query, now){
     var url = cleanSourceUrl(r.url || r.link || "");
     if(!/^https?:\/\//i.test(url)) return;
     var key = normalizeSourceUrl(url);
-    if(seen[key]) return;
-    seen[key]=1;
     var date = cleanSourceText(r.published_date||r.publishedDate||r.date||r.age||r.page_age||"",40);
+    var snippet = cleanSourceText(r.content||r.snippet||r.description||"",600);
+    if(seen[key]){
+      /* Same page twice (Brave web+news, Serper answer+organic):
+         merge instead of discarding (round 3) -- the copy that
+         loses may carry the date or the longer snippet. */
+      var prev = seen[key];
+      if(snippet.length>prev.snippet.length) prev.snippet=snippet;
+      if(!prev.date && date) prev.date=date;
+      if(r._head) prev.head=true;
+      if(prev.title==="Answer" && r.title) prev.title=cleanSourceText(r.title,200)||prev.title;
+      return;
+    }
     var score = +r.score;
-    candidates.push({title:cleanSourceText(r.title||url,200)||url, url:url,
-              snippet:cleanSourceText(r.content||r.snippet||r.description||"",600),
-              date:date,
+    var cand = {title:cleanSourceText(r.title||url,200)||url, url:url,
+              snippet:snippet, date:date, head:!!r._head,
               score:(r.score!==undefined && r.score!==null &&
-                     isFinite(score)) ? score : null});
+                     isFinite(score)) ? score : null};
+    seen[key]=cand;
+    candidates.push(cand);
   });
   /* Relevance first, then the per-domain cap: junk from one site
      must not spend the slots a good later source needed. */
@@ -4641,6 +4689,7 @@ function filterRelevantSources(results, query, kind){
     if(r && typeof r.score==="number" && r.score<=1)
       topScore = Math.max(topScore, r.score); });
   return (results||[]).filter(function(r){
+    if(r && r.head) return true;   /* service's direct answer, see parse */
     /* Only Tavily's score is a 0-1 relevance figure. SearXNG's is
        an engine-weight sum on its own scale, so thresholds there
        would drop good sources for no reason. */
@@ -5325,6 +5374,55 @@ function webSearchTool(){
     parameters:{type:"object", properties:{query:{type:"string",
       description:"A short, specific public search query."}},
       required:["query"]}}};
+}
+/* Extra-search validation (round 3): the model could spend a
+   credit on "the", "latest news" (no topic in it), a 900-character
+   paste, or the same query with the words reordered / one generic
+   word added -- the exact-match guard saw none of those. A query
+   must be short, name something distinctive, and differ from
+   every query already paid for this reply. */
+function searchQueryTokens(q){
+  var stop = {the:1,a:1,an:1,of:1,to:1,in:1,on:1,for:1,with:1,is:1,are:1,
+    was:1,were:1,what:1,when:1,where:1,who:1,how:1,which:1,after:1,before:1,
+    january:1,february:1,march:1,april:1,may:1,june:1,july:1,august:1,
+    september:1,october:1,november:1,december:1,jan:1,feb:1,mar:1,apr:1,
+    jun:1,jul:1,aug:1,sep:1,sept:1,oct:1,nov:1,dec:1};
+  var seen={}, out=[];
+  String(q||"").toLowerCase().normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g,"")
+    .replace(/[^\p{L}\p{N}.]+/gu," ").split(/\s+/)
+    .forEach(function(w){
+      w=w.replace(/^\.+|\.+$/g,"");
+      if(!w || stop[w] || seen[w] || /^(19|20)\d\d$/.test(w) ||
+         /^\d{1,2}$/.test(w)) return;
+      seen[w]=1; out.push(w);
+    });
+  return out;
+}
+function isNearDuplicateSearchQuery(q, prior){
+  var a = searchQueryTokens(q);
+  if(!a.length) return false;
+  return (prior||[]).some(function(p){
+    var b = searchQueryTokens(p);
+    if(!b.length) return false;
+    var inB={}, inter=0;
+    b.forEach(function(w){ inB[w]=1; });
+    a.forEach(function(w){ if(inB[w]) inter++; });
+    var union = a.length+b.length-inter;
+    if(inter===Math.min(a.length,b.length) &&
+       Math.abs(a.length-b.length)<=1 && Math.min(a.length,b.length)>=2)
+      return true;
+    return Math.min(a.length,b.length)>=3 && union>0 && inter/union>=0.75;
+  });
+}
+function extraSearchQueryProblem(raw, prior){
+  if(typeof raw!=="string") return "empty";
+  if(raw.length>300 || raw.trim().split(/\s+/).length>32) return "long";
+  var q = searchQueryFrom(raw);
+  if(q.length<3 || !/[\p{L}\p{N}]/u.test(q)) return "empty";
+  if(!searchDistinctiveTerms(q).length) return "vague";
+  if(isNearDuplicateSearchQuery(q, prior)) return "duplicate";
+  return "";
 }
 /* Spoken trigger: "search the web for X", "look up X online", …
    Explicit only (0.6.0). "Search my memory", "check this chat" and
@@ -9693,7 +9791,7 @@ if(typeof module!=="undefined" && module.exports){
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
-    buildSearchRequest:buildSearchRequest,dateAwareSearchQuery:dateAwareSearchQuery,isScheduleSearchQuery:isScheduleSearchQuery,sourceDateClass:sourceDateClass,SEARCH_SCHEDULE_MAX_SOURCES:SEARCH_SCHEDULE_MAX_SOURCES,fixWeekdays:fixWeekdays,weekdayAnchors:weekdayAnchors,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,
+    buildSearchRequest:buildSearchRequest,searchFreshnessWindow:searchFreshnessWindow,extraSearchQueryProblem:extraSearchQueryProblem,isNearDuplicateSearchQuery:isNearDuplicateSearchQuery,dateAwareSearchQuery:dateAwareSearchQuery,isScheduleSearchQuery:isScheduleSearchQuery,sourceDateClass:sourceDateClass,SEARCH_SCHEDULE_MAX_SOURCES:SEARCH_SCHEDULE_MAX_SOURCES,fixWeekdays:fixWeekdays,weekdayAnchors:weekdayAnchors,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,
     searchContextText:searchContextText,SEARCH_CONTEXT_TOTAL_MAX:SEARCH_CONTEXT_TOTAL_MAX,providerErrorText:providerErrorText,reasoningDetailsText:reasoningDetailsText,refusalTextOf:refusalTextOf,deltaTextOf:deltaTextOf,validateToolArgs:validateToolArgs,parseSearchTrigger:parseSearchTrigger,normalizeSourceUrl:normalizeSourceUrl,cleanSourceText:cleanSourceText,SEARCH_CONTEXT_MAX:SEARCH_CONTEXT_MAX,
     SEARCH_MAX_SOURCES:SEARCH_MAX_SOURCES,SEARCH_MAX_ROUNDS:SEARCH_MAX_ROUNDS,webSearchTool:webSearchTool,
     filterRelevantSources:filterRelevantSources,citedSourceNumbers:citedSourceNumbers,trimSourcesToCited:trimSourcesToCited,searchDistinctiveTerms:searchDistinctiveTerms,
@@ -9869,7 +9967,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.46";
+var VERSION = "0.99.47";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -11783,7 +11881,7 @@ async function generate(c, opts){
   var searchContextUsed = 0; /* reply-wide budget (batch 4) */
   var searchSnap = route.kind==="service"
     ? searchConfigSnapshot(DB.settings.searchService) : null;
-  var searchedQueries = {};   /* normalized queries already paid for this reply */
+  var searchedQueries = [];   /* queries already paid for this reply */
   /* Plugins are typed-chat only: a permission sheet mid-sentence
      would wreck live talk, and the Plugins screen says so. */
   var toolset = (opts.voice || continuing || phone.shared.length) ? null : buildToolset(pluginsForChat(c));
@@ -11906,7 +12004,7 @@ async function generate(c, opts){
       var results = await runSearchService(query, r=>{ currentReq=r; },
         ()=>stopRequested, searchSnap);
       searchRounds = 1; msg.searches = 1;
-      searchedQueries[query.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()] = 1;
+      searchedQueries.push(query);
       if(results.length){
         serviceSources = results.map(r=>({title:r.title, url:r.url}));
         var firstInfo={};
@@ -11929,7 +12027,7 @@ async function generate(c, opts){
          (0.99.14): it may have spent the credit, and five more
          on top would break the limit the user was promised. */
       searchRounds = 1; msg.searches = 1;
-      searchedQueries[query.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()] = 1;
+      searchedQueries.push(query);
       if(!stopRequested) notes.push("Web search failed ("+(e.message||e)+
         "), so this answer is from the model alone.");
     }
@@ -12210,18 +12308,24 @@ async function generate(c, opts){
         card.tool = SEARCH_SERVICE_NAMES[searchKindAtAsk]||"service";
         var sq = (parsed.ok && typeof parsed.args.query==="string")
           ? searchQueryFrom(parsed.args.query) : "";
+        var sqProblem = parsed.ok
+          ? extraSearchQueryProblem(parsed.args.query, searchedQueries)
+          : "empty";
         card.argsSummary = sq || "unreadable query";
         if(opts.searchOn===undefined && c.search!==true){
           card.state="error";
           modelText="Web search was switched off in this chat, so that search did not run. Answer with the results you already have.";
-        } else if(!sq){
+        } else if(sqProblem==="empty" || sqProblem==="vague"){
           card.state="error";
-          modelText="That web_search call did not run: it needs a short query string. Answer with the results you already have, or call again with a query.";
-        } else if(searchedQueries[sq.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()]){
-          /* The same query again buys the same sources (0.99.2):
-             answer plainly, spend nothing. */
+          modelText="That web_search call did not run: it needs a short query naming the specific thing to verify. Answer with the results you already have, or call again with a query.";
+        } else if(sqProblem==="long"){
           card.state="error";
-          modelText="That exact search already ran for this reply, so it did not run again and no credit was spent. Search with a different, sharper query, or answer with the results you have.";
+          modelText="That web_search call did not run: the query was too long. Call again with a short query of public search terms only, or answer with the results you already have.";
+        } else if(sqProblem==="duplicate"){
+          /* The same search again buys the same sources (0.99.2,
+             near-duplicates round 3): answer plainly, spend nothing. */
+          card.state="error";
+          modelText="That search already ran for this reply, so it did not run again and no credit was spent. Search with a different, sharper query, or answer with the results you have.";
         } else if(!searchSnap ||
                   searchConfigSnapshot(DB.settings.searchService).kind!==searchSnap.kind ||
                   searchConfigSnapshot(DB.settings.searchService).key!==searchSnap.key ||
@@ -12234,7 +12338,7 @@ async function generate(c, opts){
             " searches), so that search did not run and no credit was spent. Answer now with what you have, and say plainly if it was not enough to verify.";
         } else {
           searchRounds++; msg.searches = searchRounds;
-          searchedQueries[sq.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim()] = 1;
+          searchedQueries.push(sq);
           setStatus("Searching the web… ("+searchRounds+" of up to "+
             SEARCH_MAX_ROUNDS+")", "searching");
           save(); refreshLive();

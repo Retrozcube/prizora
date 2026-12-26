@@ -1,5 +1,23 @@
 # Prizora changelog
 
+## 0.99.47 (versionCode 106)
+Search audit round 3: provider request/response edges, chat and
+assistant pill. Freshness is by intent, not keyword alone -- "how
+to update Windows", "current account vs savings" and "how to
+schedule a cron job" no longer earn a week/month window (or
+date-aware schedule terms) that hid the evergreen answer, while
+"breaking" and "live" asks now get the week window they missed.
+Brave: on a fresh ask the news block leads instead of dying past
+the 20-source cap behind 20 web rows, and the same page in both
+blocks merges its date and longer snippet instead of discarding
+one copy. Serper: the answer box and knowledge graph are the
+service's direct answer, so a terse answer is no longer dropped
+by the lexical relevance filter; its date is kept and it merges
+with its organic twin. Extra searches the model chooses are
+validated before a credit is spent: topic-less ("latest news"),
+paste-length, and near-duplicate queries (same words reordered,
+or one generic word added) are refused plainly. 3,229 checks.
+
 ## 0.99.46 (versionCode 105)
 Search audit round 2: query rewrite and relevance edges, chat
 and assistant pill. A year or bare number no longer counts as

@@ -1405,6 +1405,80 @@ public class AssistantDialogTest {
                 + "\"url\":\"https://b.example/2\",\"content\":\"c\"}]}");
         ok(searx.size() == 2 && "Answer".equals(searx.get(0).title),
                 "SearXNG answers lead");
+        // Round 3 provider edges, pill parity with the app.
+        ok("".equals(AssistantSearch.freshnessWindow("how to update Windows"))
+                && "".equals(AssistantSearch.freshnessWindow(
+                        "current account vs savings"))
+                && "".equals(AssistantSearch.freshnessWindow(
+                        "how to schedule a cron job"))
+                && "week".equals(AssistantSearch.freshnessWindow(
+                        "breaking Rovers news"))
+                && "week".equals(AssistantSearch.freshnessWindow(
+                        "Rovers live score"))
+                && "month".equals(AssistantSearch.freshnessWindow(
+                        "next Rovers game")),
+                "pill freshness: intent, not keyword alone");
+        ok("how to schedule a cron job".equals(
+                        AssistantSearch.dateAwareQuery(
+                                "how to schedule a cron job")),
+                "pill: how-to schedule gains no date-aware terms");
+        StringBuilder braveJson = new StringBuilder(
+                "{\"web\":{\"results\":[");
+        for (int i = 0; i < 20; i++) {
+            if (i > 0) braveJson.append(",");
+            braveJson.append("{\"title\":\"Rovers web ").append(i)
+                    .append("\",\"url\":\"https://w").append(i)
+                    .append(".example/x\",\"description\":\"Rovers score\"}");
+        }
+        braveJson.append("]},\"news\":{\"results\":[")
+                .append("{\"title\":\"Rovers win tonight\",")
+                .append("\"url\":\"https://n.example/story\",")
+                .append("\"description\":\"Rovers score final\",")
+                .append("\"age\":\"1 hour ago\"},")
+                .append("{\"title\":\"Rovers web 0\",")
+                .append("\"url\":\"https://w0.example/x\",")
+                .append("\"description\":\"Rovers score final with ")
+                .append("the full recap here\",\"age\":\"2 hours ago\"}]}}");
+        java.util.List<AssistantSearch.Source> braveKept =
+                AssistantSearch.parse("brave", braveJson.toString(),
+                        "Rovers score tonight");
+        AssistantSearch.Source merged = null;
+        int dupCount = 0;
+        for (AssistantSearch.Source src : braveKept) {
+            if ("https://w0.example/x".equals(src.url)) {
+                merged = src;
+                dupCount++;
+            }
+        }
+        ok(!braveKept.isEmpty()
+                && "https://n.example/story".equals(braveKept.get(0).url)
+                && dupCount == 1 && merged != null
+                && "2 hours ago".equals(merged.date)
+                && merged.snippet.contains("full recap"),
+                "pill Brave: news leads fresh asks, duplicates merge");
+        java.util.List<AssistantSearch.Source> serperKept =
+                AssistantSearch.parse("serper",
+                "{\"answerBox\":{\"title\":\"Answer\","
+                + "\"link\":\"https://a.example/ans\","
+                + "\"snippet\":\"42\",\"date\":\"Dec 25, 2026\"},"
+                + "\"organic\":[{\"title\":\"Meaning explained\","
+                + "\"link\":\"https://a.example/ans\","
+                + "\"snippet\":\"The answer is 42, explained at length\"}]}",
+                "meaning of life the universe everything");
+        ok(serperKept.size() == 1
+                && "Dec 25, 2026".equals(serperKept.get(0).date)
+                && serperKept.get(0).snippet.contains("explained at length"),
+                "pill Serper: answer box kept, dated, merged");
+        java.util.List<String> priorQueries = java.util.Arrays.asList(
+                "next Rovers game");
+        ok("vague".equals(AssistantSearch.extraQueryProblem("the", priorQueries))
+                && "vague".equals(AssistantSearch.extraQueryProblem(
+                        "latest news", priorQueries))
+                && "duplicate".equals(AssistantSearch.extraQueryProblem(
+                        "Rovers next game date", priorQueries))
+                && "".equals(AssistantSearch.extraQueryProblem(
+                        "Rovers injury update", priorQueries)),
+                "pill extra search: junk/vague/duplicate rejected, sharp passes");
         ok(AssistantSearch.parse("tavily",
                 "{\"results\":[{\"title\":\"Catalog of goods\","
                 + "\"url\":\"https://a.example/1\","

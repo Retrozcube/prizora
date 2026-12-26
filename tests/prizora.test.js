@@ -528,6 +528,75 @@ eq(P.webSearchTool().function.name,"web_search","the client search tool is web_s
 }
 ok(/conflict/.test(P.webSearchTool().function.description),
    "the tool says when another search is worth it");
+/* Round 3 provider edges: freshness intent, Brave news merge,
+   Serper answer-box head rows, extra-search validation. */
+{
+  const F=P.searchFreshnessWindow;
+  eq([F("how to update Windows"),F("current account vs savings"),
+      F("history of the news"),F("how to schedule a cron job"),
+      F("meaning of current"),F("Rovers history documentary")],
+     ["","","","","",""],
+     "freshness: how-to/history/ambiguous keywords earn no window");
+  eq([F("breaking Rovers news"),F("Rovers live score"),
+      F("latest Rovers score today"),F("GTX 1080 price"),
+      F("guard injury update"),F("weather forecast Portland")],
+     ["week","week","week","week","week","week"],
+     "freshness: explicit recency and live-data asks get the week");
+  eq(F("next Rovers game"),"month","freshness: fixtures get the month");
+  ok(!/freshness|time_range|tbs/.test(
+       P.buildSearchRequest({kind:"brave",apiKey:"k"},"how to update Windows").url) &&
+     !/time_range/.test(JSON.parse(P.buildSearchRequest(
+       {kind:"tavily",apiKey:"k"},"how to schedule a cron job").body).query) &&
+     P.dateAwareSearchQuery("how to schedule a cron job")==="how to schedule a cron job",
+     "how-to schedule: no date-aware terms, no freshness window");
+  /* Brave: 20 web rows must not bury the news block on a fresh ask;
+     the same page in both blocks merges date + longer snippet. */
+  const web=Array.from({length:20},(_,i)=>({title:"Rovers web "+i,
+    url:"https://w"+i+".example/x",description:"Rovers score"}));
+  const brave=P.parseSearchResults("brave",{web:{results:web},
+    news:{results:[{title:"Rovers win tonight",url:"https://n.example/story",
+      description:"Rovers score final",age:"1 hour ago"},
+      {title:"Rovers web 0",url:"https://w0.example/x",
+       description:"Rovers score final with the full recap here",
+       age:"2 hours ago"}]}},"Rovers score tonight");
+  eq(brave[0].url,"https://n.example/story",
+     "Brave fresh ask: news leads instead of dying past the cap");
+  const merged=brave.find(r=>r.url==="https://w0.example/x");
+  ok(merged && merged.date==="2 hours ago" && /full recap/.test(merged.snippet),
+     "Brave web+news duplicate merges date and longer snippet");
+  eq(brave.filter(r=>r.url==="https://w0.example/x").length,1,
+     "Brave duplicate page appears once");
+  /* Serper: terse direct answer survives the lexical filter;
+     answer+organic duplicate merges; date kept. */
+  const serper=P.parseSearchResults("serper",{
+    answerBox:{title:"Answer",link:"https://a.example/ans",
+      snippet:"42",date:"Dec 25, 2026"},
+    organic:[{title:"Meaning of everything explained",
+      link:"https://a.example/ans",snippet:"The answer is 42, explained at length"},
+      {title:"Space game sequel",link:"https://b.example/2",snippet:"fans"}]},
+    "meaning of life the universe everything");
+  ok(serper.length>=1 && serper[0].url==="https://a.example/ans" &&
+     serper[0].date==="Dec 25, 2026" && /explained at length/.test(serper[0].snippet),
+     "Serper answer box kept, dated, merged with its organic twin");
+  /* Extra-search validation. */
+  const V=P.extraSearchQueryProblem;
+  eq([V("the",[]),V("?",[]),V("",[]),V(null,[]),V(42,[])],
+     ["vague","empty","empty","empty","empty"],
+     "extra search: empty/junk queries never spend a credit");
+  eq([V("latest news",[]),V("weather forecast",[]),V("what is it",[])],
+     ["vague","vague","vague"],
+     "extra search: topic-less queries rejected");
+  eq(V("word ".repeat(80),[]),"long","extra search: paste-length query rejected");
+  eq([V("Rovers next game date",["next Rovers game"]),
+      V("game Rovers next",["next Rovers game"]),
+      V("Rovers schedule upcoming December 2026",["Rovers schedule"])],
+     ["duplicate","duplicate","duplicate"],
+     "extra search: reordered/padded repeats are duplicates");
+  eq([V("Rovers injury update",["next Rovers game"]),
+      V("guard calf timeline",["guard calf blood clot return"]),
+      V("GTX 1080 price",["next Rovers game"])],
+     ["","",""],"extra search: genuinely sharper queries pass");
+}
 /* Tavily usage display (0.11.6) */
 {
   const u=P.parseTavilyUsage({key:{usage:8},account:{current_plan:"Researcher",plan_usage:8,plan_limit:1000,paygo_usage:0}});
@@ -4224,8 +4293,8 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
       if(req.url.includes("api.tavily.com")){
         tavily++;
         return {status:200,chunks:[JSON.stringify({results:[
-          {title:"Story "+tavily,url:"https://example.com/"+tavily,
-           content:"fact "+tavily}]})]};
+          {title:"Rovers verification story "+tavily,url:"https://example.com/"+tavily,
+           content:"Rovers verification fact "+tavily}]})]};
       }
       const last=req.body.messages[req.body.messages.length-1];
       if(last.role==="tool" && /search limit/.test(last.content||""))
@@ -4234,7 +4303,7 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
         return answer("Verified with a second search.");
       if(!req.body.tools || !req.body.tools.some(t=>t.function.name==="web_search"))
         return answer("No search tool offered.");
-      return asks([{name:"web_search",args:{query:"sharper query "+(++asksN)}}]);
+      return asks([{name:"web_search",args:{query:"Rovers topic"+(++asksN)+" verification"}}]);
     });
     await M.send("what is the latest score?");
     await M.waitFor(()=>/second search/.test(M.last().content||"") &&
@@ -4265,7 +4334,7 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
        "credit count includes every extra round (2+5+2)");
     const toolCtx=M.modelReqs().map(r=>r.body.messages)
       .flat().filter(m=>m.role==="tool").map(m=>m.content).join("\n");
-    ok(/2\. Story 2/.test(toolCtx),
+    ok(/2\. Rovers verification story 2/.test(toolCtx),
        "extra-round sources numbered to match the sources list");
   }
 
@@ -5185,8 +5254,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="105"/.test(manifest) && /versionName="0\.99\.46"/.test(manifest),
-     "0.99.46, versionCode 105");
+  ok(/versionCode="106"/.test(manifest) && /versionName="0\.99\.47"/.test(manifest),
+     "0.99.47, versionCode 106");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
