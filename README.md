@@ -363,7 +363,7 @@ download address and APK version are cross-checked before installation.
 Android always asks you to confirm an install, and it only accepts updates
 signed with the same key as the app you already have.
 
-Requires Android 8.0 (API 26) or newer. The whole app is under a megabyte.
+Requires Android 8.0 (API 26) or newer. The whole app is about three quarters of a megabyte.
 
 ## Bring your own model
 

@@ -1994,7 +1994,11 @@ function migrateDB(d){
   Object.keys(d.settings.phoneAccess).forEach(function(k){
     /* Only the kinds that exist: an imported extra switch is not
        a permission Prizora can honour or show. */
-    if(!(k in def.phoneAccess)) delete d.settings.phoneAccess[k];
+    /* hasOwnProperty, not `in` (batch 10): "constructor" and
+       "toString" are `in` every object through the prototype, so
+       an imported switch with either name survived the drop. */
+    if(!Object.prototype.hasOwnProperty.call(def.phoneAccess,k))
+      delete d.settings.phoneAccess[k];
     else d.settings.phoneAccess[k] = d.settings.phoneAccess[k]===true;
   });
   ["contextLimits","modelContexts"].forEach(function(k){
@@ -8060,7 +8064,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.23";
+var VERSION = "0.99.24";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},

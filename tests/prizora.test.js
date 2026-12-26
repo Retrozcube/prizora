@@ -4,11 +4,50 @@
    minimal DOM with a simulated native bridge (speech/TTS/camera/HTTP). */
 const fs = require("fs"), path = require("path"), vm = require("vm"), assert = require("assert");
 const html = fs.readFileSync(path.join(__dirname, "../assets/index.html"), "utf8");
+/* Exactly one script block (batch 10): the extraction below is
+   greedy, so a second <script> would silently concatenate into
+   the code under test instead of failing loudly. */
+assert.strictEqual((html.match(/^<script>$/gm)||[]).length, 1,
+  "index.html has exactly one script block");
 const script = html.match(/<script>\n([\s\S]*)\n<\/script>/)[1];
 let n = 0;
 function ok(cond, name){ assert(cond, name); n++; console.log("  ok - " + name); }
-function eq(a, b, name){ assert.strictEqual(JSON.stringify(a), JSON.stringify(b), name + ` (${JSON.stringify(a)} !== ${JSON.stringify(b)})`); n++; console.log("  ok - " + name); }
+/* A real deep equal, not JSON.stringify (batch 10): the JSON
+   form called NaN equal to null, dropped undefined fields, and
+   made key order matter -- three ways a check could pass on a
+   wrong value or fail on a right one. Hand-rolled because
+   assert.deepStrictEqual also compares prototypes, and values
+   from the vm context carry that realm's Array/Object. */
+function deepEq(a, b){
+  if(a===b) return true;
+  if(typeof a==="number" && typeof b==="number" && isNaN(a) && isNaN(b))
+    return true;
+  if(!a || !b || typeof a!=="object" || typeof b!=="object") return false;
+  if(Array.isArray(a) !== Array.isArray(b)) return false;
+  if(a instanceof Date || b instanceof Date)
+    return a instanceof Date && b instanceof Date && +a===+b;
+  const ka=Object.keys(a), kb=Object.keys(b);
+  if(ka.length!==kb.length) return false;
+  return ka.every(k=>Object.prototype.hasOwnProperty.call(b,k)
+                      && deepEq(a[k], b[k]));
+}
+function eq(a, b, name){
+  if(!deepEq(a,b)){
+    let shown; try{ shown=JSON.stringify(a)+" !== "+JSON.stringify(b); }
+    catch(e){ shown=String(a)+" !== "+String(b); }
+    assert.fail(name + " (" + shown + ")");
+  }
+  n++; console.log("  ok - " + name); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* No silent early exit, no infinite hang (batch 10): if a check
+   ever awaits a promise nothing resolves and no timer is left,
+   node would exit 0 mid-suite and a release would ship on a
+   half-run suite. This ref'd interval keeps the process alive
+   until the end, and the watchdog fails it plainly instead.
+   Ten minutes is far beyond the suite's normal couple. */
+const watchdog = setInterval(()=>{}, 1000);
+setTimeout(()=>{ console.error("\nFAILED: suite watchdog (10 minutes)");
+  process.exit(1); }, 10*60*1000).unref();
 const b64 = s => Buffer.from(String(s), "utf8").toString("base64");
 
 /* ---------- minimal DOM ---------- */
@@ -3540,7 +3579,7 @@ console.log("0.5.2 pure: bound allowances, schemas, scanner, sessions, preview")
   try{
     cp.execFileSync(javac,["-version"],{stdio:"pipe"});
     const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-jtest-"));
-    cp.execFileSync(javac,["-d",out,
+    cp.execFileSync(javac,["-encoding","UTF-8","-d",out,
       path.join(__dirname,"../src/com/retrozcube/prizora/HttpRedirects.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/HttpRedirectsTest.java")],
       {stdio:"pipe"});
@@ -3548,8 +3587,9 @@ console.log("0.5.2 pure: bound allowances, schemas, scanner, sessions, preview")
       "com.retrozcube.prizora.HttpRedirectsTest"],{encoding:"utf8"});
     console.log(said.trimEnd());
     n += +said.match(/HttpRedirects: (\d+) checks/)[1];
+    fs.rmSync(out,{recursive:true,force:true});
   }catch(e){
-    if(e.code==="ENOENT") console.log("  skip - no JDK here, native redirect tests not run");
+    if(e.code==="ENOENT" && !fs.existsSync(path.join(__dirname,"../toolchain/jdk"))) console.log("  skip - no JDK here, native redirect tests not run");
     else throw e;
   }
 }
@@ -4734,7 +4774,7 @@ console.log("0.7.0 pure: attachments, caps, untrusted files, share text");
   try{
     cp.execFileSync(javac,["-version"],{stdio:"pipe"});
     const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-ftest-"));
-    cp.execFileSync(javac,["-d",out,
+    cp.execFileSync(javac,["-encoding","UTF-8","-d",out,
       path.join(__dirname,"../src/com/retrozcube/prizora/PdfText.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/FileExtract.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/FileExtractTest.java")],
@@ -4743,8 +4783,9 @@ console.log("0.7.0 pure: attachments, caps, untrusted files, share text");
       "com.retrozcube.prizora.FileExtractTest"],{encoding:"utf8"});
     console.log(said.trimEnd());
     n += +said.match(/FileExtract: (\d+) checks/)[1];
+    fs.rmSync(out,{recursive:true,force:true});
   }catch(e){
-    if(e.code==="ENOENT") console.log("  skip - no JDK here, native file tests not run");
+    if(e.code==="ENOENT" && !fs.existsSync(path.join(__dirname,"../toolchain/jdk"))) console.log("  skip - no JDK here, native file tests not run");
     else throw e;
   }
 
@@ -4826,8 +4867,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="82"/.test(manifest) && /versionName="0\.99\.23"/.test(manifest),
-     "0.99.23, versionCode 82");
+  ok(/versionCode="83"/.test(manifest) && /versionName="0\.99\.24"/.test(manifest),
+     "0.99.24, versionCode 83");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -4952,7 +4993,7 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
   try{
     cp.execFileSync(javac,["-version"],{stdio:"pipe"});
     const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-atest-"));
-    cp.execFileSync(javac,["-d",out,
+    cp.execFileSync(javac,["-encoding","UTF-8","-d",out,
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantHandoff.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/AssistantHandoffTest.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/PillLayout.java"),
@@ -4992,8 +5033,9 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
       "com.retrozcube.prizora.VoiceServerTest"],{encoding:"utf8"});
     console.log(voiceSrv.trimEnd());
     n += +voiceSrv.match(/VoiceServer: (\d+) checks/)[1];
+    fs.rmSync(out,{recursive:true,force:true});
   }catch(e){
-    if(e.code==="ENOENT") console.log("  skip - no JDK here, handoff tests not run");
+    if(e.code==="ENOENT" && !fs.existsSync(path.join(__dirname,"../toolchain/jdk"))) console.log("  skip - no JDK here, handoff tests not run");
     else throw e;
   }
 }
@@ -6575,7 +6617,7 @@ console.log("PDF export (0.11.9)");
   try{
     cp.execFileSync(javac,["-version"],{stdio:"pipe"});
     const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-ptest-"));
-    cp.execFileSync(javac,["-d",out,
+    cp.execFileSync(javac,["-encoding","UTF-8","-d",out,
       path.join(__dirname,"../src/com/retrozcube/prizora/PdfExportCore.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/PdfExportTest.java")],
       {stdio:"pipe"});
@@ -6583,8 +6625,9 @@ console.log("PDF export (0.11.9)");
       "com.retrozcube.prizora.PdfExportTest"],{encoding:"utf8"});
     console.log(said.trimEnd());
     n += +said.match(/PdfExport: (\d+) checks/)[1];
+    fs.rmSync(out,{recursive:true,force:true});
   }catch(e){
-    if(e.code==="ENOENT") console.log("  skip - no JDK here, PDF tests not run");
+    if(e.code==="ENOENT" && !fs.existsSync(path.join(__dirname,"../toolchain/jdk"))) console.log("  skip - no JDK here, PDF tests not run");
     else throw e;
   }
 }
@@ -6637,7 +6680,7 @@ console.log("Word + spreadsheet export (0.11.12)");
   try{
     cp.execFileSync(javac,["-version"],{stdio:"pipe"});
     const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-otest-"));
-    cp.execFileSync(javac,["-d",out,
+    cp.execFileSync(javac,["-encoding","UTF-8","-d",out,
       path.join(__dirname,"../src/com/retrozcube/prizora/PdfExportCore.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/OfficeExportCore.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/OfficeExportTest.java")],
@@ -6646,8 +6689,9 @@ console.log("Word + spreadsheet export (0.11.12)");
       "com.retrozcube.prizora.OfficeExportTest"],{encoding:"utf8"});
     console.log(said.trimEnd());
     n += +said.match(/OfficeExport: (\d+) checks/)[1];
+    fs.rmSync(out,{recursive:true,force:true});
   }catch(e){
-    if(e.code==="ENOENT") console.log("  skip - no JDK here, Office tests not run");
+    if(e.code==="ENOENT" && !fs.existsSync(path.join(__dirname,"../toolchain/jdk"))) console.log("  skip - no JDK here, Office tests not run");
     else throw e;
   }
 }
@@ -6697,7 +6741,7 @@ console.log("app actions (0.11.13)");
   try{
     cp.execFileSync(javac,["-version"],{stdio:"pipe"});
     const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-atest-"));
-    cp.execFileSync(javac,["-d",out,
+    cp.execFileSync(javac,["-encoding","UTF-8","-d",out,
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantJson.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/AppActionCore.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/AppActionTest.java")],
@@ -6706,8 +6750,9 @@ console.log("app actions (0.11.13)");
       "com.retrozcube.prizora.AppActionTest"],{encoding:"utf8"});
     console.log(said.trimEnd());
     n += +said.match(/AppAction: (\d+) checks/)[1];
+    fs.rmSync(out,{recursive:true,force:true});
   }catch(e){
-    if(e.code==="ENOENT") console.log("  skip - no JDK here, app action tests not run");
+    if(e.code==="ENOENT" && !fs.existsSync(path.join(__dirname,"../toolchain/jdk"))) console.log("  skip - no JDK here, app action tests not run");
     else throw e;
   }
 }
@@ -6769,7 +6814,7 @@ console.log("phone access (0.11.14)");
   try{
     cp.execFileSync(javac,["-version"],{stdio:"pipe"});
     const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-ptest-"));
-    cp.execFileSync(javac,["-d",out,
+    cp.execFileSync(javac,["-encoding","UTF-8","-d",out,
       path.join(__dirname,"../src/com/retrozcube/prizora/AssistantJson.java"),
       path.join(__dirname,"../src/com/retrozcube/prizora/PhoneAccessCore.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/PhoneAccessTest.java")],
@@ -6778,8 +6823,9 @@ console.log("phone access (0.11.14)");
       "com.retrozcube.prizora.PhoneAccessTest"],{encoding:"utf8"});
     console.log(said.trimEnd());
     n += +said.match(/PhoneAccess: (\d+) checks/)[1];
+    fs.rmSync(out,{recursive:true,force:true});
   }catch(e){
-    if(e.code==="ENOENT") console.log("  skip - no JDK here, phone access tests not run");
+    if(e.code==="ENOENT" && !fs.existsSync(path.join(__dirname,"../toolchain/jdk"))) console.log("  skip - no JDK here, phone access tests not run");
     else throw e;
   }
 }
@@ -7029,7 +7075,10 @@ console.log("Deep audit round 2 settings regressions");
      "update install resume expires and cancel suppresses auto-install");
   ok(/settingsSectionScroll/.test(html),"settings scroll/focus preserved across re-render");
   const main2=require("fs").readFileSync("src/com/retrozcube/prizora/MainActivity.java","utf8");
-  ok(/emitNative queues until JS is ready/.test(main2),
+  /* Batch 10: this used to pin the comment claiming emitNative
+     queues -- it never did. Pin the queued call itself. */
+  ok(/deliverIncoming\("incoming", "assistant-sync"/.test(main2)
+     && /deliverIncoming\("phone", "resume"/.test(main2),
      "resume events queue until JS ready instead of dropping");
 }
 
@@ -7572,7 +7621,7 @@ console.log("batch 2 exports/imports (0.99.15)");
   try{
     cp.execFileSync(javac,["-version"],{stdio:"pipe"});
     const out=fs.mkdtempSync(path.join(os.tmpdir(),"prizora-htest-"));
-    cp.execFileSync(javac,["-d",out,
+    cp.execFileSync(javac,["-encoding","UTF-8","-d",out,
       path.join(__dirname,"../src/com/retrozcube/prizora/HostGuard.java"),
       path.join(__dirname,"java/com/retrozcube/prizora/HostGuardTest.java")],
       {stdio:"pipe"});
@@ -7580,8 +7629,9 @@ console.log("batch 2 exports/imports (0.99.15)");
       "com.retrozcube.prizora.HostGuardTest"],{encoding:"utf8"});
     console.log(said.trimEnd());
     n += +said.match(/HostGuard: (\d+) checks/)[1];
+    fs.rmSync(out,{recursive:true,force:true});
   }catch(e){
-    if(e.code==="ENOENT") console.log("  skip - no JDK here, host guard tests not run");
+    if(e.code==="ENOENT" && !fs.existsSync(path.join(__dirname,"../toolchain/jdk"))) console.log("  skip - no JDK here, host guard tests not run");
     else throw e;
   }
 }
@@ -7651,7 +7701,7 @@ console.log("batch 3 pill/permissions/voice (0.99.16)");
   ok(/looksLikeOtp/.test(listener)
      && /onListenerConnected/.test(listener)
      && /getActiveNotifications/.test(listener)
-     && /cachedStamp/.test(phone),
+     && /KindsCache/.test(phone),
      "M2: OTP skipped, enabled cached, shade captured on connect");
   // M3: negation + pasted text, JS mirror of the Java corpus.
   for(const q of ["I don't want you to read my texts",
@@ -8562,7 +8612,7 @@ console.log("batch 9: docs/copy honesty, catalogs, brands, context, defaults");
   const changelog=fs.readFileSync(path.join(__dirname,"../CHANGELOG.md"),"utf8");
   const manifest9=fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
   ok(!/never leave your phone|half a megabyte|has no\n  calendar/.test(readme) &&
-     /stored on your phone/.test(readme) && /under a megabyte/.test(readme),
+     /stored on your phone/.test(readme) && /three quarters of a megabyte/.test(readme),
      "batch9: README copy matches the app");
   ok(!/Keys and chats stay on this device|live only on this device/.test(html) &&
      /stored only on this device/.test(html),
@@ -8578,5 +8628,50 @@ console.log("batch 9: docs/copy honesty, catalogs, brands, context, defaults");
      "batch9: calendar example is a placeholder, not a real date");
 }
 
+console.log("batch 10 concurrency, regression, build, manifest");
+{
+  /* Prototype-named switches (batch 9 regression): `in` let
+     "constructor"/"toString" survive the unknown-switch drop. */
+  const mig=P.migrateDB({connections:[],chats:[],settings:{phoneAccess:
+    {constructor:true,toString:true,hasOwnProperty:true,sms:true}}});
+  ok(!Object.prototype.hasOwnProperty.call(mig.settings.phoneAccess,"constructor")
+     && !Object.prototype.hasOwnProperty.call(mig.settings.phoneAccess,"toString")
+     && mig.settings.phoneAccess.sms===true,
+     "batch10: prototype-named phone-access switches are dropped");
+  /* eq itself: NaN is not null, undefined fields are real. */
+  let eqThrew=false;
+  try{ eq(NaN,null,"batch10: eq must not pass NaN as null"); }
+  catch(e){ eqThrew=true; }
+  ok(eqThrew,"batch10: eq distinguishes NaN from null");
+  const manifest10=fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
+  ok(!/android:name="android.permission.ACCESS_NETWORK_STATE"/.test(manifest10),
+     "batch10: unused ACCESS_NETWORK_STATE is gone");
+  ok(!fs.existsSync(path.join(__dirname,"../res/mipmap-xxxhdpi/ic_launcher.png"))
+     && fs.existsSync(path.join(__dirname,"../res/mipmap-anydpi-v26/ic_launcher.xml")),
+     "batch10: adaptive icon only, no dead legacy launcher PNGs");
+  const buildSh10=fs.readFileSync(path.join(__dirname,"../build.sh"),"utf8");
+  ok(/SOURCE_DATE_EPOCH/.test(buildSh10)
+     && /--v1-signing-enabled false/.test(buildSh10)
+     && /-encoding UTF-8/.test(buildSh10)
+     && /LC_ALL=C sort/.test(buildSh10),
+     "batch10: build is pinned for reproducibility");
+  const releaseSh10=fs.readFileSync(path.join(__dirname,"../release.sh"),"utf8");
+  ok(/--cached --others --exclude-standard/.test(releaseSh10),
+     "batch10: privacy scan covers untracked files git add -A would commit");
+  const storeJava=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantStore.java"),"utf8");
+  const phoneJava=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PhoneAccess.java"),"utf8");
+  const main10=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+  ok(/static final Object WRITE_LOCK/.test(storeJava)
+     && /DENY_LOCK/.test(phoneJava) && /LOCATION_LOCK/.test(phoneJava)
+     && /AssistantStore\.WRITE_LOCK/.test(main10),
+     "batch10: shared write, deny-list and location locks exist");
+  ok(/if \(!exportInFlight\)/.test(main10),
+     "batch10: export finish is exactly-once");
+}
+
+clearInterval(watchdog);
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

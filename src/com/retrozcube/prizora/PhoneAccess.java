@@ -171,8 +171,19 @@ final class PhoneAccess {
        and each ask re-read and re-parsed the whole core. The
        deny list below is never cached -- turning a switch off
        must stop sharing at once, stamp or no stamp. */
-    private static volatile List<String> cachedKinds;
-    private static volatile String cachedStamp;
+    /* Stamp and kinds travel as one holder (batch 10): two
+       separate volatiles could be read torn -- kinds from one
+       save paired with the stamp of another -- by the listener,
+       pill and bridge threads asking at once. */
+    private static final class KindsCache {
+        final String stamp;
+        final List<String> kinds;
+        KindsCache(String stamp, List<String> kinds) {
+            this.stamp = stamp;
+            this.kinds = kinds;
+        }
+    }
+    private static volatile KindsCache kindsCache;
 
     static List<String> enabledKinds(Context context) {
         List<String> kinds;
@@ -182,16 +193,17 @@ final class PhoneAccess {
             File bakFile = new File(dir, "core.json.bak");
             String stamp = coreFile.lastModified() + ":" + coreFile.length()
                     + ":" + bakFile.lastModified() + ":" + bakFile.length();
-            kinds = cachedKinds;
-            if (kinds == null || !stamp.equals(cachedStamp)) {
+            KindsCache cached = kindsCache;
+            if (cached == null || !stamp.equals(cached.stamp)) {
                 AssistantStore store =
                         new AssistantStore(context.getFilesDir());
                 Map<String, Object> core = store.coreMap();
                 kinds = core == null ? new ArrayList<String>()
                         : PhoneAccessCore.enabledKinds(
                                 AssistantJson.object(core.get("settings")));
-                cachedKinds = kinds;
-                cachedStamp = stamp;
+                kindsCache = new KindsCache(stamp, kinds);
+            } else {
+                kinds = cached.kinds;
             }
         } catch (Exception e) {
             kinds = new ArrayList<String>();
@@ -233,9 +245,16 @@ final class PhoneAccess {
         }
     }
 
+    /* Deny/allow are read-modify-write on one preference set
+       (batch 10): two switches flipped at once from different
+       threads could each read the old set and one no was lost.
+       One lock, so a recorded no is never overwritten away. */
+    private static final Object DENY_LOCK = new Object();
+
     /** Record a no. True only when it is durably recorded. */
     static boolean deny(Context context, String kind) {
         if (kind == null) return false;
+      synchronized (DENY_LOCK) {
         try {
             java.util.Set<String> kinds = deniedKinds(context);
             kinds.add(kind);
@@ -251,11 +270,13 @@ final class PhoneAccess {
         } catch (Exception e) {
             return false;
         }
+      }
     }
 
     /** Clear a no, only after a verified saved yes. */
     static boolean allow(Context context, String kind) {
         if (kind == null) return false;
+      synchronized (DENY_LOCK) {
         try {
             java.util.Set<String> kinds = deniedKinds(context);
             kinds.remove(kind);
@@ -264,6 +285,7 @@ final class PhoneAccess {
         } catch (Exception e) {
             return false;
         }
+      }
     }
 
     static boolean enabled(Context context, String kind) {
@@ -600,8 +622,16 @@ final class PhoneAccess {
         return fine && gps ? LocationManager.GPS_PROVIDER : null;
     }
 
+    /* Warming state transitions under one lock (batch 10): the
+       warming check-then-set raced, so two asks could stack
+       listeners, and a warm that had passed its switch check
+       could register a listener after switch-off cleared it --
+       location updates running for a switch that is off. */
+    private static final Object LOCATION_LOCK = new Object();
+
     /** Switch off means forget the fix and stop warming. */
     static void clearLocation() {
+      synchronized (LOCATION_LOCK) {
         lastFix = null;
         warmGeneration++;
         warming = false;
@@ -612,11 +642,18 @@ final class PhoneAccess {
         } catch (Exception ignored) { }
         warmListener = null;
         warmManager = null;
+      }
     }
 
     /** Ask for one fix in the background, for the next question.
      *  Single-flight: repeated asks must not stack listeners. */
     static void warmLocation(final Context context) {
+      synchronized (LOCATION_LOCK) {
+        warmLocationLocked(context);
+      }
+    }
+
+    private static void warmLocationLocked(final Context context) {
         /* The toggle, not only the Android grant (audit 0.99.16):
            warming kept a fresh fix ready for a switch that was
            off, and the next read could use it. */
@@ -631,6 +668,7 @@ final class PhoneAccess {
                     .getSystemService(Context.LOCATION_SERVICE);
             LocationListener listener = new LocationListener() {
                 @Override public void onLocationChanged(Location l) {
+                  synchronized (LOCATION_LOCK) {
                     /* A fix landing after switch-off is dropped. */
                     if (generation == warmGeneration
                             && enabled(context, "location")) {
@@ -639,6 +677,7 @@ final class PhoneAccess {
                     if (generation == warmGeneration) {
                         warming = false;
                     }
+                  }
                     try { lm.removeUpdates(this); } catch (Exception ignored) { }
                 }
                 @Override public void onStatusChanged(String p, int s,
@@ -662,8 +701,10 @@ final class PhoneAccess {
             new Handler(Looper.getMainLooper()).postDelayed(
                     new Runnable() {
                         @Override public void run() {
-                            if (generation == warmGeneration) {
-                                warming = false;
+                            synchronized (LOCATION_LOCK) {
+                                if (generation == warmGeneration) {
+                                    warming = false;
+                                }
                             }
                             try { lm.removeUpdates(listener); }
                             catch (Exception ignored) { }

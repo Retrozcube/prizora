@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Prizora prism icon: amber beam in, glass prism, spectrum out.
 
-Drawn at 2048px and downscaled for clean anti-aliasing. Produces legacy
-mipmap icons (full-bleed dark background), adaptive-icon foregrounds
-(transparent, art inside the safe zone) and icon-512.png.
+Drawn at 2048px and downscaled for clean anti-aliasing. Produces
+adaptive-icon foregrounds (transparent, art inside the safe zone)
+and icon-512.png. No legacy mipmap icons (batch 10): minSdk is 26,
+where the adaptive icon always wins, so the legacy PNGs were
+70 KB of APK nothing could ever display.
 """
 import os
 from PIL import Image, ImageDraw, ImageFilter
@@ -121,10 +123,9 @@ def main():
     # adaptive foreground: keep the prism inside the ~66% safe zone
     fg = art(0.72)
 
-    densities = {"mdpi": (48, 108), "hdpi": (72, 162), "xhdpi": (96, 216),
-                 "xxhdpi": (144, 324), "xxxhdpi": (192, 432)}
-    for name, (legacy, fore) in densities.items():
-        save(full, os.path.join(ROOT, f"res/mipmap-{name}/ic_launcher.png"), legacy)
+    densities = {"mdpi": 108, "hdpi": 162, "xhdpi": 216,
+                 "xxhdpi": 324, "xxxhdpi": 432}
+    for name, fore in densities.items():
         save(fg, os.path.join(ROOT, f"res/mipmap-{name}/ic_launcher_foreground.png"), fore)
     save(full, os.path.join(ROOT, "icon-512.png"), 512)
 

@@ -664,12 +664,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // emitNative queues until JS is ready, so a resume that
-        // lands during page load is replayed, never dropped.
-        emitNative("incoming", "assistant-sync", new JSONObject());
+        // Through the incoming queue (batch 10): emitNative alone
+        // does not queue, so a resume landing during page load was
+        // evaluated into a page with no handler yet and lost --
+        // the comment here claimed otherwise. Queued, it replays
+        // once JS is ready, in order with any share.
+        deliverIncoming("incoming", "assistant-sync", new JSONObject());
         // Back from an Android special-access screen (0.11.14):
         // the Permissions tab re-reads reality.
-        emitNative("phone", "resume", new JSONObject());
+        deliverIncoming("phone", "resume", new JSONObject());
     }
 
     /** UI thread. One kind, from its Permissions switch turning on. */
@@ -749,13 +752,18 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    /* Always post, never runOnUiThread (batch 10): that runs
+       immediately on the UI thread, so a UI-thread event could
+       overtake a background event already queued ahead of it --
+       a resume sync landing before the share it followed. One
+       FIFO queue for every bridge event keeps their order. */
     /** Deliver one bridge event to JS on the UI thread. */
     private void emit(final String id, final String type, final String payload) {
         final String safeId = id == null ? "" : id.replaceAll("[^A-Za-z0-9_\\-]", "");
         final String b64 = Base64.encodeToString(
                 (payload == null ? "" : payload).getBytes(Charset.forName("UTF-8")),
                 Base64.NO_WRAP);
-        runOnUiThread(new Runnable() {
+        mainHandler.post(new Runnable() {
             @Override
             public void run() {
                 if (webView != null) {
@@ -774,7 +782,7 @@ public class MainActivity extends Activity {
                 (payload == null ? "{}" : payload.toString())
                         .getBytes(Charset.forName("UTF-8")),
                 Base64.NO_WRAP);
-        runOnUiThread(new Runnable() {
+        mainHandler.post(new Runnable() {
             @Override
             public void run() {
                 if (webView != null) {
@@ -1763,6 +1771,8 @@ public class MainActivity extends Activity {
         }
         pendingSaveName = safeSaveName(filename, "prizora.txt");
         pendingSaveText = orEmpty(text);
+        pendingSaveBytes = null;
+        pendingSaveIsExport = false;
         savePending = true;
 
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -1921,6 +1931,14 @@ public class MainActivity extends Activity {
     private void finishExport(String type, JSONObject payload) {
         String exportId;
         synchronized (this) {
+            /* Exactly once (batch 10): a stale preview result
+               after a recreate, or any second terminal call, used
+               to emit anyway -- and if the next export had already
+               begun, it stole that flight's id and released its
+               guard early. No flight, no event. */
+            if (!exportInFlight) {
+                return;
+            }
             exportId = exportFlightId;
             exportInFlight = false;
             exportFlightId = null;
@@ -2635,10 +2653,15 @@ public class MainActivity extends Activity {
 
     private boolean downloadUpdateNative(final String url,
             final String expectedSizeText, final String expectedVersion) {
-        if (!updateDownloading.compareAndSet(false, true)) {
-            return false; // ack (batch 4): JS must not wait for ever
+        /* Claim and clear-cancel under one lock (batch 10): a
+           cancel landing between the claim and the clear was
+           overwritten and the download ran on. */
+        synchronized (updateDownloading) {
+            if (!updateDownloading.compareAndSet(false, true)) {
+                return false; // ack (batch 4): JS must not wait for ever
+            }
+            updateCancelRequested.set(false);
         }
-        updateCancelRequested.set(false);
         updateExpectedVersion = normalizedVersion(expectedVersion);
         Thread thread = new Thread(new Runnable() {
             @Override
@@ -2657,7 +2680,9 @@ public class MainActivity extends Activity {
     }
 
     private void cancelUpdateDownloadNative() {
-        updateCancelRequested.set(true);
+        synchronized (updateDownloading) {
+            updateCancelRequested.set(true);
+        }
         HttpURLConnection conn = updateConnection;
         if (conn != null) {
             try { conn.disconnect(); } catch (Exception ignored) { }
@@ -2750,6 +2775,16 @@ public class MainActivity extends Activity {
             for (int hop = 0; hop <= 5; hop++) {
                 conn = (HttpURLConnection) url.openConnection();
                 updateConnection = conn;
+                if (updateCancelRequested.get()) {
+                    // Cancelled before the connection existed for
+                    // cancel to disconnect: do not connect at all
+                    // and sit out the read timeout (batch 10).
+                    conn.disconnect();
+                    conn = null;
+                    updateConnection = null;
+                    emitUpdateError("Download cancelled.", true);
+                    return;
+                }
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(20000);
                 conn.setReadTimeout(60000);
@@ -3006,6 +3041,17 @@ public class MainActivity extends Activity {
     }
 
     private boolean storageWriteBytes(String relative, byte[] bytes) {
+        /* One writer at a time, app and pill alike (batch 10):
+           the attachment thread and a JS save could run the
+           .bak rename dance on the same file at once, and one
+           writer's backup delete could strand the other's save.
+           AssistantStore.WRITE_LOCK is the shared lock. */
+        synchronized (AssistantStore.WRITE_LOCK) {
+            return storageWriteBytesLocked(relative, bytes);
+        }
+    }
+
+    private boolean storageWriteBytesLocked(String relative, byte[] bytes) {
         File target = storageFile(relative);
         if (target == null || bytes == null) {
             return false;
@@ -3221,6 +3267,11 @@ public class MainActivity extends Activity {
             new ThreadPoolExecutor.AbortPolicy());
 
     private void deliverIncoming(String channel, String type, JSONObject payload) {
+        /* Emit under the lock (batch 10): checking readiness,
+           releasing, then emitting let a share that arrived just
+           after JS-ready overtake the queued share ahead of it.
+           emitNative only posts to the UI thread, so holding the
+           lock across it cannot re-enter here. */
         synchronized (incomingQueue) {
             if (!incomingJsReady) {
                 if (incomingQueue.size() < 20) {
@@ -3228,19 +3279,18 @@ public class MainActivity extends Activity {
                 }
                 return;
             }
+            emitNative(channel, type, payload);
         }
-        emitNative(channel, type, payload);
     }
 
     private void incomingReadyNative() {
-        List<Object[]> queued;
         synchronized (incomingQueue) {
             incomingJsReady = true;
-            queued = new ArrayList<Object[]>(incomingQueue);
+            for (Object[] event : incomingQueue) {
+                emitNative((String) event[0], (String) event[1],
+                        (JSONObject) event[2]);
+            }
             incomingQueue.clear();
-        }
-        for (Object[] event : queued) {
-            emitNative((String) event[0], (String) event[1], (JSONObject) event[2]);
         }
     }
 
@@ -4136,12 +4186,18 @@ public class MainActivity extends Activity {
             final HttpURLConnection conn = active.remove(id);
             if (conn != null) {
                 // disconnect() can block briefly; keep it off the JS thread.
-                pool.execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        try { conn.disconnect(); } catch (Exception ignored) { }
-                    }
-                });
+                try {
+                    pool.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            try { conn.disconnect(); } catch (Exception ignored) { }
+                        }
+                    });
+                } catch (RuntimeException shuttingDown) {
+                    // Pool already shut down (batch 10): disconnect
+                    // here rather than throw into the bridge thread.
+                    try { conn.disconnect(); } catch (Exception ignored) { }
+                }
             }
         }
 

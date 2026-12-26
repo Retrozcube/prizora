@@ -41,6 +41,15 @@ final class AssistantStore {
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final Set<String> ACTIVE =
             ConcurrentHashMap.newKeySet();
+    /* One lock for every store in the process (batch 10): save and
+       the Tavily pending count were synchronized on the instance,
+       but each pill session makes its own store, so two sessions
+       could interleave the rename dance on one chat file -- one
+       deleting the other's .bak, one save simply lost -- and two
+       pending-count increments could read the same count. The
+       shell's storage writes take this lock too, so app and pill
+       never write the same file at once. */
+    static final Object WRITE_LOCK = new Object();
 
     private final File root;
     private final SecretBox.Opener opener;
@@ -119,7 +128,8 @@ final class AssistantStore {
     /** Pill Tavily searches spend the same credits the app counts.
      * The dialog never writes core.json, so it leaves a pending
      * count in its own inbox; the app merges it on load/resume. */
-    synchronized void noteTavilyPending(String key) {
+    void noteTavilyPending(String key) {
+      synchronized (WRITE_LOCK) {
         try {
             long h = 0;
             String k = key == null ? "" : key;
@@ -144,6 +154,7 @@ final class AssistantStore {
             out.put("count", Long.valueOf(Math.min(10000, count + 1)));
             writeAtomic(target, AssistantJson.write(out).getBytes(UTF8));
         } catch (Exception ignored) { }
+      }
     }
 
     /**
@@ -192,7 +203,8 @@ final class AssistantStore {
      * shell does for the app: a crash leaves the old copy or the
      * new one, never half a chat.
      */
-    synchronized boolean save(AssistantCore.Chat chat) {
+    boolean save(AssistantCore.Chat chat) {
+      synchronized (WRITE_LOCK) {
         if (chat == null || chat.id == null
                 || !chat.id.matches("[A-Za-z0-9_-]{1,80}")) {
             return false;
@@ -208,9 +220,11 @@ final class AssistantStore {
         File dir = new File(root, "assistant");
         return writeAtomic(new File(dir, chat.id + ".json"),
                 AssistantJson.write(wrapper).getBytes(UTF8));
+      }
     }
 
     static boolean writeAtomic(File target, byte[] bytes) {
+      synchronized (WRITE_LOCK) {
         File dir = target.getParentFile();
         if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) {
             return false;
@@ -258,6 +272,7 @@ final class AssistantStore {
             } catch (Exception ignored) { }
             return false;
         }
+      }
     }
 
     private Map<String, Object> readJsonWithBak(File file) {

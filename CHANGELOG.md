@@ -1,5 +1,40 @@
 # Prizora changelog
 
+## 0.99.24 (versionCode 83)
+Deep-audit batch 10: concurrency re-audit, regression hunt over
+0.99.14-0.99.23, test-suite quality, build reproducibility, APK
+size and the permissions manifest. Two pill sessions each held
+their own store lock, so concurrent saves could interleave the
+rename dance and lose a chat, and the Tavily pending count could
+lose increments; one process-wide write lock now covers pill
+saves, the pending count and the app's storage writes. The
+phone-access deny list was read-modify-write without a lock (two
+switches at once could lose a recorded no), its toggle cache
+could be read torn between stamp and kinds, and location warming
+could register a listener after switch-off. A share arriving
+just as the page became ready could overtake the queued share
+ahead of it, resume events during page load were lost despite a
+comment claiming they queued, a stale export result could steal
+the next export's flight, and cancelling an update before its
+connection existed did nothing until the read timeout. Batch 9's
+unknown-switch drop let switches named "constructor" or
+"toString" through the prototype. Builds are reproducible: same
+source, same APK bytes (sorted inputs, pinned dex time and
+locale, explicit source encoding, v1 signing explicitly off --
+minSdk 26 verifies v2/v3, and the timestamped META-INF files
+were 4 KB nothing used). The legacy launcher PNGs are gone --
+at minSdk 26 the adaptive icon always wins, so they were 70 KB
+nothing could display -- and ACCESS_NETWORK_STATE, which nothing
+read, is out of the manifest. The release privacy scan now
+covers untracked files too, since the release commit is
+`git add -A` (a pending deletion no longer masks a hit), and an
+existing tag or release is refused before
+anything is pushed. The test suite's equality check no longer
+calls NaN equal to null, a hung check fails instead of exiting
+silently green, Java test temp folders are cleaned up, and a
+broken bundled JDK no longer skips the native tests quietly.
+2675 checks.
+
 ## 0.99.23 (versionCode 82)
 Deep-audit batch 9: README and in-app copy honesty, settings
 defaults, provider and plugin catalogs, assistant templates, brand

@@ -214,6 +214,43 @@ public class AssistantDialogTest {
         ok(Boolean.FALSE.equals(bakAccess.get("sms"))
                 && Boolean.FALSE.equals(bakAccess.get("photos")),
                 "coreMap strips every consent from the backup copy");
+
+        // Batch 10: two stores (two pill sessions) writing at once.
+        // Instance-synchronized saves let the rename dances
+        // interleave and lose a save; the pending count lost
+        // increments the same way. All of it must now serialize.
+        final File concDir = Files.createTempDirectory("prizora-conc").toFile();
+        final boolean[] saveOk = new boolean[40];
+        Thread[] writers = new Thread[4];
+        for (int t = 0; t < writers.length; t++) {
+            final int base = t * 10;
+            writers[t] = new Thread(new Runnable() {
+                @Override public void run() {
+                    AssistantStore own = new AssistantStore(concDir);
+                    for (int i = 0; i < 10; i++) {
+                        AssistantCore.Chat cc = chat("m", "q" + (base + i));
+                        cc.id = "conc1";
+                        saveOk[base + i] = own.save(cc);
+                        own.noteTavilyPending("key-example");
+                    }
+                }
+            });
+        }
+        for (Thread w : writers) w.start();
+        for (Thread w : writers) w.join();
+        boolean allSaved = true;
+        for (boolean v : saveOk) allSaved = allSaved && v;
+        File concData = new File(concDir, "prizora-data/assistant");
+        Map<String, Object> concWrapper = json(new String(Files.readAllBytes(
+                new File(concData, "conc1.json").toPath()), UTF8));
+        Map<String, Object> concBak = json(new String(Files.readAllBytes(
+                new File(concData, "conc1.json.bak").toPath()), UTF8));
+        Map<String, Object> pending = json(new String(Files.readAllBytes(
+                new File(concData, "tavily-pending.json").toPath()), UTF8));
+        ok(allSaved && concWrapper != null && concBak != null
+                && Long.valueOf(40).equals(pending.get("count")),
+                "batch10: concurrent saves from two stores lose nothing, "
+                        + "pending count exact");
     }
 
     private static void requestTests() {

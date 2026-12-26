@@ -32,15 +32,27 @@ fi
 # copy, code, tests or docs. The names themselves live in an
 # untracked local file (.privacy-names, one word per line) so the
 # list never enters the repo it protects. Generic personal-email
-# patterns are always checked.
+# patterns are always checked. Tracked AND untracked-but-not-
+# ignored files are scanned (batch 10): the commit below is
+# `git add -A`, so a brand-new file was exactly the one the old
+# tracked-only scan never saw before it was pushed.
+# Only files that exist (batch 10): a pending deletion is still
+# in the index, grep errors on the missing path, and that error
+# exit used to mask a real hit in the same scan.
+scan_files() {
+  git ls-files -z --cached --others --exclude-standard |
+  while IFS= read -r -d '' f; do
+    [ -f "$f" ] && printf '%s\0' "$f"
+  done
+}
 if [ -f .privacy-names ]; then
-  if git ls-files -z | xargs -0 grep -I -i -w -f .privacy-names >/dev/null 2>&1; then
-    echo "Refusing: a personal name from .privacy-names appears in tracked files:" >&2
-    git ls-files -z | xargs -0 grep -I -i -w -n -f .privacy-names >&2 || true
+  if scan_files | xargs -0 -r grep -I -i -w -f .privacy-names >/dev/null 2>&1; then
+    echo "Refusing: a personal name from .privacy-names appears in files to be committed:" >&2
+    scan_files | xargs -0 -r grep -I -i -w -n -f .privacy-names >&2 || true
     exit 1
   fi
 fi
-if git ls-files -z | xargs -0 grep -I -E '[A-Za-z0-9._%+-]+@(gmail|yahoo|hotmail|outlook|icloud)\.com' >/dev/null 2>&1; then
+if scan_files | xargs -0 -r grep -I -E '[A-Za-z0-9._%+-]+@(gmail|yahoo|hotmail|outlook|icloud)\.com' >/dev/null 2>&1; then
   echo "Refusing: a personal email address appears in tracked files." >&2
   exit 1
 fi
@@ -52,6 +64,25 @@ if git ls-files | grep -E '\.(keystore|jks|apk|aab)$' >/dev/null; then
 fi
 
 gh auth status >/dev/null
+# Refuse early, before tests/build/commit (batch 10): a tag that
+# already exists pointing somewhere else, or a release that
+# already exists, used to be discovered only after main was
+# pushed -- or worse, the old tag was pushed and released as if
+# it were this version.
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+  # Only a clean rerun of the exact tagged commit may proceed;
+  # anything else would release code the tag does not name.
+  if [ "$(git rev-list -n 1 "$TAG")" != "$(git rev-parse HEAD)" ] \
+     || [ -n "$(git status --porcelain)" ]; then
+    echo "Refusing: tag $TAG already exists and is not exactly this" >&2
+    echo "clean HEAD. Bump the version instead of reusing $VERSION." >&2
+    exit 1
+  fi
+fi
+if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  echo "Refusing: GitHub release $TAG already exists. Bump the version." >&2
+  exit 1
+fi
 node tests/prizora.test.js
 ./build.sh
 
