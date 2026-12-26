@@ -133,7 +133,11 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                     text = node.getContentDescription();
                 }
                 if (text != null && text.toString().trim().length() > 0) {
-                    String line = text.toString().trim();
+                    // One line per entry (batch 19): a node whose
+                    // text carries newlines could forge extra
+                    // screen lines or a fake section below.
+                    String line = text.toString()
+                            .replaceAll("\\s+", " ").trim();
                     if (line.length() > 200) {
                         line = line.substring(0, 200);
                     }

@@ -544,6 +544,13 @@ final class PhoneAccess {
             out.append("More than one person matches; ask which one "
                     + "before using a number.\n");
         }
+        if (rows.size() > shown) {
+            // Past the five shown there may be another person
+            // entirely (batch 19): the model must not present
+            // these as every match.
+            out.append("More matches exist beyond these; ask for "
+                    + "more of the name before using a number.\n");
+        }
         return out.toString().trim();
     }
 

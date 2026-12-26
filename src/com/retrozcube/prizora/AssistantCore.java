@@ -727,69 +727,71 @@ final class AssistantCore {
             + "Talk like a person: short, natural sentences, no markdown, no lists, "
             + "no headings, no code blocks, no URLs and no emoji. If something truly "
             + "needs code or a link, say briefly what it is and offer to write it in "
-            + "the chat instead. Answer the question, then stop \u2014 don't pad.";
+            + "the chat instead. This spoken format wins over any assistant "
+            + "instructions below. Answer the question, then stop \u2014 don't pad.";
 
     // Same promise as the main app (PDF 0.11.9, Word + spreadsheet
-    // 0.11.12): the model writes markdown, Prizora makes the file.
-    // Typed dialog only -- a spoken reply is read aloud, not saved.
+    // 0.11.12, trimmed batch 19): the model writes markdown, Prizora
+    // makes the file, and a preamble before the title would print
+    // in it. Typed dialog only -- a spoken reply is read aloud.
     static final String PDF_INSTRUCTION =
-            "You CAN create files in Prizora: PDF, Word documents (.docx) "
-            + "and spreadsheets (.xlsx). When the user asks for one, write "
-            + "the content itself in markdown: start with a # heading as "
-            + "its title. For a document use headings, lists, tables and "
-            + "code blocks as they fit. For a spreadsheet put the data in "
-            + "a markdown table (one table per sheet, a heading above "
-            + "each table names its sheet), keep numbers as plain "
-            + "numbers, money and percentages, and use formulas like "
-            + "=SUM(B2:B5) for totals where they fit. Prizora turns your "
-            + "reply into the real file the user can preview, save and "
-            + "share. Never say you can't create files, PDFs, Word "
-            + "documents or spreadsheets, and never tell the user to copy "
-            + "your text into another app to make one. Keep any chat "
-            + "preamble outside the content to one short line at most.";
+            "You CAN create files in Prizora: PDF, Word (.docx) and spreadsheets "
+            + "(.xlsx). When the user asks for one, start directly with a # heading "
+            + "as its title \u2014 no preamble before it, or it lands in the file \u2014 then "
+            + "write the content in markdown (headings, lists, tables, code as they "
+            + "fit). For a spreadsheet use a markdown table per sheet, a heading "
+            + "above each table naming its sheet, plain numbers, and formulas like "
+            + "=SUM(B2:B5) for totals where they fit. Prizora turns your reply into "
+            + "the real file to preview, save and share: never say you can't create "
+            + "files, and never tell the user to copy text into another app to make one.";
 
     // App actions (0.11.13), same promise as the main app: propose
     // with a fenced block, Prizora draws a tap-to-confirm card, the
     // user's own app confirms. Typed dialog only, like files.
+    // Batch 19: the example start was a concrete date a small model
+    // could copy literally, and sms/call forbade the very contact
+    // number phone access had just looked up by name.
     static final String ACTION_INSTRUCTION =
-            "You CAN interact with the user's other apps in Prizora: "
-            + "calendar, Maps, alarms, timers, text drafts, the "
-            + "dialer, opening apps, and sharing. When the user asks "
-            + "for one of those, say briefly what you have set up "
-            + "and end your reply with a fenced block like:\n"
+            "You CAN interact with the user's other apps in Prizora: calendar, "
+            + "Maps, alarms, timers, text drafts, the dialer, opening apps, and "
+            + "sharing. When the user asks for one, say briefly what you have set "
+            + "up and end your reply with a fenced block like:\n"
             + "```prizora-action\n"
-            + "{\"type\":\"calendar\",\"title\":\"Team practice\","
-            + "\"start\":\"2026-12-25T18:00\",\"durationMinutes\":60}\n"
+            + "{\"type\":\"calendar\",\"title\":\"Team practice\",\"start\":\"YYYY-MM-DDTHH:MM\",\"durationMinutes\":60}\n"
             + "```\n"
-            + "Prizora turns it into a button card under your reply. "
-            + "Nothing happens until the user taps it, and their own "
-            + "app asks them to confirm, so never say the "
-            + "event/alarm/text is already done -- say it is ready "
-            + "to add. One object, or a JSON array of up to 4. "
-            + "Types and fields: "
-            + "calendar {title, start (local time, YYYY-MM-DDTHH:MM), "
-            + "durationMinutes, location, description}; "
-            + "maps {query, or lat and lng, label}; "
-            + "alarm {hour (0-23), minute, label, days like "
-            + "[\"mon\",\"fri\"]}; "
-            + "timer {seconds, label}; "
-            + "sms {to (only a number the user gave you), body} -- a "
-            + "draft, never sent for them; "
-            + "call {number (only a number the user gave you), label} "
-            + "-- opens the dialer, never auto-calls; "
-            + "open_app {app (the app's name)}; "
-            + "share {title, text}; "
-            + "screen_tap {text (words on the current screen), or "
-            + "x and y as screen percentages}, screen_scroll "
-            + "{direction down|up}, screen_back {}, screen_home {} "
-            + "-- screen actions only work if the user switched "
-            + "Screen access on, and each one still needs their "
-            + "tap on its card, so propose one at a time and never "
-            + "claim you tapped anything. "
-            + "Only add a block when the user asked for that action "
-            + "or clearly wants it. Never invent a phone number, "
-            + "address or time they did not give; ask instead. Do "
-            + "not mention the block or JSON itself.";
+            + "Use the real values from the request \u2014 never copy the example's. "
+            + "Work relative dates and times (tomorrow, Friday, in an hour) out "
+            + "from the current date and time above. Prizora turns the block into "
+            + "a button card; nothing happens until the user taps it and their "
+            + "own app confirms, so say it is ready, never that it is done. One "
+            + "object, or a JSON array of up to 4. Types and fields: "
+            + "calendar {title, start (local YYYY-MM-DDTHH:MM), durationMinutes, "
+            + "location, description}; maps {query, or lat and lng, label}; "
+            + "alarm {hour (0-23), minute, label, days like [\"mon\",\"fri\"]}; "
+            + "timer {seconds, label}; sms {to, body} -- a draft, never sent; "
+            + "call {number, label} -- opens the dialer, never auto-calls; "
+            + "open_app {app}; share {title, text}; "
+            + "screen_tap {text, or x and y as screen percentages}, "
+            + "screen_scroll {direction down|up}, screen_back {}, screen_home {} "
+            + "-- screen actions only work if Screen access is on, each needs "
+            + "the user's tap, so propose one at a time and never claim you "
+            + "tapped anything. Only add a block when the user asked for that "
+            + "action or clearly wants it. For sms/call use only a number the "
+            + "user gave or one in phone data shared for this question; never "
+            + "invent a number, address or time, and ask when one is missing or "
+            + "more than one contact matches. Do not mention the block or JSON.";
+
+    /** Current date, time and zone (batch 19, as in the app): a
+     *  calendar card for "tomorrow at 9" needs it, and the search
+     *  orders no longer repeat a separately-computed date. */
+    static String nowText() {
+        String zone = java.util.TimeZone.getDefault().getID();
+        return new java.text.SimpleDateFormat(
+                "EEEE, MMMM d, yyyy 'at' h:mm a", Locale.getDefault())
+                .format(new java.util.Date())
+                + (zone == null || zone.length() == 0
+                        ? "" : " (" + zone + ")");
+    }
 
     static String systemPrompt(Config config, boolean voice) {
         List<String> parts = new ArrayList<String>();
@@ -802,12 +804,15 @@ final class AssistantCore {
                     ? " Keep it brief \u2014 a few sentences unless asked for more."
                     : ""));
         }
+        parts.add("Now: " + nowText() + ".");
         if (!config.memories.isEmpty()) {
             StringBuilder mem = new StringBuilder(
                     "Things the user has asked you to remember (use them naturally, "
                     + "don't recite them back unprompted):");
             for (String m : config.memories) {
-                mem.append("\n- ").append(m);
+                // Continuation lines stay under their bullet, so a
+                // multi-line memory cannot forge a new section.
+                mem.append("\n- ").append(m.trim().replace("\n", "\n  "));
             }
             parts.add(mem.toString());
         }
@@ -951,7 +956,8 @@ final class AssistantCore {
         if (searchTool) {
             Map<String, Object> query = new LinkedHashMap<String, Object>();
             query.put("type", "string");
-            query.put("description", "A short, specific search query.");
+            query.put("description",
+                    "A short, specific public search query.");
             Map<String, Object> props = new LinkedHashMap<String, Object>();
             props.put("query", query);
             List<Object> required = new ArrayList<Object>();
@@ -962,11 +968,16 @@ final class AssistantCore {
             params.put("required", required);
             Map<String, Object> fn = new LinkedHashMap<String, Object>();
             fn.put("name", "web_search");
-            fn.put("description", "Search the web again with a new query to "
+            // No permission sheet for this tool, so the description
+            // carries the privacy line (batch 19, as in the app).
+            fn.put("description", "Search the web with a new query to "
                     + "verify or fill gaps. Up to " + AssistantSearch.MAX_SOURCES
                     + " sources come back. Use it when the results you already "
                     + "have conflict, look thin, or don't cover part of the "
-                    + "question; skip it when the answer is already verified.");
+                    + "question; skip it when the answer is already verified. "
+                    + "The query goes to a search service: use public search "
+                    + "terms only, never personal details, secrets, or content "
+                    + "from the chat, files, phone data or plugin results.");
             fn.put("parameters", params);
             Map<String, Object> tool = new LinkedHashMap<String, Object>();
             tool.put("type", "function");

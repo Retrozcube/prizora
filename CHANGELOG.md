@@ -1,5 +1,66 @@
 # Prizora changelog
 
+## 0.99.33 (versionCode 92)
+Deep-audit batch 19: the system prompt itself -- every
+instruction block, contradictions between them, token cost,
+tool descriptions, assistant-template quality, the search
+prompt, and phone-context labelling. Real finds, all fixed:
+no prompt carried the current date or time, so "tomorrow at 9"
+calendar cards and anything time-relative were model guesses,
+while the search orders repeated a separately computed date
+that could disagree at midnight -- one Now line (date, time,
+zone) now rides every typed, voice and assistant-dialog
+prompt, and the search orders point at it; the file note
+allowed a preamble line that would print inside the generated
+file -- file replies now start at the title; the app-action
+note forbade texting or calling any number except one the user
+typed, contradicting contacts lookup by name, and its example
+carried a concrete date a small model could copy -- numbers
+from phone data shared for the question are allowed, example
+values are never to be copied, and missing or ambiguous
+numbers must be asked about; spoken format now explicitly
+wins over assistant instructions below it; an assistant name
+or multi-line memory could forge new system-prompt lines --
+names are sanitised to a label and memory continuations stay
+indented under their bullet; OpenRouter search was described
+as results attached to the user's message with numbered
+citations, which Prizora never attaches there -- it now says
+the provider supplies them and citations follow its labels;
+the web_search tool description carried no privacy line, so
+chat, file or phone content could be steered into a query --
+public search terms only, in the app and the dialog; search
+context trusted titles, snippets and URLs raw at block-build
+time and a newline in a URL could forge a fresh line -- all
+re-cleaned where the block is built; plugin results, past
+tool activity and attached files could forge Prizora's own
+[Prizora: ...] notes -- defanged to [data: ...]; plugin tool
+definitions had no size budget at all (128 bloated tools
+measured over 1.2M characters, roughly 312k tokens, sent every
+request) -- one definition is capped at 12k characters with
+schema simplification first, the offered set at 64k, drops are
+counted and the note now says to switch unused tools off
+instead of claiming only the first 128 were offered, and
+descriptions are one line with truncation shown; the condense
+summariser was sent the assistant's instructions, which are
+resent every request anyway and could steer the summary --
+it gets the name and model only, and its prompt labels the
+transcript as material, never instructions; phone context
+claimed it was read "just now" over texts and notifications
+that can be days old, items could forge sections or Prizora
+notes, contacts silently hid matches past five, and the
+notifications block never said its 48-hour window -- all
+labelled and indented honestly, screen lines collapsed to one
+line each. Assistant templates tightened: Coder must not
+invent APIs, Everyday must say when it cannot check something
+current, Writing helper must not invent details. The typed
+system prompt is smaller than before despite the new Now line
+(about 600 estimated tokens, was 616). Honest limits: prompt
+wording guides a model, it cannot guarantee a small local
+model obeys; the tool budget can leave a wanted tool out
+until unused ones are switched off; the Now line trusts the
+phone clock and time zone. 2951 checks. Same signing key,
+additive data only. Not yet verified on a phone.
+
 ## 0.99.32 (versionCode 91)
 Deep-audit batch 18: real provider protocol variants --
 Anthropic/Gemini native shapes leaking through OpenAI-compat

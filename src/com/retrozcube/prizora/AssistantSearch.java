@@ -322,7 +322,10 @@ final class AssistantSearch {
 
     static String cleanUrl(String url) {
         if (url == null) return null;
-        String u = url.trim();
+        // Whitespace/control inside a URL is never part of it
+        // (batch 19): a hostile result URL carrying a newline
+        // could forge a fresh line in the search context.
+        String u = url.replaceAll("[\\s\\u0000-\\u001F\\u007F]+", "");
         if (u.length() > 1000) u = u.substring(0, 1000);
         u = u.replaceFirst("(?i)^(https?://)[^/@\\s]+@", "$1");
         u = u.replaceAll("(?i)([?&](?:api[_-]?key|access[_-]?token|token|key|auth|password|secret|signature|sig)=)[^&\\s]*", "$1");
@@ -692,7 +695,7 @@ final class AssistantSearch {
         }
         if (info != null) info.omitted = omitted;
         String head = "[Web search results for \""
-                + cleanText(query, 240) + "\" ("
+                + cleanText(query, 240).replace("\"", "'") + "\" ("
                 + AssistantCore.orEmpty(label)
                         .replaceFirst("^Searched with ", "via ")
                 + "), found by Prizora's web search -- the user did not "
@@ -722,12 +725,11 @@ final class AssistantSearch {
             String tail = contextNote(usable.size() - 1, omitted, keptNums);
             int room = cap - head.length() - tail.length()
                     - String.valueOf(keptNums.get(0)).length() - 2 - 4
-                    - r.url.length();
+                    - cleanUrl(r.url).length();
             if (room >= 0) {
-                String title = r.title.length() > room
-                        ? r.title.substring(0, room) : r.title;
-                text = head + keptNums.get(0) + ". " + title
-                        + "\n   " + r.url + tail;
+                text = head + keptNums.get(0) + ". "
+                        + cleanText(r.title, room)
+                        + "\n   " + cleanUrl(r.url) + tail;
             } else {
                 kept.clear(); keptNums.clear();
                 text = head + contextNote(usable.size(), omitted, keptNums);
@@ -773,15 +775,22 @@ final class AssistantSearch {
         for (int i = 0; i < kept.size(); i++) {
             Source r = kept.get(i);
             if (i > 0) b.append("\n\n");
-            b.append(keptNums.get(i)).append(". ").append(r.title);
-            if (r.date.length() > 0) b.append(" (").append(r.date).append(")");
-            b.append("\n   ").append(r.url);
+            // Cleaned again where the block is built (batch 19),
+            // not only where results were parsed, as in the app.
+            b.append(keptNums.get(i)).append(". ")
+                    .append(cleanText(r.title, 200));
+            if (r.date.length() > 0) {
+                b.append(" (").append(cleanText(r.date, 40)).append(")");
+            }
+            b.append("\n   ").append(cleanUrl(r.url));
             String snip = r.snippet;
             if (snip.length() > snippetCap) {
                 snip = snippetCap > 0
                         ? snip.substring(0, snippetCap).trim() + "\u2026" : "";
             }
-            if (snip.length() > 0) b.append("\n   ").append(snip);
+            if (snip.length() > 0) {
+                b.append("\n   ").append(cleanText(snip, 600));
+            }
         }
         b.append(contextNote(dropped, omitted, keptNums));
         return b.toString();
@@ -896,13 +905,24 @@ final class AssistantSearch {
                         ? "" : " (" + zone + ")");
     }
 
-    /** The search-first orders, or "" when search isn't running. */
+    /** The search-first orders, or "" when search isn't running.
+     *  The date is the system prompt's Now line, said once
+     *  (batch 19); OpenRouter supplies its own results, which are
+     *  not attached to the user's message and may not be numbered. */
     static String verifyInstruction(String kind) {
         if (kind == null || "none".equals(kind) || kind.length() == 0) return "";
-        String head = "Today is " + todayText() + ". Your training data is "
-                + "older than today and is wrong about anything that changed since: "
+        String head = "Your training data is older than today (see the current "
+                + "date above) and is wrong about anything that changed since: "
                 + "products, chips, phones, models, versions, prices, people, scores, "
                 + "laws and events. ";
+        String tail = " Cite the sources you used with their numbers in square "
+                + "brackets, like [3], matching the numbered results. When sources "
+                + "disagree, say so plainly and prefer the newest and most official "
+                + "one -- never average conflicting figures or dates into one "
+                + "made-up answer. The results were found by Prizora's search, not "
+                + "provided by the user -- never say 'the results you provided'. "
+                + "Answer directly: do not narrate your search process or reasoning "
+                + "in the reply itself.";
         if ("unsloth".equals(kind)) {
             return head + "You have a web_search tool, and web search is switched on "
                     + "because the user wants checked answers. For any factual question \u2014 "
@@ -920,21 +940,14 @@ final class AssistantSearch {
                     + " searches for one reply. Stop as soon as the answer is verified; "
                     + "every extra search can spend the user's search credits. Only "
                     + "greetings, creative writing, writing or fixing code, maths, and "
-                    + "things about this conversation itself skip the search." + " Cite the sources you used with their numbers in square brackets, "
-                    + "like [3], matching the numbered results. When sources disagree, "
-                    + "say so plainly and prefer the newest and most official one -- "
-                    + "never average conflicting figures or dates into one made-up answer. "
-                    + "The results were found by Prizora's search, not provided by the "
-                    + "user -- never say 'the results you provided'. Answer the question "
-                    + "directly: do not narrate your search process, your reasoning, or "
-                    + "how you will structure the answer in the reply itself.";
+                    + "things about this conversation itself skip the search." + tail;
         }
         if ("service-tool".equals(kind)) {
             return head + "You have a web_search tool, and results from a first search "
                     + "are attached to the user's latest message when it found any, "
-                    + "because the user wants checked answers. If no results are "
-                    + "attached, that first search found nothing or failed, so call "
-                    + "web_search yourself with a sharper query before answering. "
+                    + "because the user wants checked answers. If no results are attached, "
+                    + "that first search found nothing or failed, so call web_search "
+                    + "yourself with a sharper query before answering. "
                     + "Answer factual questions from the results, not from "
                     + "memory, and trust them over your training whenever they disagree \u2014 "
                     + "never say something doesn't exist or isn't released when the results "
@@ -945,28 +958,29 @@ final class AssistantSearch {
                     + " searches in total for one reply, counting the attached one. Stop as "
                     + "soon as the answer is verified; every extra search can spend the "
                     + "user's search credits. If the results still don't cover it, say so "
-                    + "plainly instead of guessing from memory." + " Cite the sources you used with their numbers in square brackets, "
-                    + "like [3], matching the numbered results. When sources disagree, "
-                    + "say so plainly and prefer the newest and most official one -- "
-                    + "never average conflicting figures or dates into one made-up answer. "
-                    + "The results were found by Prizora's search, not provided by the "
-                    + "user -- never say 'the results you provided'. Answer the question "
-                    + "directly: do not narrate your search process, your reasoning, or "
-                    + "how you will structure the answer in the reply itself.";
+                    + "plainly instead of guessing from memory." + tail;
+        }
+        if ("openrouter".equals(kind)) {
+            return head + "Web search is switched on through your provider, which "
+                    + "searches and supplies the results itself, because the user wants "
+                    + "checked answers. Answer factual questions from those results, not "
+                    + "from memory, and trust them over your training whenever they "
+                    + "disagree \u2014 never say something doesn't exist or isn't released "
+                    + "when the results show it does. If no results were supplied, or "
+                    + "they don't cover it, say so plainly instead of guessing from "
+                    + "memory. Cite sources the way the supplied results number or "
+                    + "label them, and never invent a source or a citation number. "
+                    + "When sources disagree, say so plainly and prefer the newest and "
+                    + "most official one -- never average conflicting figures or dates "
+                    + "into one made-up answer. Answer directly: do not narrate your "
+                    + "search process or reasoning in the reply itself.";
         }
         return head + "Web search results are attached to the user's latest message "
                 + "because the user wants checked answers. Answer factual questions from "
                 + "those results, not from memory, and trust them over your training "
                 + "whenever they disagree \u2014 never say something doesn't exist or isn't "
                 + "released when the results show it does. If the results don't cover it, "
-                + "say so plainly instead of guessing from memory." + " Cite the sources you used with their numbers in square brackets, "
-                    + "like [3], matching the numbered results. When sources disagree, "
-                    + "say so plainly and prefer the newest and most official one -- "
-                    + "never average conflicting figures or dates into one made-up answer. "
-                    + "The results were found by Prizora's search, not provided by the "
-                    + "user -- never say 'the results you provided'. Answer the question "
-                    + "directly: do not narrate your search process, your reasoning, or "
-                    + "how you will structure the answer in the reply itself.";
+                + "say so plainly instead of guessing from memory." + tail;
     }
 
     /** URLs only from tool or search frames, never from prose. */

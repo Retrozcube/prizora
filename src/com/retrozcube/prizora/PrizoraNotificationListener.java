@@ -234,7 +234,8 @@ public class PrizoraNotificationListener
             }
             long cutoff = System.currentTimeMillis() - MAX_AGE_MS;
             StringBuilder out = new StringBuilder(
-                    "Recent notifications:\n");
+                    "Recent notifications (last 48 hours, newest "
+                    + "first):\n");
             SimpleDateFormat fmt = new SimpleDateFormat(
                     "EEE d MMM, h:mm a", Locale.US);
             int shown = 0;
