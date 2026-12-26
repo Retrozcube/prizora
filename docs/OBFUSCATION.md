@@ -1,6 +1,7 @@
 # Obfuscation (ProGuard / R8) — decision, batch 21 (2026-12-25;
-re-affirmed in the batch 25 final sweep — the measurements
-below are the batch 21 ones, on 0.99.34)
+re-affirmed in the batch 25 final sweep and again in
+batch 27 — the measurements below are the batch 21 ones,
+on 0.99.34)
 
 **Decision: do not obfuscate. Keep the plain d8 build.**
 

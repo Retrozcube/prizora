@@ -4976,8 +4976,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="99"/.test(manifest) && /versionName="0\.99\.40"/.test(manifest),
-     "0.99.40, versionCode 99");
+  ok(/versionCode="100"/.test(manifest) && /versionName="0\.99\.41"/.test(manifest),
+     "0.99.41, versionCode 100");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -12032,6 +12032,55 @@ console.log("batch18 pure: native shapes, capability, error dialects");
   ok(/ageMs >= 0 && ageMs < 120000L/.test(phone26) &&
      /getElapsedRealtimeNanos/.test(phone26),
      "batch26: a fresh location fix is not re-warmed");
+}
+
+/* Batch 27: final verification pass -- full suite twice,
+   APK inspection, release-asset verification, docs final.
+   The suite passed 3107 checks twice with only a reminted
+   random id and timing lines differing; a clean rebuild of
+   0.99.40 was byte-identical to the published release asset
+   (downloaded and compared), signed v2/v3 with the pinned
+   certificate, zipaligned, embedded page identical to
+   source, no personal names in page or dex, no keystore or
+   APK in git history, and every host named in the code in
+   the privacy inventory. The one real find was docs drift:
+   KNOWN_LIMITS still said the audit batches ended at
+   0.99.38 and the privacy/Play/obfuscation re-check stamps
+   stopped at batch 25, though batch 26 had shipped since.
+   Fixed and pinned here so the summary cannot silently
+   fall behind the version again. */
+{
+  const read27 = f => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+  const manifest27 = read27("AndroidManifest.xml");
+  const version27 = /android:versionName="([^"]+)"/.exec(manifest27)[1];
+  const limits27 = read27("docs/KNOWN_LIMITS.md");
+  ok(limits27.includes("against Prizora\n" + version27),
+     "batch27: known-limits header names the current version");
+  ok(limits27.includes("0.99.14–" + version27) &&
+     limits27.includes("0.99.4–" + version27),
+     "batch27: known-limits ranges end at the current version");
+  ok(/re-checked again in batch 27/.test(read27("docs/PRIVACY_AND_DATA_SAFETY.md")) &&
+     /again in batch 27/.test(read27("docs/PLAY_READINESS.md")) &&
+     /again in\nbatch 27/.test(read27("docs/OBFUSCATION.md")),
+     "batch27: privacy, Play and obfuscation docs re-checked");
+  /* Every exported service is system-bind-protected, except
+     the recognition stub, which must refuse at once. */
+  const services27 = [...manifest27.matchAll(
+    /<service\s+android:name="([^"]+)"([\s\S]*?)(?:\/>|>)/g)];
+  ok(services27.length >= 5 && services27.every(m =>
+       !/android:exported="true"/.test(m[2]) ||
+       /android:permission="android\.permission\.BIND_/.test(m[2]) ||
+       m[1] === ".PrizoraRecognitionService") &&
+     /ERROR_CLIENT/.test(read27(
+       "src/com/retrozcube/prizora/PrizoraRecognitionService.java")),
+     "batch27: exported services bind-protected or refusing");
+  ok(/^[0-9a-f]{64}\n?$/.test(read27("signing-fingerprint.txt")),
+     "batch27: pinned signing fingerprint is one SHA-256");
+  ok(/android:minSdkVersion="26"/.test(manifest27) &&
+     /Android 8\.0\+/.test(read27("README.md")) &&
+     read27("README.md").includes(
+       "https://github.com/Retrozcube/prizora/releases/latest"),
+     "batch27: README Android floor and download link match");
 }
 
 clearInterval(watchdog);

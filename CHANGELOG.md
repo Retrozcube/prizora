@@ -1,5 +1,31 @@
 # Prizora changelog
 
+## 0.99.41 (versionCode 100)
+Deep-audit batch 27: final verification pass. The full suite
+ran twice at 0.99.40 (3107 checks both times; only a reminted
+random id and timing lines differed, so no flakiness showed),
+a clean rebuild was byte-identical to the published 0.99.40
+release asset -- downloaded from GitHub and compared, same
+SHA-256 -- and the APK inspected end to end: versionCode 99,
+minSdk 26 / targetSdk 34, v2+v3 signing with the pinned
+certificate, zipaligned, the embedded page byte-identical to
+source, no personal names in page or dex, no keystore or APK
+ever in git history, every manifest permission and every
+host named in the code present in the privacy inventory,
+exported services all system-bind-protected except the
+recognition stub that refuses at once, and Java compiling
+with only deprecation warnings. The one real find was docs
+drift: docs/KNOWN_LIMITS.md still said the audit batches
+ended at 0.99.38 and the privacy, Play and obfuscation
+re-check stamps stopped at batch 25, though batch 26 had
+shipped since -- corrected, re-checked against this version
+(batch 26 changed no permission and no endpoint), and pinned
+by tests so the summary cannot silently fall behind the
+version again. No app behaviour changes. Honest limits:
+unchanged, and still the list in docs/KNOWN_LIMITS.md --
+above all, not yet verified on a phone. 3113 checks. Same
+signing key, additive data only.
+
 ## 0.99.40 (versionCode 99)
 Deep-audit batch 26: performance profiling -- hot paths,
 startup, streaming render cost, battery. Profiled before
