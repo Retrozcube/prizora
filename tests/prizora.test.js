@@ -1470,7 +1470,7 @@ console.log("0.2.5 scrolling: pinned state, in-place send/finish, no smooth flig
   ok(html.includes("setActionsBusy(true)"), "busy disables unsafe actions without height change");
   ok(html.includes('data-act="jump-bottom"'), "jump-to-latest affordance for readers");
   ok(html.includes("restoreChatAnchor(c, st)"), "full renders anchor by message, not pixels");
-  ok(html.includes('case "back-chat": screen="chat"; settingsSection=null; renderChat(true)'), "settings return restores reading position");
+  ok(html.includes('case "back-chat": screen="chat"; settingsSection=null; backupUi.preview=null; backupUi.envelope=null; renderChat(true)'), "settings return restores reading position");
   ok(html.includes("updateChatChrome(c)"), "chrome updates leave the textarea/focus alone");
   ok((html.match(/data-msg=/g)||[]).length>=4, "every message kind carries a scroll anchor");
 }
@@ -5428,8 +5428,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="122"/.test(manifest) && /versionName="0\.99\.63"/.test(manifest),
-     "0.99.63, versionCode 122");
+  ok(/versionCode="123"/.test(manifest) && /versionName="0\.99\.64"/.test(manifest),
+     "0.99.64, versionCode 123");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -12494,7 +12494,7 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      /refreshLive\(\);   \/\* paints were skipped while hidden/.test(html) &&
      /streamPaintDelayMs\(liveChars\)/.test(html),
      "batch26: no streaming paint while hidden, repaint on return");
-  ok(/cur\._pzHtml/.test(html) &&
+  ok(/cur\._pzSig/.test(html) && !/cur\._pzHtml/.test(html) &&
      /serialised the whole existing reply body/.test(html),
      "batch26: live patch compares a signature, not outerHTML");
   ok(/save\(\{onlyChatId:id\}\)/.test(html) &&
@@ -13359,6 +13359,27 @@ console.log("batch18 pure: native shapes, capability, error dialects");
        "Claim. Next.","round18: removed fake leaves clean punctuation");
   }
 
+  /* Memory (0.99.64): delete/condense purge caches, DOM appends
+     trim, code blobs byte-bounded, no duplicate reply HTML. */
+  {
+    const lru64 = P.createLruCache(3,100);
+    lru64.set("a",{v:1},40); lru64.clear();
+    ok(lru64.size()===0 && lru64.chars()===0 && lru64.get("a")===undefined,
+       "0.99.64: LRU clear drops entries and char count");
+    const refs=[];
+    for(let i=0;i<5;i++)
+      refs.push(P.codeBlobId("x".repeat(1000000)+i, null, "code"));
+    ok(P.codeBlob(refs[0])===null && P.codeBlob(refs[4])!==null,
+       "0.99.64: code blobs evict oldest over the byte budget");
+    const giant=P.codeBlobId("y".repeat(5000000), null, "code");
+    ok(P.codeBlob(giant)===null,
+       "0.99.64: one giant code block is never held");
+    ok(/while\(live\.length>80\)/.test(script) &&
+       /purgeRenderCaches\(\);   \/\* its content leaves/.test(script) &&
+       /window\.__prizoraTrimMemory/.test(script) &&
+       !/_pzHtml/.test(script),
+       "0.99.64: DOM trim, delete purge, trim hook, no duplicate HTML");
+  }
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });

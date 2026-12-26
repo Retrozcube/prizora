@@ -3334,6 +3334,7 @@ function createLruCache(maxEntries, maxChars){
         chars -= map.get(oldest)._lruSize||0; map.delete(oldest);
       }
     },
+    clear:function(){ map.clear(); chars = 0; },
     size:function(){ return map.size; },
     chars:function(){ return chars; }
   };
@@ -7542,13 +7543,24 @@ function detectPreviewKind(lang, code){
    text lives once here, keyed by its hash; buttons carry the key.
    Bounded, oldest out first; a key that fell out is rebuilt by the
    next render of its message. */
-var codeBlobs = {}, codeBlobOrder = [];
+var codeBlobs = {}, codeBlobOrder = [], codeBlobChars = 0;
 function codeBlobId(code, doc, lang){
   var id = hashText(String(code)+"\u0000"+String(doc||"")).slice(0,24);
   if(!codeBlobs[id]){
-    codeBlobs[id] = {code:String(code), doc:doc||null, lang:lang||"code"};
-    codeBlobOrder.push(id);
-    while(codeBlobOrder.length>240) delete codeBlobs[codeBlobOrder.shift()];
+    var entry = {code:String(code), doc:doc||null, lang:lang||"code"};
+    entry._chars = entry.code.length + (entry.doc?entry.doc.length:0);
+    codeBlobs[id] = entry;
+    codeBlobOrder.push(id); codeBlobChars += entry._chars;
+    /* Byte budget, not just count (0.99.64): 240 entries of huge
+       code blocks was tens of MB retained after the chat that held
+       them was deleted. Oldest go first; a dropped key is rebuilt
+       by the next render of its message. */
+    while(codeBlobOrder.length>240 || codeBlobChars>4000000){
+      var oldId = codeBlobOrder.shift(), old = codeBlobs[oldId];
+      if(old) codeBlobChars -= old._chars||0;
+      delete codeBlobs[oldId];
+      if(oldId===id) break;   /* one giant block: never held */
+    }
   }
   return "pz:"+id;
 }
@@ -11113,7 +11125,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.63";
+var VERSION = "0.99.64";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -14490,6 +14502,7 @@ async function condenseChat(c, o){
       throw new Error("the archived originals couldn't be saved — the phone's storage may be full");
     }
     condensed = true;
+    purgeRenderCaches();   /* originals leave the render caches too */
     if(o.auto) toast("Chat condensed — originals archived, undo is in the chat");
     return true;
   }catch(e){
@@ -14662,6 +14675,21 @@ function renderWelcome(){
    the oldest go. The WeakMap before it kept every rendered reply
    for the session, because its keys live in the database. */
 var bodyCache = createLruCache(160, 4000000);
+/* Memory (0.99.64): deleting or condensing a chat used to leave its
+   content sitting in every render cache -- rendered HTML keyed by
+   the deleted message objects, code blobs, photo data URLs,
+   attachment texts, the drawer search index. Clearing them is
+   cheap (they rebuild on demand) and makes delete actually free
+   the RAM a user watches. The shell also calls this on Android
+   memory pressure. */
+function purgeRenderCaches(){
+  bodyCache.clear();
+  codeBlobs = {}; codeBlobOrder = []; codeBlobChars = 0;
+  mediaCache = {}; attachmentTextCache = {};
+  if(typeof chatIndexCache!=="undefined" && chatIndexCache &&
+     chatIndexCache.clear){ chatIndexCache.clear(); chatIndexChars = 0; }
+}
+window.__prizoraTrimMemory = function(){ purgeRenderCaches(); };
 function cachedMarkdown(m){
   if(!m) return renderMarkdown(m && stripAppActions(m.content));
   var hit = bodyCache.get(m);
@@ -14909,6 +14937,33 @@ function appendMessageInPlace(c, idx){
   var node = htmlToNode(messageHtml(c, c.messages[idx], idx));
   if(!node) return false;
   msgs.appendChild(node);
+  /* Trim the DOM window on append (0.99.64): renderChat windows to
+     the newest 60, but in-place appends never dropped old nodes, so
+     a long sitting kept every message node -- markdown DOM, hidden
+     reasoning/sources, decoded photos -- for the whole session.
+     Keep the newest 80; "show earlier" brings the rest back. */
+  var live = [];
+  for(var j=0;j<msgs.children.length;j++)
+    if(msgs.children[j].hasAttribute &&
+       msgs.children[j].hasAttribute("data-msg")) live.push(msgs.children[j]);
+  while(live.length>80){
+    var drop = live.shift();
+    if(drop.parentNode===msgs) msgs.removeChild(drop);
+  }
+  if(live.length){
+    var firstIdx = +live[0].getAttribute("data-msg");
+    chatWindowById[c.id] = firstIdx;
+    var earlier = msgs.querySelector ? msgs.querySelector(".earlierbtn") : null;
+    if(firstIdx>0){
+      if(!earlier){
+        earlier = htmlToNode('<button class="earlierbtn" data-act="show-earlier"></button>');
+        if(earlier) msgs.insertBefore(earlier, msgs.firstChild);
+      }
+      if(earlier) earlier.textContent =
+        "Show earlier messages ("+firstIdx+" more)";
+    } else if(earlier && earlier.parentNode===msgs)
+      msgs.removeChild(earlier);
+  }
   return true;
 }
 function patchMessageInPlace(c, idx){
@@ -15150,17 +15205,18 @@ function patchLiveNode(node, fresh){
     var cur = null;
     for(var j=0;j<existing.length;j++)
       if(used.indexOf(existing[j])<0 && key(existing[j])===key(d)){ cur=existing[j]; break; }
-    if(!cur){ cur=d; cur._pzHtml=d.innerHTML; }
+    if(!cur){ cur=d; cur._pzSig=hashText(d.innerHTML)+":"+d.innerHTML.length; }
     /* Signature, not outerHTML (batch 26): comparing outerHTML
        serialised the whole existing reply body on every paint,
-       on top of building and parsing the new one. The last HTML
-       applied to this element is remembered on it; the first
+       on top of building and parsing the new one. A hash of the last HTML
+       applied to this element is remembered on it (0.99.64:
+       the full string duplicated every reply body in RAM); the first
        patch of an element still falls back to outerHTML, so an
        unchanged part is never needlessly replaced. The user's
        own changes to the element (an opened <details>) are not
        in the signature and stay preserved, as before. */
-    else if(cur._pzHtml!==undefined
-            ? cur._pzHtml!==d.innerHTML
+    else if(cur._pzSig!==undefined
+            ? cur._pzSig!==hashText(d.innerHTML)+":"+d.innerHTML.length
             : cur.outerHTML!==d.outerHTML){
       if(/(^| )think( |$)/.test(d.className||"")){
         /* Keep the <details> element (and whether the user opened it);
@@ -15174,8 +15230,8 @@ function patchLiveNode(node, fresh){
       } else {
         cur.innerHTML=d.innerHTML;
       }
-      cur._pzHtml=d.innerHTML;
-    } else if(cur._pzHtml===undefined) cur._pzHtml=d.innerHTML;
+      cur._pzSig=hashText(d.innerHTML)+":"+d.innerHTML.length;
+    } else if(cur._pzSig===undefined) cur._pzSig=hashText(d.innerHTML)+":"+d.innerHTML.length;
     used.push(cur);
     if(node.children[i]!==cur) node.insertBefore(cur, node.children[i]||null);
   });
@@ -18730,7 +18786,11 @@ function sheet(title, body){
 /* Drawer search without re-reading every chat per keystroke (0.6.0):
    one lowercase text per chat, rebuilt only when its shape changes,
    and the input debounced below. */
-var chatIndexCache = (typeof WeakMap!=="undefined") ? new WeakMap() : null;
+/* A plain Map with a char budget (0.99.64), not a WeakMap: the
+   index duplicates every chat's text, and a WeakMap could never
+   be cleared on delete or memory pressure. */
+var chatIndexCache = (typeof Map!=="undefined") ? new Map() : null;
+var chatIndexChars = 0;
 function chatMatchesIndexed(c, query, extraText){
   if(!searchTerms(query).length) return true;
   var last=c.messages && c.messages[c.messages.length-1];
@@ -18741,8 +18801,16 @@ function chatMatchesIndexed(c, query, extraText){
            last?String(last.content||"").length:0].join("|");
   var hit=chatIndexCache && chatIndexCache.get(c);
   if(!hit || hit.sig!==sig){
+    if(hit) chatIndexChars -= hit.text.length;
     hit={sig:sig, text:chatSearchText(c)+"\n"+searchFold(extraText||"")};
-    if(chatIndexCache) chatIndexCache.set(c,hit);
+    if(chatIndexCache){
+      if(chatIndexChars + hit.text.length > 8000000){
+        chatIndexCache.clear(); chatIndexChars = 0;
+      }
+      if(hit.text.length<=8000000){
+        chatIndexCache.set(c,hit); chatIndexChars += hit.text.length;
+      }
+    }
   }
   return searchTextMatches(hit.text, query);
 }
@@ -18841,6 +18909,7 @@ function commitPendingChatDelete(){
   delete stagedByChat[p.chat.id];
   delete chatScrollById[p.chat.id];   /* per-chat UI state dies with it (batch 11) */
   delete chatWindowById[p.chat.id];
+  purgeRenderCaches();   /* its content leaves the render caches too */
 }
 function swipeDeleteChat(id){
   commitPendingChatDelete();          /* one Undo at a time */
@@ -19424,7 +19493,10 @@ function renderOverlay(){
     $ov.innerHTML = sheet("Archived originals",
       (vmsgs
         ? '<p class="small faint">Exactly what the condense replaced, read-only. Undo puts it back in the chat.</p>'+
-          vmsgs.map(function(m){ return archivedMessageHtml(vc,m); }).join("")+
+          (vmsgs.length>60
+            ? '<p class="small faint">Showing the newest 60 of '+
+              vmsgs.length+' archived messages.</p>' : "")+
+          vmsgs.slice(-60).map(function(m){ return archivedMessageHtml(vc,m); }).join("")+
           archiveButtonsHtml(vc,va)
         : '<p class="sub">This archive\'s file couldn\'t be read on this phone. The summary in the chat is untouched; a Prizora backup that includes this chat would have a copy.</p>')+
       '<div class="btnstack" style="margin-top:16px"><button class="btn" data-act="archives-open">All archives in this chat</button></div>');
@@ -20594,8 +20666,8 @@ document.addEventListener("click", function(e){
     case "pick-provider": overlay=null; startConnForm(id, null); break;
     case "edit-conn": { var ex=connById(id); formReturn="settings"; if(ex) startConnForm(ex.provider, ex); break; }
     case "back-form": screen=formReturn; render(); break;
-    case "back-chat": screen="chat"; settingsSection=null; renderChat(true); renderOverlay(); break;
-    case "back-settings": settingsSection=null; screen="settings"; render(); break;
+    case "back-chat": screen="chat"; settingsSection=null; backupUi.preview=null; backupUi.envelope=null; renderChat(true); renderOverlay(); break;
+    case "back-settings": settingsSection=null; screen="settings"; backupUi.preview=null; backupUi.envelope=null; render(); break;
     case "settings": overlay=null; settingsSection=null; screen="settings"; render(); break;
     case "open-settings": overlay=null; settingsSection=id; screen="settings"; render(); break;
     case "test-conn": testConn(); break;
@@ -21171,8 +21243,9 @@ document.addEventListener("click", function(e){
           delete stagedByChat[id]; delete chatScrollById[id];
           delete chatWindowById[id];
           if(DB.activeChatId===id) DB.activeChatId=DB.chats[0]?DB.chats[0].id:null;
-          if(save()) gone.forEach(function(a){
+          if(save()){ gone.forEach(function(a){
             deleteCondenseArchiveFile(archiveBackend(), id, a.id); });
+            purgeRenderCaches(); }
           screen="chat"; render(); toast("Chat deleted");
         }};
       renderOverlay(); break; }

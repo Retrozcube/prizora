@@ -1123,6 +1123,7 @@ final class AssistantModelClient {
             InputStream in = attempt.status >= 400
                     ? conn.getErrorStream() : conn.getInputStream();
             StringBuilder whole = new StringBuilder();
+            boolean retainWhole = true;
             AssistantCore.SseParser parser = new AssistantCore.SseParser();
             if (in != null) {
                 Reader reader = new InputStreamReader(
@@ -1143,15 +1144,26 @@ final class AssistantModelClient {
                             continue;
                         }
                         String chunk = new String(buffer, 0, n);
-                        if (whole.length() < BODY_MAX_CHARS) {
+                        // Memory (0.99.64): the raw body is only a
+                        // fallback for non-streaming replies and
+                        // error text. Once deltas are streaming it
+                        // is dead weight -- up to 12M chars retained
+                        // per attempt, duplicated by toString().
+                        int wholeCap = ok ? BODY_MAX_CHARS : 262144;
+                        if (retainWhole && whole.length() < wholeCap) {
                             whole.append(chunk.length()
-                                    <= BODY_MAX_CHARS - whole.length()
+                                    <= wholeCap - whole.length()
                                     ? chunk
                                     : chunk.substring(0,
-                                            BODY_MAX_CHARS - whole.length()));
+                                            wholeCap - whole.length()));
                         }
                         if (ok) {
                             apply(parser.push(chunk), attempt, msg, listener);
+                            if (attempt.sawDelta && retainWhole) {
+                                retainWhole = false;
+                                whole.setLength(0);
+                                whole.trimToSize();
+                            }
                             if (attempt.capped) {
                                 break; // keep what arrived, stop the flood
                             }

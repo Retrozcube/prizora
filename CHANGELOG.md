@@ -1,5 +1,23 @@
 # Prizora changelog
 
+## 0.99.64 (versionCode 123)
+Memory fixes after RAM was seen growing through a session and
+not dropping when a chat was cleared or deleted. The chat DOM
+now trims to the newest 80 messages as new ones append (it only
+windowed on a full render, so a long sitting kept every node,
+hidden reasoning, sources and decoded photos); streamed replies
+no longer keep a duplicate copy of their HTML; code blocks are
+byte-budgeted, not just count-budgeted; deleting or condensing a
+chat purges the render caches that held its content, and the
+drawer search index is capped and clearable; a backup import
+preview is released when leaving Settings. The shell disables
+the useless WebView HTTP cache, answers Android memory pressure
+by dropping caches, and bounds its request thread pool. The
+assistant pill drops its chat, views and config when hidden,
+recycles crop thumbnails, stops re-rendering every prior reply
+on each question, and stops retaining the raw response body once
+deltas are streaming. 3,450 checks.
+
 ## 0.99.63 (versionCode 122)
 Near-identical search sources collapse before the model sees
 them, in chat and the assistant pill, for every model: different

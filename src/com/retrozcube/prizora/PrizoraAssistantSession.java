@@ -1713,6 +1713,15 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (input != null) {
             input.setText("");
         }
+        /* Memory (0.99.64): Android keeps this session alive
+           between invocations, and the whole chat + every message
+           view + config used to sit in RAM while hidden. The chat
+           is saved; the next show starts fresh anyway. A settling
+           turn holds its own chat reference and saves from there. */
+        clearMessageViews();
+        holders.clear();
+        chat = null;
+        config = null;
         super.onHide();
     }
 
@@ -1792,6 +1801,38 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         watchUnlock(invocation);
     }
 
+    /* Drop message views and recycle crop thumbnails (0.99.64):
+       removeAllViews alone left native bitmap memory to GC lag. */
+    private void clearMessageViews() {
+        if (messagesLayout == null) {
+            return;
+        }
+        recycleBitmaps(messagesLayout);
+        messagesLayout.removeAllViews();
+    }
+
+    private void recycleBitmaps(View view) {
+        if (view instanceof android.widget.ImageView) {
+            android.widget.ImageView image =
+                    (android.widget.ImageView) view;
+            android.graphics.drawable.Drawable d = image.getDrawable();
+            image.setImageBitmap(null);
+            if (d instanceof android.graphics.drawable.BitmapDrawable) {
+                Bitmap bmp = ((android.graphics.drawable.BitmapDrawable) d)
+                        .getBitmap();
+                if (bmp != null && !bmp.isRecycled()) {
+                    bmp.recycle();
+                }
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                recycleBitmaps(group.getChildAt(i));
+            }
+        }
+    }
+
     private void resetDialog() {
         mode = MODE_PILL;
         switchOpen = false;
@@ -1807,9 +1848,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         liveNote = "";
         partial = "";
         pinnedToBottom = true;
-        if (messagesLayout != null) {
-            messagesLayout.removeAllViews();
-        }
+        clearMessageViews();
         if (userCaption != null) {
             userCaption.setText("");
             modelCaption.setText("");
@@ -1841,7 +1880,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         configLoading = false;
         configGeneration++;
         holders.clear();
-        messagesLayout.removeAllViews();
+        clearMessageViews();
         mode = MODE_PILL;
         switchOpen = false;
         actions.setVisibility(View.GONE);
@@ -2594,10 +2633,15 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     /* A newer message expires older screen cards; redraw them so
        they say so instead of looking tappable. */
     private void refreshActionCards() {
+        // Only replies carrying action cards can change state when
+        // a newer message lands (0.99.64); re-rendering every prior
+        // reply (markdown + HTML + layout) on each question was
+        // O(n^2) churn that ratcheted the heap up for the session.
         for (AssistantCore.Message other
                 : new java.util.ArrayList<AssistantCore.Message>(
                         holders.keySet())) {
-            if (!"user".equals(other.role)) {
+            if (!"user".equals(other.role) && other.content != null
+                    && other.content.contains("prizora-action")) {
                 updateMessage(other);
             }
         }

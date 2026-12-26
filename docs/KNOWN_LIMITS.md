@@ -1,15 +1,15 @@
 # Known limits and remaining risks
 
 Updated in search audit round 17 (2026-12-26), against Prizora
-0.99.63. This is the one list of everything the deep-audit
-batches (0.99.14–0.99.63) left open, each either fixed, written
+0.99.64. This is the one list of everything the deep-audit
+batches (0.99.14–0.99.64) left open, each either fixed, written
 down here and where a user would meet it, or waiting on a
 decision or a real phone. The per-batch detail is in
 `CHANGELOG.md`; this file is the summary that stays current.
 
 ## Waiting on a real phone (not code)
 
-- **The audit builds are not phone-verified.** 0.99.4–0.99.63
+- **The audit builds are not phone-verified.** 0.99.4–0.99.64
   were verified by the test suite, driven UI tests in a
   headless browser, and code review — not on a physical phone.
   Lifecycle behaviour, safe-area insets, the real keyboard,
@@ -53,6 +53,17 @@ decision or a real phone. The per-batch detail is in
   checks the certificate fingerprint before publishing.
 
 ## Known gaps, said plainly
+
+### Memory
+
+- **Every chat is loaded into RAM at startup** and stays resident
+  for the session; there is no lazy load or eviction of inactive
+  chats yet. 0.99.64 bounded the growth around that (DOM window
+  trims as messages append, delete/condense purge render caches,
+  memory-pressure trim, pill drops its chat when hidden), but a
+  very large chat history still sets a high baseline, and Android
+  may not return freed renderer memory to the OS until the app is
+  swiped away.
 
 ### Connections and models
 

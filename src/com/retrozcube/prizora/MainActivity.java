@@ -405,6 +405,11 @@ public class MainActivity extends Activity {
         WebSettings s = view.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        // No HTTP cache (0.99.64): the page is a bundled asset and
+        // every API call goes through the native bridge, so the
+        // default Chromium cache only grew renderer memory that
+        // clearing a chat never gave back.
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setDatabaseEnabled(true);
         // Prizora itself never zooms (0.4.1). Zoom was already off here,
         // yet a pinch still magnified the whole app on a real phone, so
@@ -820,6 +825,25 @@ public class MainActivity extends Activity {
             try {
                 webView.evaluateJavascript(
                         "window.__prizoraFlushDraft&&window.__prizoraFlushDraft()",
+                        null);
+            } catch (Exception ignored) { }
+        }
+    }
+
+    /* Memory pressure (0.99.64): there was no trim handling at
+       all, so WebView renderer arenas and the page's render
+       caches only ever grew -- clearing a chat freed JS objects
+       but nothing asked the renderer to let go. The page drops
+       its caches (they rebuild on demand) and Chromium drops
+       its cache; a running reply is untouched. */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW && webView != null) {
+            try { webView.clearCache(false); } catch (Exception ignored) { }
+            try {
+                webView.evaluateJavascript(
+                        "window.__prizoraTrimMemory&&window.__prizoraTrimMemory()",
                         null);
             } catch (Exception ignored) { }
         }
@@ -4259,7 +4283,13 @@ public class MainActivity extends Activity {
 
     /** window.PrizoraNative */
     public class HttpBridge {
-        private final ExecutorService pool = Executors.newCachedThreadPool();
+        // Bounded (0.99.64): a cached pool made a thread per
+        // concurrent request, each holding the full request body
+        // (whole history + photos) while slow servers hung.
+        private final ExecutorService pool = new ThreadPoolExecutor(
+                4, 8, 30, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<Runnable>(64),
+                new ThreadPoolExecutor.AbortPolicy());
         private final ConcurrentHashMap<String, HttpURLConnection> active =
                 new ConcurrentHashMap<String, HttpURLConnection>();
         private final Set<String> cancelled =
@@ -4299,8 +4329,10 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (RuntimeException e) {
-                // Pool already shut down (the Activity is going away).
+                // Pool shut down or saturated (0.99.64): tell the
+                // page plainly instead of leaving it waiting.
                 forget(id);
+                emit(id, "error", "Too many requests at once -- try again in a moment.");
             }
         }
 
