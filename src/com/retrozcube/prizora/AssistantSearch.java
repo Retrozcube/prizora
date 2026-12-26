@@ -45,6 +45,10 @@ final class AssistantSearch {
                         text.charAt(i)) || text.charAt(i) == '_'
                         || text.charAt(i) == '$')) i--;
                 String w = text.substring(i + 1, start);
+                // Round 9, as in the app: "104[2]" is a fact
+                // with its citation attached, not an index.
+                // Only an identifier run (arr, x1) is an index.
+                if (w.matches("[0-9]+")) return false;
                 if (w.length() <= 3
                         || w.matches(".*[0-9_$].*")
                         || w.matches(".*[a-z][A-Z].*")) return true;
@@ -294,7 +298,7 @@ final class AssistantSearch {
                 .replaceAll("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", " ")
                 .replaceAll("\\b\\d{3}-\\d{2}-\\d{4}\\b", " ")
                 .replaceAll("(?:\\+?1[\\s.-]?)?\\(?\\d{3}\\)?[\\s.-]\\d{3}[\\s.-]\\d{4}\\b", " ")
-                .replaceAll("(?i)([?&](?:api[_-]?key|access[_-]?token|token|key|auth|password|secret)=)[^&\\s]+", "$1")
+                .replaceAll("(?i)([?&;][A-Za-z0-9%_-]*(?:key|token|secret|pass|auth|credential|signature|session|cookie|sig|jwt)[A-Za-z0-9%_-]*=)[^&;\\s]+", "$1")
                 .replaceAll("\"[^\"]{41,}\"", " ")
                 .replaceAll("'[^']{41,}'", " ")
                 .replaceAll("(?i)\\b[0-9a-f]{32,}\\b", " ")
@@ -388,7 +392,9 @@ final class AssistantSearch {
     static String freshnessWindow(String query) {
         String q = AssistantCore.orEmpty(query).toLowerCase(Locale.US);
         if (Pattern.compile("\\b(today|tonight|yesterday|latest|breaking|"
-                + "live|recent|recently|right now|this week)\\b")
+                + "live|recent|recently|right now|this week|last night|"
+                + "this morning|this afternoon|this evening|"
+                + "just announced|just released|trending)\\b")
                 .matcher(q).find()) {
             return "week";
         }
@@ -401,7 +407,15 @@ final class AssistantSearch {
         if (instructional) return "";
         if (Pattern.compile("\\b(news|scores?|weather|forecast|"
                 + "stock price|share price|price of|current price|"
-                + "update on|updates on|injury update|status update)\\b")
+                + "update on|updates on|injury update|status update|"
+                + "standings|injury report|exchange rate|in stock|"
+                + "availability|election results?|match results?|"
+                + "game results?)\\b")
+                .matcher(q).find()) {
+            return "week";
+        }
+        if (Pattern.compile("\\b(how much (is|does|do)|"
+                + "what does .+ cost|what is the price)\\b")
                 .matcher(q).find()) {
             return "week";
         }
@@ -438,13 +452,35 @@ final class AssistantSearch {
                 .split("\\s+")) {
             w = w.replaceAll("^\\.+|\\.+$", "");
             if (w.length() == 0 || stop.contains(w) || out.contains(w)
-                    || w.matches("(19|20)\\d\\d")
-                    || w.matches("\\d{1,2}")) {
+                    || w.matches("(19|20)\\d\\d")) {
                 continue;
             }
             out.add(w);
         }
         return out;
+    }
+
+    static java.util.Set<String> genericWords() {
+        return new java.util.HashSet<String>(java.util.Arrays.asList(
+                ("the a an and or of to in on for with is are was were "
+                + "be been it its this that these those he she they "
+                + "them his her their what when where who why how "
+                + "which latest current currently today tonight "
+                + "yesterday tomorrow now news update updates score "
+                + "scores price prices cost status return returns "
+                + "returning coming back release released launch "
+                + "launched version available weather forecast won "
+                + "win wins game games about after before still yet "
+                + "out get got make made new newest search searching "
+                + "query sharper specific verify check find looking "
+                + "did does done any much many other same try again "
+                + "please enough good long until being say said below "
+                + "above under over drop drops dropped next schedule "
+                + "upcoming fixture fixtures date time day days week "
+                + "weekend month year january february march april "
+                + "may june july august september october november "
+                + "december jan feb mar apr jun jul aug sep sept oct "
+                + "nov dec").split(" ")));
     }
 
     static boolean nearDuplicateQuery(String q, List<String> prior) {
@@ -455,6 +491,23 @@ final class AssistantSearch {
             if (b.isEmpty()) continue;
             int inter = 0;
             for (String w : a) if (b.contains(w)) inter++;
+            // Round 9, as in the app: a distinguishing word
+            // (opponent, "pro", episode number) is a different
+            // search; only generic-word differences are the
+            // same search dressed up.
+            java.util.Set<String> generic = genericWords();
+            boolean distinguishing = false;
+            for (String w : a) {
+                if (!b.contains(w) && !generic.contains(w)) {
+                    distinguishing = true;
+                }
+            }
+            for (String w : b) {
+                if (!a.contains(w) && !generic.contains(w)) {
+                    distinguishing = true;
+                }
+            }
+            if (distinguishing) continue;
             int min = Math.min(a.size(), b.size());
             int union = a.size() + b.size() - inter;
             if (inter == min && Math.abs(a.size() - b.size()) <= 1
@@ -805,8 +858,31 @@ final class AssistantSearch {
         String u = url.replaceAll("[\\s\\u0000-\\u001F\\u007F\\u2028\\u2029]+", "");
         if (u.length() > 1000) u = u.substring(0, 1000);
         u = u.replaceFirst("(?i)^(https?://)[^/@\\s]+@", "$1");
-        u = u.replaceAll("(?i)([?&#;](?:[A-Za-z0-9]+[-_])*(?:key|token|secret|pass(?:word|wd)?|auth|credential|signature|session|cookie|sig|jwt)(?:[-_][A-Za-z0-9]+)*=)[^&#;\\s]*", "$1");
-        return u;
+        // Round 9, as in the app: camelCase spellings
+        // (accessToken, apiKey, clientSecret) evaded the
+        // separator-segment regex. Judge the squashed name.
+        java.util.regex.Matcher m = Pattern.compile(
+                "([?&#;])([^?&#;=]+)=([^&#;]*)").matcher(u);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String name = m.group(2);
+            String squashed = name.toLowerCase(Locale.US)
+                    .replaceAll("[^a-z0-9]", "");
+            // author is one word, not auth (round 9).
+            boolean secret = squashed.matches(
+                    ".*(key|token|secret|pass|credential|"
+                    + "signature|session|cookie).*")
+                    || squashed.equals("auth")
+                    || squashed.startsWith("authentication")
+                    || squashed.startsWith("authorization")
+                    || squashed.equals("sig")
+                    || squashed.equals("jwt");
+            m.appendReplacement(sb, java.util.regex.Matcher
+                    .quoteReplacement(secret
+                            ? m.group(1) + name + "=" : m.group()));
+        }
+        m.appendTail(sb);
+        return sb.toString();
     }
 
     // Only date-shaped provider text survives (round 5).

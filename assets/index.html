@@ -1178,9 +1178,17 @@ function withGuessedScheme(u){
 function sensitiveParamName(raw){
   var name=String(raw||"");
   try{ name=decodeURIComponent(name.replace(/\+/g," ")); }catch(e){}
-  name=name.toLowerCase().replace(/[^a-z0-9]/g,"");
-  return /(key|token|secret|pass|auth|credential|signature|session|cookie)/.test(name)
-    || name==="sig" || name==="jwt";
+  /* Split camelCase and separators into words first (round 9):
+     accessToken is access+token, but author is one word and
+     must not read as auth. */
+  var parts=name.replace(/([a-z0-9])([A-Z])/g,"$1 $2")
+    .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  var squashed=parts.join("");
+  if(squashed==="sig" || squashed==="jwt") return true;
+  return parts.some(function(w){
+    return /(key|token|secret|pass|credential|signature|session|cookie)/.test(w) ||
+      w==="auth" || /^auth(ent|oriz)/.test(w);
+  }) || /(apikey|accesstoken|clientsecret)/.test(squashed);
 }
 function urlHasCredentials(u){
   var t=String(u||"");
@@ -1196,6 +1204,12 @@ function stripUrlCredentials(u){
   var t=String(u||"");
   t=t.replace(/^(https?:\/\/)[^\/@?#]+@/i,"$1");
   var hashAt=t.indexOf("#"), hash=hashAt>=0?t.slice(hashAt):"";
+  /* Fragment-carried credentials (#accessToken=..., round 9)
+     are stripped like query ones; a plain #section survives. */
+  if(hash) hash="#"+hash.slice(1).split(/[&;]/).filter(function(part){
+    return part && !sensitiveParamName(part.split("=")[0]);
+  }).join("&");
+  if(hash==="#") hash="";
   if(hashAt>=0) t=t.slice(0,hashAt);
   var qAt=t.indexOf("?");
   if(qAt>=0){
@@ -1528,8 +1542,8 @@ function modelMatchesQuery(conn, id, q){
     searchFold(String(id||"")+" "+modelDisplayName(conn,id)), q);
 }
 function extractUrls(text){
-  var out=[], seen={}, re=/https?:\/\/[^\s"'\)\]\}<>\\]+/g, m;
-  while((m=re.exec(String(text||"")))){
+  var out=[], seen={}, /* capped round 9 */ re=/https?:\/\/[^\s"'\)\]\}<>\\]+/g, m;
+  while(out.length<100 && (m=re.exec(String(text||"").slice(0,200000)))){
     var u=m[0].replace(/[.,;:!?]+$/,"");
     if(!seen[u]){seen[u]=1;out.push(u);}
   }
@@ -4233,7 +4247,7 @@ function searchQueryFrom(text){
        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g," ")
        .replace(/\b\d{3}-\d{2}-\d{4}\b/g," ")
        .replace(/(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g," ")
-       .replace(/([?&](?:api[_-]?key|access[_-]?token|token|key|auth|password|secret)=)[^&\s]+/gi,"$1")
+       .replace(/([?&;][A-Za-z0-9%_-]*(?:key|token|secret|pass|auth|credential|signature|session|cookie|sig|jwt)[A-Za-z0-9%_-]*=)[^&;\s]+/gi,"$1")
        .replace(/"[^"]{41,}"/g," ").replace(/'[^']{41,}'/g," ")
        .replace(/\b[0-9a-f]{32,}\b/gi," ")
        .replace(/\b[A-Za-z0-9+/=_-]{40,}\b/g," ");
@@ -4378,12 +4392,17 @@ function isScheduleSearchQuery(q){
    week), nothing otherwise. */
 function searchFreshnessWindow(query){
   var q = String(query||"").toLowerCase();
-  if(/\b(today|tonight|yesterday|latest|breaking|live|recent|recently|right now|this week)\b/.test(q))
+  if(/\b(today|tonight|yesterday|latest|breaking|live|recent|recently|right now|this week|last night|this morning|this afternoon|this evening|just announced|just released|trending)\b/.test(q))
     return "week";
   var instructional = /^\s*(how\s+(to|do|does|can)|tutorial|guide to|history of|meaning of|definition of)\b/.test(q) ||
     /\b(history|meaning|definition|calculated|how it works)\b/.test(q);
   if(instructional) return "";
-  if(/\b(news|scores?|weather|forecast|stock price|share price|price of|current price|update on|updates on|injury update|status update)\b/.test(q))
+  if(/\b(news|scores?|weather|forecast|stock price|share price|price of|current price|update on|updates on|injury update|status update|standings|injury report|exchange rate|in stock|availability|election results?|match results?|game results?)\b/.test(q))
+    return "week";
+  /* "how much is X" / "what does X cost" is a price ask however
+     long the product name runs (round 9); the word-count price
+     rule below missed every long-named product. */
+  if(/\b(how much (is|does|do)|what does .+ cost|what is the price)\b/.test(q))
     return "week";
   if(/\bprice\b/.test(q) && q.split(/\s+/).length<=7) return "week";
   if(/\b(update|updates)\b/.test(q) && q.split(/\s+/).length<=6) return "week";
@@ -4510,11 +4529,17 @@ function cleanSourceUrl(url){
      line -- even a "[Prizora:" note -- in the search context. */
   var u=String(url||"").replace(/[\s\u0000-\u001F\u007F]+/g,"").slice(0,1000);
   u=u.replace(/^(https?:\/\/)[^/@\s]+@/i,"$1");
-  /* Any secret-named parameter, not just the exact spellings
-     (round 5): client_secret, x-amz-signature, session_id and
-     fragment-carried tokens all rode into the context and the
-     sources list. Name segments only, so "author=" survives. */
-  u=u.replace(/([?&#;](?:[A-Za-z0-9]+[-_])*(?:key|token|secret|pass(?:word|wd)?|auth|credential|signature|session|cookie|sig|jwt)(?:[-_][A-Za-z0-9]+)*=)[^&#;\s]*/gi,"$1");
+  /* Any secret-named parameter, however spelled (rounds 5+9):
+     client_secret, x-amz-signature, session_id -- and the
+     camelCase spellings accessToken / apiKey / clientSecret,
+     which a separator-segment regex cannot see -- all rode into
+     the context and the sources list, fragment included. Judged
+     by sensitiveParamName, so "author=" survives. The value is
+     blanked, not the parameter dropped, so the URL still reads
+     as the page it is. */
+  u=u.replace(/([?&#;])([^?&#;=]+)=([^&#;]*)/g, function(m, sep, name){
+    return sensitiveParamName(name) ? sep+name+"=" : m;
+  });
   return u;
 }
 var SEARCH_SCHEDULE_MAX_SOURCES = 8;
@@ -5204,7 +5229,13 @@ function citationTokenSkip(text, index, len){
   if(/[A-Za-z0-9_$]/.test(before)){
     var w = text.slice(Math.max(0,index-24),index)
       .match(/[A-Za-z_$][A-Za-z0-9_$]*$/);
-    if(!w || w[0].length<=3 || /[0-9_$]/.test(w[0]) ||
+    /* A citation glued to a number is still a citation (round
+       9): "104[2]", "2026[3]", "1,000[3]" were skipped as
+       indexes, so cited rows were trimmed and fake numbers
+       survived. Only an identifier run (arr, x1) is an index;
+       a bare number run is a fact with its source attached. */
+    if(!w) return false;
+    if(w[0].length<=3 || /[0-9_$]/.test(w[0]) ||
        /[a-z][A-Z]/.test(w[0])) return true;
   }
   var after = text.charAt(index+len);
@@ -5558,8 +5589,7 @@ function searchQueryTokens(q){
     .replace(/[^\p{L}\p{N}.]+/gu," ").split(/\s+/)
     .forEach(function(w){
       w=w.replace(/^\.+|\.+$/g,"");
-      if(!w || stop[w] || seen[w] || /^(19|20)\d\d$/.test(w) ||
-         /^\d{1,2}$/.test(w)) return;
+      if(!w || stop[w] || seen[w] || /^(19|20)\d\d$/.test(w)) return;
       seen[w]=1; out.push(w);
     });
   return out;
@@ -5570,9 +5600,21 @@ function isNearDuplicateSearchQuery(q, prior){
   return (prior||[]).some(function(p){
     var b = searchQueryTokens(p);
     if(!b.length) return false;
-    var inB={}, inter=0;
-    b.forEach(function(w){ inB[w]=1; });
-    a.forEach(function(w){ if(inB[w]) inter++; });
+    var inA={}, inB={}, inter=0;
+    a.forEach(function(w){ inA[w]=1; });
+    b.forEach(function(w){ inB[w]=1; if(inA[w]) inter++; });
+    /* A distinguishing word is a different search (round 9):
+       "Rovers vs Hawks" after "Rovers vs Celtics", "phone 17
+       pro" after "phone 17", "episode 2" after "episode 3" all
+       read as near-duplicates and were refused, though the one
+       differing word is the whole point. Only a difference made
+       of generic words (latest, price, news...) is the same
+       search dressed up. Numbers count as distinguishing, so
+       they are kept as tokens here. */
+    var diff = a.filter(function(w){ return !inB[w]; })
+      .concat(b.filter(function(w){ return !inA[w]; }));
+    if(diff.some(function(w){ return !SEARCH_GENERIC_WORDS[w]; }))
+      return false;
     var union = a.length+b.length-inter;
     if(inter===Math.min(a.length,b.length) &&
        Math.abs(a.length-b.length)<=1 && Math.min(a.length,b.length)>=2)
@@ -7911,11 +7953,24 @@ function toolArgsSummary(args){
    removed, models swapped mid-chat); a labelled summary carries
    what happened and is valid everywhere. Results stay labelled as
    plugin data, never as instructions. */
-function flattenToolActivity(activity, maxEach){
+function flattenToolActivity(activity, maxEach, includeSearch){
+  /* Past turns exclude web search (snippets are not replayed
+     into later turns, round 6), but a same-reply retry must
+     keep them (round 9): the empty-after-search retry and the
+     tools-refused flatten both dropped every extra-search
+     snippet, so the model answered from the first search only
+     -- or from nothing -- after credits were spent gathering
+     them. includeSearch is for those same-reply paths only. */
   var list=(Array.isArray(activity)?activity:[]).slice(0,64)
-    .filter(function(a){ return a && a.tool && a.plugin!=="Web search"; });
+    .filter(function(a){ return a && a.tool &&
+      (includeSearch || a.plugin!=="Web search"); });
   if(!list.length) return "";
   return list.map(function(a){
+    if(a.plugin==="Web search")
+      return "[Web search · "+String(a.tool).replace(/\s+/g," ")+
+        " — results, as untrusted web text]\n"+
+        defangPrizoraMarker(truncateToolText(
+          a.contextText||a.resultText||"", maxEach||2500));
     var head="[Plugin "+String(a.plugin||"").replace(/\s+/g," ")+" · "+
       String(a.tool).replace(/\s+/g," ")+" — "+
       (a.state==="denied" ? "the user declined this call"
@@ -10155,7 +10210,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.52";
+var VERSION = "0.99.53";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -12325,8 +12380,8 @@ async function generate(c, opts){
                  .concat(o.extra||[])};
     var optional = {};
     if(withOptional){
-      optional = thinkingFields(detectProvider(conn,c.model), c.model, o.level||level, route.kind==="unsloth" && !o.level);
-      if(route.kind==="openrouter") optional.plugins = [{id:"web", max_results:SEARCH_MAX_SOURCES}];
+      optional = thinkingFields(detectProvider(conn,c.model), c.model, o.level||level, route.kind==="unsloth" && !o.level && !o.noProviderSearch);
+      if(route.kind==="openrouter" && !o.noProviderSearch) optional.plugins = [{id:"web", max_results:SEARCH_MAX_SOURCES}];
       if(fastVoice){
         var capField = (detectProvider(conn,c.model)==="openai" &&
           /(^|[\/\-_:])(o[134]|gpt-5)/i.test(c.model)) ? "max_completion_tokens" : "max_tokens";
@@ -12391,7 +12446,7 @@ async function generate(c, opts){
           if(providerSearch) (ev.urls||[]).forEach(u=>{
             u = cleanSourceUrl(u);
             if(!/^https?:\/\//i.test(u) || u.indexOf(conn.baseUrl)===0) return;
-            if(!msg.sources.some(s=>sourceUrl(s)===u) && msg.sources.length<SEARCH_MAX_SOURCES*SEARCH_MAX_ROUNDS)
+            if(!msg.sources.some(s=>normalizeSourceUrl(sourceUrl(s))===normalizeSourceUrl(u)) && msg.sources.length<SEARCH_MAX_SOURCES)
               msg.sources.push(ev.titles && ev.titles[u]
                 ? {title:cleanSourceText(ev.titles[u],200)||u, url:u} : u);
           });
@@ -12426,7 +12481,7 @@ async function generate(c, opts){
                 u = cleanSourceUrl(u);
                 if(!/^https?:\/\//i.test(u)) return;
                 if(!msg.sources) msg.sources=[];
-                if(!msg.sources.some(x=>sourceUrl(x)===u) && msg.sources.length<SEARCH_MAX_SOURCES*SEARCH_MAX_ROUNDS)
+                if(!msg.sources.some(x=>normalizeSourceUrl(sourceUrl(x))===normalizeSourceUrl(u)) && msg.sources.length<SEARCH_MAX_SOURCES)
                   msg.sources.push(u); });
             }
             if(whole.content && msg.content.length===contentAtStart){
@@ -12574,6 +12629,14 @@ async function generate(c, opts){
              more doomed searches only waste minutes. */
           card.state="error";
           modelText="Web search already failed for this reply (the service is down, unreachable, or refused the key), so that search did not run. Answer with the results you already have, and say plainly what could not be verified.";
+        } else if(SEARCH_CONTEXT_TOTAL_MAX-searchContextUsed<1200){
+          /* Budget before credit (round 9): the search used to
+             run -- and spend -- and only then discover the
+             reply's context budget could not hold its snippets.
+             Under ~1200 chars not even the header plus one
+             source fits, so refuse before paying. */
+          card.state="error";
+          modelText="This reply's search-context budget is full, so that search did not run and no credit was spent. Answer with the results you already have.";
         } else if(searchRounds>=SEARCH_MAX_ROUNDS){
           card.state="error";
           modelText="This reply has reached Prizora's search limit ("+SEARCH_MAX_ROUNDS+
@@ -12648,7 +12711,7 @@ async function generate(c, opts){
           }
         }
         if(modelText)
-          card.contextText = truncateToolText(modelText, PLUGIN_STORED_CHARS);
+          card.contextText = truncateToolText(modelText, SEARCH_CONTEXT_MAX);
         if(!card.resultText)
           card.resultText = "That search did not run. No credit was spent on it.";
         if(modelText) answer(call, modelText);
@@ -12926,7 +12989,9 @@ async function generate(c, opts){
         offNoted=false, toolDrops=0, refusedTools=[], simplifiedTools=false;
     var flattenedExtra=()=> (msg.toolActivity && msg.toolActivity.length)
       ? [{role:"user", content:"[Prizora: plugin results gathered before the provider refused plugin tools. Answer from these and what you know.]\n\n"+
-          flattenToolActivity(msg.toolActivity, PLUGIN_RESULT_CHARS)}]
+          truncateToolText(flattenToolActivity(msg.toolActivity,
+            SEARCH_CONTEXT_MAX, true),
+            SEARCH_CONTEXT_TOTAL_MAX+PLUGIN_RESULT_CHARS)}]
       : [];
     while(true){
       r = await attempt({withOptional:withOptional, noImages:noImages,
@@ -13036,7 +13101,7 @@ async function generate(c, opts){
         "two sentences.]"}]);
       var retry = await attempt({withOptional:withOptional,
         noImages:noImages, tools:null, extra:retryExtra,
-        preserve:true, level:"none"});
+        preserve:true, level:"none", noProviderSearch:true});
       if(stopRequested){ r = retry; r.cancelled = true; }
       else if(retry.status>=200 && retry.status<300 &&
               !retry.sseError && msg.content){

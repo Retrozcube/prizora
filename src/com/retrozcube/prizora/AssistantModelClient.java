@@ -300,6 +300,10 @@ final class AssistantModelClient {
         boolean searchTool = serviceLabel != null && !voice && !phoneShared;
         boolean toolsDropped = false;
         boolean emptyRetried = false;
+        // Round 9: the empty-after-search retry must not run
+        // provider search a second time (a second paid search
+        // for the same reply).
+        boolean providerSearchOff = false;
         java.util.List<Object> extra = new java.util.ArrayList<Object>();
         java.util.Set<String> usedCallIds = new java.util.HashSet<String>();
         int callSeq = 0;
@@ -323,7 +327,7 @@ final class AssistantModelClient {
             int contentBefore = msg.content.length();
             AssistantCore.Request request = AssistantCore.buildRequest(
                     config, conn, chat, msg, voice, withOptional,
-                    searchKind, context,
+                    providerSearchOff ? "none" : searchKind, context,
                     phoneContext == null ? "" : phoneContext,
                     extra, searchTool && !toolsDropped);
             Attempt attempt;
@@ -514,6 +518,16 @@ final class AssistantModelClient {
                                     + "with the results you already "
                                     + "have, and say plainly what could "
                                     + "not be verified.";
+                        } else if (AssistantSearch.CONTEXT_TOTAL_MAX
+                                - searchContextUsed < 1200) {
+                            // Budget before credit (round 9, as
+                            // in the app): refuse before paying
+                            // for snippets that cannot fit.
+                            modelText = "This reply's search-context "
+                                    + "budget is full, so that search "
+                                    + "did not run and no credit was "
+                                    + "spent. Answer with the results "
+                                    + "you already have.";
                         } else if (searchRounds >= AssistantSearch.MAX_ROUNDS) {
                             modelText = "This reply has reached Prizora's "
                                     + "search limit (" + AssistantSearch.MAX_ROUNDS
@@ -675,6 +689,7 @@ final class AssistantModelClient {
                             || !gatheredContexts.isEmpty())) {
                 emptyRetried = true;
                 toolsDropped = true;
+                providerSearchOff = true;
                 extra = new java.util.ArrayList<Object>();
                 java.util.Map<String, Object> flat =
                         new java.util.LinkedHashMap<String, Object>();
@@ -977,9 +992,15 @@ final class AssistantModelClient {
                     boolean seen = attempt.baseUrl != null
                             && src.url.startsWith(attempt.baseUrl);
                     for (AssistantSearch.Source have : msg.sources) {
-                        seen |= have.url.equals(src.url);
+                        seen |= AssistantSearch.normalizeUrl(have.url)
+                                .equals(AssistantSearch
+                                        .normalizeUrl(src.url));
                     }
-                    if (!seen && msg.sources.size() < AssistantSearch.MAX_SOURCES * AssistantSearch.MAX_ROUNDS) {
+                    // Provider route capped (round 9, as in
+                    // the app): one provider search, at most
+                    // MAX_SOURCES rows, however many frames
+                    // the server sends.
+                    if (!seen && msg.sources.size() < AssistantSearch.MAX_SOURCES) {
                         msg.sources.add(src);
                         changed = true;
                     }

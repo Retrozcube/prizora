@@ -1,5 +1,21 @@
 # Prizora changelog
 
+## 0.99.53 (versionCode 112)
+Search audit round 9: round-8 addendum fixes, chat and pill.
+Extra-search snippets survive the same-reply retry instead of
+vanishing after credits were spent gathering them. An extra
+search is refused before paying when the reply's context budget
+cannot hold its snippets. Provider-side search is capped (20
+sources, deduped, no second paid search on the empty-reply
+retry). The near-duplicate guard lets distinguishing searches
+run (different opponent, model variant, episode number).
+Citations glued to numbers ("104[2]") count, and fake ones are
+stripped. CamelCase secret parameters (accessToken, apiKey,
+clientSecret) are blanked in source URLs, fragments and pasted
+queries, while "author=" survives. Freshness covers last night,
+standings, injury reports, exchange rates and long-named price
+asks. 3,283 checks.
+
 ## 0.99.52 (versionCode 111)
 Search audit round 8: end-to-end journeys. Concept, history,
 date/time and percent-maths asks ("what is gravity", "who wrote

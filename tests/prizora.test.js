@@ -331,6 +331,40 @@ ok(!P.searchRewriteNeeded("what is the price of a GTX 1080 today?",4),
      "round 8: voice empty/failed search gets an unverified instruction");
   ok(/could not be reached/.test(P.friendlyHttpError(0,"","search")),
      "round 8: search offline error is plain");
+  /* Round 9 addendum findings. */
+  const act=[{plugin:"Web search",tool:"Tavily",state:"done",
+    contextText:"[Web search results] snippet-keep-me"},
+    {plugin:"Docs",tool:"lookup",state:"done",resultText:"plugin-keep"}];
+  ok(!/snippet-keep-me/.test(P.flattenToolActivity(act,4000)) &&
+     /snippet-keep-me/.test(P.flattenToolActivity(act,4000,true)),
+     "round 9: extra-search snippets kept for same-reply retry only");
+  ok(P.isNearDuplicateSearchQuery("Rovers latest score",
+       ["Rovers score"]) &&
+     !P.isNearDuplicateSearchQuery("Rovers vs Hawks game",
+       ["Rovers vs Celtics game"]) &&
+     !P.isNearDuplicateSearchQuery("phone 17 pro price",
+       ["phone 17 price"]) &&
+     !P.isNearDuplicateSearchQuery("show season 1 episode 2",
+       ["show season 1 episode 3"]),
+     "round 9: near-dup guard lets distinguishing searches run");
+  eq(P.citedSourceNumbers("won 104[2] in 2026[3], arr[1] aside",6),
+     [2,3],"round 9: citations glued to numbers count");
+  ok(P.stripFakeCitations("won 104[99] today",{1:1}).indexOf("[99]")<0,
+     "round 9: fake citation glued to a number is stripped");
+  ok(!/sekrit/.test(P.cleanSourceUrl(
+       "https://a.example/x?accessToken=sekrit&author=jo#apiKey=sekrit2")) &&
+     /author=jo/.test(P.cleanSourceUrl(
+       "https://a.example/x?accessToken=sekrit&author=jo")),
+     "round 9: camelCase secret params blanked in source URLs");
+  ok(!/sekrit/.test(P.searchQueryFrom(
+       "check https://a.example/?clientSecret=sekrit please")),
+     "round 9: camelCase secret params stripped from queries");
+  ok(["who won last night","league standings",
+       "how much is the big new phone with the long name",
+       "injury report for the guard","exchange rate today"]
+       .every(x=>P.searchFreshnessWindow(x)==="week") &&
+     P.searchFreshnessWindow("how to update Windows")==="",
+     "round 9: freshness covers last-night/standings/price asks");
   ok(verify.every(x=>N(x)),"decision: current/status/follow-up asks verify");
   /* Provider request shapes + key isolation */
   const svc={kind:"tavily",keys:{tavily:"tv",brave:"br",serper:"se"},url:""};
@@ -5332,8 +5366,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="111"/.test(manifest) && /versionName="0\.99\.52"/.test(manifest),
-     "0.99.52, versionCode 111");
+  ok(/versionCode="112"/.test(manifest) && /versionName="0\.99\.53"/.test(manifest),
+     "0.99.53, versionCode 112");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");

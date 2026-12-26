@@ -1494,6 +1494,30 @@ public class AssistantDialogTest {
                 && "month".equals(AssistantSearch.freshnessWindow(
                         "next Rovers game")),
                 "pill freshness: intent, not keyword alone");
+        // Round 9 addendum, pill parity.
+        ok("week".equals(AssistantSearch.freshnessWindow(
+                        "who won last night"))
+                && "week".equals(AssistantSearch.freshnessWindow(
+                        "league standings"))
+                && "week".equals(AssistantSearch.freshnessWindow(
+                        "how much is the big new phone with "
+                        + "the long name")),
+                "pill round 9: freshness gaps closed");
+        ok(!AssistantSearch.nearDuplicateQuery(
+                        "Rovers vs Hawks game",
+                        java.util.Arrays.asList(
+                                "Rovers vs Celtics game"))
+                && AssistantSearch.nearDuplicateQuery(
+                        "Rovers latest score",
+                        java.util.Arrays.asList("Rovers score")),
+                "pill round 9: distinguishing searches run");
+        ok(AssistantSearch.citedSourceNumbers(
+                        "won 104[2] in 2026[3]", 6).size() == 2,
+                "pill round 9: citations glued to numbers count");
+        ok(!AssistantSearch.cleanUrl(
+                        "https://a.example/x?accessToken=sekrit"
+                        + "&author=jo").contains("sekrit"),
+                "pill round 9: camelCase secret params blanked");
         ok("how to schedule a cron job".equals(
                         AssistantSearch.dateAwareQuery(
                                 "how to schedule a cron job")),
