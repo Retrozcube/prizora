@@ -1002,6 +1002,7 @@ final class AssistantModelClient {
     }
 
     private static final class SearchHttpException extends Exception {
+        private static final long serialVersionUID = 1L;
         final int status;
         SearchHttpException(int status, String message) {
             super(message);

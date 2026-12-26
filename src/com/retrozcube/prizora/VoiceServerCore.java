@@ -185,10 +185,6 @@ final class VoiceServerCore {
         return c.baseUrl + "/audio/speech";
     }
 
-    static String voicesUrl(Config c) {
-        return c.baseUrl + "/audio/voices";
-    }
-
     static String requestJson(Config c, String text) {
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         body.put("model", c.model);
@@ -282,6 +278,7 @@ final class VoiceServerCore {
     }
 
     static final class VoiceException extends Exception {
+        private static final long serialVersionUID = 1L;
         VoiceException(String message) {
             super(message);
         }

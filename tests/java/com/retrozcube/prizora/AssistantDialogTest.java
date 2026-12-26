@@ -421,6 +421,29 @@ public class AssistantDialogTest {
         ok("abcX-Evil: 1".equals(
                 AssistantCore.cleanHeaderValue(" abc\r\nX-Evil: 1 ")),
                 "batch12: model key cleaned before header");
+        // Batch 16: JS/Java drift -- the dialog now maps, caps and
+        // clips exactly as the app does.
+        ok(AssistantCore.cleanHeaderValue(
+                new String(new char[9000]).replace('\0', 'k')).length() == 8192,
+                "batch16: header value capped at the app's 8192");
+        ok("medium".equals(AssistantCore.thinkingFields(
+                "openrouter", "m", "bogus-level").get("reasoning_effort"))
+                && "medium".equals(AssistantCore.thinkingFields(
+                "unsloth", "m", null).get("reasoning_effort")),
+                "batch16: bogus thinking level maps to medium, never sent raw");
+        StringBuilder emoji = new StringBuilder();
+        for (int i = 0; i < 600; i++) emoji.append("\uD83D\uDE00");
+        String clipped = AssistantCore.redactSecrets(emoji.toString(), 501);
+        ok(!Character.isHighSurrogate(
+                clipped.charAt(clipped.length() - 2)),
+                "batch16: redacted error never ends on half an emoji");
+        String singleQuoted = AssistantSearch.queryFrom(
+                "who won tonight? '"
+                + "a long private note that should never be searched at all"
+                + "'");
+        ok(singleQuoted.contains("who won")
+                && !singleQuoted.contains("private note"),
+                "batch16: single-quoted wall stripped from search query");
         ok("https://h.example/v1?x=1".equals(
                 AssistantCore.stripUrlCredentials(
                         "https://user:pass@h.example/v1?client_secret=abc&x=1")),

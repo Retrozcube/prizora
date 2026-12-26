@@ -4867,8 +4867,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="88"/.test(manifest) && /versionName="0\.99\.29"/.test(manifest),
-     "0.99.29, versionCode 88");
+  ok(/versionCode="89"/.test(manifest) && /versionName="0\.99\.30"/.test(manifest),
+     "0.99.30, versionCode 89");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -10148,6 +10148,38 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
     eq(rowCount(),120,
        "batch15: drawer still windowed after a long session");
   }
+}
+
+/* Batch 16: dead code stays dead, and the mirrored caps agree.
+   The wrappers/CSS removed this batch had no caller anywhere --
+   if one comes back it should come back with a use. */
+{
+  ok(!/function (savePdfUi|previewPdfUi|sharePdfUi)\b/.test(html)
+     && !/\.permdet\b/.test(html) && !/\.setrow\b/.test(html),
+     "batch16: dead PDF wrappers and dead CSS are gone");
+  const javaSearch=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantSearch.java"),"utf8");
+  const javaCore=fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/AssistantCore.java"),"utf8");
+  ok(/MAX_SOURCES = 20/.test(javaSearch)
+     && /MAX_ROUNDS = 5/.test(javaSearch)
+     && /QUERY_MAX = 240/.test(javaSearch)
+     && /MAX_PER_DOMAIN = 6/.test(javaSearch)
+     && /CONTEXT_MAX = 10000/.test(javaSearch)
+     && /CONTEXT_TOTAL_MAX = 20000/.test(javaSearch)
+     && P.SEARCH_MAX_SOURCES===20 && P.SEARCH_MAX_ROUNDS===5,
+     "batch16: search caps agree between app and dialog");
+  ok(/MAX_CLAUSE_CHARS = 280/.test(javaCore)
+     && /CONTENT_MAX = 400000/.test(fs.readFileSync(path.join(__dirname,
+       "../src/com/retrozcube/prizora/AssistantModelClient.java"),"utf8")),
+     "batch16: clause and reply caps agree between app and dialog");
+  ok(!fs.existsSync(path.join(__dirname,
+       "../res/drawable/ic_assistant_circle.xml")),
+     "batch16: unused circle drawable is gone");
+  const readme=fs.readFileSync(path.join(__dirname,"../README.md"),"utf8");
+  ok(!/generates a\s+fresh debug keystore/.test(readme)
+     && /--create-new-key/.test(readme),
+     "batch16: README says the build refuses a missing keystore");
 }
 
 clearInterval(watchdog);

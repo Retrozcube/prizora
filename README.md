@@ -501,23 +501,30 @@ Not yet. Sideload the APK above; in-app updates keep you current.
 
 ## Build from source
 
-A small native shell plus a bundled web UI, built without Gradle:
+A native shell plus a bundled web UI, built without Gradle and with
+no third-party libraries — only the Android framework and the JDK:
 
-- `src/` — Java activity and native bridge (no AndroidX)
-- `assets/index.html` — the bundled app UI
-- `tests/prizora.test.js` — test suite (`node tests/prizora.test.js`)
+- `src/` — Java activities, services and native bridge (no AndroidX)
+- `assets/index.html` — the bundled app UI (one file, no CDN)
+- `tests/prizora.test.js` — test suite (`node tests/prizora.test.js`;
+  it also compiles and runs the Java tests in `tests/java/`)
 - `build.sh` — aapt2 → javac → d8 → zipalign → apksigner
+- `docs/PLAY_READINESS.md` — what a Play Store release would still need
 
-You need a JDK 17 and the Android SDK (platform 34, build-tools 34.0.0)
-under `toolchain/` (not included in this repo). Then:
+You need Node (for the tests), a JDK 17 and the Android SDK
+(platform 34, build-tools 34.0.0) under `toolchain/` (not included
+in this repo). Then:
 
 ```sh
 ./build.sh
 ```
 
-The signing keystore is not in this repo. A local build generates a
-fresh debug keystore, which means it installs as its own app and cannot
-update a release build — Android only accepts updates signed with the
+The signing keystore is not in this repo, and the build refuses to
+invent one: an APK signed with a different key cannot update an
+installed Prizora, so a missing keystore is a loud error, not a
+silent new identity. `./build.sh --create-new-key` says explicitly
+that you want a fresh key for a build that will never update a
+release install — Android only accepts updates signed with the
 same key.
 
 See [CHANGELOG.md](CHANGELOG.md) for version history.
@@ -525,4 +532,7 @@ See [CHANGELOG.md](CHANGELOG.md) for version history.
 ## License
 
 No license has been chosen yet, so the code is all rights reserved by
-default. Please don't redistribute it without asking.
+default. Please don't redistribute it without asking. Prizora itself
+bundles no third-party code, fonts or artwork that needs attribution:
+the brand marks in the model picker are simple original glyphs, not
+the providers' logos.

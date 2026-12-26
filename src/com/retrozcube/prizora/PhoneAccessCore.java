@@ -412,12 +412,6 @@ final class PhoneAccessCore {
         return filter == null || filter.length() == 0 ? null : filter;
     }
 
-    /** The person named for one kind, or null. */
-    static String askedNameFor(String kind, String question) {
-        String filter = nameFilterFor(kind, question);
-        return filter == null || filter.length() == 0 ? null : filter;
-    }
-
     private static boolean prefixEither(String a, String b) {
         return a.startsWith(b) || b.startsWith(a);
     }

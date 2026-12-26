@@ -120,12 +120,6 @@ final class OfficeExportCore {
         return out.toString();
     }
 
-    /** Truncate to max code points, never splitting a pair. */
-    private static String clipCp(String s, int max) {
-        if (s.codePointCount(0, s.length()) <= max) return s;
-        return s.substring(0, s.offsetByCodePoints(0, max));
-    }
-
     /** Clip to max UTF-16 units, never splitting a pair. */
     private static String clipUnits(String s, int max) {
         if (s.length() <= max) return s;

@@ -1,5 +1,37 @@
 # Prizora changelog
 
+## 0.99.30 (versionCode 89)
+Deep-audit batch 16: code quality and dead code, duplicated
+JS/Java logic drift, comment accuracy, TODOs (none anywhere),
+dependency/toolchain, licence/attribution, and a Play Store
+readiness gaps list (docs/PLAY_READINESS.md -- report only,
+nothing submitted). Dead code removed: three PDF export wrappers
+nothing called, two CSS rules for classes nothing emits, an
+unused circle drawable, an unused import, and five Java helpers/
+constants with no caller. Drift fixed where the assistant dialog
+had fallen behind the app: a long single-quoted paste is now
+stripped from a search query there too (the app already did), a
+bogus stored thinking level maps to medium instead of reaching
+the provider verbatim, header values are capped at the app's
+8192, and a redacted error message never ends on half an emoji.
+The mirrored caps were checked against each other (search 20/5/
+240/6, context 10000/20000, clause 280, reply 400000) and agree.
+Comments/docs corrected: a title javadoc sat on the wrong
+method, and the README claimed a local build generates a fresh
+keystore when the build has refused a missing one for a while;
+it now also says plainly that no third-party code, fonts or
+artwork is bundled. Toolchain is JDK 17 + SDK 34 with no
+dependencies at all; the Play list's headline gaps are
+targetSdk 34 where Play now requires 36, an app bundle and Play
+signing, removing self-update from a Play build, sensitive-
+permission declarations (SMS/call log only for the default
+assistant role is the hard one), the data-safety form and
+privacy policy, and an in-app report path for generated
+content. Honest limit: dead-code removal is behaviour-neutral
+by construction, so the phone-visible change in this release
+is only the dialog drift fixes above.
+2862 checks.
+
 ## 0.99.29 (versionCode 88)
 Deep-audit batch 15: long-running stability, scale (many chats,
 connections, assistants, plugins), storage quota/full disk,

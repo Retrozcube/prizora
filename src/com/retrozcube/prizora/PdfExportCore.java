@@ -78,10 +78,6 @@ final class PdfExportCore {
             Pattern.compile("^\\s*\\|?[\\s:|-]+\\|?\\s*$");
     private static final Pattern EMAIL_RE =
             Pattern.compile("[^@\\s<>]+@[^@\\s<>]+\\.[^@\\s<>]+");
-    private static final Pattern NUM_ENTITY_RE =
-            Pattern.compile("&#([xX][0-9a-fA-F]+|\\d+);");
-    private static final Pattern NAMED_ENTITY_RE =
-            Pattern.compile("&([A-Za-z][A-Za-z0-9]{1,31});");
     /* Bidi overrides/isolates and marks go (a filename must not
        lie about its extension), but ZWJ/ZWNJ stay: Persian names
        and emoji sequences need them (batch 7). */
@@ -651,18 +647,6 @@ final class PdfExportCore {
         return -1;
     }
 
-    /** indexOf that gives up after maxDist chars: an unbounded scan
-     *  from every '[' or '<' is quadratic on "[a](" / "<a" floods
-     *  (H4), and no real label, URL or tag is thousands of chars. */
-    private static int indexOfBounded(String s, char wanted, int from,
-                                      int maxDist) {
-        int limit = Math.min(s.length(), from + maxDist);
-        for (int i = from; i < limit; i++) {
-            if (s.charAt(i) == wanted) return i;
-        }
-        return -1;
-    }
-
     private static int findClosing(String s, char mark, int from) {
         int limit = Math.min(s.length(), from + INLINE_WINDOW);
         for (int i = from; i < limit; i++) {
@@ -803,11 +787,6 @@ final class PdfExportCore {
         return out.toString();
     }
 
-    /**
-     * The document's title: its first heading, else the caller's
-     * fallback (the chat title), else its first line of prose. A
-     * preamble like "Here is your PDF:" must never become the title.
-     */
     /** Index of the heading titleOf chose, or -1: renderers skip
      *  exactly that block so the title never prints twice. */
     static int titleBlockIndex(List<Block> blocks) {
@@ -820,6 +799,11 @@ final class PdfExportCore {
         return -1;
     }
 
+    /**
+     * The document's title: its first heading, else the caller's
+     * fallback (the chat title), else its first line of prose. A
+     * preamble like "Here is your PDF:" must never become the title.
+     */
     static String titleOf(List<Block> blocks, String fallback) {
         for (Block b : blocks) {
             if (b.type == HEADING) {

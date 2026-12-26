@@ -379,8 +379,6 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .menuitem .grow{flex:1;min-width:0}.menuitem .t{font-weight:640}
 .menuitem .d{font-size:13px;color:var(--muted);line-height:1.4}
 .menuitem.danger .t{color:#ff8a8a}
-.permdet summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:640;list-style:none;padding:12px 0;min-height:44px}
-.permdet summary::-webkit-details-marker{display:none}
 .check{color:var(--violet2);font-size:19px;flex:none;width:26px;text-align:center}
 /* One settings pattern on every tab (0.11.17): short intro, small
    uppercase group headers, one card per group, switch rows inside
@@ -487,7 +485,6 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .rangerow .rval{font-weight:700;min-width:56px;text-align:right;font-variant-numeric:tabular-nums}
 .keyrow{display:flex;gap:8px}.keyrow .field{flex:1;min-width:0}
 .keyrow .btn{width:auto;flex:none;padding:0 16px;min-height:54px}
-.setrow .val{font-size:13px;color:var(--faint);text-align:right;max-width:42%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* Settings, organised (0.9.1): quick tiles for the things people
    actually come for, then one card per group of single-line rows.
    Same tap height a thumb needs, none of the tall-card scrolling. */
@@ -8456,7 +8453,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.29";
+var VERSION = "0.99.30";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -9495,9 +9492,6 @@ function exportUi(kind, action, c, m){
   nativeCall("exportFile", kind, action, pdfTitleHint(c),
              stripAppActions(m.content), exportId);
 }
-function savePdfUi(c, m){ exportUi("pdf","save",c,m); }
-function previewPdfUi(c, m){ exportUi("pdf","preview",c,m); }
-function sharePdfUi(c, m){ exportUi("pdf","share",c,m); }
 
 /* ---------------- HTTP: native bridge, else fetch ---------------- */
 var pending = {};

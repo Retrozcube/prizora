@@ -553,6 +553,13 @@ final class AssistantCore {
 
     static Map<String, Object> thinkingFields(String provider, String model,
                                               String level, boolean searchOn) {
+        // A bogus stored level never reaches the provider verbatim
+        // (batch 16, as the app has mapped it since batch 6).
+        if (!"none".equals(level) && !"low".equals(level)
+                && !"medium".equals(level) && !"high".equals(level)
+                && !"extra".equals(level)) {
+            level = "medium";
+        }
         Map<String, Object> f = new LinkedHashMap<String, Object>();
         if ("unsloth".equals(provider)) {
             f.put("enable_thinking", Boolean.valueOf(!"none".equals(level)));
@@ -1439,8 +1446,11 @@ final class AssistantCore {
      *  was): a key pasted or imported with a newline must not
      *  smuggle a second header into any request. */
     static String cleanHeaderValue(String v) {
-        return orEmpty(v).replaceAll("[\\u0000-\\u001f\\u007f]", "")
+        // Capped at the app's 8192 too (batch 16): a header value
+        // past that is not a key, it is a paste gone wrong.
+        String s = orEmpty(v).replaceAll("[\\u0000-\\u001f\\u007f]", "")
                 .trim();
+        return s.length() > 8192 ? s.substring(0, 8192) : s;
     }
 
     /** Userinfo and sensitive query parameters out of an address
@@ -1495,7 +1505,15 @@ final class AssistantCore {
                 .replaceAll("\\b[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b",
                         "[token hidden]");
         int limit = max > 0 ? max : 500;
-        return s.length() > limit ? s.substring(0, limit).trim() + "\u2026" : s;
+        if (s.length() <= limit) return s;
+        // Never split a surrogate pair at the cut (batch 16, the
+        // app's clipText rule): half an emoji in an error message
+        // is mojibake the user has to look at.
+        int end = limit;
+        if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(0, end).trim() + "\u2026";
     }
 
     static boolean isContextOverflow(int status, String text) {

@@ -126,6 +126,7 @@ final class AssistantSearch {
                 .replaceAll("(?:\\+?1[\\s.-]?)?\\(?\\d{3}\\)?[\\s.-]\\d{3}[\\s.-]\\d{4}\\b", " ")
                 .replaceAll("(?i)([?&](?:api[_-]?key|access[_-]?token|token|key|auth|password|secret)=)[^&\\s]+", "$1")
                 .replaceAll("\"[^\"]{41,}\"", " ")
+                .replaceAll("'[^']{41,}'", " ")
                 .replaceAll("(?i)\\b[0-9a-f]{32,}\\b", " ")
                 .replaceAll("\\b[A-Za-z0-9+/=_-]{40,}\\b", " ");
         List<String> lines = new ArrayList<String>();
