@@ -398,16 +398,16 @@ eq(P.webSearchTool().function.name,"web_search","the client search tool is web_s
 {
   const dec25=new Date(2026,11,25);
   eq(P.dateAwareSearchQuery("when is the next Rovers game?",dec25),
-     "when is the next Rovers game schedule upcoming December 2026",
-     "next-game query gains schedule terms + month/year");
+     "when is the next Rovers game schedule upcoming December 2026 after December 25, 2026",
+     "next-game query gains schedule terms + month/year + after-today");
   eq(P.dateAwareSearchQuery("Rovers schedule December 2026",dec25),
-     "Rovers schedule December 2026 upcoming",
-     "already-dated schedule query only gains upcoming");
+     "Rovers schedule December 2026 upcoming after December 25, 2026",
+     "already-dated schedule query gains upcoming + after-today");
   eq(P.dateAwareSearchQuery("what is the price of a GTX 1080 today?",dec25),
      "what is the price of a GTX 1080 today?",
      "non-schedule query untouched");
   eq(P.dateAwareSearchQuery("next episode release date",dec25),
-     "next episode release date schedule upcoming December 2026",
+     "next episode release date schedule upcoming December 2026 after December 25, 2026",
      "next-episode counts as schedule-type");
   const tv=JSON.parse(P.buildSearchRequest({kind:"tavily",apiKey:"k"},
     "when is the next Rovers game?").body);
@@ -425,14 +425,14 @@ eq(P.webSearchTool().function.name,"web_search","the client search tool is web_s
      "today/score still gets the week window");
   for(const kind of ["unsloth","service-tool","service","openrouter"]){
     const ins=P.webVerifyInstruction(kind);
-    ok(/Skim the results first/.test(ins) &&
-       /never go through the snippets one by one/.test(ins) &&
+    ok(/Do NOT list, number, or review the snippets/.test(ins) &&
+       /Scan silently, pick the 1-3 sources/.test(ins) &&
        /check its weekday against the weekday list/.test(ins),
        kind+" orders: skim, no snippet-by-snippet thinking, weekday check");
   }
-  ok(/Skim: only the promising/.test(P.searchContextText("q",
+  ok(/Do NOT list or review these snippets/.test(P.searchContextText("q",
     [{title:"T",url:"https://a.example",snippet:"s"}],"Searched with Tavily")),
-    "context block carries the skim order into extra rounds");
+    "context block carries the no-enumeration order into extra rounds");
   ok(/current month and year/.test(P.buildSearchRewriteMessages(
     [{role:"user",content:"Rovers game?"},{role:"assistant",content:"Soon."}],
     "when is the next one?")[0].content),
@@ -455,6 +455,44 @@ eq(P.webSearchTool().function.name,"web_search","the client search tool is web_s
      "no year, no repair (could be any year)");
   eq(P.fixWeekdays("Tuesday, February 30, 2026"),"Tuesday, February 30, 2026",
      "impossible date untouched");
+}
+/* 0.99.45 phone evidence: first round still past games, model
+   enumerated 30 snippets across two searches, then sent no reply
+   text. Past-only sources rank last, schedule rounds cap at 8. */
+{
+  const dec25=new Date(2026,11,25);
+  eq(P.sourceDateClass({title:"Rovers at Nets Dec 21, 2026",snippet:""},dec25),2,
+     "past-only source classed past");
+  eq(P.sourceDateClass({title:"Rovers schedule",snippet:"Dec 26, 2026 vs Wizards"},dec25),0,
+     "future date classed future");
+  eq(P.sourceDateClass({title:"Rovers schedule",snippet:"full fixture list"},dec25),1,
+     "dateless source classed unknown");
+  eq(P.sourceDateClass({title:"Rovers",snippet:"Jan 3 vs Kings"},dec25),0,
+     "yearless January asked in December is next year, future");
+  eq(P.sourceDateClass({title:"Rovers",snippet:"Dec 19 at Hornets"},dec25),2,
+     "yearless recent past stays past");
+  eq(P.sourceDateClass({title:"Rovers",snippet:"2026-12-23 at Celtics"},dec25),2,
+     "ISO past date classed past");
+  const rows=[];
+  for(let i=0;i<14;i++) rows.push({title:"Rovers game Dec "+(3+i)+", 2026",
+    url:"https://past"+i+".example/x",content:"Rovers game schedule",score:0.9});
+  rows.push({title:"Rovers next game Dec 26, 2026 vs Wizards",
+    url:"https://future.example/x",content:"Rovers schedule upcoming",score:0.5});
+  rows.push({title:"Rovers schedule",url:"https://plain.example/x",
+    content:"Rovers schedule fixtures",score:0.5});
+  const kept=P.parseSearchResults("tavily",{results:rows},
+    "next Rovers game schedule upcoming December 2026",dec25);
+  eq(kept.length,P.SEARCH_SCHEDULE_MAX_SOURCES,
+     "schedule round capped at 8 sources, not 20");
+  eq(kept[0].url,"https://future.example/x",
+     "future-dated source ranks first over higher-scored past games");
+  eq(kept[1].url,"https://plain.example/x",
+     "dateless schedule page ranks before past-only sources");
+  ok(kept.slice(2).every(r=>/past/.test(r.url)),
+     "past-only sources are the tail, kept only to fill the cap");
+  const many=P.parseSearchResults("tavily",{results:rows},
+    "Rovers history documentary");
+  ok(many.length>8,"non-schedule query keeps the 20-source cap");
 }
 ok(/conflict/.test(P.webSearchTool().function.description),
    "the tool says when another search is worth it");
@@ -4383,6 +4421,46 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
     ok(/1 source used/.test(G.app()) && /class="snum">2</.test(G.app()),
        "sources line says used, row keeps number 2");
   }
+
+  /* 0.99.45 phone evidence driven: searched, searched again via
+     the tool, thought, then sent NO reply text -- dead-end error
+     over 30 sources. Now: one tools-off retry forced to answer
+     from the gathered results. */
+  {
+    const s=seed({plugins:false,search:true});
+    s.settings.searchService={kind:"tavily",apiKey:"",url:"",
+      keys:{tavily:"tv-key",brave:"",serper:""}};
+    s.settings.searchOnByDefaultMigrated=true;
+    s.settings.searchOffByDefaultMigrated=true;
+    let phase=0;
+    const E=makeCtx(s,req=>{
+      if(req.url.includes("api.tavily.com"))
+        return {status:200,chunks:[JSON.stringify({results:[
+          {title:"Rovers next game",url:"https://example.com/next",
+           content:"Rovers schedule upcoming game",score:0.9}]})]};
+      phase++;
+      if(phase===1)
+        return asks([{name:"web_search",
+          args:{query:"Rovers next game date and time"}}]);
+      if(phase===2)
+        return {status:200,chunks:[
+          'data: {"choices":[{"delta":{"reasoning_content":"Snippet 1... Snippet 2..."}}]}\n\n',
+          "data: [DONE]\n"]};
+      return answer("The next Rovers game is Saturday [1].");
+    });
+    await E.send("when is the next Rovers game?");
+    await E.waitFor(()=>/next Rovers game is Saturday/.test(E.last().content||"") &&
+      !E.last().pending,"empty-after-search retry answer");
+    ok(!E.last().error,"no dead-end error when sources exist");
+    ok(/asked once more with tools off/.test(E.last().note||""),
+       "and the reply says Prizora retried");
+    const retryReq=E.modelReqs().pop();
+    ok(!retryReq.body.tools,"the retry really has tools off");
+    ok(/Answer the user's question NOW/.test(
+       JSON.stringify(retryReq.body.messages)),
+       "the retry orders an answer from the gathered results");
+    eq(E.last().searches,2,"both searches counted, no third spent");
+  }
 }
 
 
@@ -5075,8 +5153,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="103"/.test(manifest) && /versionName="0\.99\.44"/.test(manifest),
-     "0.99.44, versionCode 103");
+  ok(/versionCode="104"/.test(manifest) && /versionName="0\.99\.45"/.test(manifest),
+     "0.99.45, versionCode 104");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");

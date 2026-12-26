@@ -1,5 +1,17 @@
 # Prizora changelog
 
+## 0.99.45 (versionCode 104)
+Search fixes from the next phone test. The model searched,
+searched again, reviewed every snippet in its thinking, then
+sent no reply text -- a dead-end error over 30 sources. Now an
+empty reply after searching or tool use retries once with tools
+off, thinking off, and a plain order to answer from the gathered
+results, in the chat and the assistant pill. Schedule questions
+search with an explicit after-today date, sources whose only
+dates are already past rank last, and a schedule round caps at
+8 sources instead of 20. The skim order is now a flat ban on
+listing or reviewing snippets in thinking.
+
 ## 0.99.44 (versionCode 103)
 Search fixes from a real phone test. A next/upcoming/schedule
 question now searches date-aware on the first try -- schedule

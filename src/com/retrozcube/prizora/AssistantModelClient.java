@@ -281,6 +281,7 @@ final class AssistantModelClient {
         // spoken reply keeps the one pre-search.
         boolean searchTool = serviceLabel != null && !voice && !phoneShared;
         boolean toolsDropped = false;
+        boolean emptyRetried = false;
         java.util.List<Object> extra = new java.util.ArrayList<Object>();
         java.util.Set<String> usedCallIds = new java.util.HashSet<String>();
         int callSeq = 0;
@@ -601,6 +602,40 @@ final class AssistantModelClient {
                 if (listener != null) {
                     listener.onDelta();
                 }
+                continue;
+            }
+            // Empty after search (0.99.45, phone evidence), as in
+            // the app: sources exist but the model sent no reply
+            // text. One retry, tools off, gathered results
+            // flattened in, plain order to answer now -- never a
+            // dead-end error under a sources list.
+            if (!emptyRetried && attempt.status >= 200
+                    && attempt.status < 300 && attempt.sseError == null
+                    && msg.content.length() == 0
+                    && (!msg.sources.isEmpty() || searchRounds > 0
+                            || !gatheredContexts.isEmpty())) {
+                emptyRetried = true;
+                toolsDropped = true;
+                extra = new java.util.ArrayList<Object>();
+                java.util.Map<String, Object> flat =
+                        new java.util.LinkedHashMap<String, Object>();
+                flat.put("role", "user");
+                StringBuilder b = new StringBuilder(
+                        "[Prizora: you sent no reply text after the "
+                        + "search results. Tools are off now. Answer "
+                        + "the user's question NOW from the results "
+                        + "gathered for this reply, in reply text "
+                        + "only -- no thinking walkthrough, no "
+                        + "listing snippets. If they don't cover it, "
+                        + "say so plainly in one or two sentences.]");
+                for (String ctxText : gatheredContexts) {
+                    b.append("\n\n").append(ctxText);
+                }
+                flat.put("content", b.toString());
+                extra.add(flat);
+                result.note = join(result.note,
+                        "The model sent no reply after searching, so "
+                        + "Prizora asked once more with tools off.");
                 continue;
             }
             result.capped = attempt.capped;

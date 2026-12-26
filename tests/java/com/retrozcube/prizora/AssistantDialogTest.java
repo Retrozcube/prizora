@@ -1197,10 +1197,41 @@ public class AssistantDialogTest {
                         .contains("\"time_range\":\"month\""),
                 "pill: Tavily schedule freshness is a month");
         ok(AssistantSearch.verifyInstruction("service-tool")
-                        .contains("Skim the results first")
+                        .contains("Do NOT list, number, or review the snippets")
                 && AssistantSearch.verifyInstruction("openrouter")
-                        .contains("one by one in your thinking"),
-                "pill: skim orders, no snippet-by-snippet thinking");
+                        .contains("Scan silently, pick the 1-3 sources"),
+                "pill: no-enumeration orders, no snippet walkthrough");
+        // 0.99.45: after-today anchor, past-only ranking, cap 8.
+        ok(AssistantSearch.dateAwareQuery(
+                        "when is the next Rovers game?", dec25.getTime())
+                        .contains("after December 25, 2026"),
+                "pill: schedule query carries the after-today date");
+        AssistantSearch.Source past = new AssistantSearch.Source(
+                "Rovers at Nets Dec 21, 2026", "https://p.example/x");
+        past.snippet = "Rovers game";
+        AssistantSearch.Source future = new AssistantSearch.Source(
+                "Rovers next game Dec 26, 2026", "https://f.example/x");
+        future.snippet = "Rovers schedule";
+        ok(AssistantSearch.sourceDateClass(past, dec25.getTime()) == 2
+                && AssistantSearch.sourceDateClass(future, dec25.getTime()) == 0,
+                "pill: past-only and future sources classed by mentioned dates");
+        StringBuilder sched = new StringBuilder("{\"results\":[");
+        for (int i = 0; i < 14; i++) {
+            if (i > 0) sched.append(",");
+            sched.append("{\"title\":\"Rovers game Dec ").append(3 + i)
+                    .append(", 2026\",\"url\":\"https://past").append(i)
+                    .append(".example/x\",\"content\":\"Rovers game schedule\",\"score\":0.9}");
+        }
+        sched.append(",{\"title\":\"Rovers next game Dec 26, 2026\","
+                + "\"url\":\"https://future.example/x\","
+                + "\"content\":\"Rovers schedule upcoming\",\"score\":0.5}]}");
+        java.util.List<AssistantSearch.Source> keptSched =
+                AssistantSearch.parse("tavily", sched.toString(),
+                        "next Rovers game schedule upcoming",
+                        dec25.getTime());
+        ok(keptSched.size() == AssistantSearch.SCHEDULE_MAX_SOURCES
+                && keptSched.get(0).url.contains("future.example"),
+                "pill: schedule round capped at 8, future source first");
         ok("Saturday, December 26, 2026".equals(AssistantSearch.fixWeekdays(
                         "Tuesday, December 26, 2026"))
                 && "Tuesday, December 26".equals(AssistantSearch.fixWeekdays(
