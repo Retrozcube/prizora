@@ -89,6 +89,15 @@ final class AssistantModelClient {
      *  with the key the search actually used. */
     interface TavilyCounter { void count(String key); }
     TavilyCounter tavilyCounter;
+    /** Round 10: fresh search config, re-read before an extra
+     *  search so a service/key changed mid-reply is refused, as
+     *  in the app, instead of spending on the frozen snapshot. */
+    interface SearchConfigSupplier {
+        AssistantCore.Config currentSearchConfig();
+    }
+    SearchConfigSupplier searchConfigSupplier;
+    /** Test seam: total budget for one search response body. */
+    long searchBodyTimeoutMsForTest = 0;
 
     void cancel() {
         cancelled.set(true);
@@ -136,8 +145,10 @@ final class AssistantModelClient {
                 new AssistantCore.Config();
         searchConfig.searchKind = config.searchKind;
         searchConfig.searchKey = config.searchKey;
+        searchConfig.searchKeyLocked = config.searchKeyLocked;
         searchConfig.searchUrl = config.searchUrl;
         searchConfig.searchMode = config.searchMode;
+        searchConfig.webSearch = config.webSearch;
         // Web (0.10.3), the app's routing: the provider's own search,
         // the user's service first and its snippets on the turn, or a
         // plain note and the model alone. Never a pretend search.
@@ -168,7 +179,8 @@ final class AssistantModelClient {
                     && lastText.toLowerCase(java.util.Locale.US)
                     .matches(".*\\b(web|online|internet|for|up)\\b.*")
                     && !lastText.toLowerCase(java.util.Locale.US)
-                    .matches(".*\\b(don'?t|do not|without|no)\\s+(search|searching|look).*");
+                    .matches(".*\\b(don'?t|do not|without|no)\\s+"
+                            + "(search|searching|look(ing)?\\s+(it\\s+)?up|brows).*");
             if (!AssistantSearch.needsVerification(lastText)
                     || (!explicitSearch && last != null && last.image != null
                             && last.image.length() > 0)) {
@@ -258,6 +270,11 @@ final class AssistantModelClient {
                         int st = ((SearchHttpException) e).status;
                         if (st == 401 || st == 402 || st == 403
                                 || st == 429) searchDead[0] = true;
+                    } else {
+                        // No status (round 10, as in the app):
+                        // unreadable answer, timeout, unreachable
+                        // -- retrying spends again the same way.
+                        searchDead[0] = true;
                     }
                     searchNote = "Web search failed ("
                             + AssistantCore.redactSecrets(
@@ -300,6 +317,12 @@ final class AssistantModelClient {
         boolean searchTool = serviceLabel != null && !voice && !phoneShared;
         boolean toolsDropped = false;
         boolean emptyRetried = false;
+        // Round 10, as in the app: typed Unsloth reply with no
+        // search event gets one redo, told plainly. Voice never
+        // redoes (the first answer may already be spoken).
+        boolean verifyRedone = false;
+        String unverifiedContent = null;
+        String unverifiedReasoning = null;
         // Round 9: the empty-after-search retry must not run
         // provider search a second time (a second paid search
         // for the same reply).
@@ -334,6 +357,23 @@ final class AssistantModelClient {
             try {
                 attempt = attempt(request, msg, listener);
             } catch (Exception e) {
+                if (unverifiedContent != null) {
+                    // The verify redo failed outright: the
+                    // original reply stands, as in the app.
+                    msg.content = unverifiedContent;
+                    msg.reasoning = unverifiedReasoning;
+                    msg.sources.clear();
+                    unverifiedContent = null;
+                    if (cancelled.get()) {
+                        result.cancelled = true;
+                    } else {
+                        result.note = join(result.note,
+                                "The model didn't search, and Prizora's "
+                                + "one verify retry didn't land, so this "
+                                + "answer is from the model alone.");
+                    }
+                    return result;
+                }
                 if (cancelled.get()) {
                     result.cancelled = true;
                     return result;
@@ -350,6 +390,12 @@ final class AssistantModelClient {
                 return result;
             }
             if (attempt.cancelled || cancelled.get() || timedOut.get()) {
+                if (unverifiedContent != null && !attempt.capped) {
+                    msg.content = unverifiedContent;
+                    msg.reasoning = unverifiedReasoning;
+                    msg.sources.clear();
+                    unverifiedContent = null;
+                }
                 result.timedOut = timedOut.get() && !cancelled.get();
                 result.cancelled = !attempt.capped && !result.timedOut;
                 result.capped = attempt.capped;
@@ -363,6 +409,17 @@ final class AssistantModelClient {
             if (AssistantCore.isContextOverflow(attempt.status, attempt.text)
                     || (attempt.sseError != null
                             && AssistantCore.isContextOverflow(400, attempt.sseError))) {
+                if (unverifiedContent != null) {
+                    msg.content = unverifiedContent;
+                    msg.reasoning = unverifiedReasoning;
+                    msg.sources.clear();
+                    unverifiedContent = null;
+                    result.note = join(result.note,
+                            "The model didn't search, and Prizora's "
+                            + "one verify retry didn't land, so this "
+                            + "answer is from the model alone.");
+                    return result;
+                }
                 if (msg.content.length() == 0) {
                     result.error = AssistantCore.CONTEXT_OVERFLOW_MESSAGE;
                 } else {
@@ -471,15 +528,28 @@ final class AssistantModelClient {
                                 q = AssistantSearch.queryFrom(rawQ);
                             }
                         } catch (Exception ignored) { }
+                        // Round 10, as in the app: only the first
+                        // search's own query is "allowed" wording.
+                        // The whole user message was allowed here,
+                        // so a snippet phrase that happened to
+                        // appear anywhere in a long paste passed.
                         java.util.List<String> allowedQ =
                                 new java.util.ArrayList<String>();
-                        AssistantCore.Message lastUser = chat.lastUser();
-                        if (lastUser != null) {
-                            allowedQ.add(lastUser.content);
+                        if (!searchedQueries.isEmpty()) {
+                            allowedQ.add(searchedQueries.get(0));
                         }
                         String problem = AssistantSearch
                                 .extraQueryProblem(rawQ, searchedQueries,
                                         gatheredContexts, allowedQ);
+                        // A query carrying this reply's actual keys
+                        // verbatim never leaves, whatever shape
+                        // they are (queryFrom only knows shapes).
+                        if (problem.length() == 0 && rawQ != null
+                                && (containsSecret(rawQ, conn.apiKey)
+                                        || containsSecret(rawQ,
+                                                searchConfig.searchKey))) {
+                            problem = "private";
+                        }
                         if ("empty".equals(problem)
                                 || "vague".equals(problem)) {
                             modelText = "That web_search call did not run: "
@@ -510,6 +580,15 @@ final class AssistantModelClient {
                                     + "Search with a different, sharper "
                                     + "query, or answer with the results "
                                     + "you have.";
+                        } else if (searchConfigChanged(searchConfig)) {
+                            // Round 10, as in the app: the service
+                            // changed mid-reply (or search was
+                            // switched off), so no more searches
+                            // spend on the frozen snapshot.
+                            modelText = "The search service changed "
+                                    + "mid-reply, so that search did not "
+                                    + "run. Answer with the results you "
+                                    + "already have.";
                         } else if (searchDead[0]) {
                             modelText = "Web search already failed "
                                     + "for this reply with a key, "
@@ -629,6 +708,8 @@ final class AssistantModelClient {
                                             || st == 403 || st == 429) {
                                         searchDead[0] = true;
                                     }
+                                } else {
+                                    searchDead[0] = true;
                                 }
                                 modelText = "That web search failed ("
                                         + AssistantCore.redactSecrets(
@@ -677,6 +758,42 @@ final class AssistantModelClient {
                 }
                 continue;
             }
+            // Unsloth verify redo (round 10, as in the app):
+            // ordered to search first, the model answered from
+            // its cutoff anyway -- no search event, no sources.
+            // Throw that answer away once and tell it plainly.
+            if (!verifyRedone && "unsloth".equals(searchKind)
+                    && !voice && !result.droppedOptional
+                    && attempt.status >= 200 && attempt.status < 300
+                    && attempt.sseError == null && !attempt.sawSearch
+                    && msg.content.length() > 0 && msg.sources.isEmpty()) {
+                verifyRedone = true;
+                unverifiedContent = msg.content;
+                unverifiedReasoning = msg.reasoning;
+                msg.content = "";
+                msg.reasoning = "";
+                AssistantCore.Message lastUser = chat.lastUser();
+                String redoQuery = AssistantSearch.queryFrom(
+                        lastUser == null ? "" : lastUser.content);
+                extra = new java.util.ArrayList<Object>();
+                java.util.Map<String, Object> redoNote =
+                        new java.util.LinkedHashMap<String, Object>();
+                redoNote.put("role", "user");
+                redoNote.put("content",
+                        "[Prizora: you just answered that without "
+                        + "calling web_search, so the answer was "
+                        + "thrown away. Today is "
+                        + AssistantSearch.todayText()
+                        + " and your training data is older. Call "
+                        + "web_search NOW for \"" + redoQuery
+                        + "\" before writing anything else, then "
+                        + "answer from the results. Do not mention "
+                        + "this note or the thrown-away answer.]");
+                extra.add(redoNote);
+                msg.searching = true;
+                if (listener != null) listener.onDelta();
+                continue;
+            }
             // Empty after search (0.99.45, phone evidence), as in
             // the app: sources exist but the model sent no reply
             // text. One retry, tools off, gathered results
@@ -711,6 +828,32 @@ final class AssistantModelClient {
                         "The model sent no reply after searching, so "
                         + "Prizora asked once more with tools off.");
                 continue;
+            }
+            if (unverifiedContent != null) {
+                boolean redoLanded = attempt.status >= 200
+                        && attempt.status < 300
+                        && attempt.sseError == null
+                        && msg.content.length() > 0;
+                if (!redoLanded) {
+                    msg.content = unverifiedContent;
+                    msg.reasoning = unverifiedReasoning;
+                    msg.sources.clear();
+                    unverifiedContent = null;
+                    result.note = join(result.note,
+                            "The model didn't search, and Prizora's "
+                            + "one verify retry didn't land, so this "
+                            + "answer is from the model alone.");
+                    result.sawSearch = false;
+                    break;
+                }
+                unverifiedContent = null;
+                if (!attempt.sawSearch && msg.sources.isEmpty()) {
+                    result.note = join(result.note,
+                            "Prizora asked twice and the model still "
+                            + "wouldn't search, so this answer is from "
+                            + "the model alone \u2014 treat anything "
+                            + "current in it with care.");
+                }
             }
             result.capped = attempt.capped;
             result.sawSearch = attempt.sawSearch;
@@ -754,11 +897,11 @@ final class AssistantModelClient {
                 && msg.sources.isEmpty() && !result.sawSearch && !result.cancelled
                 && result.error == null) {
             // "Searched with" only with evidence (0.10.9, as in the
-            // app): ordered to search first, a model can still skip
-            // it here -- the dialog doesn't redo a reply the user
-            // may already be reading or hearing, it says so.
+            // app). A typed Unsloth reply already had its redo
+            // (round 10) and its own note; voice/OpenRouter say so.
             msg.searchLabel = null;
-            if (!result.droppedOptional && msg.content.length() > 0) {
+            if (!verifyRedone && !result.droppedOptional
+                    && msg.content.length() > 0) {
                 result.note = join(result.note,
                         "Web search was on, but the model didn't search "
                                 + "this time, so this answer is from the model alone.");
@@ -1105,12 +1248,17 @@ final class AssistantModelClient {
                 if (in != null) {
                     Reader reader = new InputStreamReader(
                             in, Charset.forName("UTF-8"));
+                    long rewriteDeadline = monotonicMs()
+                            + (voice ? 6000 : 12000);
                     try {
                         char[] buffer = new char[4096];
                         int n;
                         while ((n = reader.read(buffer)) != -1
                                 && whole.length() < 200000) {
                             whole.append(buffer, 0, n);
+                            if (monotonicMs() > rewriteDeadline) {
+                                return fallback;
+                            }
                         }
                     } finally {
                         try { reader.close(); } catch (Exception ignored) { }
@@ -1160,6 +1308,30 @@ final class AssistantModelClient {
         }
     }
 
+    private static boolean containsSecret(String text, String secret) {
+        return secret != null && secret.trim().length() >= 8
+                && text != null && text.contains(secret.trim());
+    }
+
+    private boolean searchConfigChanged(AssistantCore.Config snap) {
+        if (searchConfigSupplier == null) return false;
+        AssistantCore.Config now;
+        try {
+            now = searchConfigSupplier.currentSearchConfig();
+        } catch (Exception e) {
+            return false;   // unreadable is not proof of change
+        }
+        if (now == null) return false;
+        return !AssistantCore.orEmpty(now.searchKind)
+                        .equals(AssistantCore.orEmpty(snap.searchKind))
+                || !AssistantCore.orEmpty(now.searchKey)
+                        .equals(AssistantCore.orEmpty(snap.searchKey))
+                || !AssistantCore.orEmpty(now.searchUrl)
+                        .equals(AssistantCore.orEmpty(snap.searchUrl))
+                || now.searchKeyLocked != snap.searchKeyLocked
+                || (snap.webSearch && !now.webSearch);
+    }
+
     private java.util.List<AssistantSearch.Source> runSearchServiceOnce(
             AssistantCore.Config config, String query) throws Exception {
         AssistantCore.Request request =
@@ -1193,12 +1365,27 @@ final class AssistantModelClient {
             if (in != null) {
                 Reader reader = new InputStreamReader(
                         in, Charset.forName("UTF-8"));
+                // Slow-drip (round 10): the socket timeout resets
+                // on every trickled byte, so a body could drip
+                // for hours under the whole-reply deadline. One
+                // total budget for the body, as in the app.
+                long bodyDeadline = monotonicMs()
+                        + (searchBodyTimeoutMsForTest > 0
+                                ? searchBodyTimeoutMsForTest : 20000);
                 try {
                     char[] buffer = new char[8192];
                     int n;
                     while ((n = reader.read(buffer)) != -1
                             && whole.length() < 1000000) {
                         whole.append(buffer, 0, n);
+                        if (monotonicMs() > bodyDeadline
+                                || pastDeadline()) {
+                            try { conn.disconnect(); }
+                            catch (Exception ignored) { }
+                            throw new Exception(
+                                    "the search took too long");
+                        }
+                        if (cancelled.get()) break;
                     }
                 } finally {
                     try { reader.close(); } catch (Exception ignored) { }
@@ -1207,12 +1394,29 @@ final class AssistantModelClient {
             if (status < 200 || status >= 300) {
                 throw new SearchHttpException(status,
                         AssistantCore.friendlyHttpError(
-                                status, whole.toString()));
+                                status, whole.toString(),
+                                "searxng".equals(config.searchKind)
+                                        ? "search-searxng" : "search"));
             }
             if (whole.length() >= 1000000) {
                 throw new SearchHttpException(status,
                         "the search service answered with more than "
                                 + "Prizora will read");
+            }
+            // Invalid JSON is a failed search, not "found
+            // nothing" (round 10, as in the app): the model was
+            // told the web had no answer when the service had
+            // actually answered nonsense.
+            try {
+                AssistantJson.parse(whole.toString());
+            } catch (Exception e) {
+                throw new Exception(
+                        "the search service answered with something "
+                                + "Prizora couldn't read"
+                                + ("searxng".equals(config.searchKind)
+                                        ? " (SearXNG needs format=json "
+                                                + "enabled in its settings)"
+                                        : ""));
             }
             return AssistantSearch.parse(
                     config.searchKind, whole.toString(), query);

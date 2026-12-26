@@ -1,5 +1,20 @@
 # Prizora changelog
 
+## 0.99.54 (versionCode 113)
+Search audit round 10: pill parity with the app. "Don't look
+it up" no longer searches in the assistant dialog. An invalid
+JSON answer from a search service is a failed search, not
+"found nothing", and it trips the circuit breaker. Search HTTP
+errors speak about the search service (SearXNG gets no invented
+API key). A typed Unsloth reply that skipped searching is redone
+once, told plainly; voice never redoes. A slow-drip search body
+times out whole instead of trickling forever. A saved search key
+that could not be opened is refused plainly instead of ignored.
+Extra-search privacy matches the app (only the first query's
+wording is allowed; a query carrying the reply's actual keys
+never runs), and an extra search is refused when the search
+service changed mid-reply. 3,294 checks.
+
 ## 0.99.53 (versionCode 112)
 Search audit round 9: round-8 addendum fixes, chat and pill.
 Extra-search snippets survive the same-reply retry instead of

@@ -2100,6 +2100,17 @@ final class AssistantCore {
     }
 
     static String friendlyHttpError(int status, String bodyText) {
+        return friendlyHttpError(status, bodyText, "");
+    }
+
+    // Round 10, as in the app: a search failure said model words
+    // ("that model was not found", "check the key for this
+    // connection"). ctx "search" / "search-searxng" speaks about
+    // the search service, and provider dialects stay out.
+    static String friendlyHttpError(int status, String bodyText,
+                                    String ctx) {
+        boolean searchCtx = "search".equals(ctx)
+                || "search-searxng".equals(ctx);
         String detail = "";
         try {
             Map<String, Object> j = AssistantJson.object(
@@ -2116,6 +2127,54 @@ final class AssistantCore {
             detail = (raw.length() > 300 ? raw.substring(0, 300) : raw).trim();
         }
         detail = redactSecrets(detail, 500);
+        // An HTML error page or a bare machine code is not a plain
+        // explanation (batch 8, as in the app).
+        if (detail.matches("(?s).*</?[a-z][\\s\\S]*>.*")
+                || detail.trim().matches(
+                        "(?i)[a-z0-9]+([_.-][a-z0-9]+)+")) {
+            detail = "";
+        }
+        if (searchCtx) {
+            String lead;
+            if (status == 301 || status == 302 || status == 303
+                    || status == 307 || status == 308) {
+                lead = "The search address redirected to a different "
+                        + "server, so Prizora sent nothing there. Check "
+                        + "the search service address.";
+            } else if (status == 401 || status == 403) {
+                lead = "search-searxng".equals(ctx)
+                        ? "Your SearXNG instance refused the search (error "
+                                + status + "). It has no API key here -- "
+                                + "check its address, any sign-in in front "
+                                + "of it, and that JSON results are allowed."
+                        : "The search service did not accept that API key. "
+                                + "Check the key in Settings \u2192 Web search.";
+            } else if (status == 404) {
+                lead = "That search address answered, but no search was "
+                        + "found there. Check the search service address.";
+            } else if (status == 429) {
+                lead = "The search service is rate-limiting or out of "
+                        + "credit right now.";
+            } else if (status == 402) {
+                lead = "The search service says this account is out of "
+                        + "credit. Check its plan, or pick another service.";
+            } else if (status == 408) {
+                lead = "The search service took too long to answer. "
+                        + "Try again in a moment.";
+            } else if (status == 400 || status == 422) {
+                lead = "The search service rejected the query.";
+            } else if (status >= 500) {
+                lead = "The search service had a problem on its side "
+                        + "(error " + status + ").";
+            } else if (status <= 0) {
+                lead = "The search service could not be reached. Check "
+                        + "the connection, or try again in a moment.";
+            } else {
+                lead = "Web search went wrong (error " + status + ").";
+            }
+            return detail.length() > 0 && !detail.equals(lead)
+                    ? lead + " It said: " + detail : lead;
+        }
         // Provider dialects first (batch 18, as the app): Gemini's
         // bad key is a 400, Anthropic overloads at 529, Ollama's
         // 404 means pull it, llama.cpp's 503 means still loading.

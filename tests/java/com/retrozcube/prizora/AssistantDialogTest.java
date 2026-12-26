@@ -695,7 +695,13 @@ public class AssistantDialogTest {
             if (getURL().toString().contains("api.tavily.com")) {
                 searchHits++;
                 lastSearchBody = lastBody;
-                if ("search-down".equals(mode)) {
+                if ("search-invalid".equals(mode)) {
+                    status = 200;
+                    body = "<html>not json</html>";
+                } else if ("search-drip".equals(mode)) {
+                    status = 200;
+                    body = "{\"results\":[]}";
+                } else if ("search-down".equals(mode)) {
                     status = 500;
                     body = "{\"error\":\"down\"}";
                 } else if ("search-429".equals(mode) && searchHits == 1) {
@@ -747,6 +753,42 @@ public class AssistantDialogTest {
                 status = 200;
                 body = "{\"choices\":[{\"message\":{\"content\":\"One object.\"},"
                         + "\"finish_reason\":\"stop\"}]}";
+            } else if ("unsloth-nosearch".equals(mode)
+                    && !lastBody.contains("thrown away")) {
+                status = 200;
+                body = "data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"From memory.\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if ("unsloth-nosearch".equals(mode)) {
+                status = 200;
+                body = "data: {\"type\":\"tool_event\","
+                        + "\"name\":\"web_search\"}\n"
+                        + "data: {\"type\":\"tool_result\","
+                        + "\"urls\":[\"https://a.example/1\"]}\n"
+                        + "data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"Checked answer.\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if ("unsloth-never".equals(mode)) {
+                status = 200;
+                body = "data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"Still memory.\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if (("search-tool-private".equals(mode)
+                    || "search-tool-secret".equals(mode))
+                    && !lastBody.contains("tool_call_id")) {
+                status = 200;
+                String toolQuery = "search-tool-secret".equals(mode)
+                        ? "longsecret123 Rovers score"
+                        : "calf blood clot timeline";
+                body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":"
+                        + "[{\"index\":0,\"id\":\"call_7\",\"function\":"
+                        + "{\"name\":\"web_search\",\"arguments\":"
+                        + "\"{\\\"query\\\":\\\"" + toolQuery
+                        + "\\\"}\"}}]}}]}\n\n"
+                        + "data: [DONE]\n\n";
             } else if ("search-tool-stream".equals(mode)
                     && !lastBody.contains("tool_call_id")) {
                 // A streamed tool-only reply: no text delta at all.
@@ -832,6 +874,27 @@ public class AssistantDialogTest {
                             return n;
                         }
                         throw new IOException("connection reset");
+                    }
+                };
+            }
+            if ("search-drip".equals(mode)
+                    && getURL().toString().contains("api.tavily.com")) {
+                // One byte every 120ms: each read succeeds, so a
+                // per-read timeout never fires (round 10).
+                return new InputStream() {
+                    private int left = 40;
+                    @Override public int read() throws IOException {
+                        byte[] one = new byte[1];
+                        int n = read(one, 0, 1);
+                        return n < 0 ? -1 : one[0] & 0xFF;
+                    }
+                    @Override public int read(byte[] b, int off, int len)
+                            throws IOException {
+                        if (left-- <= 0) return -1;
+                        try { Thread.sleep(120); }
+                        catch (InterruptedException ignored) { }
+                        b[off] = (byte) '{';
+                        return 1;
                     }
                 };
             }
@@ -1157,6 +1220,33 @@ public class AssistantDialogTest {
                 && AssistantSearch.needsVerification("who is the president")
                 && AssistantSearch.needsVerification("what time is the game today"),
                 "round 8: concept/history/date/maths skip, changing facts verify");
+        ok(!AssistantSearch.needsVerification(
+                        "don't look up the latest Rovers score")
+                && !AssistantSearch.needsVerification(
+                        "don't look it up, what is the latest score?")
+                && !AssistantSearch.needsVerification(
+                        "without looking it up, who won tonight?")
+                && AssistantSearch.needsVerification(
+                        "look up the latest Rovers score online"),
+                "round 10: don't-look-up never searches in the pill");
+        AssistantCore.Config lockedCfg = new AssistantCore.Config();
+        lockedCfg.searchKind = "tavily";
+        lockedCfg.searchKeyLocked = true;
+        lockedCfg.searchMode = "service";
+        ok("unavailable".equals(
+                        AssistantSearch.route(lockedCfg, "ollama").kind)
+                && AssistantSearch.route(lockedCfg, "ollama").reason
+                        .contains("could not be opened"),
+                "round 10: locked search key refused plainly");
+        ok(AssistantCore.friendlyHttpError(404, "", "search")
+                        .contains("no search was found there")
+                && AssistantCore.friendlyHttpError(401, "",
+                        "search-searxng").contains("no API key here")
+                && AssistantCore.friendlyHttpError(402, "", "search")
+                        .contains("out of credit")
+                && !AssistantCore.friendlyHttpError(500,
+                        "<html>oops</html>", "search").contains("<html>"),
+                "round 10: search HTTP errors speak search, not model");
         ok(!AssistantSearch.needsVerification("can you fix this code")
                 && !AssistantSearch.needsVerification("how much is 12 times 9"),
                 "polite code and maths asks skip too");
@@ -1818,6 +1908,129 @@ public class AssistantDialogTest {
                     dc, dm, false, true, null);
             ok(dr.error == null && counted[0] == 0 && dm.searches == 1,
                     "failed first search: no credit counted, cap spent");
+        }
+        // Round 10 driven: invalid JSON, slow drip, Unsloth redo,
+        // mid-reply config change, extra-search privacy.
+        {
+            mode = "search-invalid";
+            searchHits = 0;
+            AssistantCore.Chat ic = chat("qwen-example",
+                    "Latest guard calf timeline news?");
+            AssistantCore.Message im =
+                    new AssistantCore.Message("assistant", "");
+            ic.messages.add(im);
+            AssistantModelClient.Result ir = client().send(config,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    ic, im, false, true, null);
+            ok(ir.error == null && ir.note != null
+                            && ir.note.contains("couldn't read")
+                            && !ir.note.contains("found nothing"),
+                    "round 10: invalid search JSON is a failure, "
+                            + "not no-results");
+
+            mode = "search-drip";
+            searchHits = 0;
+            AssistantModelClient drip = client();
+            drip.searchBodyTimeoutMsForTest = 300;
+            AssistantCore.Chat dc2 = chat("qwen-example",
+                    "Latest guard calf timeline news?");
+            AssistantCore.Message dm2 =
+                    new AssistantCore.Message("assistant", "");
+            dc2.messages.add(dm2);
+            long dripBegan = System.currentTimeMillis();
+            AssistantModelClient.Result drr = drip.send(config,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    dc2, dm2, false, true, null);
+            ok(drr.note != null && drr.note.contains("took too long")
+                            && System.currentTimeMillis() - dripBegan < 3000,
+                    "round 10: slow-drip search body times out whole");
+
+            AssistantCore.Config autoCfg = new AssistantCore.Config();
+            autoCfg.webSearch = true;
+            mode = "unsloth-nosearch";
+            requests = 0;
+            AssistantCore.Chat uc = chat("unsloth/qwen-example",
+                    "Latest Rovers score tonight?");
+            AssistantCore.Message um =
+                    new AssistantCore.Message("assistant", "");
+            uc.messages.add(um);
+            AssistantModelClient.Result ur = client().send(autoCfg,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    uc, um, false, true, null);
+            ok(requests == 2 && ur.sawSearch
+                            && "Checked answer.".equals(um.content),
+                    "round 10: typed Unsloth no-search reply is redone");
+            mode = "unsloth-never";
+            requests = 0;
+            AssistantCore.Chat nc = chat("unsloth/qwen-example",
+                    "Latest Rovers score tonight?");
+            AssistantCore.Message nm =
+                    new AssistantCore.Message("assistant", "");
+            nc.messages.add(nm);
+            AssistantModelClient.Result nr = client().send(autoCfg,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    nc, nm, false, true, null);
+            ok(requests == 2 && nr.note != null
+                            && nr.note.contains("asked twice"),
+                    "round 10: redo that still won't search says so");
+            requests = 0;
+            AssistantCore.Chat vc = chat("unsloth/qwen-example",
+                    "Latest Rovers score tonight?");
+            AssistantCore.Message vm =
+                    new AssistantCore.Message("assistant", "");
+            vc.messages.add(vm);
+            client().send(autoCfg,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    vc, vm, true, true, null);
+            ok(requests == 1,
+                    "round 10: voice never redoes a spoken answer");
+
+            mode = "search-tool-stream";
+            searchHits = 0;
+            AssistantModelClient changed = client();
+            final AssistantCore.Config changedCfg =
+                    new AssistantCore.Config();
+            changedCfg.searchKind = "tavily";
+            changedCfg.searchKey = "tvly-other";
+            changedCfg.webSearch = true;
+            config.webSearch = true;
+            changed.searchConfigSupplier =
+                    new AssistantModelClient.SearchConfigSupplier() {
+                @Override public AssistantCore.Config
+                        currentSearchConfig() {
+                    return changedCfg;
+                }
+            };
+            AssistantCore.Chat mc = chat("qwen-example",
+                    "Latest guard calf timeline news?");
+            AssistantCore.Message mm =
+                    new AssistantCore.Message("assistant", "");
+            mc.messages.add(mm);
+            changed.send(config,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    mc, mm, false, true, null);
+            ok(searchHits == 1
+                            && lastBody.contains("changed mid-reply"),
+                    "round 10: extra search refused after mid-reply "
+                            + "service change");
+            config.webSearch = false;
+
+            for (String pm : new String[]{"search-tool-private",
+                    "search-tool-secret"}) {
+                mode = pm;
+                searchHits = 0;
+                AssistantCore.Chat pc = chat("qwen-example",
+                        "Latest guard calf timeline news?");
+                AssistantCore.Message pmsg =
+                        new AssistantCore.Message("assistant", "");
+                pc.messages.add(pmsg);
+                client().send(config,
+                        conn("custom", "https://pc.example/v1",
+                                "longsecret123"),
+                        pc, pmsg, false, true, null);
+                ok(searchHits == 1,
+                        "round 10: " + pm + " extra search never runs");
+            }
         }
         mode = "stream";
         gen.sources.addAll(found);

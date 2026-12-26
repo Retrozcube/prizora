@@ -255,10 +255,24 @@ final class AssistantSearch {
         service.kind = "service";
         service.label = "Searched with " + serviceName(config.searchKind);
         boolean has = serviceConfigured(config);
+        // Round 10: a saved search key that would not open was
+        // read into the config and then ignored -- the pill said
+        // "no service set up" (or, worse, could send keyless).
+        // It is refused plainly, like a locked voice-server key.
+        boolean locked = config.searchKeyLocked
+                && !"searxng".equals(config.searchKind);
+        String lockedReason = "Your saved " + serviceName(config.searchKind)
+                + " search key could not be opened on this phone, so "
+                + "Prizora did not search with it. Open Prizora under "
+                + "Settings \u2192 Web search and enter the key again.";
         Route out = new Route();
         if ("service".equals(config.searchMode)) {
-            if (has) return service;
+            if (has && !locked) return service;
             out.kind = "unavailable";
+            if (locked) {
+                out.reason = lockedReason;
+                return out;
+            }
             out.reason = "No search service is set up yet. Add one in Prizora "
                     + "under Settings \u2192 Web search \u2014 a Tavily, Brave or "
                     + "Serper key, or your own SearXNG address.";
@@ -273,8 +287,12 @@ final class AssistantSearch {
             return out;
         }
         if (nativeRoute != null) return nativeRoute;
-        if (has) return service;
+        if (has && !locked) return service;
         out.kind = "unavailable";
+        if (locked) {
+            out.reason = lockedReason;
+            return out;
+        }
         out.reason = "Prizora has no search server of its own, and this "
                 + "connection doesn't search by itself. Add a search service "
                 + "in Prizora under Settings \u2192 Web search.";
@@ -1674,9 +1692,11 @@ final class AssistantSearch {
                 .replaceAll("\\s+", " ").trim();
         if (t.length() == 0) return false;
         String low = t.toLowerCase(Locale.US);
-        if (low.matches(".*\\b(don'?t|do not|without|no)\\s+(search|searching|brows).*")
-                || low.contains("from memory")
-                || low.contains("from your memory")) return false;
+        // Round 10, as in the app: "don't look it up" was missing
+        // here, so the pill searched anyway and spent the credit.
+        if (low.matches(".*\\b(don'?t|do not|without|no)\\s+"
+                + "(search|searching|look(ing)?\\s+(it\\s+)?up|brows).*")
+                || low.matches(".*\\bfrom (your )?memory\\b.*")) return false;
         // An explicit ask to search wins over a greeting round it.
         if (low.matches(".*\\b(search|look up|google|check online|browse)\\b.*")
                 && low.matches(".*\\b(web|online|internet|for|up)\\b.*"))

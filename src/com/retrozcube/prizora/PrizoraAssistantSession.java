@@ -2246,6 +2246,15 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 }
             }
         };
+        // Round 10: extra searches re-read the search setup, so
+        // a service changed in the app mid-reply is refused.
+        t.client.searchConfigSupplier =
+                new AssistantModelClient.SearchConfigSupplier() {
+            @Override public AssistantCore.Config currentSearchConfig() {
+                return storeForCount == null ? null
+                        : storeForCount.load();
+            }
+        };
         AssistantCore.Message cropTurn = chat.lastUser();
         if (cropTurn != null && cropTurn.image != null
                 && !cropTurn.imageOmitted) {

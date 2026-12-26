@@ -5366,8 +5366,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="112"/.test(manifest) && /versionName="0\.99\.53"/.test(manifest),
-     "0.99.53, versionCode 112");
+  ok(/versionCode="113"/.test(manifest) && /versionName="0\.99\.54"/.test(manifest),
+     "0.99.54, versionCode 113");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
