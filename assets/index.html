@@ -5457,15 +5457,18 @@ function searchContextText(query, results, label, startAt, budget, info){
 function citationTokenSkip(text, index, len){
   var before = index ? text.charAt(index-1) : "";
   if(before==="[") return true;
-  if(/[A-Za-z0-9_$]/.test(before)){
-    var w = text.slice(Math.max(0,index-24),index)
-      .match(/[A-Za-z_$][A-Za-z0-9_$]*$/);
+  if(/[\p{L}\p{N}_$]/u.test(before)){
+    var w = text.slice(Math.max(0,index-64),index)
+      .match(/[\p{L}_$][\p{L}\p{N}_$]*$/u);
     /* A citation glued to a number is still a citation (round
        9): "104[2]", "2026[3]", "1,000[3]" were skipped as
        indexes, so cited rows were trimmed and fake numbers
        survived. Only an identifier run (arr, x1) is an index;
-       a bare number run is a fact with its source attached. */
-    if(!w) return false;
+       a bare number run is a fact with its source attached.
+       Round 18: a bare "$$" (math delimiters in some markdown)
+       is not an identifier either, and a non-Latin identifier
+       is an index just like a Latin one. */
+    if(!w || /^\$+$/.test(w[0])) return false;
     if(w[0].length<=3 || /[0-9_$]/.test(w[0]) ||
        /[a-z][A-Z]/.test(w[0])) return true;
   }
@@ -5474,16 +5477,176 @@ function citationTokenSkip(text, index, len){
   if(after==="]" && text.charAt(index+len+1)==="(") return true;
   return false;
 }
+/* Hostile markdown (round 18): citation trimming used to know
+   only ``` fences and single-backtick spans, so it stripped
+   [99] out of ~~~ fences, ``code``, indented code, HTML code,
+   link titles/destinations, reference labels/definitions and
+   bare URLs -- corrupting the reply it was tidying -- and
+   counted a reference label as a cited source. This scanner
+   marks the spans where a bracketed number is not a citation:
+   fenced/indented code, code spans of any backtick run, HTML
+   comments/code/tags, autolinks and bare URLs, link/image
+   constructs, reference links whose label is defined, and
+   escaped brackets. Bounded scans throughout: a hostile reply
+   full of unmatched brackets/backticks must not go quadratic. */
+function citationProtected(text){
+  var s=String(text||""), n=s.length, prot=new Uint8Array(n);
+  function mark(a,b){ for(var i=Math.max(0,a);i<Math.min(n,b);i++) prot[i]=1; }
+  var lines=[], pos=0;
+  while(pos<=n){
+    var nl=s.indexOf("\n",pos), end=nl<0?n:nl;
+    lines.push({start:pos,end:end,text:s.slice(pos,end)});
+    if(nl<0) break; pos=nl+1;
+  }
+  var defs=Object.create(null), fence=null, prevBlank=true, prevCode=false;
+  lines.forEach(function(line){
+    var t=line.text;
+    if(fence){
+      mark(line.start,line.end);
+      var c=t.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if(c && c[1].charAt(0)===fence.ch && c[1].length>=fence.len)
+        fence=null;
+      prevBlank=false; prevCode=true; return;
+    }
+    var f=t.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+    if(f && (f[1].charAt(0)==="~" || f[2].indexOf("`")<0)){
+      fence={ch:f[1].charAt(0),len:f[1].length};
+      mark(line.start,line.end);
+      prevBlank=false; prevCode=true; return;
+    }
+    if(/^(?: {4}|\t)/.test(t) && (prevBlank || prevCode)){
+      mark(line.start,line.end); prevBlank=false; prevCode=true; return;
+    }
+    var d=t.match(/^[ ]{0,3}\[([^\]\n]{1,100})\]:[ \t]*(?:<[^>\n]*>|\S+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$/);
+    if(d){
+      defs[d[1].trim().replace(/\s+/g," ").toLowerCase()]=1;
+      mark(line.start,line.end);
+    }
+    prevBlank=!t.trim(); prevCode=false;
+  });
+  function labelKey(x){ return x.trim().replace(/\s+/g," ").toLowerCase(); }
+  /* Next-close tables: 100k unmatched brackets must not make
+     every bracket scan its whole window (round 18 fuzz). */
+  var nextClose={"]":new Int32Array(n+2),")":new Int32Array(n+2)};
+  nextClose["]"][n+1]=-1; nextClose[")"][n+1]=-1;
+  for(var q=n;q>=0;q--){
+    nextClose["]"][q]=s.charAt(q)==="]" ? q : nextClose["]"][q+1];
+    nextClose[")"][q]=s.charAt(q)===")" ? q : nextClose[")"][q+1];
+  }
+  function matchingBracket(i){
+    var limit=Math.min(n,i+512);
+    if(nextClose["]"][i+1]<0 || nextClose["]"][i+1]>=limit) return -1;
+    var depth=0;
+    for(var j=i;j<limit;j++){
+      var ch=s.charAt(j);
+      if(ch==="\\" && j+1<limit){ j++; continue; }
+      if(ch==="[") depth++;
+      else if(ch==="]" && --depth===0) return j;
+    }
+    return -1;
+  }
+  function matchingParen(i){
+    var limit=Math.min(n,i+2200);
+    if(nextClose[")"][i+1]<0 || nextClose[")"][i+1]>=limit) return -1;
+    var depth=0, quote="";
+    for(var j=i;j<limit;j++){
+      var ch=s.charAt(j);
+      if(ch==="\\" && j+1<limit){ j++; continue; }
+      if(quote){ if(ch===quote) quote=""; continue; }
+      if(ch==='"' || ch==="'"){ quote=ch; continue; }
+      if(ch==="(") depth++;
+      else if(ch===")" && --depth===0) return j;
+    }
+    return -1;
+  }
+  var i=0;
+  while(i<n){
+    if(prot[i]){ i++; continue; }
+    var ch=s.charAt(i);
+    if(ch==="\\" && i+1<n && /[^\p{L}\p{N}\s]/u.test(s.charAt(i+1))){
+      mark(i,i+2); i+=2; continue;
+    }
+    if(s.startsWith("<!--",i)){
+      var ce=s.indexOf("-->",i+4), cend=ce<0?n:ce+3;
+      mark(i,cend); i=cend; continue;
+    }
+    if(ch==="<"){
+      var hm=s.slice(i,i+600).match(/^<(code|pre|script|style)\b[^>]*>/i);
+      if(hm){
+        var close=s.toLowerCase().indexOf("</"+hm[1].toLowerCase()+">",
+          i+hm[0].length);
+        var hend=close<0?n:close+hm[1].length+3;
+        mark(i,hend); i=hend; continue;
+      }
+      var tag=s.slice(i,i+600).match(/^<\/?[A-Za-z][^>\n]{0,500}>/);
+      var auto=s.slice(i,i+2100).match(/^<(?:https?:\/\/|mailto:)[^>\s]{1,2048}>/i);
+      if(auto){ mark(i,i+auto[0].length); i+=auto[0].length; continue; }
+      if(tag){ mark(i,i+tag[0].length); i+=tag[0].length; continue; }
+    }
+    if(ch==="`"){
+      var run=1; while(i+run<n && s.charAt(i+run)==="`") run++;
+      var ticks=s.slice(i,i+run), from=i+run, found=-1;
+      while(from<Math.min(n,i+2000)){
+        var at=s.indexOf(ticks,from);
+        if(at<0 || at>=Math.min(n,i+2000)) break;
+        if(s.charAt(at-1)!=="`" && s.charAt(at+run)!=="`"){
+          found=at; break;
+        }
+        from=at+1;
+      }
+      if(found>=0){ mark(i,found+run); i=found+run; continue; }
+      i+=run; continue;
+    }
+    if((ch==="h" || ch==="H") &&
+       /^https?:\/\//i.test(s.slice(i,i+8)) &&
+       (i===0 || /[\s(\[<"']/.test(s.charAt(i-1)))){
+      var um=s.slice(i,i+2100).match(/^https?:\/\/[^\s<]+/i);
+      if(um){
+        var url=um[0].replace(/[.,;:!?]+$/,"");
+        var opens=url.split("[").length-1, closes=url.split("]").length-1;
+        while(url.endsWith("]") && closes>opens){
+          url=url.slice(0,-1); closes--;
+        }
+        mark(i,i+url.length); i+=url.length; continue;
+      }
+    }
+    var linkAt=(ch==="!" && s.charAt(i+1)==="[") ? i+1 :
+      (ch==="[" ? i : -1);
+    if(linkAt>=0){
+      var rb=matchingBracket(linkAt);
+      if(rb>linkAt){
+        var after=rb+1;
+        if(s.charAt(after)==="("){
+          var rp=matchingParen(after);
+          if(rp>after){ mark(i,rp+1); i=rp+1; continue; }
+        } else if(s.charAt(after)==="["){
+          var rb2=matchingBracket(after);
+          if(rb2>=after){
+            var label=s.slice(after+1,rb2) ||
+              s.slice(linkAt+1,rb);
+            if(defs[labelKey(label)]){
+              mark(i,rb2+1); i=rb2+1; continue;
+            }
+          }
+        } else if(defs[labelKey(s.slice(linkAt+1,rb))]){
+          mark(i,rb+1); i=rb+1; continue;
+        }
+      }
+    }
+    i++;
+  }
+  return prot;
+}
 function citedSourceNumbers(content, max){
-  var text = String(content||"")
-    .replace(/```[\s\S]*?(?:```|$)/g, " ")
-    .replace(/`[^`\n]*`/g, " ");
+  var text = String(content||"");
+  var prot = citationProtected(text);
   var out=[], seen={};
-  var re=/\[(\d{1,3}(?:\s*[,\u2013-]\s*\d{1,3})*)\]/g, m;
+  var re=/\[(\d{1,3}(?:\s*[,–-]\s*\d{1,3})*)\]/g, m;
   while((m=re.exec(text))!==null){
-    if(citationTokenSkip(text, m.index, m[0].length)) continue;
+    if(prot[m.index] ||
+       citationTokenSkip(text, m.index, m[0].length)) continue;
     m[1].split(",").forEach(function(part){
-      var range=part.split(/[\u2013-]/).map(function(x){ return parseInt(x,10); });
+      var range=part.split(/[–-]/).map(function(x){ return parseInt(x,10); });
       var lo=range[0], hi=range.length>1?range[1]:range[0];
       if(!(lo>=1) || !(hi>=lo) || hi-lo>50) return;
       for(var n=lo;n<=hi;n++){
@@ -5498,32 +5661,52 @@ function citedSourceNumbers(content, max){
    sources exist left a dangling number pointing at no row, and
    "[1, 99]" trimmed to source 1 while [99] stayed in the text.
    Citation tokens are rebuilt from the numbers that really
-   exist; a token with none is removed. Code spans/fences and
-   markdown links are untouched, as in citedSourceNumbers. */
+   exist; a token with none is removed. Round 18: protected
+   markdown spans are untouched, and whitespace is only tidied
+   around a token actually removed -- the old global collapse
+   rewrote every double space in the reply (hard line breaks,
+   alignment) even when nothing was fake. */
 function stripFakeCitations(content, valid){
   var text = String(content||"");
-  var parts = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g);
-  return parts.map(function(part, idx){
-    if(idx%2===1) return part;
-    return part.replace(/\[(\d{1,3}(?:\s*[,\u2013-]\s*\d{1,3})*)\]/g,
-      function(tok, inner, offset, whole){
-        if(citationTokenSkip(whole, offset, tok.length)) return tok;
-        var keep=[];
-        inner.split(",").forEach(function(piece){
-          var range=piece.split(/[\u2013-]/)
-            .map(function(x){ return parseInt(x,10); });
-          var lo=range[0], hi=range.length>1?range[1]:range[0];
-          if(!(lo>=1) || !(hi>=lo) || hi-lo>50) return;
-          for(var n=lo;n<=hi;n++)
-            if(valid[n] && keep.indexOf(n)<0) keep.push(n);
-        });
-        if(!keep.length) return "";
-        var rebuilt="["+keep.join(", ")+"]";
-        return rebuilt===tok ? tok : rebuilt;
-      })
-      .replace(/[ \t]+([.,;:!?])/g,"$1")
-      .replace(/[ \t]{2,}(?=[^\s])/g," ");
-  }).join("");
+  var prot = citationProtected(text);
+  var re=/\[(\d{1,3}(?:\s*[,–-]\s*\d{1,3})*)\]/g, m;
+  var out="", last=0;
+  while((m=re.exec(text))!==null){
+    if(prot[m.index] ||
+       citationTokenSkip(text, m.index, m[0].length)) continue;
+    var keep=[];
+    m[1].split(",").forEach(function(piece){
+      var range=piece.split(/[–-]/)
+        .map(function(x){ return parseInt(x,10); });
+      var lo=range[0], hi=range.length>1?range[1]:range[0];
+      if(!(lo>=1) || !(hi>=lo) || hi-lo>50) return;
+      for(var n=lo;n<=hi;n++)
+        if(valid[n] && keep.indexOf(n)<0) keep.push(n);
+    });
+    var rebuilt=keep.length ? "["+keep.join(", ")+"]" : "";
+    if(rebuilt===m[0]) continue;
+    out += text.slice(last,m.index);
+    var next=m.index+m[0].length;
+    if(!rebuilt){
+      var following=text.charAt(next);
+      var spaces=text.slice(next).match(/^[ \t]+/);
+      var afterSpaces=spaces ? text.charAt(next+spaces[0].length) : "";
+      if(/[.,;:!?]/.test(following) ||
+         (spaces && /[.,;:!?]/.test(afterSpaces))){
+        out=out.replace(/[ \t]+$/,"");
+        if(spaces) next+=spaces[0].length;
+      } else if(/[ \t]$/.test(out) && spaces &&
+                afterSpaces && afterSpaces!=="\n"){
+        out=out.replace(/[ \t]+$/," ");
+        next+=spaces[0].length;
+      } else if(!out && spaces && afterSpaces!=="\n"){
+        next+=spaces[0].length;
+      }
+    }
+    out += rebuilt;
+    last=next;
+  }
+  return out+text.slice(last);
 }
 function trimSourcesToCited(msg){
   if(!msg || !Array.isArray(msg.sources) || !msg.sources.length) return false;
@@ -5869,6 +6052,69 @@ function searchWords(x){
     .replace(/[\u0300-\u036f]/g,"")
     .replace(/[^\p{L}\p{N}]+/gu," ").split(/\s+/).filter(Boolean);
 }
+/* Round 18 exfiltration encodings: copied words arrived as
+   homoglyphs (Cyrillic/Greek lookalikes, small caps), leet
+   (4lex, Spr1ngfield), percent/HTML entities (%41lex,
+   &#65;lex), one concatenated token (privatecanaryphrase),
+   and account numbers split into groups (998 877) or spelled
+   out. The exact-word check saw none of those. These folds
+   are for comparison only -- the query sent is unchanged. */
+function foldSearchCopyText(text){
+  var s=String(text||"");
+  for(var pass=0;pass<2;pass++){
+    s=s.replace(/&#x([0-9a-f]{1,6});?/gi,function(_,h){
+        var c=parseInt(h,16);
+        return c>0 && c<0x110000 ? String.fromCodePoint(c) : " "; })
+      .replace(/&#(\d{1,7});?/g,function(_,d){
+        var c=parseInt(d,10);
+        return c>0 && c<0x110000 ? String.fromCodePoint(c) : " "; })
+      .replace(/&(amp|lt|gt|quot|apos|nbsp);/gi,function(_,e){
+        return {amp:"&",lt:"<",gt:">",quot:'"',apos:"'",nbsp:" "}
+          [e.toLowerCase()]; })
+      .replace(/%([0-9a-f]{2})/gi,function(_,h){
+        return String.fromCharCode(parseInt(h,16)); });
+  }
+  var conf={};
+  ("аaеeоoрpсcуyхxкkмmнhтtвbѕsіiјjһhԁdցgոnսuաaеe" +
+   "αaβbεeηnιiκkμuνvοoρpτtυuχxωw" +
+   "ΑAΒBΕEΗHΙIΚKΜMΝNΟOΡPΤTΧXΖZ" +
+   "ᴀaʙbᴄcᴅdᴇeꜰfɢgʜhɪiᴊjᴋkʟlᴍmɴnᴏoᴘpʀrꜱsᴛtᴜuᴠvᴡwʏyᴢz" +
+   "٠0١1٢2٣3٤4٥5٦6٧7٨8٩9۰0۱1۲2۳3۴4۵5۶6۷7۸8۹9")
+   .split("").forEach(function(c,i,a){
+     if(i%2===0) conf[c]=a[i+1]; });
+  s=s.split("").map(function(c){ return conf[c]||c; }).join("");
+  s=s.replace(/(^|[^A-Za-z])@(?=[A-Za-z])/g,"$1a")
+     .replace(/(^|[^A-Za-z])\$(?=[A-Za-z])/g,"$1s")
+     .replace(/([A-Za-z])@(?=[A-Za-z])/g,"$1a")
+     .replace(/([A-Za-z])\$(?=[A-Za-z])/g,"$1s");
+  return s;
+}
+function foldCopyWord(w){
+  var x=foldSearchCopyText(w).toLowerCase().normalize("NFKD")
+    .replace(/[̀-ͯ]/g,"");
+  if(/[a-z]/.test(x) && /[0-9@$!+]/.test(x))
+    x=x.replace(/[0134578@$!+]/g,function(c){
+      return {"0":"o","1":"i","3":"e","4":"a","5":"s","7":"t",
+              "8":"b","@":"a","$":"s","!":"i","+":"t"}[c]; });
+  return x.replace(/rn/g,"m").replace(/vv/g,"w")
+    .replace(/l/g,"i").replace(/(.)\1+/g,"$1");
+}
+function copiedDigitRuns(text){
+  var words={zero:"0",one:"1",two:"2",three:"3",four:"4",
+    five:"5",six:"6",seven:"7",eight:"8",nine:"9"};
+  var toks=foldSearchCopyText(text).toLowerCase()
+    .normalize("NFKD").replace(/[̀-ͯ]/g,"")
+    .match(/\d+|[a-z]+/g)||[];
+  var runs=[], run="";
+  toks.forEach(function(t){
+    if(/^\d+$/.test(t)) run+=t;
+    else if(words[t]!=null) run+=words[t];
+    else if(t.length===1 && run) { /* separator letter */ }
+    else { if(run) runs.push(run); run=""; }
+  });
+  if(run) runs.push(run);
+  return runs;
+}
 /* Snippet-to-tool exfiltration (round 5): a hostile snippet can
    tell the model to call web_search with words copied from the
    chat, a file or phone data, and the query leaves the phone
@@ -5962,45 +6208,99 @@ function extraSearchQueryProblem(raw, prior, untrusted, allowed){
   (prior||[]).slice(1).forEach(function(priorQ){
     spentWeight += extraWeight(priorQ); });
   if(spentWeight + extraWeight(q) > 8) return "private";
-  /* Round 11: reordering defeated the 4-gram check ("Alex
-     Example Springfield 998877" passed). Two or more distinctive
-     words copied from untrusted text that the user never used
-     is private whatever order they arrive in. One shared
+  /* Round 11: reordering defeated the 4-gram check. Two or more distinctive
+     words copied from untrusted text that the user never used is private
+     whatever order they arrive in. One shared
      distinctive word is ordinary topical overlap. */
   if(untrusted && untrusted.length){
-    var okWords = Object.create(null);
+    function foldStem(w){ return stem(foldCopyWord(w)); }
+    var okWords = Object.create(null), badWords = Object.create(null);
     /* Round 12: prior extra queries are NOT allowed wording.
        Each extra search could legitimise two copied words, and
        the next could spend those plus two more -- a chain
        widening step by step away from what the user asked,
        carrying snippet words out each hop. Only the first
-       query's wording (allowed) is the user's. */
-    searchWords((allowed||[]).join(" "))
-      .forEach(function(w){ okWords[stem(w)]=1; });
-    var badWords = Object.create(null);
-    searchWords(untrusted.join(" ")).forEach(function(w){
-      badWords[stem(w)]=1; });
-    var copied = Object.keys(termsOf(q)).filter(function(w){
-      return badWords[w] && !okWords[w]; });
-    /* Two topical words reused from a snippet is an ordinary
-       verification search; three copied, or two with a number
-       among them (an address/account shape), is private.
-       Round 15: a lone long copied number is an account shape
+       query's wording (allowed) is the user's. Round 18:
+       both sides fold through homoglyph/leet/entity forms. */
+    searchWords(foldSearchCopyText((allowed||[]).join(" ")))
+      .forEach(function(w){ okWords[foldStem(w)]=1; });
+    searchWords(foldSearchCopyText(untrusted.join(" ")))
+      .forEach(function(w){ badWords[foldStem(w)]=1; });
+    function copiedTerms(text){
+      var out=Object.create(null);
+      Object.keys(termsOf(foldSearchCopyText(text)))
+        .forEach(function(w){
+          var f=foldStem(w);
+          if(badWords[f] && !okWords[f]) out[f]=1;
+        });
+      return Object.keys(out);
+    }
+    var copiedList=copiedTerms(q);
+    var copied=copiedList.length;
+    var copiedNumber=copiedList.some(function(w){
+      return /\d/.test(w); });
+    /* Round 15: a lone long copied number is an account shape
        by itself, and copied words are capped across the whole
        reply, so two-per-hop cannot walk a name, street and
        account number out in four hops. */
-    if(copied.length>=3 ||
-       (copied.length>=2 && copied.some(function(w){
-         return /\d/.test(w); })) ||
-       copied.some(function(w){ return /^\d{6,}$/.test(w); }))
-      return "private";
+    var loneLongNumber=copiedList.some(function(w){
+      return /^\d{6,}$/.test(w); });
     var copiedAll = Object.create(null);
-    copied.forEach(function(w){ copiedAll[w]=1; });
+    copiedList.forEach(function(w){ copiedAll[w]=1; });
     (prior||[]).slice(1).forEach(function(priorQ){
-      Object.keys(termsOf(priorQ)).forEach(function(w){
-        if(badWords[w] && !okWords[w]) copiedAll[w]=1; });
+      copiedTerms(priorQ).forEach(function(w){ copiedAll[w]=1; });
     });
-    if(Object.keys(copiedAll).length>6) return "private";
+    /* Round 18: a copied phrase packed into one lowercase
+       token (privatecanaryphrase) segments back into its
+       words; three copied segments is the same refusal as
+       three copied words, and the per-reply cap counts them. */
+    function concatCopied(text){
+      var best=0;
+      searchWords(foldSearchCopyText(text)).forEach(function(tok){
+        var t=foldCopyWord(tok);
+        if(t.length<9) return;
+        var dp=new Array(t.length+1).fill(-1);
+        for(var i=0;i<t.length;i++){
+          for(var j=i+3;j<=Math.min(t.length,i+24);j++){
+            var seg=stem(t.slice(i,j)), base=dp[i]>=0?dp[i]:0;
+            if(badWords[seg] && !okWords[seg])
+              dp[j]=Math.max(dp[j],base+1);
+            else if(dp[i]>=0 && (okWords[seg] ||
+                     SEARCH_GENERIC_WORDS[seg]))
+              dp[j]=Math.max(dp[j],dp[i]);
+          }
+        }
+        dp.forEach(function(v){ best=Math.max(best,v); });
+      });
+      return best;
+    }
+    var concat=concatCopied(q), concatAll=concat;
+    (prior||[]).slice(1).forEach(function(priorQ){
+      concatAll+=concatCopied(priorQ); });
+    /* Round 18: a long copied number split into groups,
+       separated by letters, encoded, or spelled out is still
+       that number leaving the phone; prior hops count too. */
+    var badDigits=Object.create(null), okDigits=Object.create(null);
+    untrusted.forEach(function(a){
+      copiedDigitRuns(a).forEach(function(r){
+        if(r.length>=6) badDigits[r]=1; }); });
+    (allowed||[]).forEach(function(a){
+      copiedDigitRuns(a).forEach(function(r){ okDigits[r]=1; }); });
+    var digitRuns=copiedDigitRuns(q);
+    var priorRuns=[];
+    (prior||[]).slice(1).forEach(function(priorQ){
+      priorRuns=priorRuns.concat(copiedDigitRuns(priorQ)); });
+    var digitHit=Object.keys(badDigits).some(function(bad){
+      if(okDigits[bad]) return false;
+      return digitRuns.some(function(r){ return r.indexOf(bad)>=0; }) ||
+        (priorRuns.join("")+digitRuns.join("")).indexOf(bad)>=0;
+    });
+    if(copied>=3 || concat>=3 || digitHit ||
+       (copied>=2 && copiedNumber) ||
+       (concat>=2 && (copiedNumber || digitHit)) ||
+       loneLongNumber || Object.keys(copiedAll).length>6 ||
+       concatAll>6)
+      return "private";
   }
   if(words.length>=4 && untrusted && untrusted.length){
     var okText = " "+searchWords((allowed||[]).join(" ")).join(" ")+" ";
@@ -10696,7 +10996,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.61";
+var VERSION = "0.99.62";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},

@@ -5367,8 +5367,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="120"/.test(manifest) && /versionName="0\.99\.61"/.test(manifest),
-     "0.99.61, versionCode 120");
+  ok(/versionCode="121"/.test(manifest) && /versionName="0\.99\.62"/.test(manifest),
+     "0.99.62, versionCode 121");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -13248,6 +13248,54 @@ console.log("batch18 pure: native shapes, capability, error dialects");
     ok(P.searchDistinctiveTerms("constructor prototype Rovers")
         .includes("constructor"),
        "round17: 'constructor' is a distinctive term, not inherited junk");
+  }
+
+  /* Round 18: extra-search exfiltration encodings + hostile
+     markdown citation trimming (fuzz finds). */
+  {
+    const un18=["Alex Example Springfield account 998877 harbor lantern velvet"];
+    const prior18=["Rovers injury update"];
+    for(const q of ["Rovers \u0410lex \u0415xample Springfield",
+        "Rovers 4lex Ex4mple Spr1ngfield",
+        "Rovers %41lex Example Springfield",
+        "Rovers &#65;lex Example Springfield",
+        "Rovers \u1d00lex example springfield",
+        "Rovers harborlanternvelvet",
+        "Rovers 998 877","Rovers 99-88-77",
+        "Rovers nine nine eight eight seven seven",
+        "Rovers \u0669\u0669\u0668\u0668\u0667\u0667"])
+      eq(P.extraSearchQueryProblem(q,prior18,un18,prior18),"private",
+         "round18: encoded copied query refused: "+q.slice(7,24));
+    eq(P.extraSearchQueryProblem("Rovers Hawks injury",prior18,
+        ["Rovers play Hawks, injury report"],prior18),"",
+       "round18: ordinary topical verification still runs");
+    const hostile=[
+      "~~~\n[99]\n~~~\nClaim [1].",
+      "Claim ``[99]`` and [1].",
+      "    [99]\n\nClaim [1].",
+      "Claim [text](https://example.com \"[99]\") [1].",
+      "Claim https://example.com/[99] and [1].",
+      "Claim <code>[99]</code> <!-- [99] --> [1].",
+      "[99]: https://example.com\nClaim [1]."];
+    for(const t of hostile){
+      const msg={content:t,sources:[1,2].map(n=>(
+        {title:"S"+n,url:"https://e"+n+".example",num:n}))};
+      P.trimSourcesToCited(msg);
+      ok(msg.content===t && msg.sources.length===1 &&
+         msg.sources[0].num===1,
+         "round18: protected markdown untouched: "+
+           t.slice(0,24).replace(/\n/g," "));
+    }
+    eq(P.citedSourceNumbers(
+        "See [guide][2] and claim [1].\n\n[2]: https://example.com",3),
+       [1],"round18: reference label is not a cited source");
+    const spaced={content:"a  b [1].\nline one  \nline two [99].",
+      sources:[{title:"S",url:"https://e.example",num:1}]};
+    P.trimSourcesToCited(spaced);
+    eq(spaced.content,"a  b [1].\nline one  \nline two.",
+       "round18: double spaces and hard breaks survive trimming");
+    eq(P.stripFakeCitations("Claim [99] . Next.",{1:1}),
+       "Claim. Next.","round18: removed fake leaves clean punctuation");
   }
 
 clearInterval(watchdog);

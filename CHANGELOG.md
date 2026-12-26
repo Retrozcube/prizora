@@ -1,5 +1,20 @@
 # Prizora changelog
 
+## 0.99.62 (versionCode 121)
+Search audit round 18, fuzzing the extra-search
+exfiltration guard and citation trimming against hostile
+markdown: copied words encoded as homoglyphs, leet,
+percent/HTML entities or one concatenated token no longer
+slip the guard, and a long copied number split into groups,
+separated by letters, encoded or spelled out is refused,
+prior hops included. Citation trimming now leaves ~~~
+fences, multi-backtick code, indented code, HTML
+code/comments, link titles/destinations, reference
+labels/definitions and bare URLs untouched, no longer
+counts a reference label as a cited source, and no longer
+rewrites every double space in the reply. App and pill.
+3,435 checks.
+
 ## 0.99.61 (versionCode 120)
 Search audit round 17, fuzz and mutation sweep of the search
 parsers and guards (28,000 hostile queries and result shapes):

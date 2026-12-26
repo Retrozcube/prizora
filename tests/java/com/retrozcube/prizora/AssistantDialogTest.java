@@ -298,6 +298,47 @@ public class AssistantDialogTest {
                 java.util.Arrays.asList("Rovers play Hawks, injury report"),
                 prior15)),
                 "round15: pill extra-search gate mirrors the app");
+        // Round 18: encoded exfiltration + hostile markdown.
+        ok("private".equals(AssistantSearch.extraQueryProblem(
+                "Rovers \u0410lex \u0415xample Springfield",
+                prior15, un15, prior15))
+                && "private".equals(AssistantSearch.extraQueryProblem(
+                "Rovers 4lex Ex4mple Spr1ngfield",
+                prior15, un15, prior15))
+                && "private".equals(AssistantSearch.extraQueryProblem(
+                "Rovers %41lex Example Springfield",
+                prior15, un15, prior15))
+                && "private".equals(AssistantSearch.extraQueryProblem(
+                "Rovers alexexamplespringfield",
+                prior15, un15, prior15))
+                && "private".equals(AssistantSearch.extraQueryProblem(
+                "Rovers 998 877", prior15, un15, prior15))
+                && "private".equals(AssistantSearch.extraQueryProblem(
+                "Rovers nine nine eight eight seven seven",
+                prior15, un15, prior15)),
+                "round18: pill encoded copied queries refused");
+        String hostile18 = "~~~\n[99]\n~~~\nClaim ``[98]`` "
+                + "[text](https://example.com \"[97]\") "
+                + "https://example.com/[96] <code>[95]</code> [1].";
+        AssistantCore.Message msg18 =
+                new AssistantCore.Message("assistant", hostile18);
+        msg18.sources.add(new AssistantSearch.Source(
+                "One", "https://example.com/1"));
+        msg18.sources.add(new AssistantSearch.Source(
+                "Two", "https://example.com/2"));
+        AssistantSearch.trimSourcesToCited(msg18);
+        ok(hostile18.equals(msg18.content)
+                && msg18.sources.size() == 1 && msg18.sourcesUsed,
+                "round18: pill protected markdown untouched");
+        ok(AssistantSearch.citedSourceNumbers(
+                "See [guide][2] and claim [1].\n\n"
+                + "[2]: https://example.com", 3)
+                .equals(java.util.Arrays.asList(1)),
+                "round18: pill reference label is not a citation");
+        ok("a  b [1].".equals(AssistantSearch.stripFakeCitations(
+                "a  b [1].", new java.util.HashSet<Integer>(
+                        java.util.Arrays.asList(1)))),
+                "round18: pill double spaces survive trimming");
     }
 
     private static void requestTests() {
