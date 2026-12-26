@@ -1428,6 +1428,34 @@ public class AssistantDialogTest {
                         + "the timeline for returning to play soon",
                         "fallback")),
                 "cleanRewrite parity: think, preamble, lines, meta");
+        ok(AssistantSearch.rewriteNeeded("is the 2027 return still on?", 4)
+                && AssistantSearch.rewriteNeeded("how much is the 1080?", 4)
+                && AssistantSearch.rewriteNeeded("the other team?", 4)
+                && !AssistantSearch.rewriteNeeded("GTX 1080 price", 4)
+                && !AssistantSearch.rewriteNeeded("iPhone 17 release date", 4),
+                "rewrite parity: year/bare number yes, named models no");
+        ok("Alex Rivers return".equals(AssistantSearch.cleanRewrite(
+                "**Alex Rivers return**", "raw"))
+                && "Alex Rivers return".equals(AssistantSearch.cleanRewrite(
+                        "Here's a standalone query: Alex Rivers return",
+                        "raw")),
+                "cleanRewrite parity: markdown and preamble stripped");
+        ok(AssistantSearch.distinctiveTerms(
+                "Rovers schedule upcoming after December 25 2026")
+                        .equals(java.util.Arrays.asList("rovers"))
+                && AssistantSearch.distinctiveTerms("iPhone 17 price")
+                        .equals(java.util.Arrays.asList("iphone", "17")),
+                "distinctive parity: date terms generic, model kept");
+        ok(AssistantSearch.parse("brave",
+                "{\"web\":{\"results\":["
+                + "{\"title\":\"GTX 1070 price\","
+                + "\"url\":\"https://a.example\","
+                + "\"description\":\"used card\"},"
+                + "{\"title\":\"GTX 1080 price\","
+                + "\"url\":\"https://b.example\","
+                + "\"description\":\"used card\"}]}}",
+                "GTX 1080 price").size() == 1,
+                "relevance parity: wrong-model source dropped");
         java.util.List<AssistantSearch.Source> huge =
                 new java.util.ArrayList<AssistantSearch.Source>();
         for (int i = 0; i < 20; i++) {

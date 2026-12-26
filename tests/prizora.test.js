@@ -378,6 +378,38 @@ ok(!P.searchRewriteNeeded("what is the price of a GTX 1080 today?",4),
      "email me at about the guard","rewrite never sends an address to search");
   eq(P.cleanSearchRewrite("x","raw words"),"raw words",
      "one-word rewrite is garbage, raw words win");
+  /* Round 2: a year/bare number is not a name; filler words are
+     not distinctive; model names stay standalone. */
+  ok(P.searchRewriteNeeded("is the 2027 return still on?",4) &&
+     P.searchRewriteNeeded("how much is the 1080?",4) &&
+     P.searchRewriteNeeded("any news on the injury?",4) &&
+     P.searchRewriteNeeded("the other team?",4) &&
+     P.searchRewriteNeeded("what did the coach say about the timeline?",4) &&
+     !P.searchRewriteNeeded("GTX 1080 price",4) &&
+     !P.searchRewriteNeeded("iPhone 17 release date",4) &&
+     !P.searchRewriteNeeded("what is the capital of France?",4),
+     "rewrite: year/bare-number follow-ups yes, named models no");
+  eq(P.cleanSearchRewrite("**Alex Rivers return timeline**","raw"),
+     "Alex Rivers return timeline","rewrite strips markdown emphasis");
+  eq(P.cleanSearchRewrite("Here's a standalone query: Alex Rivers return","raw"),
+     "Alex Rivers return","rewrite strips standalone-query preamble");
+  eq(P.cleanSearchRewrite("I think the query should be Alex Rivers return.","raw"),
+     "Alex Rivers return","rewrite strips think preamble and period");
+  eq(P.searchDistinctiveTerms(
+     "Rovers schedule upcoming after December 25 2026"),["rovers"],
+     "date-aware terms are not distinctive");
+  eq(P.searchDistinctiveTerms("iPhone 17 price"),["iphone","17"],
+     "model number stays distinctive");
+  /* Wrong-model sources drop; the right model and numberless
+     snippets stay. */
+  eq(P.filterRelevantSources([
+    {title:"GTX 1070 price",url:"https://a.example",snippet:"used card",score:null},
+    {title:"1080p monitor price",url:"https://b.example",snippet:"display",score:null},
+    {title:"GTX 1080 price",url:"https://c.example",snippet:"used card",score:null},
+    {title:"GTX cards compared",url:"https://d.example",snippet:"buying guide",score:null}],
+    "GTX 1080 price","brave").map(r=>r.title),
+    ["GTX 1080 price","GTX cards compared"],
+    "wrong-model sources dropped, right model kept");
   /* Phone evidence: the model said "the search results you
      provided" and narrated its thinking into the reply. */
   for(const kind of ["unsloth","service-tool","service"]){
@@ -5153,8 +5185,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="104"/.test(manifest) && /versionName="0\.99\.45"/.test(manifest),
-     "0.99.45, versionCode 104");
+  ok(/versionCode="105"/.test(manifest) && /versionName="0\.99\.46"/.test(manifest),
+     "0.99.46, versionCode 105");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");

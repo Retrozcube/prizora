@@ -1,5 +1,21 @@
 # Prizora changelog
 
+## 0.99.46 (versionCode 105)
+Search audit round 2: query rewrite and relevance edges, chat
+and assistant pill. A year or bare number no longer counts as
+a name, so follow-ups like "is the 2027 return still on?" and
+"how much is the 1080?" get their names filled in by the
+rewrite instead of searching literally; filler words ("any",
+"other", "did", "again") are no longer distinctive, while
+named models (GTX 1080, iPhone 17) still search as-is. The
+rewrite cleanup strips markdown emphasis, "here's a standalone
+query:" preambles and URLs the model sometimes adds. Relevance:
+date-aware schedule terms (schedule, upcoming, month names,
+day-of-month) no longer pollute the distinctive-word filter,
+and wrong-model sources drop -- a GTX 1070 page or 1080p
+monitor page no longer survives a GTX 1080 search, unless the
+search service is confident. 3,211 checks.
+
 ## 0.99.45 (versionCode 104)
 Search fixes from the next phone test. The model searched,
 searched again, reviewed every snippet in its thinking, then

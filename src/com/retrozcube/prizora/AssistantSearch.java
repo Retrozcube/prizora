@@ -824,7 +824,14 @@ final class AssistantSearch {
             + "version available weather forecast won win wins game games "
             + "about after before still yet out get got make made new "
             + "newest search searching query sharper specific verify "
-            + "check find looking").split(" ")));
+            + "check find looking did does done any much many other "
+            + "same try again please enough good long until being say "
+            + "said below above under over drop drops dropped next "
+            + "schedule upcoming fixture fixtures date time day days "
+            + "week weekend month year january february march april "
+            + "may june july august september october november "
+            + "december jan feb mar apr jun jul aug sep sept oct nov "
+            + "dec").split(" ")));
 
     static List<String> distinctiveTerms(String query) {
         List<String> out = new ArrayList<String>();
@@ -832,14 +839,26 @@ final class AssistantSearch {
                 AssistantCore.orEmpty(query).toLowerCase(Locale.US),
                 java.text.Normalizer.Form.NFKD)
                 .replaceAll("\\p{M}+", "");
-        for (String w : norm.replaceAll("[^\\p{L}\\p{N}.]+", " ")
-                .split("\\s+")) {
-            w = w.replaceAll("^\\.+|\\.+$", "");
-            if ((w.length() < 3 && !w.matches(".*\\d.*"))
+        String[] toks = norm.replaceAll("[^\\p{L}\\p{N}.]+", " ")
+                .trim().split("\\s+");
+        for (int i = 0; i < toks.length; i++) {
+            String w = toks[i].replaceAll("^\\.+|\\.+$", "");
+            if (w.length() == 0
+                    || (w.length() < 3 && !w.matches(".*\\d.*"))
                     || GENERIC.contains(w) || out.contains(w)) {
                 continue;
             }
             if (w.matches("(19|20)\\d\\d")) continue;
+            // Day-of-month next to a month name, as in the app:
+            // "after December 25" must not make 25 distinctive,
+            // while "iPhone 17" keeps its model number.
+            if (w.matches("\\d{1,2}")
+                    && ((i > 0 && toks[i - 1].matches(
+                            "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec).*"))
+                        || (i + 1 < toks.length && toks[i + 1].matches(
+                            "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec).*")))) {
+                continue;
+            }
             out.add(w);
         }
         return out;
@@ -901,6 +920,36 @@ final class AssistantSearch {
                     hits++;
                 }
             }
+            // Wrong-model sources, as in the app (round 2): a
+            // numeric distinctive term absent while other numbers
+            // are present is a different model (GTX 1070 for a
+            // GTX 1080 ask), unless the service is confident.
+            boolean numericMismatch = false;
+            {
+                boolean hasNumeric = false, numPresent = false;
+                boolean otherNumber = false;
+                for (String t : terms) {
+                    if (t.matches("\\d{2,}")) {
+                        hasNumeric = true;
+                        if (hayTokens.contains(t)) numPresent = true;
+                    }
+                }
+                if (hasNumeric && !numPresent) {
+                    for (String tok : hayTokens) {
+                        if (tok.matches(".*\\d.*")
+                                && !terms.contains(tok)
+                                && !tok.matches("(19|20)\\d\\d")) {
+                            otherNumber = true;
+                            break;
+                        }
+                    }
+                }
+                numericMismatch = hasNumeric && !numPresent
+                        && otherNumber
+                        && !(score != null
+                             && score.doubleValue() >= 0.5);
+            }
+            if (numericMismatch) continue;
             if ((score != null ? hits >= 1
                         : hits >= (terms.size() >= 4 ? 2 : 1))
                     || (score != null && score.doubleValue() >= 0.5)
@@ -931,9 +980,13 @@ final class AssistantSearch {
         }
         String[] words = t.split("\\s+");
         String rest = t.replaceFirst("^\\S+", "");
-        return words.length <= 8 && !t.matches(".*\\d.*")
-                && distinctiveTerms(t).size() < 2
-                && !rest.matches(".*\\s[A-Z][a-z].*");
+        // A year or bare number is not a name, as in the app
+        // (round 2): "is the 2027 return still on?" must rewrite.
+        return words.length <= 8
+                && distinctiveTerms(t).size() <= 2
+                && !rest.matches(".*\\s[A-Z][a-z].*")
+                && !t.matches(".*\\b[A-Z]{2,}\\b.*")
+                && !t.matches(".*[a-z][A-Z].*");
     }
 
     static String rewriteSystem() {
@@ -978,12 +1031,18 @@ final class AssistantSearch {
         }
         if (lines.size() > 3) return fallback;
         String line = lines.isEmpty() ? "" : lines.get(0);
-        line = line.replaceFirst(
-                        "(?i)^(search query|query|here(?:'s| is)(?: the)?"
-                        + "(?: search)? query)\\s*:\\s*", "")
-                .replaceFirst("^(?:[-*\u2022]\\s+|\\d{1,3}[.)]\\s+)", "")
+        line = line.replaceAll("\\*\\*|__", "")
+                .replaceFirst("(?i)^(?:i think\\s+)?(?:the\\s+)?"
+                        + "(?:standalone\\s+)?(?:search\\s+)?query\\s+"
+                        + "(?:is|should be)\\s*:?\\s*", "")
+                .replaceFirst("(?i)^(?:here(?:'s| is)\\s+)?"
+                        + "(?:a\\s+|the\\s+)?(?:standalone\\s+)?"
+                        + "(?:search\\s+)?query\\s*:\\s*", "")
+                .replaceFirst("(?i)^(?:search for|search|query)\\s*:\\s*", "")
+                .replaceFirst("^(?:[-*\\u2022]\\s+|\\d{1,3}[.)]\\s+)", "")
+                .replaceAll("(?i)https?://\\S+", " ")
                 .replaceAll("^[\"'`]+|[\"'`]+$", "")
-                .replaceAll("\\?+$", "").trim();
+                .replaceAll("[.!?]+$", "").trim();
         if (line.matches("(?i)^(i can'?t|i cannot|sorry|as an ai|"
                 + "i don'?t|the user|based on)\\b.*")) {
             return fallback;
