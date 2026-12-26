@@ -1,5 +1,54 @@
 # Prizora changelog
 
+## 0.99.40 (versionCode 99)
+Deep-audit batch 26: performance profiling -- hot paths,
+startup, streaming render cost, battery. Profiled before
+changing anything (markdown and token estimates at several
+sizes, adversarial markdown shapes, save serialisation at
+several database sizes: a full save of 100 chats was ~14ms
+of serialising on a desktop, a one-chat save ~0.4ms; a 100k
+prose reply renders in ~7ms, so the paint cadence, not the
+parser, was the cost). Real finds, all fixed: the streaming
+paint re-rendered the whole live reply every 120ms however
+long it grew -- and kept painting while the app was hidden,
+since the WebView stays awake for the reply to finish and
+notify. Paints now slow as the reply grows (120ms to 600ms),
+stop while hidden, and repaint on return; the final render
+is still immediate. The live DOM patch serialised the whole
+existing reply (outerHTML) to compare it on every paint; it
+now compares a remembered signature. The mid-stream save
+rewrote and fsynced the whole chat file every 1.5 seconds
+however big the chat; its interval now grows with the file
+(1.5s to 10s, a few more seconds of tokens at risk if the
+app is killed mid-reply). A draft flush serialised every
+chat in the database on every typing pause; the debounce
+and blur flushes now write only the chat whose draft
+changed, while pagehide, backgrounding and the shell's
+onPause still save everything. Startup read and parsed the
+whole legacy localStorage blob on every cold start even
+when the native files loaded fine; native storage now loads
+first and the blob is read only as fallback or migration
+source. The phone's speech engine was bound on every cold
+start, voice user or not; it now initialises on demand
+(live talk, voice settings, first spoken clause, which the
+shell queues). Older stored copies were parsed whole at
+600ms after startup, right as tapping began; that is idle
+work now, with a hard timeout. The token estimate ran a
+regex for every ASCII character; it classifies by char code,
+same classes. Battery: the assistant dialog's level bars
+woke the UI thread eight times a second in waiting and
+muted phases to set the same scale -- the loop now stops in
+still phases and restarts when one animates -- and every
+location question restarted GPS warming even with a fix
+seconds old; a fix under two minutes old is used as-is.
+Honest limits: a paint still re-renders the whole live
+reply (incremental markdown was not attempted), native
+streaming still crosses the bridge per socket chunk, and
+none of this is measured on a phone -- the numbers above
+are desktop profiles of the same code. 3107 checks. Same
+signing key, additive data only. Not yet verified on a
+phone.
+
 ## 0.99.39 (versionCode 98)
 Deep-audit batch 25, the final sweep: every remaining known
 risk from batches 14-24 verified either fixed or documented,

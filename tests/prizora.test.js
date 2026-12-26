@@ -4976,8 +4976,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="98"/.test(manifest) && /versionName="0\.99\.39"/.test(manifest),
-     "0.99.39, versionCode 98");
+  ok(/versionCode="99"/.test(manifest) && /versionName="0\.99\.40"/.test(manifest),
+     "0.99.40, versionCode 99");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -8266,7 +8266,7 @@ console.log("batch 5 fuzz/perf/a11y (0.99.19)");
   ok(dead.chats[0].messages[1].interrupted===true
      && !dead.chats[0].messages[1].pending,
      "batch5: pending reply restores as interrupted after process death");
-  ok(/if\(document\.hidden\) flushDraft\(\);/.test(html),
+  ok(/if\(document\.hidden\) flushDraft\(true\);/.test(html),
      "batch5: backgrounding saves drafts before any kill");
 }
 
@@ -11965,6 +11965,73 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      /re-checked batch 25/.test(read25("docs/PLAY_READINESS.md")) &&
      /re-affirmed in the batch 25/.test(read25("docs/OBFUSCATION.md")),
      "batch25: privacy, Play and obfuscation docs re-checked");
+}
+
+/* Batch 26: performance profiling -- hot paths, startup,
+   streaming render cost, battery. Profiled first (markdown,
+   token estimate, save serialisation at several database
+   sizes, adversarial markdown shapes); the finds were the
+   fixed-cadence full-reply repaint (including while hidden),
+   outerHTML serialisation per paint, full-database draft
+   saves on every typing pause, the legacy blob parsed on
+   every cold start, TTS bound at startup, older-copy parsing
+   at 600ms, a regex per character in the token estimate, the
+   assistant bars loop running in still phases, and GPS
+   warming on every location question. */
+{
+  eq([P.streamPaintDelayMs(0), P.streamPaintDelayMs(8000),
+      P.streamPaintDelayMs(28000), P.streamPaintDelayMs(50000),
+      P.streamPaintDelayMs(400000), P.streamPaintDelayMs("junk"),
+      P.streamPaintDelayMs(-5)],
+     [120, 120, 220, 330, 600, 120, 120],
+     "batch26: paint cadence grows with the live reply, capped");
+  eq([P.streamSaveDelayMs(0), P.streamSaveDelayMs(200000),
+      P.streamSaveDelayMs(1000000), P.streamSaveDelayMs(10000000),
+      P.streamSaveDelayMs(null)],
+     [1500, 1500, 5500, 10000, 1500],
+     "batch26: mid-stream save cadence grows with the chat file");
+  eq([P.estimateTokens("abcd"), P.estimateTokens("123456"),
+      P.estimateTokens("a b c d"), P.estimateTokens("!!!!!!"),
+      P.estimateTokens("你好吗"), P.estimateTokens("приветприве"),
+      P.estimateTokens("😀😀"), P.estimateTokens("")],
+     [1, 2, 2, 2, 2, 5, 2, 0],
+     "batch26: token estimate classes unchanged by the fast path");
+  ok(/document\.hidden\) return;/.test(html) &&
+     /refreshLive\(\);   \/\* paints were skipped while hidden/.test(html) &&
+     /streamPaintDelayMs\(liveChars\)/.test(html),
+     "batch26: no streaming paint while hidden, repaint on return");
+  ok(/cur\._pzHtml/.test(html) &&
+     /serialised the whole existing reply body/.test(html),
+     "batch26: live patch compares a signature, not outerHTML");
+  ok(/save\(\{onlyChatId:id\}\)/.test(html) &&
+     /draftDirtyChatId = c\.id/.test(html) &&
+     /draftDirtyChatId = chat\.id/.test(html) &&
+     /flushDraft\(true\)/.test(html) &&
+     /addEventListener\("blur", \(\)=>flushDraft\(\)\)/.test(html),
+     "batch26: draft flush writes one chat, last-chance flushes all");
+  const load26 = html.slice(html.indexOf("function load(){"),
+                            html.indexOf("var DB = load();"));
+  ok(load26.indexOf("readDbFiles(storageBackend") >= 0 &&
+     load26.indexOf("return migrateDB(got.db)") <
+       load26.indexOf("var newerLegacy") &&
+     load26.indexOf("return migrateDB(got.db)") <
+       load26.indexOf("var migrationLegacy") &&
+     /Native first/.test(load26),
+     "batch26: native success returns before the legacy blob is read");
+  const tail26 = html.slice(html.indexOf("Keyboard-friendly sizing"));
+  ok(!/\ninitTTS\(\);/.test(tail26) &&
+     /requestIdleCallback\(encryptOtherStoredCopies/.test(html),
+     "batch26: no TTS bound at startup, older copies parse at idle");
+  const session26 = fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"), "utf8");
+  ok(/Waiting\/muted bars are a still picture/.test(session26) &&
+     /barsRunning = false;/.test(session26),
+     "batch26: assistant bars loop stops in still phases");
+  const phone26 = fs.readFileSync(path.join(__dirname,
+    "../src/com/retrozcube/prizora/PhoneAccess.java"), "utf8");
+  ok(/ageMs >= 0 && ageMs < 120000L/.test(phone26) &&
+     /getElapsedRealtimeNanos/.test(phone26),
+     "batch26: a fresh location fix is not re-warmed");
 }
 
 clearInterval(watchdog);

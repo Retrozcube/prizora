@@ -16,6 +16,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.CalendarContract;
 import android.provider.CallLog;
 import android.provider.ContactsContract;
@@ -685,6 +686,20 @@ final class PhoneAccess {
         if (warming || !enabled(context, "location")
                 || !granted(context, "location")) {
             return;
+        }
+        // A fresh fix needs no warming (batch 26): every location
+        // question used to start the GPS again even with a fix
+        // seconds old, for up to thirty seconds a time. Two
+        // minutes old is still "near me" by any honest measure;
+        // the read path already calls thirty minutes usable.
+        // Monotonic age, so a clock change cannot fake freshness.
+        Location fresh = lastFix;
+        if (fresh != null) {
+            long ageMs = (SystemClock.elapsedRealtimeNanos()
+                    - fresh.getElapsedRealtimeNanos()) / 1000000L;
+            if (ageMs >= 0 && ageMs < 120000L) {
+                return;
+            }
         }
         warming = true;
         final int generation = ++warmGeneration;

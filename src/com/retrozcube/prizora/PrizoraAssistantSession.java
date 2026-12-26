@@ -3601,12 +3601,16 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         doneButton.setVisibility(livePhase == LIVE_LISTENING
                 ? View.VISIBLE : View.GONE);
         muteButton.setText(livePhase == LIVE_MUTED ? "Unmute" : "Mute");
+        // A phase that animates restarts the bars; waiting and
+        // muted let the loop stop itself (batch 26).
+        startBars();
     }
 
     private boolean barsRunning;
 
     private void startBars() {
-        if (barsRunning) {
+        if (barsRunning || bars.isEmpty() || !shown
+                || mode != MODE_LIVE) {
             return;
         }
         barsRunning = true;
@@ -3634,6 +3638,17 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                         scale = 0.16f;
                     }
                     bars.get(i).setScaleY(Math.max(0.1f, Math.min(1f, scale)));
+                }
+                // Waiting/muted bars are a still picture (batch
+                // 26): the loop used to wake the UI thread eight
+                // times a second forever to set the same scale.
+                // renderLive() restarts it when a phase that
+                // animates begins.
+                if (livePhase != LIVE_LISTENING
+                        && livePhase != LIVE_SPEAKING
+                        && livePhase != LIVE_THINKING) {
+                    barsRunning = false;
+                    return;
                 }
                 ui.postDelayed(this, 120);
             }

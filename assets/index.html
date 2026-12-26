@@ -3212,7 +3212,12 @@ function estimateTokens(text){
        ch>=0xF900 && ch<=0xFAFF || ch>=0xFF00 && ch<=0xFF60) cjk++;
     else if(ch>=0x0370 && ch<0x2E80 &&
             !(ch>=0x2000 && ch<=0x2BFF)) script++;
-    else if(ch<128 && !/[A-Za-z ]/.test(s[i])) dense++;
+    /* Char codes, not a regex per character (batch 26): this loop
+       runs over whole histories and system prompts, and a regex
+       test for every ASCII letter was most of its cost. Same
+       classification: ASCII that is not a letter or space is dense. */
+    else if(ch<128 && !(ch===32 || (ch>=65 && ch<=90) ||
+                        (ch>=97 && ch<=122))) dense++;
     else rest++;
   }
   return Math.ceil(rest/4 + dense/3 + cjk/1.5 + script/2.2 + astral);
@@ -3249,6 +3254,28 @@ function listWindow(total, limit, page){
     ? Math.min(total, Math.max(page, Math.floor(+limit))) : Math.min(total, page);
   return {shown:shown, hidden:total-shown,
           next:Math.min(total, shown+page)};
+}
+/* Streaming cadence (batch 26): a paint re-renders the whole live
+   reply -- markdown, HTML string, DOM patch -- so its cost grows
+   with the reply, and a fixed 120ms paint made a long reply
+   quadratic work at eight paints a second. Small replies keep the
+   snappy cadence; a 50k reply paints about three times a second
+   and a 100k one under twice, which still reads as streaming.
+   The final render on finish is immediate either way, so nothing
+   is ever left unpainted. The mid-stream save is the same shape:
+   it serialises, writes and fsyncs the whole chat file, so a
+   megabyte chat saves every few seconds instead of every 1.5 --
+   the trade is a few more seconds of tokens lost if the app is
+   killed mid-reply, against flash writes and battery all reply. */
+function streamPaintDelayMs(chars){
+  var n = Math.max(0, Math.floor(+chars||0));
+  if(n<=8000) return 120;
+  return Math.min(600, 120 + Math.floor((n-8000)/200));
+}
+function streamSaveDelayMs(chars){
+  var n = Math.max(0, Math.floor(+chars||0));
+  if(n<=200000) return 1500;
+  return Math.min(10000, 1500 + Math.floor((n-200000)/200));
 }
 /* Bounded LRU (batch 11): the rendered-markdown cache was a WeakMap
    keyed by messages that live in the database for the whole
@@ -9382,6 +9409,7 @@ if(typeof module!=="undefined" && module.exports){
     scrollDistanceFromBottom:scrollDistanceFromBottom,nextPinnedToBottom:nextPinnedToBottom,
     CHAT_WINDOW:CHAT_WINDOW,chatWindowStart:chatWindowStart,listWindow:listWindow,LIST_PAGE:LIST_PAGE,LIST_PAGE_SMALL:LIST_PAGE_SMALL,
     chatWindowEarlier:chatWindowEarlier,createLruCache:createLruCache,
+    streamPaintDelayMs:streamPaintDelayMs,streamSaveDelayMs:streamSaveDelayMs,
     normalizeSavedModels:normalizeSavedModels,savedModelOf:savedModelOf,
     modelDisplayName:modelDisplayName,addSavedModel:addSavedModel,
     removeSavedModel:removeSavedModel,renameSavedModel:renameSavedModel,
@@ -9531,7 +9559,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.39";
+var VERSION = "0.99.40";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -9663,11 +9691,28 @@ var lockedNoted = false;
    debounce window is not a loss window when the app is swiped
    away right after typing. */
 var draftSaveTimer = null;
-function flushDraft(){
+var draftDirtyChatId = null;
+function flushDraft(full){
   if(draftSaveTimer){ clearTimeout(draftSaveTimer); draftSaveTimer=null; }
+  /* The debounce/blur flush writes only the chat whose draft
+     changed (batch 26): a full save serialises every chat in
+     the database (and stats every chat file) on every typing
+     pause, which on a big database was tens of milliseconds of
+     jank for a few typed characters. Structural changes all
+     save in full where they happen, and the last-chance flushes
+     -- pagehide, backgrounding, the shell's onPause -- still
+     save everything, so the catch-all is kept where it matters.
+     A dirty chat that no longer exists falls back to full. */
+  if(!full && draftDirtyChatId && typeof chatById==="function" &&
+     chatById(draftDirtyChatId)){
+    var id = draftDirtyChatId; draftDirtyChatId = null;
+    save({onlyChatId:id});
+    return;
+  }
+  draftDirtyChatId = null;
   save();
 }
-window.__prizoraFlushDraft = flushDraft;
+window.__prizoraFlushDraft = function(){ flushDraft(true); };
 /* FLAG_SECURE, scoped (batch 7): the window is screenshot-proof
    only while a key or password is actually revealed on screen.
    The whole app is deliberately not secure -- screenshots are how
@@ -9770,20 +9815,35 @@ function legacyRaw(){
 }
 function load(){
   initSecrets();
-  var raw = legacyRaw(), legacy = null, legacyCorrupt = false;
-  if(raw){
-    try{ legacy = JSON.parse(raw); }
-    catch(e){
-      legacyCorrupt = true;
-      /* Keep the unreadable original — never silently overwrite it.
-         Settings → Storage & backup can export or delete it. */
-      try{ localStorage.setItem(LS_KEY+".corrupt", raw); }catch(e2){}
+  /* The legacy blob is read only when it is actually needed
+     (batch 26): it used to be read out of localStorage and
+     parsed whole on every cold start, even when the native
+     files then loaded fine and the blob -- megabytes of chats
+     and photos, kept as a fallback -- was never looked at.
+     Native first; the blob is the fallback and the migration
+     source, and only those paths pay for it. It stays exactly
+     where it was either way. */
+  var legacyState = null;
+  function legacyCopy(){
+    if(legacyState) return legacyState;
+    var raw = legacyRaw(), legacy = null, corrupt = false;
+    if(raw){
+      try{ legacy = JSON.parse(raw); }
+      catch(e){
+        corrupt = true;
+        /* Keep the unreadable original — never silently overwrite it.
+           Settings → Storage & backup can export or delete it. */
+        try{ localStorage.setItem(LS_KEY+".corrupt", raw); }catch(e2){}
+      }
     }
+    legacyState = {raw:raw, legacy:legacy, corrupt:corrupt};
+    return legacyState;
   }
   storageBackend = nativeStorageBackend();
   if(!storageBackend){
-    if(legacy) noteSecrets(secretVault.decryptDb(legacy));
-    return migrateDB(legacy);
+    var onlyLegacy = legacyCopy().legacy;
+    if(onlyLegacy) noteSecrets(secretVault.decryptDb(onlyLegacy));
+    return migrateDB(onlyLegacy);
   }
   var got = null;
   try{ got = readDbFiles(storageBackend, secretVault); }catch(e){ got = {error:"read"}; }
@@ -9829,8 +9889,9 @@ function load(){
        there), and updating again finds the newer files intact. */
     storageHealth.fallback = "newer-schema";
     storageNotice = "Your chats were saved by a newer version of Prizora, so this older copy won't touch them. Update Prizora to get them back — nothing has been changed or deleted.";
-    if(legacy) noteSecrets(secretVault.decryptDb(legacy));
-    return migrateDB(legacy);
+    var newerLegacy = legacyCopy().legacy;
+    if(newerLegacy) noteSecrets(secretVault.decryptDb(newerLegacy));
+    return migrateDB(newerLegacy);
   }
   if(got && got.error){
     /* Core exists but neither copy reads. Never start empty over it:
@@ -9840,13 +9901,14 @@ function load(){
       preserveRecoveryCore(storageBackend, got.invalidCoreText);
     storageHealth.preserveChatFiles =
       unnamedChatFiles(storageBackend, {chats:[]});
-    if(legacy){
+    var fallbackLegacy = legacyCopy().legacy;
+    if(fallbackLegacy){
       storageHealth.fallback = "unreadable";
       storageNotice = "Prizora's newer storage files could not be read, so it loaded "+
         "the older copy kept on this phone. Chats since the update may be missing. "+
         "Settings → Storage & backup has the recovery tools — export a backup first.";
-      noteSecrets(secretVault.decryptDb(legacy));
-      return migrateDB(legacy);
+      noteSecrets(secretVault.decryptDb(fallbackLegacy));
+      return migrateDB(fallbackLegacy);
     }
     preserveRecoveryCore(storageBackend,
       got.invalidCoreText!=null ? got.invalidCoreText
@@ -9858,14 +9920,15 @@ function load(){
       "Settings → Storage & backup, and a backup file can be imported there.";
     return migrateDB(null);
   }
-  if(legacy){
+  var migrationLegacy = legacyCopy();
+  if(migrationLegacy.legacy){
     /* First run of 0.5.0: move the single blob into files, prove the
        files read back as the same data with every photo present, and
        only then use them. The old blob is left exactly as it was —
        it stays as a fallback until the user deletes it in Settings.
        Any failure removes the new core and carries on with the old
        storage, untouched, saying so plainly. */
-    var parsed = JSON.parse(raw);
+    var parsed = JSON.parse(migrationLegacy.raw);
     noteSecrets(secretVault.decryptDb(parsed));
     var db = migrateDB(parsed);
     var moved = false;
@@ -9886,11 +9949,11 @@ function load(){
       "this time, so nothing was changed — you are still on the old storage, which "+
       "has a small size limit. Freeing some space on the phone and reopening Prizora "+
       "usually fixes it.";
-    secretVault.decryptDb(legacy);
-    return migrateDB(legacy);
+    secretVault.decryptDb(migrationLegacy.legacy);
+    return migrateDB(migrationLegacy.legacy);
   }
   storageMode = "native";
-  if(legacyCorrupt)
+  if(migrationLegacy.corrupt)
     storageNotice = "Your old Prizora data could not be read, so Prizora started "+
       "empty. The unreadable copy is kept in Settings → Storage & backup — "+
       "it was not deleted.";
@@ -9961,7 +10024,14 @@ function migrateSecretsAtRest(){
     storedTextHasPlaintext(storageBackend.read("core.json.bak"), false); }
   catch(e){}
   if(plain || bakPlain) save();
-  setTimeout(encryptOtherStoredCopies, 600);
+  /* Older copies parse whole databases to look for plaintext
+     (batch 26): that is idle work, not first-paint work, and
+     at 600ms it landed right as the user started tapping.
+     Idle with a hard timeout, so it still always runs. */
+  if(typeof window!=="undefined" && window.requestIdleCallback)
+    window.requestIdleCallback(encryptOtherStoredCopies,
+                               {timeout:4000});
+  else setTimeout(encryptOtherStoredCopies, 600);
 }
 function encryptOtherStoredCopies(){
   if(!secretCodec) return;
@@ -11594,6 +11664,14 @@ async function generate(c, opts){
   var hasImages = !!opts.transientImage || !!(opts.transientImages && opts.transientImages.length) ||
     !!(lastUser && lastUser.images && lastUser.images.length);
   var lastStreamSave = 0;
+  /* Chat size once, for the save cadence (batch 26): the save
+     serialises and fsyncs this whole chat, so its interval
+     grows with the file it rewrites. Lengths only -- no string
+     is built to measure it. */
+  var streamChatChars = 0;
+  c.messages.forEach(function(m){
+    streamChatChars += (m.content||"").length +
+      (m.reasoning||"").length; });
 
   function attempt(o){
     var withOptional=o.withOptional, noImages=o.noImages;
@@ -11663,7 +11741,9 @@ async function generate(c, opts){
             streamCapped=true;
             if(currentReq) currentReq.cancel("capped");   /* keep what arrived, stop the flood */
           }
-          if(monoNow()-lastStreamSave>1500){ lastStreamSave=monoNow(); save({onlyChatId:c.id}); }
+          if(monoNow()-lastStreamSave>
+               streamSaveDelayMs(streamChatChars + msg.content.length)){
+            lastStreamSave=monoNow(); save({onlyChatId:c.id}); }
           if(opts.onDelta) opts.onDelta(msg);
         } else if(ev.type==="finish"){ finishReason=ev.reason;
         } else if(ev.type==="tool"){
@@ -13159,11 +13239,15 @@ function renderChat(keepScroll){
   var ta = el("composer");
   ta.value = c.draft||""; autoGrow(ta); syncComposer();
   ta.addEventListener("input", ()=>{
-    c.draft = ta.value; autoGrow(ta); syncComposer();
+    c.draft = ta.value; draftDirtyChatId = c.id;
+    autoGrow(ta); syncComposer();
     clearTimeout(draftSaveTimer);
     draftSaveTimer=setTimeout(flushDraft, 250);
   });
-  ta.addEventListener("blur", flushDraft);
+  /* Wrapped, not bare (batch 26): a bare handler receives the
+     event as its first argument, which flushDraft would read
+     as "full save" -- the narrow path would never run. */
+  ta.addEventListener("blur", ()=>flushDraft());
   ta.addEventListener("keydown", e=>{
     /* isComposing (batch 11): Enter confirms an IME candidate on
        a hardware/foldable keyboard; it must not send the draft. */
@@ -13229,8 +13313,18 @@ function patchLiveNode(node, fresh){
     var cur = null;
     for(var j=0;j<existing.length;j++)
       if(used.indexOf(existing[j])<0 && key(existing[j])===key(d)){ cur=existing[j]; break; }
-    if(!cur){ cur=d; }
-    else if(cur.outerHTML!==d.outerHTML){
+    if(!cur){ cur=d; cur._pzHtml=d.innerHTML; }
+    /* Signature, not outerHTML (batch 26): comparing outerHTML
+       serialised the whole existing reply body on every paint,
+       on top of building and parsing the new one. The last HTML
+       applied to this element is remembered on it; the first
+       patch of an element still falls back to outerHTML, so an
+       unchanged part is never needlessly replaced. The user's
+       own changes to the element (an opened <details>) are not
+       in the signature and stay preserved, as before. */
+    else if(cur._pzHtml!==undefined
+            ? cur._pzHtml!==d.innerHTML
+            : cur.outerHTML!==d.outerHTML){
       if(/(^| )think( |$)/.test(d.className||"")){
         /* Keep the <details> element (and whether the user opened it);
            update only its label and text. */
@@ -13243,7 +13337,8 @@ function patchLiveNode(node, fresh){
       } else {
         cur.innerHTML=d.innerHTML;
       }
-    }
+      cur._pzHtml=d.innerHTML;
+    } else if(cur._pzHtml===undefined) cur._pzHtml=d.innerHTML;
     used.push(cur);
     if(node.children[i]!==cur) node.insertBefore(cur, node.children[i]||null);
   });
@@ -13252,9 +13347,21 @@ function patchLiveNode(node, fresh){
 function refreshLive(){
   var c=activeChat(); if(!c || screen!=="chat") return;
   if(stream && stream.chatId!==c.id) return;
+  /* Backgrounded, nobody is watching the paint (batch 26): the
+     WebView is deliberately not paused so the reply can finish
+     and notify, but markdown + DOM work eight times a second
+     for a hidden screen was pure battery. Tokens still land in
+     the message and the mid-stream save; returning to the app
+     repaints at once (visibilitychange), and finish() renders
+     the final either way. */
+  if(typeof document!=="undefined" && document.hidden) return;
   if(refreshTimer) return;               /* coalesce streamed tokens */
+  var liveMsg = c.messages[c.messages.length-1];
+  var liveChars = liveMsg
+    ? (liveMsg.content||"").length + (liveMsg.reasoning||"").length : 0;
   refreshTimer=setTimeout(function(){
     refreshTimer=null;
+    if(typeof document!=="undefined" && document.hidden) return;
     if(!stream) return;                  /* finish() already rendered the final */
     var c2=activeChat(); if(!c2 || screen!=="chat" || stream.chatId!==c2.id) return;
     var node=el("live-msg"), sc=el("scroll");
@@ -13268,7 +13375,7 @@ function refreshLive(){
     var st = scrollStateFor(c2.id);
     if(st.pinned && !st.touching) scrollToBottom();   /* instant, never trails */
     else syncJumpButton(c2);                          /* reader: offer, don't yank */
-  }, 120);
+  }, streamPaintDelayMs(liveChars));
 }
 async function sendCurrent(){
   if(dictation) stopDictation(true);
@@ -18426,7 +18533,8 @@ function endCall(o){
   screen="chat"; render();
   if(c) setTimeout(()=>maybeAutoCompact(c), 500);    /* after the call, never during */
 }
-if(window.addEventListener) window.addEventListener("pagehide", flushDraft);
+if(window.addEventListener)
+  window.addEventListener("pagehide", ()=>flushDraft(true));
 document.addEventListener("visibilitychange", ()=>{
   document.body.classList.toggle("hidden", document.hidden);
   /* Backgrounded: mic and camera go off at once. An in-flight reply is
@@ -18434,8 +18542,9 @@ document.addEventListener("visibilitychange", ()=>{
   if(document.hidden && L) endCall({keepStream:true});
   if(document.hidden && dictation) stopDictation(true);
   if(document.hidden) dictationPending=null;
-  if(document.hidden) flushDraft();    /* drafts, always */
+  if(document.hidden) flushDraft(true); /* drafts, always, whole save */
   else {
+    refreshLive();   /* paints were skipped while hidden (batch 26) */
     if(secretStatus==="unavailable") initSecrets();
     mergePendingTavily(storageBackend, DB, save);
     syncAssistantChats();   /* chats the dialog had while we were away */
@@ -18489,6 +18598,7 @@ async function toggleDictation(autoSend){
     var chat=chatById(dictation.chatId); if(!chat) return;
     function apply(text){
       chat.draft=dictationDraft(dictation, chat.draft||"", text||"");
+      draftDirtyChatId = chat.id;
       var ta=el("composer");
       if(ta && activeChat()===chat){ ta.value=chat.draft; autoGrow(ta); syncComposer(); }
       /* Heard words persist like typed ones (batch 14): the same
@@ -19715,7 +19825,10 @@ if(window.visualViewport){
   window.addEventListener("resize", fit);
   window.addEventListener("orientationchange", fit);
 }
-initTTS();
+/* No initTTS() here (batch 26): it bound the phone's speech
+   engine on every cold start, voice user or not. Live talk,
+   the voice settings and speakText all initialise on demand,
+   and the shell queues speech until the engine is up. */
 mergePendingTavily(storageBackend, DB, save);
 syncAssistantChats({quiet:true});
 migrateSecretsAtRest();

@@ -1,7 +1,7 @@
 # Known limits and remaining risks
 
-Final sweep, audit batch 25 (2026-12-25), against Prizora
-0.99.39. This is the one list of everything the deep-audit
+Updated in audit batch 26 (2026-12-25), against Prizora
+0.99.40. This is the one list of everything the deep-audit
 batches (0.99.14–0.99.38) left open, each either fixed, written
 down here and where a user would meet it, or waiting on a
 decision or a real phone. The per-batch detail is in
@@ -9,7 +9,7 @@ decision or a real phone. The per-batch detail is in
 
 ## Waiting on a real phone (not code)
 
-- **The audit builds are not phone-verified.** 0.99.4–0.99.39
+- **The audit builds are not phone-verified.** 0.99.4–0.99.40
   were verified by the test suite, driven UI tests in a
   headless browser, and code review — not on a physical phone.
   Lifecycle behaviour, safe-area insets, the real keyboard,
@@ -135,6 +135,13 @@ decision or a real phone. The per-batch detail is in
   browser sign-in (OAuth) plugins, no stdio MCP servers** —
   each said where a user would look for it, in the app and
   the README.
+- **Performance is profiled, not phone-measured** (batch 26).
+  A streaming paint still re-renders the whole live reply
+  (its cadence now slows as the reply grows, and paints stop
+  while hidden), and native streaming still crosses the
+  bridge per socket chunk. The numbers behind those choices
+  are desktop profiles of the same code; a very long reply
+  on a slow phone will still paint in visible steps.
 
 ## Proof limits (what the tests do not prove)
 
