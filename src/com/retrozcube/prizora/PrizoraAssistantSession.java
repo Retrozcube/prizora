@@ -2593,11 +2593,14 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
         if (holder.sources != null) {
             // One chip, like the app (0.9.2); the list only on a tap.
-            boolean have = !msg.sources.isEmpty();
+            // Hidden while streaming (0.99.43): searching status
+            // first, sources with the finished answer.
+            boolean have = !msg.pending && !msg.sources.isEmpty();
             holder.sources.setVisibility(have ? View.VISIBLE : View.GONE);
             if (have) {
                 String label = msg.sources.size()
                         + (msg.sources.size() == 1 ? " source" : " sources")
+                        + (msg.sourcesUsed ? " used" : "")
                         + (msg.searches > 1
                                 ? " \u00b7 " + msg.searches + " searches" : "")
                         + (msg.searchLabel == null ? ""
@@ -2609,7 +2612,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                             AssistantCore.escapeHtml(label + "  \u25b4"));
                     for (int i = 0; i < msg.sources.size(); i++) {
                         AssistantSearch.Source src = msg.sources.get(i);
-                        html.append("<br>").append(i + 1).append(". <a href=\"")
+                        html.append("<br>")
+                                .append(src.num >= 1 ? src.num : i + 1)
+                                .append(". <a href=\"")
                                 .append(AssistantCore.escapeHtml(src.url))
                                 .append("\">")
                                 .append(AssistantCore.escapeHtml(

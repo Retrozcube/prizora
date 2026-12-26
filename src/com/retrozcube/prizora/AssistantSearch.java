@@ -26,6 +26,75 @@ final class AssistantSearch {
 
     private AssistantSearch() { }
 
+    // Sources reveal (0.99.43), mirroring the app: the chip stays
+    // hidden while the reply streams, then shows only the sources
+    // the finished answer cited, in citation order, each keeping
+    // its original number so [7] still points at row 7. No
+    // citations keeps the kept list and the plain label.
+    static java.util.List<Integer> citedSourceNumbers(String content,
+                                                      int max) {
+        String text = (content == null ? "" : content)
+                .replaceAll("(?s)```.*?(?:```|$)", " ")
+                .replaceAll("`[^`\n]*`", " ");
+        java.util.List<Integer> out = new java.util.ArrayList<Integer>();
+        java.util.Set<Integer> seen = new java.util.HashSet<Integer>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "\\[(\\d{1,3}(?:\\s*[,\\u2013-]\\s*\\d{1,3})*)\\]")
+                .matcher(text);
+        while (m.find()) {
+            for (String part : m.group(1).split(",")) {
+                String[] range = part.split("[\u2013-]");
+                int lo, hi;
+                try {
+                    lo = Integer.parseInt(range[0].trim());
+                    hi = range.length > 1
+                            ? Integer.parseInt(range[1].trim()) : lo;
+                } catch (NumberFormatException e) { continue; }
+                if (lo < 1 || hi < lo || hi - lo > 50) continue;
+                for (int n = lo; n <= hi; n++) {
+                    if (n > max || seen.contains(Integer.valueOf(n))) {
+                        continue;
+                    }
+                    seen.add(Integer.valueOf(n));
+                    out.add(Integer.valueOf(n));
+                }
+            }
+        }
+        return out;
+    }
+
+    static boolean trimSourcesToCited(AssistantCore.Message msg) {
+        if (msg == null || msg.sources.isEmpty()) return false;
+        int maxNum = msg.sources.size();
+        for (Source src : msg.sources) {
+            maxNum = Math.max(maxNum, src.num);
+        }
+        java.util.List<Integer> cited =
+                citedSourceNumbers(msg.content, maxNum);
+        if (cited.isEmpty()) return false;
+        java.util.Map<Integer, Source> byNum =
+                new java.util.HashMap<Integer, Source>();
+        for (int i = 0; i < msg.sources.size(); i++) {
+            Source src = msg.sources.get(i);
+            int num = src.num >= 1 ? src.num : i + 1;
+            if (!byNum.containsKey(Integer.valueOf(num))) {
+                byNum.put(Integer.valueOf(num), src);
+            }
+        }
+        java.util.List<Source> kept = new java.util.ArrayList<Source>();
+        for (Integer n : cited) {
+            Source src = byNum.get(n);
+            if (src == null) continue;
+            src.num = n.intValue();
+            kept.add(src);
+        }
+        if (kept.isEmpty()) return false;
+        msg.sources.clear();
+        msg.sources.addAll(kept);
+        msg.sourcesUsed = true;
+        return true;
+    }
+
     // 0.99.1, the app's numbers: up to 20 sources per search, and
     // the model chooses how many searches a reply needs -- one for
     // a simple question, more to verify -- capped at 5 per reply

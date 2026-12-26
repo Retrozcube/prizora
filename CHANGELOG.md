@@ -1,5 +1,22 @@
 # Prizora changelog
 
+## 0.99.43 (versionCode 102)
+Sources no longer pop up the moment a search returns. While a
+searched reply streams, the chat and the assistant pill show
+only the searching/thinking status; the sources chip arrives
+with the finished answer, trimmed to the sources the answer
+actually cited, in citation order, each row keeping its
+original number so [7] in the text still points at row 7, and
+the line reads honestly -- "8 sources used". A reply that
+cited nothing keeps the sources that survived filtering under
+the plain "sources" label rather than claiming they were used,
+and provider-side search lists stay whole because their
+citation numbers are the provider's. The relevance filter
+already ran before the model saw anything, so filtered-out
+sources never spent tokens; this release fixes the showing,
+not the spending, and the extra-search card now says "kept
+after filtering". 3,152 checks.
+
 ## 0.99.42 (versionCode 101)
 Deep-audit batch 28: mutation-style spot checks and
 boundary values for every cap and limit. Six mutants were

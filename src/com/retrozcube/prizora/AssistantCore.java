@@ -343,6 +343,7 @@ final class AssistantCore {
         final List<AssistantSearch.Source> sources =
                 new ArrayList<AssistantSearch.Source>();
         String searchLabel;
+        boolean sourcesUsed;   // list trimmed to cited (0.99.43)
         int searches;   // searches run for this reply (0.99.1)
         boolean searching;
         /* Indexes of app-action cards already tapped, the app's
@@ -433,9 +434,15 @@ final class AssistantCore {
                     Map<String, Object> sm = new LinkedHashMap<String, Object>();
                     sm.put("title", src.title);
                     sm.put("url", src.url);
+                    if (src.num >= 1 && src.num <= 200) {
+                        sm.put("num", Long.valueOf(src.num));
+                    }
                     sources.add(sm);
                 }
                 mm.put("sources", sources);
+                if (m.sourcesUsed) {
+                    mm.put("sourcesUsed", Boolean.TRUE);
+                }
             }
             if (m.searchLabel != null) {
                 mm.put("searchLabel", m.searchLabel);

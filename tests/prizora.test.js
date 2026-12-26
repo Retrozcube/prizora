@@ -455,6 +455,33 @@ eq(P.parseSearchTrigger("what is a web browser"),null,"no false trigger");
      "an unreadable address is just the site, not clutter");
   eq(P.sourceDisplay("not a url").title,"Source","garbage stays plain");
 }
+/* Sources reveal (0.99.43): cited only, original numbers kept */
+{
+  eq(P.citedSourceNumbers("A [3] B [1, 3] C [5-6] D [99] E [0]",6),
+     [3,1,5,6],"citations in first-use order, ranges expanded, out-of-range dropped");
+  eq(P.citedSourceNumbers("code `arr[2]` and\n```\nx[1]\n```\nreal [4]",6),
+     [4],"bracket numbers in code are not citations");
+  eq(P.citedSourceNumbers("no citations [link](https://example.com)",6),[],
+     "markdown links are not citations");
+  const msg={content:"First [3], then [1].",sources:[1,2,3].map(i=>(
+    {title:"S"+i,url:"https://example.com/"+i}))};
+  ok(P.trimSourcesToCited(msg) && msg.sourcesUsed===true,
+     "trim to cited runs and marks used");
+  eq(msg.sources.map(x=>[x.num,x.url]),
+     [[3,"https://example.com/3"],[1,"https://example.com/1"]],
+     "cited first, original numbers kept for the text");
+  const none={content:"No citations here.",sources:[
+    {title:"S1",url:"https://example.com/1"}]};
+  ok(!P.trimSourcesToCited(none) && none.sources.length===1 && !none.sourcesUsed,
+     "no citations keeps the kept list, no false used claim");
+  const imported=P.migrateDB({chats:[{id:"c",messages:[{role:"assistant",
+    content:"x [7]",sourcesUsed:"yes",sources:[
+      {title:"S",url:"https://example.com/s",num:7},
+      {title:"T",url:"https://example.com/t",num:"evil"}]}]}]});
+  const im=imported.chats[0].messages[0];
+  ok(im.sources[0].num===7 && !("num" in im.sources[1]) && !im.sourcesUsed,
+     "imported source numbers sanitised, used flag boolean only");
+}
 
 console.log("auto-compact thresholds / no loop");
 const base={enabled:true,limit:32000,pct:75,messageCount:20,lastAttemptTokens:null};
@@ -4269,12 +4296,18 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
       if(/rewrite a chat follow-up/.test(sys))
         return {status:200,chunks:[JSON.stringify({choices:[{message:{
           role:"assistant",content:"guard calf blood clot timeline"}}]})]};
-      return answer("Direct answer [1].");
+      const slow=answer("Direct answer [2]."); slow.delay=350; return slow;
     });
     await G.send("so he's not coming back in 2027?");
+    await G.waitFor(()=>G.modelReqs().length>=2 &&
+      /Searching the web|Thinking/.test(G.app()),"searching status first");
+    ok(!/class="sources"/.test(G.app()) && !/sources/.test(G.app()),
+       "no sources pop up while the reply is still streaming");
     await G.waitFor(()=>/Direct answer/.test(G.last().content||"") &&
       !G.last().pending,"garbage-round reply");
-    eq(G.last().sources.length,3,"only the relevant sources are listed");
+    eq(G.last().sources.map(x=>[x.num,x.url]),
+       [[2,"https://example.com/b"]],
+       "finished reply lists only the cited source, original number kept");
     eq(G.last().searches,1,"no recovery round burned");
     const modelTurn=G.modelReqs().pop().body.messages
       .map(m=>typeof m.content==="string"?m.content:"").join("\n");
@@ -4282,7 +4315,8 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
        "garbage never reaches the model's context");
     ok(/1\. Guard calf/.test(modelTurn) && /3\. Team guard/.test(modelTurn),
        "survivors numbered from 1, matching the list");
-    ok(/3 sources/.test(G.app()),"sources line shows the honest count");
+    ok(/1 source used/.test(G.app()) && /class="snum">2</.test(G.app()),
+       "sources line says used, row keeps number 2");
   }
 }
 
@@ -4976,8 +5010,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="101"/.test(manifest) && /versionName="0\.99\.42"/.test(manifest),
-     "0.99.42, versionCode 101");
+  ok(/versionCode="102"/.test(manifest) && /versionName="0\.99\.43"/.test(manifest),
+     "0.99.43, versionCode 102");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");

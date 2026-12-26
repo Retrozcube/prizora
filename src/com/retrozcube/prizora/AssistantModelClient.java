@@ -674,6 +674,13 @@ final class AssistantModelClient {
                     + "is your own computer, it may be busy loading the "
                     + "model \u2014 try again.";
         }
+        // Reveal only what the answer cited (0.99.43); provider
+        // search numbers are the provider's, so only the user's
+        // own search service trims.
+        if ("service".equals(searchKind) && !result.cancelled
+                && result.error == null && msg.content.length() > 0) {
+            AssistantSearch.trimSourcesToCited(msg);
+        }
         if (!result.cancelled && !result.timedOut && result.error == null
                 && msg.content.length() == 0) {
             result.error = msg.reasoning.length() > 0

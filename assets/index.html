@@ -2991,12 +2991,21 @@ function migrateDB(d){
           ? m.stats.tokens : null;
         m.stats.exact = !!m.stats.exact;
       } else if(m.stats!==undefined) delete m.stats;
-      if(Array.isArray(m.sources))
+      if(Array.isArray(m.sources)){
         m.sources = m.sources.filter(function(src){
           if(typeof src==="string") return /^https?:\/\//i.test(src);
           return src && typeof src==="object" &&
             /^https?:\/\//i.test(String(src.url||"")); }).slice(0,200);
+        /* The cited-source number a row keeps (0.99.43) is a
+           plain small integer or it is not kept at all. */
+        m.sources.forEach(function(src){
+          if(src && typeof src==="object" &&
+             !(typeof src.num==="number" && src.num%1===0 &&
+               src.num>=1 && src.num<=200)) delete src.num;
+        });
+      }
       else if(m.sources!==undefined) delete m.sources;
+      if(m.sourcesUsed!==true) delete m.sourcesUsed;
       if(typeof m.searches!=="number" || !isFinite(m.searches)) delete m.searches;
       if(Array.isArray(m.actionsUsed))
         m.actionsUsed=m.actionsUsed.filter(function(x){
@@ -4833,6 +4842,64 @@ function searchContextText(query, results, label, startAt, budget, info){
       .map(function(e){ return e.num; });
   }
   return text;
+}
+/* Sources reveal (0.99.43): the list used to pop up the moment
+   the search returned -- 20 rows before the model had read a
+   word, which read as "here is everything, now watch it get
+   filtered". The relevance filter already ran before the model
+   saw anything (parseSearchResults), so no filtered-out source
+   ever spent tokens; what was wrong was the showing. Now the
+   reply shows only the searching status while it streams, and
+   the sources chip arrives with the finished answer, trimmed
+   to the sources the answer actually cited, in citation order,
+   each row keeping its original number so [7] in the text still
+   points at row 7. A reply that cited nothing keeps the kept
+   list and the plain "sources" label -- claiming "used" there
+   would be a guess. */
+function citedSourceNumbers(content, max){
+  var text = String(content||"")
+    .replace(/```[\s\S]*?(?:```|$)/g, " ")
+    .replace(/`[^`\n]*`/g, " ");
+  var out=[], seen={};
+  var re=/\[(\d{1,3}(?:\s*[,\u2013-]\s*\d{1,3})*)\]/g, m;
+  while((m=re.exec(text))!==null){
+    m[1].split(",").forEach(function(part){
+      var range=part.split(/[\u2013-]/).map(function(x){ return parseInt(x,10); });
+      var lo=range[0], hi=range.length>1?range[1]:range[0];
+      if(!(lo>=1) || !(hi>=lo) || hi-lo>50) return;
+      for(var n=lo;n<=hi;n++){
+        if(n>max || seen[n]) continue;
+        seen[n]=1; out.push(n);
+      }
+    });
+  }
+  return out;
+}
+function trimSourcesToCited(msg){
+  if(!msg || !Array.isArray(msg.sources) || !msg.sources.length) return false;
+  var maxNum=msg.sources.length;
+  msg.sources.forEach(function(src){
+    if(src && typeof src==="object" && typeof src.num==="number")
+      maxNum=Math.max(maxNum, src.num); });
+  var cited = citedSourceNumbers(msg.content, maxNum);
+  if(!cited.length) return false;
+  var byNum={};
+  msg.sources.forEach(function(src,i){
+    var num = src && typeof src==="object" &&
+      typeof src.num==="number" && src.num%1===0 && src.num>=1
+      ? src.num : i+1;
+    if(!byNum[num]) byNum[num]=src;
+  });
+  var kept=[];
+  cited.forEach(function(n){
+    var src=byNum[n]; if(!src) return;
+    kept.push(typeof src==="object"
+      ? Object.assign({}, src, {num:n}) : {title:src, url:src, num:n});
+  });
+  if(!kept.length) return false;
+  msg.sources=kept;
+  msg.sourcesUsed=true;
+  return true;
 }
 /* ---- search first, memory second (0.10.9) ---------------------------
    A model with a search tool still answered from its training cutoff
@@ -9405,7 +9472,7 @@ if(typeof module!=="undefined" && module.exports){
     buildSearchRequest:buildSearchRequest,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,
     searchContextText:searchContextText,SEARCH_CONTEXT_TOTAL_MAX:SEARCH_CONTEXT_TOTAL_MAX,providerErrorText:providerErrorText,reasoningDetailsText:reasoningDetailsText,refusalTextOf:refusalTextOf,deltaTextOf:deltaTextOf,validateToolArgs:validateToolArgs,parseSearchTrigger:parseSearchTrigger,normalizeSourceUrl:normalizeSourceUrl,cleanSourceText:cleanSourceText,SEARCH_CONTEXT_MAX:SEARCH_CONTEXT_MAX,
     SEARCH_MAX_SOURCES:SEARCH_MAX_SOURCES,SEARCH_MAX_ROUNDS:SEARCH_MAX_ROUNDS,webSearchTool:webSearchTool,
-    filterRelevantSources:filterRelevantSources,searchDistinctiveTerms:searchDistinctiveTerms,
+    filterRelevantSources:filterRelevantSources,citedSourceNumbers:citedSourceNumbers,trimSourcesToCited:trimSourcesToCited,searchDistinctiveTerms:searchDistinctiveTerms,
     searchRewriteNeeded:searchRewriteNeeded,buildSearchRewriteMessages:buildSearchRewriteMessages,
     cleanSearchRewrite:cleanSearchRewrite,
     needsWebVerification:needsWebVerification,isSmallTalk:isSmallTalk,webVerifyInstruction:webVerifyInstruction,todayText:todayText,
@@ -9578,7 +9645,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.42";
+var VERSION = "0.99.43";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -11972,7 +12039,7 @@ async function generate(c, opts){
               notes = notes.filter(function(n){ return !/model alone/.test(n); });
             card.state="done";
             card.resultText = found.length+" source"+(found.length===1?"":"s")+
-              " for \""+sq+"\"";
+              " kept after filtering for \""+sq+"\"";
             if(found.length){
               var remaining=SEARCH_CONTEXT_TOTAL_MAX-searchContextUsed;
               if(remaining<=0){
@@ -12230,6 +12297,13 @@ async function generate(c, opts){
     }
     if(notes.length) msg.note = notes.join(" ");
     else if(continuing && !msg.truncated) delete msg.note;   /* the cut-off note did its job */
+    /* Reveal only what the answer used (0.99.43): own-service
+       searches number their sources, so citations map exactly.
+       Provider-side search numbers are the provider's, not the
+       list's, so those lists stay whole. */
+    if(route.kind==="service" && !continuing && !r.cancelled &&
+       !msg.error && msg.content)
+      trimSourcesToCited(msg);
     if(!msg.sources || !msg.sources.length) delete msg.sources;
     if(!msg.reasoning) delete msg.reasoning;
     if(msg.content && !msg.error && !continuing &&
@@ -12859,7 +12933,7 @@ function sourcesHtml(m){
   if(!m.sources || !m.sources.length) return "";
   var n = m.sources.length;
   return '<details class="sources"><summary>'+ICON.globe+
-    n+(n===1?" source":" sources")+
+    n+(n===1?" source":" sources")+(m.sourcesUsed?" used":"")+
     (m.searches>1 ? " · "+m.searches+" searches" : "")+
     (m.searchLabel ? ' <span class="searched">· '+esc(m.searchLabel)+"</span>" : "")+
     ICON.chev+'</summary><div class="slist">'+
@@ -12867,7 +12941,7 @@ function sourcesHtml(m){
       var d = sourceDisplay(src);
       var href=/^https?:\/\//i.test(d.url||"") ? d.url : "#";
       return '<a href="'+esc(href)+'" target="_blank" rel="noopener noreferrer">'+
-        '<span class="snum">'+(i+1)+'</span><span class="grow" style="flex:1;min-width:0">'+
+        '<span class="snum">'+(src && typeof src==="object" && typeof src.num==="number" && src.num>=1 ? src.num : i+1)+'</span><span class="grow" style="flex:1;min-width:0">'+
         '<div class="st2">'+esc(d.title)+'</div>'+
         (d.site ? '<div class="sd">'+esc(d.site)+"</div>" : "")+
         '</span><span class="faint">&#8250;</span></a>';
@@ -12920,7 +12994,10 @@ function messageHtml(c, m, idx){
   else if(!live && !m.error && !m.interrupted)
     h += '<div class="body faint">(No reply text came back.)</div>';
   if(m.error) h += '<div class="notice err" style="margin:4px 0 0">'+esc(m.error)+"</div>";
-  h += sourcesHtml(m);
+  /* No sources while the reply streams (0.99.43): the searching
+     status is the whole story until the answer lands, then the
+     chip arrives with it, trimmed to what was cited. */
+  if(!live) h += sourcesHtml(m);
   if(m.phoneShared && m.phoneShared.length)
     h += '<div class="statline"><span class="searched">Shared with the model: '+
       esc(m.phoneShared.join(", "))+"</span></div>";
@@ -15456,7 +15533,7 @@ function renderSettingsSection(id){
       setIntro("Your provider's search, or a service you bring. Prizora runs no search server.")+
       switchCard(switchRow("Web search","Off by default, so nothing spends your search credits.",
         s.webSearch===true, "toggle-websearch", false,
-        "On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice. Every searched reply says which search ran. Each search pulls up to 20 sources, and the model chooses how many searches a reply needs to verify its answer — one for a simple question, up to 5 when sources conflict or don't cover it. More searches can use more of your search credits (on Tavily, each search is a credit); the sources line under a reply shows how many ran. With your own search service, follow-up questions are rewritten with the conversation first, so 'is he coming back?' searches with the name filled in, and off-topic results are dropped instead of padding the list."))+
+        "On: the assistant searches, and new chats start searching. One chat at a time can be changed in the + sheet or its 3-dots menu in the drawer; chats you already have keep their own choice. Every searched reply says which search ran. Each search pulls up to 20 sources, and the model chooses how many searches a reply needs to verify its answer — one for a simple question, up to 5 when sources conflict or don't cover it. More searches can use more of your search credits (on Tavily, each search is a credit); the sources line under a finished reply shows the sources the answer cited (or the ones kept, when it cited none) and how many searches ran. With your own search service, follow-up questions are rewritten with the conversation first, so 'is he coming back?' searches with the name filled in, and off-topic results are dropped instead of padding the list."))+
       setGroup("How it searches")+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+
