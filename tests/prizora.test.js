@@ -4968,8 +4968,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="92"/.test(manifest) && /versionName="0\.99\.33"/.test(manifest),
-     "0.99.33, versionCode 92");
+  ok(/versionCode="93"/.test(manifest) && /versionName="0\.99\.34"/.test(manifest),
+     "0.99.34, versionCode 93");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -10998,6 +10998,88 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      /sees pictures/.test(src18) &&
      (src18.match(/wholeReply\(/g)||[]).length>=5,
      "batch18: capability and whole-reply wiring present");
+}
+
+/* Batch 20: visual/layout audit. Every screen was driven in a real
+   DOM (headless Chrome) at 280-800px wide, 360-1280px tall, text
+   size Normal and Extra-large, measuring horizontal overflow,
+   touch targets, text contrast, clipping and same-layer overlap.
+   These checks pin the finds so they cannot quietly return. */
+{
+  const src20 = fs.readFileSync(
+    path.join(__dirname,"../assets/index.html"),"utf8");
+  const css20 = src20.split("<style>")[1].split("</style>")[0];
+  /* Touch targets: the app's own floor is 44px; the pill, its x,
+     the photo-remove x, chat-row options, suggestion chips, the
+     camera zoom pill and both banner x buttons sat below it, and
+     Details/thinking summaries were 25-42px tall. */
+  ok(!/min-height:42px/.test(css20) &&
+     /\.pill\{[^}]*min-height:46px/.test(css20) &&
+     /\.pill button\{width:44px;height:44px/.test(css20) &&
+     /\.thumb button\{[^}]*width:44px;height:44px/.test(css20) &&
+     /\.chatrow \.more\{width:44px;height:44px/.test(css20) &&
+     /\.suggest button\{[^}]*min-height:44px/.test(css20) &&
+     /\.camzoom\{[^}]*min-height:44px/.test(css20) &&
+     /\.updatebanner \.x\{flex:none;width:44px/.test(css20) &&
+     /\.storagebanner \.x\{flex:none;width:44px/.test(css20) &&
+     /\.setdet summary\{[^}]*min-height:44px/.test(css20) &&
+     /details\.think summary\{[^}]*min-height:44px/.test(css20),
+     "batch20: no touch target under the 44px floor");
+  /* The photo-remove x hung over the context meter row above it. */
+  ok(/\.pendingphotos\{display:flex;gap:8px;padding:12px/.test(css20),
+     "batch20: staged-photo remove buttons clear the meter row");
+  /* Overflow: the meter label ran off a 280/320px screen at
+     Extra-large; long unbroken names ran off the empty state. */
+  ok(/\.meter \.mlabel\{[^}]*white-space:normal/.test(css20) &&
+     /h1\{[^}]*overflow-wrap:break-word/.test(css20) &&
+     /\.asstchips button\{[^}]*max-width:100%[^}]*overflow-wrap:break-word/.test(css20) &&
+     /\.btn\{[^}]*overflow-wrap:break-word/.test(css20),
+     "batch20: meter label and long names wrap instead of overflowing");
+  /* Truncation: settings tiles/rows ellipsised their own labels
+     ("Con...", "Plugi...") and Medium never fit its choice cell. */
+  ok(/\.setquick \.t\{[^}]*overflow-wrap:break-word/.test(css20) &&
+     /\.setitem \.t\{[^}]*overflow-wrap:break-word/.test(css20) &&
+     !/\.setitem \.d\{[^}]*nowrap/.test(css20) &&
+     /\.optthink \.choices\{display:flex;flex-wrap:wrap/.test(css20) &&
+     /\.optthink \.choice\{flex:1 1 30%/.test(css20),
+     "batch20: settings labels and thinking choices wrap, not ellipsis");
+  /* Contrast: a white assistant initial/icon on the bright
+     assistant colours measured 1.8-2.7:1; the dark glyph is
+     4.5:1 or better on every one of them. */
+  const lum20 = rgb => { const f = v => { v/=255;
+      return v<=0.03928 ? v/12.92 : Math.pow((v+0.055)/1.055,2.4); };
+    return 0.2126*f(rgb[0])+0.7152*f(rgb[1])+0.0722*f(rgb[2]); };
+  const ratio20 = (a,b) => { const l1=lum20(a), l2=lum20(b);
+    return (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05); };
+  const hx20 = h => [0,2,4].map(i=>parseInt(h.slice(i,i+2),16));
+  ok(/\.asstava\{[^}]*color:#0b0b12/.test(css20) &&
+     ["ff5a5a","ffb224","34d399","2dd4bf","4da3ff","7c5cff","c084fc","f472b6"]
+       .every(h=>ratio20(hx20("0b0b12"),hx20(h))>=4.5),
+     "batch20: assistant glyph contrast is 4.5:1+ on every colour");
+  /* Banners: storage + update stacked on each other and over the
+     header; now one at a time, and the app makes room below. */
+  ok(/function syncBannerOffset\(\)/.test(src20) &&
+     /updateNoticeDeferred = true/.test(src20) &&
+     /maybeShowUpdateNotice\(true\)/.test(src20) &&
+     /\$app\.style\.paddingTop/.test(src20),
+     "batch20: banners never stack or cover the header");
+  /* Text size reaches banners/toast/undo/live captions, the header
+     name scale is capped so it stays readable, reduced motion
+     stops infinite animations instead of looping them at .01ms,
+     and a higher-contrast preference lifts the faintest text. */
+  ok(/\.updatebanner \.t,\.storagebanner \.t\{font-size:calc\(15px \* var\(--ts\)\)\}/.test(css20) &&
+     /\.lctl \.cap/.test(css20) &&
+     /\.modelbtn \.mname\{font-size:calc\(15\.5px \* min\(var\(--ts\),1\.15\)\)\}/.test(css20) &&
+     /\.orb \.halo,\.bars i,\.dots i,\.cursor,\.roundbtn\.listening\{animation:none!important\}/.test(css20) &&
+     /prefers-contrast:more/.test(css20),
+     "batch20: text size, motion and contrast preferences honoured");
+  /* Short-screen live layout: the shrink rules must come after
+     the live rules they override, or landscape paints the orb
+     over the header and captions under the controls. */
+  ok(css20.lastIndexOf("@media(max-height:500px)") >
+       css20.indexOf(".lcontrols{display:flex") &&
+     /\.live \.ltop \.cname\{[^}]*text-overflow:ellipsis/.test(css20),
+     "batch20: landscape live shrink actually applies");
 }
 
 clearInterval(watchdog);

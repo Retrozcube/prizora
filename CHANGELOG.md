@@ -1,5 +1,51 @@
 # Prizora changelog
 
+## 0.99.34 (versionCode 93)
+Deep-audit batch 20: visual and layout, every screen driven in a
+real DOM (headless Chrome, seeded with long names, tables, code,
+sources, staged files and photos) at 280-800px wide and
+360-1280px tall, text size Normal and Extra-large, measuring
+horizontal overflow, touch targets, text contrast, clipping and
+same-layer overlap. Real finds, all fixed: landscape live talk
+was broken -- the short-screen shrink rules sat before the live
+rules they meant to override, so they never applied and the orb
+painted over the header while captions slid under the controls
+(captions measured 0px tall at 740x360); the storage and update
+banners shared one fixed slot, stacking on each other and over
+the header, whose buttons were then untappable -- for the
+storage banner, which has no dismiss, for as long as the error
+lasted -- now one banner at a time, the app makes room below
+it, and a deferred update notice returns when storage clears;
+settings tiles and rows ellipsised their own labels at narrow
+widths and Extra-large ("Con...", "Plugi...") -- labels wrap,
+quick tiles stack icon over label, and a row's value drops
+under its title instead of starving it; the thinking choices
+squeezed Medium to an ellipsis at 280px -- they wrap 3+2 until
+the sheet is wide enough for five; the context-meter label ran
+off a 280/320px screen at Extra-large, and a long unbroken
+assistant or model name ran off the empty state -- both wrap;
+touch targets below the app's own 44px floor (the Fast pill and
+its x at 38/34px, photo-remove at 36px and hanging over the
+meter row, chat options, suggestion chips, camera zoom, both
+banner x buttons, Details summaries at 25px) are all 44px now;
+a white assistant initial or icon on the bright assistant
+colours measured 1.8-2.7:1 contrast -- the dark glyph is
+4.5:1 or better on every colour; banners, toast, undo and live
+captions ignored the text-size setting, the header model name
+truncated to a few letters at Extra-large (its scale is capped
+so it stays readable), reduced motion looped infinite
+animations at .01ms instead of stopping them, and a
+higher-contrast preference now lifts the faintest text.
+Re-measured after the fixes: no overflow, no sub-44px target,
+no contrast failure and no clipped text on any screen at any
+size tested, including a combined system-plus-app font scale
+of about 1.69. Honest limits: measurements are headless
+Chrome, not the phone WebView; safe-area insets, the real
+keyboard and camera preview still need the phone; at the
+extreme combined font scale the composer is cramped but
+usable. 2959 checks. Same signing key, additive data only.
+Not yet verified on a phone.
+
 ## 0.99.33 (versionCode 92)
 Deep-audit batch 19: the system prompt itself -- every
 instruction block, contradictions between them, token cost,

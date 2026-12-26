@@ -98,12 +98,12 @@ header{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(
    phone, 0.2.4). Finger scrolling is naturally smooth without it. */
 main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
 .pad{padding:20px calc(18px + var(--sar)) calc(28px + var(--sab)) calc(18px + var(--sal));max-width:760px;margin:0 auto;width:100%}
-h1{font-size:28px;line-height:1.15;margin:0 0 8px;letter-spacing:-.4px}
+h1{font-size:28px;line-height:1.15;margin:0 0 8px;letter-spacing:-.4px;overflow-wrap:break-word}
 h2{font-size:19px;margin:26px 0 10px;letter-spacing:-.2px}
 .sub{color:var(--muted);margin:0 0 18px}
 .small{font-size:13px;color:var(--muted)} .faint{color:var(--faint)}
 /* ---------- buttons / cards / forms ---------- */
-.btn{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;min-height:54px;
+.btn{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;min-height:54px;overflow-wrap:break-word;
   padding:13px 18px;border-radius:16px;font-weight:680;font-size:16px;background:var(--surface2);
   border:1px solid var(--line);transition:transform .08s,background .15s}
 .btn:active{transform:scale(.985)}
@@ -153,7 +153,7 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
 .switch[disabled]{opacity:.35}
 /* segmented / choice */
 .choices{display:flex;flex-wrap:wrap;gap:8px}
-.choice{padding:11px 15px;min-height:46px;border-radius:999px;background:var(--surface2);
+.choice{padding:11px 15px;min-height:46px;overflow-wrap:break-word;border-radius:999px;background:var(--surface2);
   border:1px solid var(--line);font-weight:620;font-size:14.5px;color:var(--muted)}
 .choice.on{background:#6d4cf5;color:#fff;border-color:transparent}
 /* ---------- welcome / empty ---------- */
@@ -174,12 +174,12 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
 .empty h1{font-size:24px;font-weight:680}.empty p{color:var(--muted)}
 .suggest{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:26px}
 .suggest button{background:none;border:1px solid var(--line);border-radius:999px;
-  padding:9px 15px;color:var(--muted);min-height:42px;font-size:13.5px;font-weight:600}
+  padding:9px 15px;color:var(--muted);min-height:44px;font-size:13.5px;font-weight:600}
 .suggest button:active{background:var(--surface2);color:var(--text)}
 .asstchips{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:30px}
 .asstchips button{display:inline-flex;align-items:center;gap:8px;background:var(--surface);
-  border:1px solid var(--line);border-radius:999px;padding:6px 14px 6px 7px;
-  min-height:44px;font-size:13.5px;font-weight:650;color:var(--text)}
+  border:1px solid var(--line);border-radius:999px;padding:6px 14px 6px 7px;max-width:100%;
+  min-height:44px;font-size:13.5px;font-weight:650;color:var(--text);overflow-wrap:break-word;text-align:left}
 .asstchips button:active{background:var(--surface2)}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .rise{animation:rise .35s ease both}
@@ -227,7 +227,7 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
 .actions svg{width:16px;height:16px}
 .actions button[disabled]{opacity:.35}
 details.think{margin:0 0 10px;background:var(--bg2);border:1px solid var(--line);border-radius:14px}
-details.think summary{padding:11px 14px;cursor:pointer;color:var(--muted);font-size:13.5px;font-weight:680;list-style:none}
+details.think summary{padding:11px 14px;min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--muted);font-size:13.5px;font-weight:680;list-style:none}
 details.think summary::-webkit-details-marker{display:none}
 details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white-space:pre-wrap;word-break:break-word}
 /* Sources as one chip (0.9.2): the count under the reply, the list
@@ -269,7 +269,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
   border:1px solid var(--line)}
 .pdfcard .pdficon svg{width:21px;height:21px}
 .pdfcard .grow{flex:1;min-width:0}
-.pdfcard .pdftitle{font-size:14px;font-weight:680;line-height:1.35}
+.pdfcard .pdftitle{font-size:14px;font-weight:680;line-height:1.35;overflow-wrap:break-word}
 .pdfcard .pdfsub{font-size:12px;color:var(--faint);margin-top:1px;line-height:1.4}
 .pdfcard .pdfbtns{margin-top:12px}
 .pdfcard .pdfbtnrow{display:flex;gap:10px}
@@ -307,8 +307,8 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .pills{display:flex;gap:7px;flex-wrap:wrap;padding:0 2px 8px}
 .pills:empty{padding:0}
 .pill{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:680;color:#d8cfff;
-  background:rgba(124,92,255,.16);border:1px solid rgba(124,92,255,.45);padding:7px 8px 7px 12px;border-radius:999px}
-.pill button{width:34px;height:34px;margin:-6px -4px -6px 0;display:grid;place-items:center;border-radius:50%;color:var(--violet2);font-size:15px;line-height:1}
+  background:rgba(124,92,255,.16);border:1px solid rgba(124,92,255,.45);padding:0 6px 0 14px;min-height:46px;border-radius:999px}
+.pill button{width:44px;height:44px;margin:0 -4px 0 0;flex:none;display:grid;place-items:center;border-radius:50%;color:var(--violet2);font-size:15px;line-height:1}
 .composer{display:flex;align-items:flex-end;gap:6px;background:var(--surface);
   border:1px solid var(--line);border-radius:26px;padding:6px 6px 6px 6px;
   box-shadow:0 12px 32px rgba(0,0,0,.38)}
@@ -325,7 +325,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .send[disabled]{opacity:.32;box-shadow:none}
 .send svg{width:21px;height:21px}
 .send.stop{background:var(--surface3);box-shadow:none;border:1px solid var(--line)}
-#jumpbottom{position:absolute;right:16px;top:-56px;z-index:6;display:flex;align-items:center;gap:6px;
+#jumpbottom{position:absolute;right:calc(16px + var(--sar));top:-56px;z-index:6;display:flex;align-items:center;gap:6px;
   min-height:44px;padding:9px 16px;border-radius:999px;background:var(--surface3);
   border:1px solid var(--line);color:var(--text);font-size:13.5px;font-weight:680;
   box-shadow:0 10px 28px rgba(0,0,0,.45)}
@@ -361,7 +361,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .chatrow .main{flex:1;min-width:0;text-align:left;padding:9px 0;min-height:52px}
 .chatrow .t{font-weight:620;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chatrow .d{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.chatrow .more{width:42px;height:42px;flex:none;display:grid;place-items:center;color:var(--faint);border-radius:12px;font-size:19px}
+.chatrow .more{width:44px;height:44px;flex:none;display:grid;place-items:center;color:var(--faint);border-radius:12px;font-size:19px}
 .drawer .dfoot{padding:12px 14px calc(14px + var(--sab));border-top:1px solid var(--line);display:flex;flex-direction:column;gap:9px}
 .sheet{position:fixed;left:0;right:0;bottom:0;z-index:22;background:#141422;border-top:1px solid var(--line);
   border-radius:26px 26px 0 0;max-height:88vh;max-height:88dvh;display:flex;flex-direction:column;
@@ -370,13 +370,13 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 @media(min-width:700px){.sheet{left:50%;right:auto;transform:translateX(-50%);width:600px;border-radius:26px;bottom:18px;border:1px solid var(--line)}
  @keyframes sheetup{from{transform:translate(-50%,40px);opacity:0}}}
 .grab{width:42px;height:5px;border-radius:99px;background:var(--surface3);margin:10px auto 2px;flex:none}
-.sheet .shead{display:flex;align-items:center;gap:8px;padding:10px 12px 8px 20px;flex:none}
-.sheet .shead h2{margin:0;flex:1;font-size:18px}
+.sheet .shead{display:flex;align-items:center;gap:8px;padding:10px calc(12px + var(--sar)) 8px calc(20px + var(--sal));flex:none}
+.sheet .shead h2{margin:0;flex:1;min-width:0;font-size:18px;overflow-wrap:break-word}
 .sheet .sbody{overflow-y:auto;padding:8px calc(18px + var(--sar)) calc(22px + var(--sab)) calc(18px + var(--sal))}
 .menuitem{display:flex;align-items:center;gap:13px;width:100%;text-align:left;padding:13px 10px;
   min-height:60px;border-radius:15px}
 .menuitem:active{background:var(--surface2)}
-.menuitem .grow{flex:1;min-width:0}.menuitem .t{font-weight:640}
+.menuitem .grow{flex:1;min-width:0}.menuitem .t{font-weight:640;overflow-wrap:break-word}
 .menuitem .d{font-size:13px;color:var(--muted);line-height:1.4}
 .menuitem.danger .t{color:#ff8a8a}
 .check{color:var(--violet2);font-size:19px;flex:none;width:26px;text-align:center}
@@ -392,12 +392,12 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .setcard{padding:4px 16px}
 .setcard .menuitem{padding:13px 0}
 .setcard .menuitem+.menuitem{border-top:1px solid var(--line)}
-.setdet summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:640;list-style:none;padding:3px 0}
+.setdet summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:640;list-style:none;padding:3px 0;min-height:44px;display:flex;align-items:center}
 .setdet summary::-webkit-details-marker{display:none}
 .setdet .d{font-size:13px;color:var(--muted);line-height:1.5;white-space:normal;margin-top:2px}
 .setpage label.fl{margin:16px 2px 7px}
 .setpage .hint{line-height:1.5}
-.groupt{font-size:12px;font-weight:740;letter-spacing:.8px;color:var(--faint);margin:20px 4px 7px;text-transform:uppercase}
+.groupt{font-size:12px;font-weight:740;letter-spacing:.8px;color:var(--faint);margin:20px 4px 7px;text-transform:uppercase;overflow-wrap:break-word}
 .spinner{width:20px;height:20px;border-radius:50%;border:2.5px solid var(--surface3);
   border-top-color:var(--violet2);animation:spin .8s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -418,8 +418,11 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
   background:rgba(124,92,255,.22);color:#c4b5ff;font-size:14.5px;font-weight:740}
 .topbar{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(--sat)) calc(10px + var(--sar)) 8px calc(10px + var(--sal));
   border-bottom:1px solid rgba(42,42,66,.7);background:rgba(11,11,18,.88)}
-.topbar h2{margin:0;flex:1;font-size:18px}
-@media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+.topbar h2{margin:0;flex:1;min-width:0;font-size:18px;overflow-wrap:break-word}
+@media(prefers-contrast:more){:root{--faint:#bcbade;--muted:#cbc9e2;--line:#44446a}}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}
+ .spectrum::before,.orb .halo,.bars i,.dots i,.cursor,.roundbtn.listening{animation:none!important}
+ .spinner{animation-duration:1.6s!important}}
 /* Landscape phones are short, not narrow (batch 8): the empty state,
    live orb and captions shrink so controls never fall off the bottom. */
 @media(max-height:500px){
@@ -443,12 +446,12 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .statline{font-size:12px;color:var(--faint);margin-top:7px;display:flex;gap:10px;flex-wrap:wrap}
 .statline .searched{color:#7fe3c0}
 .meter{display:flex;align-items:center;gap:9px;padding:2px 6px 8px;min-height:44px;width:100%;text-align:left}
-.meter .track{flex:1;height:5px;border-radius:99px;background:var(--surface2);position:relative;overflow:visible}
+.meter .track{flex:1;min-width:36px;height:5px;border-radius:99px;background:var(--surface2);position:relative;overflow:visible}
 .meter .fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#34d399,#4da3ff 55%,#7c5cff);max-width:100%}
 .meter .fill.hot{background:linear-gradient(90deg,#ffb224,#ff5a5a)}
 .meter .tick{position:absolute;top:-3px;width:2px;height:11px;background:#ffb224;border-radius:2px}
-.meter .mlabel{font-size:11px;color:var(--faint);white-space:nowrap}
-.pendingphotos{display:flex;gap:8px;padding:0 2px 9px;flex-wrap:wrap}
+.meter .mlabel{font-size:11px;color:var(--faint);white-space:normal;overflow-wrap:break-word;text-align:left}
+.pendingphotos{display:flex;gap:8px;padding:12px 12px 9px 2px;flex-wrap:wrap}
 .pendingphotos:empty{padding:0}
 /* ---------- 0.7.0 files ---------- */
 .filechips{display:flex;flex-direction:column;gap:7px;padding:0 2px 9px}
@@ -471,7 +474,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .filepreview{max-height:52vh;max-height:52dvh;overflow-y:auto}
 .thumb{position:relative;width:64px;height:64px}
 .thumb img{width:64px;height:64px;object-fit:cover;border-radius:13px;border:1px solid var(--line)}
-.thumb button{position:absolute;top:-10px;right:-10px;width:36px;height:36px;border-radius:50%;
+.thumb button{position:absolute;top:-12px;right:-12px;width:44px;height:44px;border-radius:50%;
   background:#26263c;border:1px solid var(--line);color:#fff;font-size:15px;line-height:1;display:grid;place-items:center}
 .roundbtn{width:44px;height:44px;flex:none;border-radius:50%;display:grid;place-items:center;color:var(--muted)}
 .roundbtn:active{background:var(--surface2);color:var(--text)}
@@ -481,6 +484,11 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
   box-shadow:0 6px 18px rgba(124,92,255,.4)}
 .pill{cursor:pointer}
 input[type=range]{width:100%;accent-color:var(--violet);height:44px}
+@media(max-width:340px){.composer{gap:2px;padding:4px}.composer textarea{padding:11px 2px}
+ .setquick button{flex-direction:column;align-items:flex-start;gap:7px}
+ header{gap:2px;padding-left:calc(6px + var(--sal));padding-right:calc(6px + var(--sar))}
+ .iconbtn{width:44px;height:44px}.modelbtn{gap:7px;padding:6px}
+ .modelbtn .brand{width:28px;height:28px;border-radius:9px}}
 .rangerow{display:flex;align-items:center;gap:12px}
 .rangerow .rval{font-weight:700;min-width:56px;text-align:right;font-variant-numeric:tabular-nums}
 .keyrow{display:flex;gap:8px}.keyrow .field{flex:1;min-width:0}
@@ -493,17 +501,17 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
   background:var(--surface);border:1px solid var(--line);border-radius:16px;
   padding:11px 12px;min-height:58px;min-width:0}
 .setquick button:active{background:var(--surface2)}
-.setquick .t{font-weight:650;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.setquick .d{font-size:11.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.setquick .t{font-weight:650;font-size:14px;line-height:1.3;overflow-wrap:break-word}
+.setquick .d{font-size:11.5px;color:var(--faint);line-height:1.35;overflow-wrap:break-word}
 .setlist{background:var(--surface);border:1px solid var(--line);border-radius:17px;overflow:hidden}
 .setitem{display:flex;align-items:center;gap:12px;width:100%;text-align:left;
   padding:8px 13px;min-height:54px;background:none}
 .setitem+.setitem{border-top:1px solid var(--line)}
 .setitem:active{background:var(--surface2)}
 .setitem .grow{flex:1;min-width:0}
-.setitem .t{font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.setitem .val{font-size:12.5px;color:var(--faint);text-align:right;max-width:40%;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.setitem .t{font-weight:620;line-height:1.3;overflow-wrap:break-word}
+.setitem .val{font-size:12.5px;color:var(--faint);text-align:right;max-width:36%;
+  line-height:1.35;overflow-wrap:break-word}
 .setitem .brand{width:34px;height:34px;flex:none}
 .setquick .brand{width:34px;height:34px;flex:none}
 /* Add & options, organised the same way (0.10.8): the + sheet was
@@ -515,7 +523,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .opt .groupt{margin:15px 4px 7px}
 .opt .groupt:first-child{margin-top:2px}
 .setitem .d{font-size:12.5px;color:var(--faint);line-height:1.35;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  overflow-wrap:break-word}
 .setitem .d.wrap{white-space:normal}
 .setitem.static:active{background:none}
 .setitem[disabled]{opacity:.45}
@@ -525,9 +533,9 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .setlist .optnote+.setitem{border-top:1px solid var(--line)}
 .setlist .optthink{border-top:1px solid var(--line);padding:11px 13px 13px}
 .optthink .t{font-weight:620;margin-bottom:9px}
-.optthink .choices{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
-.optthink .choice{min-height:44px;padding:8px 2px;font-size:13px;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.optthink .choices{display:flex;flex-wrap:wrap;gap:6px}
+.optthink .choice{flex:1 1 30%;min-width:0;min-height:44px;padding:8px 2px;font-size:13px}
+@media(min-width:560px){.optthink .choices{display:grid;grid-template-columns:repeat(5,1fr)}}
 .searchbox{margin:4px 0 14px}
 .chatrow .pinmark{color:var(--amber);font-size:12px;flex:none}
 .drawer .dsearch{padding:0 14px 10px}
@@ -562,7 +570,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .live .ltop{display:flex;align-items:center;gap:10px;padding:calc(12px + var(--sat)) calc(16px + var(--sar)) 4px calc(16px + var(--sal));z-index:3}
 .live .ltop .names{flex:1;min-width:0}
 .live .ltop .mname{font-weight:680;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.live .ltop .cname{font-size:12px;color:var(--faint)}
+.live .ltop .cname{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .live .stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
   padding:6px 22px;min-height:0;position:relative}
 .orb{width:min(300px,80vw);aspect-ratio:220/150;display:grid;place-items:center;position:relative;
@@ -609,7 +617,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
    zoomed, because double-tap flips the camera now and this is the
    way back to 1x. Hidden = untappable, so it never eats a touch. */
 .camzoom{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(118px + var(--sab));
-  z-index:4;min-height:42px;min-width:72px;padding:8px 18px;border-radius:999px;
+  z-index:4;min-height:44px;min-width:72px;padding:8px 18px;border-radius:999px;
   background:rgba(10,10,18,.72);border:1px solid rgba(255,255,255,.22);color:#fff;
   font-size:13.5px;font-weight:720;font-variant-numeric:tabular-nums;
   pointer-events:none;opacity:0;transition:opacity .25s}
@@ -655,7 +663,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .updatebanner .d{font-size:12.5px;color:var(--muted);line-height:1.35}
 .updatebanner .view{flex:none;min-height:44px;padding:9px 16px;border-radius:999px;
   font-weight:700;font-size:14px;background:#6d4cf5;color:#fff}
-.updatebanner .x{flex:none;width:42px;height:44px;display:grid;place-items:center;
+.updatebanner .x{flex:none;width:44px;height:44px;display:grid;place-items:center;
   color:var(--muted);border-radius:12px}
 .updatebanner .x svg{width:19px;height:19px}
 .updatecard{border-color:rgba(124,92,255,.55);
@@ -669,7 +677,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
   background:linear-gradient(90deg,#4da3ff,#7c5cff)}
 /* ---------- 0.3.0 custom assistants + code tabs ---------- */
 .asstava{width:34px;height:34px;flex:none;border-radius:11px;display:grid;place-items:center;
-  color:#fff;font-weight:780;font-size:15px;border:1px solid rgba(255,255,255,.22)}
+  color:#0b0b12;font-weight:780;font-size:15px;border:1px solid rgba(0,0,0,.18)}
 .asstava.sm{width:30px;height:30px;border-radius:10px;font-size:13px}
 .asstava svg{width:19px;height:19px}
 .swatches{display:flex;gap:10px;flex-wrap:wrap;padding:4px 2px}
@@ -775,7 +783,7 @@ select.field{appearance:none;-webkit-appearance:none}
 .storagebanner .view{flex:none;min-height:44px;padding:9px 14px;border-radius:999px;
   font-weight:700;font-size:14px;background:#c93a40;color:#fff} /* white on #e5484d was 3.91:1 (batch 11) */
 .storagebanner .view.alt{background:var(--surface3);color:var(--text)}
-.storagebanner .x{flex:none;width:42px;height:44px;font-size:22px;color:var(--muted)}
+.storagebanner .x{flex:none;width:44px;height:44px;font-size:22px;color:var(--muted)}
 .usagerow{display:flex;align-items:baseline;gap:10px;padding:9px 2px;
   border-bottom:1px solid var(--line);font-size:14px}
 .usagerow:last-child{border-bottom:0}
@@ -794,7 +802,8 @@ body{font-size:calc(16px * var(--ts))}
 .composer textarea{font-size:calc(16.5px * var(--ts))}
 input,textarea,select,.field{font-size:calc(16px * var(--ts))}
 .small,.menuitem .d,.hint,.notice,.chatrow .d,.modelrow .d{font-size:calc(13px * var(--ts))}
-.chatrow .t,.modelbtn .mname,.btn{font-size:calc(15.5px * var(--ts))}
+.chatrow .t,.btn{font-size:calc(15.5px * var(--ts))}
+.modelbtn .mname{font-size:calc(15.5px * min(var(--ts),1.15))}
 .body code{font-size:calc(13.5px * var(--ts))}
 .codewrap pre code{font-size:calc(13px * var(--ts))}
 .body table{font-size:calc(14px * var(--ts))}
@@ -804,7 +813,8 @@ input,textarea,select,.field{font-size:calc(16px * var(--ts))}
 /* Secondary text scales too (batch 11): at Extra-large the reply
    grew but its buttons, timestamps and hints stayed 11-12px. */
 .actions button,.pill{font-size:calc(12.5px * var(--ts))}
-.chatrow .d,.modelbtn .cname,.live .ltop .cname,label.fl{font-size:calc(12px * var(--ts))}
+.chatrow .d,.live .ltop .cname,label.fl{font-size:calc(12px * var(--ts))}
+.modelbtn .cname{font-size:calc(12px * min(var(--ts),1.15))}
 .foot,.meter .mlabel{font-size:calc(11px * var(--ts))}
 .hint,.setitem .d,.modelrow .d,.plugrow .d,.toolrow .d{font-size:calc(12.5px * var(--ts))}
 .choice{font-size:calc(14.5px * var(--ts))}
@@ -816,6 +826,32 @@ input,textarea,select,.field{font-size:calc(16px * var(--ts))}
 .captions .ai{font-size:calc(18.5px * var(--ts))}
 .captions .you{font-size:calc(16px * var(--ts))}
 h1{font-size:calc(28px * var(--ts))}h2{font-size:calc(19px * var(--ts))}
+/* Banners, toast, undo and live captions scale too (batch 20):
+   they were the last fixed-size words on screen at Extra-large. */
+.updatebanner .t,.storagebanner .t{font-size:calc(15px * var(--ts))}
+.updatebanner .d,.storagebanner .d,.pdfcard .pdfsub,.exportrow .d{font-size:calc(12.5px * var(--ts))}
+#toast,#undobar .grow,.usagerow,.pdfcard .pdftitle{font-size:calc(14px * var(--ts))}
+.lctl .cap,.toolcard .tin .lbl{font-size:calc(11px * var(--ts))}
+.setquick .t{font-size:calc(14px * var(--ts))}.setquick .d,.plugrow .meta,.sources .snum{font-size:calc(11.5px * var(--ts))}
+.lstate{font-size:calc(14px * var(--ts))}.captions .lnote{font-size:calc(13px * var(--ts))}
+/* Short screens (landscape, split-screen): after the live rules,
+   so it wins (batch 20). Captions give up height first. */
+@media(max-height:500px){
+  .live .stage{overflow:hidden}
+  .orb{width:min(120px,36vw);flex:none}
+  .live.cam-on .orb{width:76px}
+  .bars{height:18px;flex:none}.lstate{margin-top:4px;flex:none}
+  .captions{min-height:28px;max-height:22vh;max-height:22dvh;margin-top:6px;flex:0 1 auto}
+  .lcontrols{padding-top:7px}
+  .lctl .circ{width:54px;height:54px}.lctl.main .circ{width:64px;height:64px}
+}
+/* Narrow settings rows: the value drops under the title instead
+   of starving it to a few letters (batch 20). At the end of the
+   stylesheet so it wins over the base row rules. */
+@media(max-width:340px){
+  .setitem{flex-wrap:wrap}
+  .setitem .val{flex:1 1 calc(100% - 30px);max-width:none;text-align:left;padding-left:46px}
+}
 </style>
 </head>
 <body>
@@ -9220,7 +9256,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.33";
+var VERSION = "0.99.34";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -9667,6 +9703,14 @@ function encryptOtherStoredCopies(){
     }catch(e){}
   });
 }
+var updateNoticeDeferred = false;
+function syncBannerOffset(){
+  var sb = el("storagebar"), ub = el("updatebar"), h = 0;
+  if(sb && sb.firstChild && isFinite(sb.offsetHeight)) h = sb.offsetHeight + 20;
+  else if(ub && ub.firstChild && isFinite(ub.offsetHeight)) h = ub.offsetHeight + 20;
+  if(typeof $app !== "undefined" && $app && $app.style)
+    $app.style.paddingTop = h ? h+"px" : "";
+}
 function renderStorageBanner(){
   var bar = document.getElementById("storagebar");
   if(!bar) return;
@@ -9680,6 +9724,18 @@ function renderStorageBanner(){
       '<div class="t">Your Prizora data</div><div class="d">'+esc(storageNotice)+"</div></span>"+
       '<button class="x" data-act="storage-notice-x" aria-label="Dismiss">×</button></div>';
   } else bar.innerHTML = "";
+  /* One banner at a time (batch 20): the storage banner wins the
+     top of the screen; an update notice waits underneath it in
+     spirit and comes back when the storage news clears. */
+  if(storageError || storageNotice){
+    var ub = el("updatebar");
+    if(ub && ub.firstChild){ ub.innerHTML = ""; updateNoticeDeferred = true; }
+  }
+  syncBannerOffset();
+  if(!storageError && !storageNotice && updateNoticeDeferred){
+    updateNoticeDeferred = false;
+    if(typeof maybeShowUpdateNotice === "function") maybeShowUpdateNotice(true);
+  }
 }
 /* One photo, on demand: a data URL stays itself (desktop, or not yet
    saved), a reference is read from its file once and cached. Missing
@@ -10771,6 +10827,13 @@ function render(){
   else renderChat();
   renderOverlay();
   syncSecureWindow();
+  /* A deferred update notice lands on the first chat render after
+     the storage banner clears, and the banner offset follows any
+     height change (text size, rotation) (batch 20). */
+  if(updateNoticeDeferred && screen==="chat" && !storageError && !storageNotice){
+    updateNoticeDeferred = false; maybeShowUpdateNotice(true);
+  }
+  syncBannerOffset();
 }
 function topbar(title, backAction){
   return '<div class="spectrum"></div><div class="topbar">'+
@@ -13564,13 +13627,17 @@ function maybeAutoCheckUpdates(){
 }
 function hideUpdateNotice(){
   var bar = el("updatebar"); if(bar) bar.innerHTML = "";
+  updateNoticeDeferred = false;
+  syncBannerOffset();
 }
 /* Once per version, in the chat, easy to wave away — and outside #app,
    so it never rebuilds the chat under a draft or a streaming reply. */
-function maybeShowUpdateNotice(){
+function maybeShowUpdateNotice(force){
   var r = pendingUpdate(), bar = el("updatebar");
+  if(storageError || storageNotice){ updateNoticeDeferred = true; return; }
   if(!bar || screen!=="chat" ||
-     !shouldShowUpdateNotice(r, appVersion(), DB.settings.updates)) return;
+     (!force && !shouldShowUpdateNotice(r, appVersion(), DB.settings.updates)) ||
+     (force && !r)) return;
   DB.settings.updates.noticedVersion = r.version; save();
   bar.innerHTML = '<div class="updatebanner" role="status">'+
     '<span class="grow"><div class="t">Prizora '+esc(r.version)+' is available</div>'+
@@ -13579,6 +13646,7 @@ function maybeShowUpdateNotice(){
     '<button class="view" data-act="update-view">View</button>'+
     '<button class="x" data-act="update-dismiss" aria-label="Dismiss update notice">'+
     ICON.close+"</button></div>";
+  syncBannerOffset();
 }
 function beginUpdateDownload(r){
   updateUi.downloading = true; updateUi.downloadingVersion = r.version;
@@ -16434,7 +16502,7 @@ function renderOverlay(){
           (asstWin.hidden
             ? '<button class="btn ghost" data-act="drawer-more-asst" style="min-height:44px">Show more assistants ('+asstWin.hidden+' more)</button>'
             : "")+
-          '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="min-height:42px;font-size:13.5px;color:var(--faint)">Manage assistants</button>'+
+          '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="min-height:44px;font-size:13.5px;color:var(--faint)">Manage assistants</button>'+
           '<div class="groupt">Chats</div>'
         : !q ? '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="min-height:46px;font-size:14px;color:var(--muted)">+ Custom assistants</button>' : "")+
       (chats.length ? chats.slice(0,chatWin.shown).map(c=>{
@@ -19182,6 +19250,7 @@ if(window.visualViewport){
      this stays so no stray scale can ever resize the app again. */
   var fit=function(){ $app.style.height =
       (window.visualViewport.height*(window.visualViewport.scale||1))+"px";
+    syncBannerOffset();
     var c=activeChat();
     if(screen==="chat" && c && chatViewId===c.id && scrollStateFor(c.id).pinned) scrollToBottom(); };
   window.visualViewport.addEventListener("resize", fit); fit();
