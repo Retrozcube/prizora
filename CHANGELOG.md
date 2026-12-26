@@ -1,5 +1,52 @@
 # Prizora changelog
 
+## 0.99.35 (versionCode 94)
+Deep-audit batch 21: native Android code (activities and
+services lifecycle, leaks, threading, intents), the manifest
+and resources, and a ProGuard/obfuscation decision. Real
+finds, all fixed: the attachment worker's one core thread
+never timed out and was never shut down, so after the first
+share or pick it pinned the Activity and its WebView for the
+rest of the process; a dead WebView renderer left the
+microphone listening, the voice speaking, HTTP streaming, the
+screen kept awake and permission asks queued for a page that
+no longer existed -- all stop with the page now, and shares
+queue again until the fresh page is ready; the location
+warm-up held the Activity in a static listener field
+indefinitely when no fix arrived; a failed second screen
+capture judged the previous request's generation, so it
+cancelled nothing and left the pill waiting for a frame that
+was never coming, and the consent screen going away without
+an answer left the same dangling request; accessibility
+screen reads recycled only the root node, leaving up to 400
+borrowed nodes per summary, and an unbound accessibility
+service still counted as running; share/save completions
+could pop a chooser or picker over whatever the user had
+left to; the assistant session's queued timers outlived its
+destroy. Manifest: location, GPS and telephony were implied
+as required features by the phone-access permissions,
+filtering the app out for devices without them -- all
+optional now, like camera and microphone; allowBackup=false
+did not stop Android 12+ device-to-device transfer carrying
+chats and keys to a new phone, so data-extraction rules now
+exclude everything from cloud backup and device transfer
+(the in-app backup the user shares themselves is the only
+way data moves); a language or carrier change recreated
+every screen and threw away its state -- those config
+changes resize instead; the launcher icon gains a monochrome
+prism for themed icons. Obfuscation was measured, not
+guessed: R8 with bridge/component keep rules shrinks the dex
+579,500 to 486,224 bytes, about 27 KB compressed in a 762 KB
+APK, and buys no secrecy while the source is public, against
+keep-rule, mapping-file and reproducible-build costs -- the
+decision and its revisit triggers are in
+docs/OBFUSCATION.md. Honest limits: lifecycle fixes are
+code-reviewed and statically pinned, not phone-verified;
+themed-icon and device-transfer behaviour need a real
+launcher and a real migration to prove. 2972 checks. Same
+signing key, additive data only. Not yet verified on a
+phone.
+
 ## 0.99.34 (versionCode 93)
 Deep-audit batch 20: visual and layout, every screen driven in a
 real DOM (headless Chrome, seeded with long names, tables, code,

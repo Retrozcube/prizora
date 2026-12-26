@@ -4968,8 +4968,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="93"/.test(manifest) && /versionName="0\.99\.34"/.test(manifest),
-     "0.99.34, versionCode 93");
+  ok(/versionCode="94"/.test(manifest) && /versionName="0\.99\.35"/.test(manifest),
+     "0.99.35, versionCode 94");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -8033,7 +8033,7 @@ console.log("batch 4 storage/import (0.99.17)");
   ok(/UUID\.randomUUID/.test(main2) && /syncDir\(dir\)/.test(main2)
      && /UUID\.randomUUID/.test(store2) && /UUID\.randomUUID/.test(save2),
      "batch4: unique tmp names + directory fsync");
-  ok(/pruneShareDir\(MainActivity\.this, null\)/.test(main2),
+  ok(/pruneShareDir\(appContext, null\)/.test(main2),
      "batch4: share prune on startup");
   ok(/private static final AtomicBoolean updateDownloading/.test(main2)
      && /boolean downloadUpdateNative/.test(main2)
@@ -8848,7 +8848,7 @@ console.log("batch 11 perf, leaks, rendering, theme, IME, resizing");
      "batch11: split-screen/fold resize refits the app height");
   const manifest11 = fs.readFileSync(path.join(__dirname,"../AndroidManifest.xml"),"utf8");
   const cc = manifest11.match(/android:configChanges="([^"]+)"/g) || [];
-  ok(cc.length===4 && cc.every(x=>/smallestScreenSize/.test(x) &&
+  ok(cc.length>=4 && cc.every(x=>/smallestScreenSize/.test(x) &&
        /fontScale/.test(x) && /density/.test(x) && /keyboard\|/.test(x)),
      "batch11: fold, split, keyboard and font/display changes resize, not recreate");
 
@@ -11080,6 +11080,81 @@ console.log("batch18 pure: native shapes, capability, error dialects");
        css20.indexOf(".lcontrols{display:flex") &&
      /\.live \.ltop \.cname\{[^}]*text-overflow:ellipsis/.test(css20),
      "batch20: landscape live shrink actually applies");
+}
+
+/* Batch 21: native Android audit -- activities/services
+   lifecycle, leaks, threading, intents; manifest/resources;
+   ProGuard decision (docs/OBFUSCATION.md: measured, declined).
+   These checks pin the finds so they cannot quietly return. */
+{
+  const read21 = f => fs.readFileSync(
+    path.join(__dirname, "../src/com/retrozcube/prizora/" + f), "utf8");
+  const manifest21 = fs.readFileSync(
+    path.join(__dirname, "../AndroidManifest.xml"), "utf8");
+  const main21 = read21("MainActivity.java");
+  /* Manifest: implied features declared optional, extraction
+     rules exclude everything, config changes resize. */
+  ok(/android\.hardware\.location"/.test(manifest21) &&
+     /android\.hardware\.location\.gps"/.test(manifest21) &&
+     /android\.hardware\.telephony"/.test(manifest21) &&
+     (manifest21.match(/android:required="false"/g) || []).length >= 5,
+     "batch21: location/telephony optional, not implied-required");
+  const rules21 = fs.readFileSync(path.join(__dirname,
+    "../res/xml/data_extraction_rules.xml"), "utf8");
+  ok(/dataExtractionRules="@xml\/data_extraction_rules"/.test(manifest21) &&
+     /<cloud-backup>/.test(rules21) &&
+     /<device-transfer>/.test(rules21) &&
+     (rules21.match(/<exclude /g) || []).length >= 10,
+     "batch21: no cloud backup, no device-transfer migration");
+  const cc21 = manifest21.match(/android:configChanges="([^"]+)"/g) || [];
+  ok(cc21.length === 5 && cc21.every(x =>
+       /locale/.test(x) && /colorMode/.test(x) && /navigation/.test(x)),
+     "batch21: language/carrier changes resize, not recreate");
+  const icon21 = fs.readFileSync(path.join(__dirname,
+    "../res/mipmap-anydpi-v26/ic_launcher.xml"), "utf8");
+  ok(/<monochrome /.test(icon21),
+     "batch21: themed-icon monochrome prism present");
+  /* Lifecycle/leaks: executor shutdown, renderer-death
+     orphans, location static, capture generation, dangling
+     consent, accessibility nodes, session handler drain. */
+  ok(/attachmentExecutor\.shutdown\(\)/.test(main21) &&
+     /mainHandler\.removeCallbacksAndMessages\(null\)/.test(main21),
+     "batch21: attachment worker and handler die with the activity");
+  ok(/bridge\.cancelAll\(\)/.test(main21) &&
+     /void cancelAll\(\)/.test(main21) &&
+     /incomingJsReady = false/.test(main21) &&
+     /FLAG_KEEP_SCREEN_ON\)/.test(main21),
+     "batch21: renderer death stops mic/voice/HTTP/keep-awake");
+  const phone21 = read21("PhoneAccess.java");
+  ok(/getApplicationContext\(\)/.test(phone21) &&
+     (phone21.match(/warmListener = null/g) || []).length >= 3,
+     "batch21: location warm holds no Activity in a static");
+  const svc21 = read21("CircleCaptureService.java");
+  ok(svc21.indexOf('intent.getIntExtra("captureGeneration"') <
+       svc21.indexOf("startForeground(4102"),
+     "batch21: capture failure judges this request, not the last");
+  const capAct21 = read21("CircleCaptureActivity.java");
+  ok(/resultHandled/.test(capAct21) &&
+     /isChangingConfigurations\(\)/.test(capAct21),
+     "batch21: consent gone without an answer cancels the request");
+  const a11y21 = read21("PrizoraAccessibilityService.java");
+  ok(/onUnbind/.test(a11y21) &&
+     (a11y21.match(/borrowed\.add\(child\)/g) || []).length === 2 &&
+     /node\.recycle\(\)/.test(a11y21),
+     "batch21: accessibility nodes recycled, unbind clears instance");
+  const session21 = read21("PrizoraAssistantSession.java");
+  ok(/ui\.removeCallbacksAndMessages\(null\)/.test(session21),
+     "batch21: session handler queue drained on destroy");
+  /* Intents after leaving: share/save completions guard. */
+  ok((main21.match(/isFinishing\(\) \|\| isDestroyed\(\)/g) || [])
+       .length >= 8,
+     "batch21: no chooser/picker pops up after the user left");
+  /* Obfuscation decision is written down with its numbers. */
+  const obf21 = fs.readFileSync(path.join(__dirname,
+    "../docs/OBFUSCATION.md"), "utf8");
+  ok(/do not obfuscate/i.test(obf21) && /579,500/.test(obf21) &&
+     /486,224/.test(obf21) && /JavascriptInterface/.test(obf21),
+     "batch21: R8 measured and declined, decision on record");
 }
 
 clearInterval(watchdog);

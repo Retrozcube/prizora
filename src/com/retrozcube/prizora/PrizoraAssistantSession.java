@@ -1716,6 +1716,12 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         shown = false;
         awaitingAnswer = false;
         whenConfig.clear();
+        /* Nothing queued may outlive the session (batch 21):
+           the unlock watcher, waiting ticker, TTS watchdog and
+           rise timers all capture this session and would keep
+           it -- views, bitmaps and all -- in the main queue
+           until each next fired and noticed. */
+        ui.removeCallbacksAndMessages(null);
         if (turn != null) {
             turn.uiLive = false;
             if (turn.client != null) {

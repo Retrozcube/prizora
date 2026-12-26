@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.retrozcube.prizora"
-    android:versionCode="93"
-    android:versionName="0.99.34">
+    android:versionCode="94"
+    android:versionName="0.99.35">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -54,12 +54,27 @@
     <!-- No MODIFY_AUDIO_SETTINGS: SpeechRecognizer and TextToSpeech manage
          their own audio routing/focus, and the shell never changes audio mode. -->
 
-    <!-- Voice and camera are optional features, never install requirements. -->
+    <!-- Voice and camera are optional features, never install
+         requirements. Location and telephony too (batch 21):
+         ACCESS_FINE_LOCATION and READ_SMS/READ_CALL_LOG imply
+         them as required unless declared otherwise, which
+         filtered the app out for devices without GPS or a
+         phone radio even though those switches are optional
+         phone-access extras, never core features. -->
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
     <uses-feature
         android:name="android.hardware.microphone"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.location"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.location.gps"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.telephony"
         android:required="false" />
 
     <!-- App actions (0.11.13): exactly the intent shapes a tapped
@@ -101,6 +116,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="true"
         android:supportsRtl="true">
@@ -110,18 +126,22 @@
              to the one WebView that owns the chats, never start a
              second copy of the app over it. -->
         <!-- configChanges (batch 11 adds smallestScreenSize,
-                 keyboard, fontScale, density, layoutDirection):
-                 fold/unfold, a split-screen divider, a hardware
-                 keyboard, or an Android font/display-size change
-                 must resize this WebView, not recreate it and
-                 lose a streaming reply and the live draft. The
-                 page is fluid (dvh, visualViewport, safe areas),
-                 so it handles the new size itself. -->
+                 keyboard, fontScale, density, layoutDirection;
+                 batch 21 adds locale, mcc, mnc, navigation,
+                 touchscreen, colorMode): fold/unfold, a
+                 split-screen divider, a hardware keyboard, an
+                 Android font/display-size change, or a language
+                 or carrier change must resize this WebView, not
+                 recreate it and lose a streaming reply and the
+                 live draft. The page is fluid (dvh,
+                 visualViewport, safe areas), so it handles the
+                 new size itself; native labels pick up a new
+                 language on the next cold start. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|fontScale|density|layoutDirection"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|fontScale|density|layoutDirection|locale|mcc|mnc|navigation|touchscreen|colorMode"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -180,7 +200,7 @@
             android:name=".PreviewActivity"
             android:exported="false"
             android:label="Preview"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|fontScale|density|layoutDirection"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|fontScale|density|layoutDirection|locale|mcc|mnc|navigation|touchscreen|colorMode"
             android:windowSoftInputMode="adjustResize" />
         <!-- In-app PDF preview (0.11.11): pages of a PDF Prizora just
              made, rendered with PdfRenderer from one fixed file in
@@ -191,7 +211,7 @@
             android:name=".PdfPreviewActivity"
             android:exported="false"
             android:label="PDF preview"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|fontScale|density|layoutDirection"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|fontScale|density|layoutDirection|locale|mcc|mnc|navigation|touchscreen|colorMode"
             android:windowSoftInputMode="adjustResize" />
         <!-- In-app spreadsheet preview (0.11.12): the cells of a
              spreadsheet Prizora just made, shown as a table before
@@ -202,7 +222,7 @@
             android:name=".SpreadsheetPreviewActivity"
             android:exported="false"
             android:label="Spreadsheet preview"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|fontScale|density|layoutDirection"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|fontScale|density|layoutDirection|locale|mcc|mnc|navigation|touchscreen|colorMode"
             android:windowSoftInputMode="adjustResize" />
         <!-- Serves ONLY the downloaded update APK, and only to the
              installer for the one intent that grants read access.
@@ -261,6 +281,7 @@
             android:name=".CircleCaptureActivity"
             android:exported="false"
             android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|fontScale|density|layoutDirection|locale|mcc|mnc|navigation|touchscreen|colorMode"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service
             android:name=".CircleCaptureService"

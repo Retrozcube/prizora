@@ -17,6 +17,7 @@ import android.os.Bundle;
 public class CircleCaptureActivity extends Activity {
 
     private static final int REQUEST = 4101;
+    private boolean resultHandled;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -56,6 +57,7 @@ public class CircleCaptureActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        resultHandled = true;
         int captureGeneration = getIntent()
                 .getIntExtra("captureGeneration", -1);
         if (request == REQUEST && result == RESULT_OK && data != null
@@ -97,5 +99,29 @@ public class CircleCaptureActivity extends Activity {
             }
         }
         finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        /* Gone without an answer (batch 21) -- task swiped
+           away, system reclaim -- the request must not dangle:
+           wantCircle left set hid the pill's next invocation
+           behind a capture nobody was running. A configuration
+           change is not this: the recreated instance still
+           waits for the same dialog's answer, and a handled
+           result already started (or refused) the capture. */
+        if (!resultHandled && !isChangingConfigurations()) {
+            int captureGeneration = getIntent()
+                    .getIntExtra("captureGeneration", -1);
+            if (ScreenCapture.isCurrent(captureGeneration)) {
+                ScreenCapture.cancelRequest();
+                PrizoraAssistantSession s = ScreenCapture.session == null
+                        ? null : ScreenCapture.session.get();
+                if (s != null) {
+                    s.captureReady();
+                }
+            }
+        }
+        super.onDestroy();
     }
 }

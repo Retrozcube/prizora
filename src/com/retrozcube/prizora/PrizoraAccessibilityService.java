@@ -33,6 +33,18 @@ public class PrizoraAccessibilityService extends AccessibilityService {
     }
 
     @Override
+    public boolean onUnbind(android.content.Intent intent) {
+        /* Unbound is not running (batch 21): without this the
+           static instance outlived the binding until onDestroy,
+           and running()/screen reads judged a service Android
+           had already disconnected. */
+        if (instance == this) {
+            instance = null;
+        }
+        return false;
+    }
+
+    @Override
     public void onDestroy() {
         if (instance == this) {
             instance = null;
@@ -91,6 +103,13 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                     + "accessibility service is not running yet.";
         }
         AccessibilityNodeInfo root = null;
+        /* Every child node obtained is borrowed from Android's
+           pool and returned in the finally (batch 21): only the
+           root was recycled before, so each summary left up to
+           400 nodes -- with the screen's words in them -- for
+           the GC instead of the pool. */
+        List<AccessibilityNodeInfo> borrowed =
+                new ArrayList<AccessibilityNodeInfo>();
         try {
             root = service.getRootInActiveWindow();
             if (root == null) {
@@ -150,6 +169,7 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                 for (int i = 0; i < node.getChildCount(); i++) {
                     AccessibilityNodeInfo child = node.getChild(i);
                     if (child != null) {
+                        borrowed.add(child);
                         queue.add(child);
                     }
                 }
@@ -177,6 +197,9 @@ public class PrizoraAccessibilityService extends AccessibilityService {
         } catch (Exception e) {
             return null;
         } finally {
+            for (AccessibilityNodeInfo node : borrowed) {
+                try { node.recycle(); } catch (Exception ignored) { }
+            }
             if (root != null) {
                 try { root.recycle(); } catch (Exception ignored) { }
             }
@@ -199,6 +222,11 @@ public class PrizoraAccessibilityService extends AccessibilityService {
             return "Screen access is not running. Check Settings "
                     + "-> Permissions -> Screen access.";
         }
+        AccessibilityNodeInfo tapRoot = null;
+        List<AccessibilityNodeInfo> borrowed =
+                new ArrayList<AccessibilityNodeInfo>();
+        List<AccessibilityNodeInfo> parents =
+                new ArrayList<AccessibilityNodeInfo>();
         try {
             String front = foregroundPackage();
             if (front == null || service.getPackageName().equals(front)
@@ -210,10 +238,12 @@ public class PrizoraAccessibilityService extends AccessibilityService {
             if (text != null && text.trim().length() > 0) {
                 AccessibilityNodeInfo root =
                         service.getRootInActiveWindow();
+                tapRoot = root;
                 if (root == null) {
                     return "No app window is in front right now.";
                 }
                 List<AccessibilityNodeInfo> matches = findByText(root,
+                        borrowed,
                         text.trim().toLowerCase(Locale.US));
                 if (matches.isEmpty()) {
                     return "Nothing on this screen says \""
@@ -233,6 +263,9 @@ public class PrizoraAccessibilityService extends AccessibilityService {
                 while (target != null && !target.isClickable()
                         && climbs < 4) {
                     target = target.getParent();
+                    if (target != null) {
+                        parents.add(target);
+                    }
                     climbs++;
                 }
                 if (target != null && target.isClickable()) {
@@ -277,11 +310,34 @@ public class PrizoraAccessibilityService extends AccessibilityService {
             return "That tap had nothing to tap.";
         } catch (Exception e) {
             return "That tap could not be done.";
+        } finally {
+            /* Borrowed nodes go back exactly once (batch 21):
+               parents may already be in the borrowed list, and
+               a double recycle is its own error. The action
+               above has already run by the time this does. */
+            for (AccessibilityNodeInfo node : parents) {
+                boolean seen = node == tapRoot;
+                for (AccessibilityNodeInfo other : borrowed) {
+                    if (other == node) seen = true;
+                }
+                if (!seen) {
+                    try { node.recycle(); }
+                    catch (Exception ignored) { }
+                }
+            }
+            for (AccessibilityNodeInfo node : borrowed) {
+                try { node.recycle(); } catch (Exception ignored) { }
+            }
+            if (tapRoot != null) {
+                try { tapRoot.recycle(); }
+                catch (Exception ignored) { }
+            }
         }
     }
 
     private static List<AccessibilityNodeInfo> findByText(
-            AccessibilityNodeInfo root, String wanted) {
+            AccessibilityNodeInfo root,
+            List<AccessibilityNodeInfo> borrowed, String wanted) {
         List<AccessibilityNodeInfo> matches =
                 new ArrayList<AccessibilityNodeInfo>();
         ArrayDeque<AccessibilityNodeInfo> queue =
@@ -317,6 +373,7 @@ public class PrizoraAccessibilityService extends AccessibilityService {
             for (int i = 0; i < node.getChildCount(); i++) {
                 AccessibilityNodeInfo child = node.getChild(i);
                 if (child != null) {
+                    borrowed.add(child);
                     queue.add(child);
                 }
             }

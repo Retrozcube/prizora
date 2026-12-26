@@ -524,6 +524,9 @@ public class PreviewActivity extends Activity {
             // WebView goes, so preview code does not outlive the screen.
             try { webView.stopLoading(); } catch (Exception ignored) { }
             try { webView.loadUrl("about:blank"); } catch (Exception ignored) { }
+            if (rootLayout != null) {
+                rootLayout.removeView(webView);
+            }
             webView.destroy();
             webView = null;
         }

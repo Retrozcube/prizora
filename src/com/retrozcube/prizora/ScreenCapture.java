@@ -9,6 +9,12 @@ import java.lang.ref.WeakReference;
  * the assistant session that asked for it (0.10.1). Same process,
  * never written to disk, taken by the session on its next show or
  * discarded as stale.
+ *
+ * UI-thread confined, deliberately unsynchronized (batch 21
+ * verified every caller): the session, the consent activity, the
+ * capture service's main-looper handler and the screen-off
+ * receiver all run there. A future caller on any other thread
+ * must post here first, not add a lock around half of it.
  */
 final class ScreenCapture {
     static Bitmap bitmap;

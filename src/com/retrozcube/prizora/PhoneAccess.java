@@ -669,7 +669,16 @@ final class PhoneAccess {
       }
     }
 
-    private static void warmLocationLocked(final Context context) {
+    private static void warmLocationLocked(Context contextIn) {
+        /* Application context only (batch 21): the listener is
+           held in a static field, and callers pass the Activity
+           -- a warm that never got a fix pinned that Activity
+           and its WebView for the life of the process. */
+        final Context context = contextIn == null ? null
+                : contextIn.getApplicationContext();
+        if (context == null) {
+            return;
+        }
         /* The toggle, not only the Android grant (audit 0.99.16):
            warming kept a fresh fix ready for a switch that was
            off, and the next read could use it. */
@@ -692,6 +701,8 @@ final class PhoneAccess {
                     }
                     if (generation == warmGeneration) {
                         warming = false;
+                        warmListener = null;
+                        warmManager = null;
                     }
                   }
                     try { lm.removeUpdates(this); } catch (Exception ignored) { }
@@ -720,6 +731,8 @@ final class PhoneAccess {
                             synchronized (LOCATION_LOCK) {
                                 if (generation == warmGeneration) {
                                     warming = false;
+                                    warmListener = null;
+                                    warmManager = null;
                                 }
                             }
                             try { lm.removeUpdates(listener); }

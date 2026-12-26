@@ -53,6 +53,15 @@ public class CircleCaptureService extends Service {
            wedging on stale done/projection state. */
         generation++;
         done = false;
+        /* This request's generation before anything can fail
+           (batch 21): the foreground/consent/lock failures
+           below report through notifyFailure(), which judged
+           the PREVIOUS request's generation still sitting in
+           the field -- so a failed second capture cancelled
+           nothing, left wantCircle set, and the hidden pill
+           waited for a frame that was never coming. */
+        captureGeneration = intent == null ? -1
+                : intent.getIntExtra("captureGeneration", -1);
         handler.removeCallbacksAndMessages(null);
         releaseCapture();
         NotificationManager nm = (NotificationManager)
@@ -87,7 +96,6 @@ public class CircleCaptureService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        captureGeneration = intent.getIntExtra("captureGeneration", -1);
         if (!ScreenCapture.isCurrent(captureGeneration)) {
             notifyFailure();
             stopSelf();

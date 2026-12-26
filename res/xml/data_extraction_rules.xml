@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Batch 21: allowBackup="false" alone does not stop
+     device-to-device transfer on Android 12+: a new-phone
+     migration could carry chats, keys and phone-access
+     summaries across without Prizora's own backup/restore
+     ever being asked. Nothing leaves by either route; the
+     in-app backup the user makes and shares themselves is
+     the only way data moves. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>

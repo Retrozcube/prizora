@@ -359,9 +359,14 @@ public class MainActivity extends Activity {
         clearStaleUpdate();
         // Share files prune on startup too (batch 4), not only when
         // the next share happens to be made.
+        final android.content.Context appContext =
+                getApplicationContext();
         new Thread(new Runnable() {
             @Override public void run() {
-                UpdateProvider.pruneShareDir(MainActivity.this, null);
+                // Application context (batch 21): a background
+                // thread must not keep this Activity -- and its
+                // WebView -- alive for its whole run.
+                UpdateProvider.pruneShareDir(appContext, null);
             }
         }, "prizora-share-prune").start();
         sweepPreviewCache();
@@ -486,6 +491,31 @@ public class MainActivity extends Activity {
                         fileChooserCallback = null;
                     }
                     mediaGestures.clear();
+                    /* Everything the dead page owned stops with it
+                       (batch 21): the microphone, the voice, the
+                       keep-screen-on flag, in-flight HTTP and any
+                       queued permission asks belonged to a page
+                       that no longer exists, and the fresh page
+                       knows nothing of them -- a recognizer left
+                       listening or a screen kept awake for a
+                       live talk that died with the renderer is
+                       exactly the leak this replaces. Shares and
+                       resume syncs queue again until the new
+                       page says it is ready, so nothing arriving
+                       during the reload is evaluated into a page
+                       with no handler yet. */
+                    cancelSpeech();
+                    stopTts();
+                    try {
+                        getWindow().clearFlags(WindowManager
+                                .LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } catch (Exception ignored) { }
+                    bridge.cancelAll();
+                    permissionAsking = null;
+                    permissionQueue.clear();
+                    synchronized (incomingQueue) {
+                        incomingJsReady = false;
+                    }
                     WebView fresh = createMainWebView();
                     webView = fresh;
                     setContentView(fresh);
@@ -802,6 +832,19 @@ public class MainActivity extends Activity {
         destroySpeechRecognizer(true);
         destroyTts();
         bridge.shutdown();
+        /* The attachment worker (batch 21): its one core thread
+           never times out, so without this it -- and through
+           the executor, this Activity and its WebView -- lived
+           for the rest of the process after the first share or
+           pick. shutdown(), not shutdownNow(): a file already
+           being read finishes and stages; nothing new starts. */
+        attachmentExecutor.shutdown();
+        mainHandler.removeCallbacksAndMessages(null);
+        if (fileChooserCallback != null) {
+            try { fileChooserCallback.onReceiveValue(null); }
+            catch (Exception ignored) { }
+            fileChooserCallback = null;
+        }
         if (webView != null) {
             webView.destroy();
             webView = null;
@@ -2144,6 +2187,13 @@ public class MainActivity extends Activity {
                                      final byte[] bytes) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    // The user left while the file was made
+                    // (batch 21): no picker over whatever they
+                    // went to, and the flight still settles.
+                    finishExport("cancelled", new JSONObject());
+                    return;
+                }
                 if (savePending) {
                     finishExport("error", put(new JSONObject(),
                             "message", "Another file save is already open."));
@@ -2198,6 +2248,11 @@ public class MainActivity extends Activity {
                             filename.getBytes(Charset.forName("UTF-8")));
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
+                            if (isFinishing() || isDestroyed()) {
+                                finishExport("cancelled",
+                                        new JSONObject());
+                                return;
+                            }
                             Intent intent = new Intent(Intent.ACTION_SEND);
                             intent.setType(exportMime(kind));
                             intent.putExtra(Intent.EXTRA_SUBJECT,
@@ -3251,6 +3306,9 @@ public class MainActivity extends Activity {
                 }
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
+                        if (isFinishing() || isDestroyed()) {
+                            return;   // no chooser after leaving
+                        }
                         try {
                             Intent intent = new Intent(Intent.ACTION_SEND);
                             intent.setType("application/json");
@@ -4725,6 +4783,31 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setCircleOnOpen(boolean on) {
             ScreenConsent.setCircleOnOpen(MainActivity.this, on);
+        }
+
+        /** Cancel every in-flight request but keep the pool
+         *  (batch 21): the page died, the Activity and its
+         *  replacement page did not. */
+        void cancelAll() {
+            java.util.List<HttpURLConnection> live;
+            synchronized (requestStateLock) {
+                cancelled.addAll(pending);
+                live = new ArrayList<HttpURLConnection>(
+                        active.values());
+                active.clear();
+            }
+            for (final HttpURLConnection c : live) {
+                try {
+                    pool.execute(new Runnable() {
+                        @Override public void run() {
+                            try { c.disconnect(); }
+                            catch (Exception ignored) { }
+                        }
+                    });
+                } catch (RuntimeException shuttingDown) {
+                    try { c.disconnect(); } catch (Exception ignored) { }
+                }
+            }
         }
 
         void shutdown() {
