@@ -1,5 +1,42 @@
 # Prizora changelog
 
+## 0.99.29 (versionCode 88)
+Deep-audit batch 15: long-running stability, scale (many chats,
+connections, assistants, plugins), storage quota/full disk,
+clock skew, timezone travel, Android version paths (minSdk 26)
+and WebView version differences. Real finds, all fixed: the
+drawer built every chat row (up to 20,000), every assistant,
+and Settings built every connection/assistant/plugin/memory --
+opening them on a big database froze the WebView building DOM
+nobody could scroll to, and drawer filtering compared every
+chat against every connection and assistant per keystroke.
+Lists now build one page with a plain "Show more (N more)",
+search still searches everything, and lookups go through maps.
+The save cache held the serialised copy of every chat saved
+this session, so a long-running app carried the database twice
+in memory; it is now bounded, and a cache hit must match the
+recorded file size -- a chat or core file truncated to empty
+by a full disk was previously trusted as saved and never
+rewritten. A compact backoff dated far in the future (clock
+set ahead, then corrected) blocked auto-compact until that
+date arrived; it is clamped to the longest real backoff.
+Flying west across a month boundary reset the Tavily search
+count and its dashboard sync, then reset it again flying
+home; a stored month one step ahead is now kept. The main
+WebView had no renderer-death recovery (the preview already
+did), so a renderer crash killed the whole app; it now
+rebuilds over the same files. Every dvh size gained a vh
+fallback, so a pre-2022 WebView still sizes the app instead
+of leaving it height:auto. Screen-action bindings are bounded
+like every other cache. Driven at scale in tests: 350 chats,
+150 connections, 80 assistants/plugins/memories through the
+real UI, 500 streaming saves, full-disk failure at the chat
+and core stages with a clean retry, and 12 send cycles in one
+session. Honest limit: renderer recovery reloads the page, so
+a reply streaming at that moment comes back marked
+interrupted, exactly as after an app reclaim.
+2853 checks.
+
 ## 0.99.28 (versionCode 87)
 Deep-audit batch 14: every Settings control driven and then
 restart-simulated (a fresh page over the same stored database),

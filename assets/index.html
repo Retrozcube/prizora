@@ -43,7 +43,11 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--violet2);outline-offset:2px}
 input,textarea,select{font:inherit;font-size:16px;color:var(--text)}
 a{color:var(--violet2)}
-#app{height:100dvh;display:flex;flex-direction:column;overflow:hidden;position:relative;
+/* vh first, dvh second (batch 15): dvh needs a 2022 WebView;
+   on an older one the dvh line is dropped and vh still sizes
+   the app instead of leaving it height:auto. Same pattern at
+   every dvh below. */
+#app{height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden;position:relative;
   background:
     radial-gradient(560px 320px at 85% -80px, rgba(124,92,255,.20), transparent 65%),
     radial-gradient(420px 260px at -80px 12%, rgba(255,178,36,.07), transparent 65%),
@@ -360,7 +364,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .chatrow .more{width:42px;height:42px;flex:none;display:grid;place-items:center;color:var(--faint);border-radius:12px;font-size:19px}
 .drawer .dfoot{padding:12px 14px calc(14px + var(--sab));border-top:1px solid var(--line);display:flex;flex-direction:column;gap:9px}
 .sheet{position:fixed;left:0;right:0;bottom:0;z-index:22;background:#141422;border-top:1px solid var(--line);
-  border-radius:26px 26px 0 0;max-height:88dvh;display:flex;flex-direction:column;
+  border-radius:26px 26px 0 0;max-height:88vh;max-height:88dvh;display:flex;flex-direction:column;
   animation:sheetup .26s cubic-bezier(.2,.9,.25,1);box-shadow:0 -18px 50px rgba(0,0,0,.5)}
 @keyframes sheetup{from{transform:translateY(104%)}}
 @media(min-width:700px){.sheet{left:50%;right:auto;transform:translateX(-50%);width:600px;border-radius:26px;bottom:18px;border:1px solid var(--line)}
@@ -423,9 +427,9 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 @media(max-height:500px){
   .empty{padding:4vh 20px 14px}.empty .prism{width:84px}
   .hero{padding-top:calc(14px + var(--sat))}
-  .orb{width:min(170px,44vw)}.captions{min-height:44px;max-height:24dvh;margin-top:6px}
+  .orb{width:min(170px,44vw)}.captions{min-height:44px;max-height:24vh;max-height:24dvh;margin-top:6px}
   .live.cam-on .orb{width:76px}.lcontrols{padding-top:7px}
-  .sheet{max-height:96dvh}.foot{display:none}
+  .sheet{max-height:96vh;max-height:96dvh}.foot{display:none}
 }
 /* ---------- 0.2.0 ---------- */
 .codebar .cacts{display:flex;gap:2px}
@@ -466,7 +470,7 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .filewarn{font-size:12.5px;line-height:1.45;color:#ffcf7a;background:rgba(255,178,36,.09);
   border:1px solid rgba(255,178,36,.35);border-radius:13px;padding:10px 12px;margin:0 2px 9px}
 .filewarn.soft{color:var(--muted);background:var(--bg2);border-color:var(--line)}
-.filepreview{max-height:52dvh;overflow-y:auto}
+.filepreview{max-height:52vh;max-height:52dvh;overflow-y:auto}
 .thumb{position:relative;width:64px;height:64px}
 .thumb img{width:64px;height:64px;object-fit:cover;border-radius:13px;border:1px solid var(--line)}
 .thumb button{position:absolute;top:-10px;right:-10px;width:36px;height:36px;border-radius:50%;
@@ -531,7 +535,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .chatrow .pinmark{color:var(--amber);font-size:12px;flex:none}
 .drawer .dsearch{padding:0 14px 10px}
 .drawer .dsearch .field{min-height:48px;padding:11px 14px;border-radius:14px}
-.previewframe{width:100%;height:68dvh;border:1px solid var(--line);border-radius:16px;background:#fff}
+.previewframe{width:100%;height:68vh;height:68dvh;border:1px solid var(--line);border-radius:16px;background:#fff}
 .voiceitem .d{text-transform:none}
 /* ---------- 0.2.6 model curation ---------- */
 .modelrow{display:flex;align-items:center;gap:12px;flex-wrap:wrap;width:100%;padding:12px 12px;min-height:68px;
@@ -585,7 +589,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .bars i:nth-child(7){background:#7c5cff;animation-delay:.6s}.bars i:nth-child(8){background:#c084fc;animation-delay:.7s}
 @keyframes barDance{0%,100%{transform:scaleY(.27)}50%{transform:scaleY(1)}}
 .lstate{font-size:14px;font-weight:720;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);margin-top:10px}
-.captions{width:100%;max-width:620px;margin-top:14px;min-height:96px;max-height:30dvh;overflow-y:auto;
+.captions{width:100%;max-width:620px;margin-top:14px;min-height:96px;max-height:30vh;max-height:30dvh;overflow-y:auto;
   text-align:center;padding:0 4px}
 .captions .you{color:var(--muted);font-size:16px;margin:0 0 8px}
 .captions .you.partial{color:var(--faint);font-style:italic}
@@ -756,7 +760,7 @@ select.field{appearance:none;-webkit-appearance:none}
   border:1px solid var(--line);border-radius:11px;padding:10px 11px;max-height:300px;overflow-y:auto}
 .permargs{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.55;
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--bg2);
-  border:1px solid var(--line);border-radius:14px;padding:13px 14px;max-height:34dvh;overflow-y:auto}
+  border:1px solid var(--line);border-radius:14px;padding:13px 14px;max-height:34vh;max-height:34dvh;overflow-y:auto}
 
 /* ---------- 0.5.0 storage banner + backup ---------- */
 /* Outside #app like the update bar, and above it: a failed save must
@@ -2202,8 +2206,16 @@ function migrateDB(d){
     if(!isFinite(+c.lastCompactResultTokens) ||
        !(+c.lastCompactResultTokens>0)) c.lastCompactResultTokens=null;
     if(!isFinite(+c.compactFailures) || c.compactFailures<0) c.compactFailures=0;
+    /* Clock skew (batch 15): the longest backoff Prizora ever
+       sets is 6 hours, so a notBefore further out than that is a
+       clock that was set ahead (or an import from one) -- left
+       alone it would block auto-compact until that future date
+       arrives, possibly years. Clamp it to the longest real
+       backoff from now. */
     if(!isFinite(+c.compactNotBefore) || !(+c.compactNotBefore>0))
       c.compactNotBefore=null;
+    else c.compactNotBefore=Math.min(+c.compactNotBefore,
+      Date.now()+6*3600000);
     c.fast = c.fast===true;
     c.search = c.search===true;  /* 0.11.5: off unless switched on */
     if(typeof c.searchUnavailableNoted!=="string") delete c.searchUnavailableNoted;
@@ -2383,6 +2395,23 @@ function chatWindowStart(total, start){
 }
 function chatWindowEarlier(total, start){
   return Math.max(0, chatWindowStart(total, start) - CHAT_WINDOW);
+}
+/* List windows (batch 15): a chat's messages were windowed in
+   batch 11, but the drawer still built every chat row (the
+   database keeps up to 20,000), every assistant, and Settings
+   built every connection/assistant/plugin/memory -- opening the
+   drawer on a big database froze the WebView building DOM nobody
+   could scroll to. Lists now build one page and offer the next;
+   search still searches everything, only the rows are windowed.
+   Returns how many rows to build and how many remain hidden. */
+var LIST_PAGE = 120, LIST_PAGE_SMALL = 60;
+function listWindow(total, limit, page){
+  total = Math.max(0, Math.floor(+total||0));
+  page = Math.max(1, Math.floor(+page||LIST_PAGE));
+  var shown = isFinite(+limit) && +limit>0
+    ? Math.min(total, Math.max(page, Math.floor(+limit))) : Math.min(total, page);
+  return {shown:shown, hidden:total-shown,
+          next:Math.min(total, shown+page)};
 }
 /* Bounded LRU (batch 11): the rendered-markdown cache was a WeakMap
    keyed by messages that live in the database for the whole
@@ -2591,8 +2620,12 @@ function shouldAutoCompact(o){
   if((o.messageCount||0) < 4) return false;
   var pct = Math.min(90, Math.max(50, +o.pct || 75));
   if(o.tokens < o.limit*pct/100) return false;
+  /* A notBefore more than the longest backoff (6h) ahead is
+     clock skew, not a backoff (batch 15): it must not block
+     auto-compact for years if migration was bypassed. */
+  var nowMs = o.now||Date.now();
   if(isFinite(+o.notBefore) && +o.notBefore>0 &&
-     (o.now||Date.now()) < +o.notBefore) return false;
+     nowMs < +o.notBefore && +o.notBefore-nowMs <= 6*3600000) return false;
   if(o.olderCount!==undefined && o.olderCount!==null && o.olderCount < 3) return false;
   if(o.olderTokens!==undefined && o.olderTokens!==null &&
      o.olderTokens < Math.max(800, o.limit*0.08)) return false;
@@ -3661,11 +3694,25 @@ function normalizeTavilyCount(c){
     local:n(c.local), synced:n(c.synced), syncedLocal:n(c.syncedLocal)};
 }
 /* The count only ever describes one key in one month; a new month or
-   a different key starts clean instead of carrying a stale total. */
+   a different key starts clean instead of carrying a stale total.
+   Timezone travel (batch 15): flying west across a month boundary
+   makes the local month go backwards for a day -- that is not a
+   new month, and resetting there (then again flying home) lost
+   the synced dashboard total twice. A stored month one step ahead
+   of the local month is kept and counted into; further ahead than
+   that is clock skew, and starts clean at the real month. */
 function tavilyCountFor(settings, key, now){
   var c=normalizeTavilyCount(settings && settings.tavilyCount);
-  if(c.keyTag!==usageKeyTag(key) || c.month!==tavilyMonth(now))
-    c={keyTag:usageKeyTag(key), month:tavilyMonth(now), local:0, synced:0, syncedLocal:0};
+  var month=tavilyMonth(now);
+  function monthIndex(m){
+    var mm=/^(\d{4})-(\d{2})$/.exec(String(m||""));
+    return mm ? (+mm[1])*12+(+mm[2])-1 : null;
+  }
+  var stored=monthIndex(c.month), current=monthIndex(month);
+  var keep = c.keyTag===usageKeyTag(key) && stored!==null &&
+    (stored===current || stored===current+1);
+  if(!keep)
+    c={keyTag:usageKeyTag(key), month:month, local:0, synced:0, syncedLocal:0};
   if(settings) settings.tavilyCount=c;
   return c;
 }
@@ -7080,6 +7127,7 @@ function writeDbFiles(backend, db, cache, opts){
   cache = cache || {};
   cache.hashes = cache.hashes || {};
   cache.texts = cache.texts || {};
+  cache.sizes = cache.sizes || {};
   /* A streaming save knows exactly what changed (0.6.0): one chat.
      Serialising and hashing every chat every 1.5 seconds of a long
      reply was the app's worst habit. The narrow path caps, extracts
@@ -7093,13 +7141,44 @@ function writeDbFiles(backend, db, cache, opts){
   if(media.failed) return {ok:false, stage:"media"};
   var arch = extractCondenseArchives(backend, scope);
   if(arch.failed) return {ok:false, stage:"archive"};
+  /* The text cache is bounded (batch 15): it held the serialised
+     copy of every chat ever saved this session, so a long-running
+     app with thousands of chats carried the whole database twice
+     in memory. Evicting the oldest entries only costs a rewrite
+     of an unchanged file, never data. 24M characters is far past
+     any ordinary database and far below a phone's heap. */
+  var CACHE_TEXT_MAX = 24000000;
+  function cachePut(path, text){
+    if(cache.texts[path]!==undefined){
+      cache.textChars = (cache.textChars||0) - cache.texts[path].length;
+      delete cache.texts[path];   /* reinsert: newest last */
+    }
+    if(text.length > CACHE_TEXT_MAX){
+      delete cache.sizes[path]; return;  /* one huge chat: never held */
+    }
+    cache.texts[path]=text;
+    cache.textChars = (cache.textChars||0) + text.length;
+    cache.sizes[path]=backend.size(path);
+    while(cache.textChars > CACHE_TEXT_MAX){
+      var oldest = Object.keys(cache.texts)[0];
+      if(oldest===undefined || oldest===path) break;
+      cache.textChars -= cache.texts[oldest].length;
+      delete cache.texts[oldest]; delete cache.sizes[oldest];
+    }
+  }
   function writeChanged(path, text){
     /* The last text itself, not a double hash of it: string equality
        is the engine's fast path, and unchanged chats cost one
-       serialise, not a serialise plus two hashing passes. */
-    if(cache.texts[path]===text && backend.size(path)>=0) return true;
+       serialise, not a serialise plus two hashing passes.
+       Existence is not enough (batch 15): a file truncated to
+       empty by a full disk or another writer still "exists", and
+       the old check then never rewrote it -- the save reported
+       success over a hole. The size recorded when the text was
+       written must still match. */
+    if(cache.texts[path]===text && cache.sizes[path]>=0 &&
+       backend.size(path)===cache.sizes[path]) return true;
     if(!backend.write(path, text)) return false;
-    cache.texts[path]=text; return true;
+    cachePut(path, text); return true;
   }
   if(only){
     if(!only.length) return {ok:true, mediaWritten:0};
@@ -7137,7 +7216,11 @@ function writeDbFiles(backend, db, cache, opts){
   if(opts.preserveUnnamed!==true) (backend.list("chats")||[]).forEach(function(name){
     if(/\.json$/.test(name) && !expected[name] && !keepUnnamed[name]){
       backend.del("chats/"+name); backend.del("chats/"+name+".bak");
-      delete cache.hashes["chats/"+name]; if(cache.texts) delete cache.texts["chats/"+name];
+      delete cache.hashes["chats/"+name];
+      if(cache.texts && cache.texts["chats/"+name]!==undefined){
+        cache.textChars=(cache.textChars||0)-cache.texts["chats/"+name].length;
+        delete cache.texts["chats/"+name]; }
+      if(cache.sizes) delete cache.sizes["chats/"+name];
     }
   });
   return {ok:true, mediaWritten:media.written};
@@ -8226,7 +8309,7 @@ if(typeof module!=="undefined" && module.exports){
     looksVisionCapable:looksVisionCapable,codeWrapHtml:codeWrapHtml,previewDocument:previewDocument,withPreviewHook:withPreviewHook,
     sourceUrl:sourceUrl,sourceLabel:sourceLabel,sourceDisplay:sourceDisplay,searchKey:searchKey,withGuessedScheme:withGuessedScheme,
     scrollDistanceFromBottom:scrollDistanceFromBottom,nextPinnedToBottom:nextPinnedToBottom,
-    CHAT_WINDOW:CHAT_WINDOW,chatWindowStart:chatWindowStart,
+    CHAT_WINDOW:CHAT_WINDOW,chatWindowStart:chatWindowStart,listWindow:listWindow,LIST_PAGE:LIST_PAGE,LIST_PAGE_SMALL:LIST_PAGE_SMALL,
     chatWindowEarlier:chatWindowEarlier,createLruCache:createLruCache,
     normalizeSavedModels:normalizeSavedModels,savedModelOf:savedModelOf,
     modelDisplayName:modelDisplayName,addSavedModel:addSavedModel,
@@ -8373,7 +8456,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.28";
+var VERSION = "0.99.29";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -8914,6 +8997,15 @@ function nativeCall(m){
    every switch and grant, so a kind that is off or revoked
    shares nothing even if this side asked. */
 var screenBindings = {}; /* chat|msg|index -> {token,label,expiresAt} */
+function screenBindingPut(key, value){
+  /* Bounded (batch 15): one entry per action card ever rendered
+     grew for as long as the app stayed open. Oldest go first;
+     a dropped binding is simply re-asked for on next render. */
+  delete screenBindings[key];
+  screenBindings[key]=value;
+  var keys=Object.keys(screenBindings);
+  while(keys.length>200){ delete screenBindings[keys.shift()]; }
+}
 function screenBindingFor(chat, msg, ai, action){
   if(!nativeHas("screenActionBind")) return null;
   var key=(chat&&chat.id)+"|"+(msg&&msg.id)+"|"+ai;
@@ -8924,11 +9016,11 @@ function screenBindingFor(chat, msg, ai, action){
     var got=JSON.parse(nativeCall("screenActionBind",
       JSON.stringify(action))||"null");
     if(got && got.token){
-      screenBindings[key]=got;
+      screenBindingPut(key, got);
       return got;
     }
   }catch(e){}
-  screenBindings[key]={none:true, at:Date.now(), expiresAt:0};
+  screenBindingPut(key, {none:true, at:Date.now(), expiresAt:0});
   return null;
 }
 function phoneContextFor(text){
@@ -9830,6 +9922,15 @@ var modelMgr = null;        /* manage-models screen state */
 var assistantForm = null;   /* assistant being created / edited */
 var pluginForm = null;      /* plugin being added / managed */
 var pluginQuery = "", pluginBusy = {};   /* catalog search, one-tap add */
+/* How far each long list is windowed open (batch 15), by list key.
+   Session-only UI state: a fresh open starts at one page again. */
+var listLimits = {};
+function listMoreBtn(key, win, label){
+  return win.hidden
+    ? '<button class="btn ghost" data-act="list-more" data-id="'+key+
+      '" style="min-height:48px;width:100%">Show more '+label+
+      ' ('+win.hidden+' more)</button>' : "";
+}
 var $app = document.getElementById("app"), $ov = document.getElementById("overlay");
 function el(id){ return document.getElementById(id); }
 function esc(s){ return escapeHtml(s); }
@@ -11815,9 +11916,12 @@ function renderChat(keepScroll){
            return '<button data-act="suggest" data-text="'+esc(p[1])+'">'+esc(p[0])+"</button>";
          }).join("")+"</div>"+
         (!ea && DB.assistants.length
-          ? '<div class="asstchips">'+DB.assistants.map(a=>
+          ? '<div class="asstchips">'+DB.assistants.slice(0,24).map(a=>
               '<button data-act="asst-start" data-id="'+a.id+'" aria-label="Start with '+
-              esc(a.name)+'">'+assistantAvatar(a,true)+esc(a.name)+"</button>").join("")+"</div>"
+              esc(a.name)+'">'+assistantAvatar(a,true)+esc(a.name)+"</button>").join("")+
+            (DB.assistants.length>24
+              ? '<span class="small faint">+'+(DB.assistants.length-24)+
+                ' more in the drawer</span>' : "")+"</div>"
           : "")
         : '<p>Pick a model for '+esc(conn?connNickname(conn):"this connection")+" and you are ready.</p>"+
           '<button class="btn primary" data-act="models" style="margin-top:16px">Choose a model</button>')+
@@ -13828,12 +13932,17 @@ function renderSettingsSection(id){
   var s=DB.settings, c=ensureChat();
   if(id==="connections"){
     var conns = DB.connections.length
-      ? '<div class="stack">'+DB.connections.map(x=>
+      ? '<div class="stack">'+DB.connections.slice(0,
+          listWindow(DB.connections.length,listLimits.connections,
+            LIST_PAGE).shown).map(x=>
           '<button class="row" data-act="edit-conn" data-id="'+x.id+'">'+
           brandChip(detectProvider(x)==="unsloth"?"":connNickname(x))+
           '<span class="grow"><div class="t">'+esc(connNickname(x))+"</div>"+
           '<div class="d">'+esc(providerOf(detectProvider(x)).name)+(detectProvider(x)!==x.provider?" (detected)":"")+" · "+esc(x.baseUrl)+"</div></span>"+
-          '<span class="faint">&#8250;</span></button>').join("")+"</div>"
+          '<span class="faint">&#8250;</span></button>').join("")+"</div>"+
+        listMoreBtn("connections",
+          listWindow(DB.connections.length,listLimits.connections,
+            LIST_PAGE),"connections")
       : '<div class="card small">No connections yet. Add a cloud provider, or your own computer running Unsloth, llama.cpp or Ollama.</div>';
     return sectionPage("Connections", setIntro("Providers and your own computers. Keys stay on this device.")+conns+
       '<button class="btn primary" data-act="add-conn" data-from="settings" style="margin-top:14px">+ Add a connection</button>'+
@@ -13847,11 +13956,16 @@ function renderSettingsSection(id){
       DB.memories.length+(DB.memories.length===1?" memory":" memories")+" saved, on this device only.")+
       '<textarea class="field" id="memory-new" aria-label="New memory" rows="2" placeholder="For example: I prefer short answers and I write in Python."></textarea>'+
       '<button class="btn primary" data-act="memory-add" style="margin-top:10px">Remember this</button>'+
-      (DB.memories.length ? setGroup("Saved")+'<div class="stack">'+DB.memories.map(m=>
+      (DB.memories.length ? setGroup("Saved")+'<div class="stack">'+DB.memories.slice(0,
+        listWindow(DB.memories.length,listLimits.memories,
+          LIST_PAGE_SMALL).shown).map(m=>
         '<div class="card"><p style="margin:0 0 10px;white-space:pre-wrap">'+esc(m.text)+"</p>"+
         '<div class="btnrow"><button class="btn" data-act="memory-edit" data-id="'+m.id+'" style="min-height:46px">Edit</button>'+
         '<button class="btn danger" data-act="memory-delete" data-id="'+m.id+'" style="min-height:46px">Delete</button></div></div>'
-        ).join("")+"</div>"
+        ).join("")+"</div>"+
+        listMoreBtn("memories",
+          listWindow(DB.memories.length,listLimits.memories,
+            LIST_PAGE_SMALL),"memories")
        : '<div class="card small" style="margin-top:18px">Nothing remembered yet. Add a name, a place, a project — anything you are tired of repeating.</div>'));
   }
   if(id==="context"){
@@ -14722,8 +14836,12 @@ function renderAssistantForm(){
       '<div class="d">'+esc(conn ? conn.baseUrl : "Keep the chat's model")+"</div></span>"+ICON.chev+"</button>"+
     (f.pickConns ? '<div class="picklist">'+
       pickRow("asst-pick-conn",'data-id=""',"No preference","Keep the chat's model",!f.connId)+
-      DB.connections.map(c=>pickRow("asst-pick-conn",'data-id="'+esc(c.id)+'"',
-        connectionLabel(c), c.baseUrl, f.connId===c.id)).join("")+"</div>" : "");
+      DB.connections.slice(0,listWindow(DB.connections.length,
+        listLimits.asstConns,LIST_PAGE).shown).map(c=>pickRow("asst-pick-conn",'data-id="'+esc(c.id)+'"',
+        connectionLabel(c), c.baseUrl, f.connId===c.id)).join("")+
+      listMoreBtn("asstConns",
+        listWindow(DB.connections.length,listLimits.asstConns,
+          LIST_PAGE),"connections")+"</div>" : "");
   var modelPart="";
   if(conn){
     var models=modelsForAssistant(conn);
@@ -14735,8 +14853,12 @@ function renderAssistantForm(){
         '<div class="d">'+esc(f.model ? f.model : "Choose in the chat")+"</div></span>"+ICON.chev+"</button>"+
       (f.pickModels ? '<div class="picklist">'+
         pickRow("asst-pick-model",'data-model=""',"No preference","Choose in the chat",!f.model)+
-        models.map(m=>pickRow("asst-pick-model",'data-model="'+esc(m)+'"',
-          modelDisplayName(conn,m), m, f.model===m)).join("")+"</div>" : "")+
+        models.slice(0,listWindow(models.length,
+          listLimits.asstModels,LIST_PAGE).shown).map(m=>pickRow("asst-pick-model",'data-model="'+esc(m)+'"',
+          modelDisplayName(conn,m), m, f.model===m)).join("")+
+        listMoreBtn("asstModels",
+          listWindow(models.length,listLimits.asstModels,
+            LIST_PAGE),"models")+"</div>" : "")+
       (models.length ? "" : '<p class="hint">No models listed for this connection yet — fetch them, or type one below.</p>')+
       '<div class="btnrow" style="margin-top:10px">'+
         '<button class="btn" data-act="asst-fetch-models" '+(f.fetching?"disabled":"")+' style="min-height:48px">'+
@@ -14827,7 +14949,9 @@ function saveAssistantForm(){
 }
 function assistantsSectionHtml(){
   var list = DB.assistants.length
-    ? '<div class="stack">'+DB.assistants.map(a=>
+    ? '<div class="stack">'+DB.assistants.slice(0,
+        listWindow(DB.assistants.length,listLimits.assistants,
+          LIST_PAGE_SMALL).shown).map(a=>
         '<div class="card" style="padding:12px 14px">'+
         '<div style="display:flex;gap:11px;align-items:center">'+assistantAvatar(a)+
         '<span class="grow" style="flex:1;min-width:0"><div style="font-weight:680">'+esc(a.name)+"</div>"+
@@ -14838,7 +14962,10 @@ function assistantsSectionHtml(){
           '<button class="minibtn" data-act="asst-edit" data-id="'+a.id+'">Edit</button>'+
           '<button class="minibtn" data-act="asst-duplicate" data-id="'+a.id+'">Duplicate</button>'+
           '<button class="minibtn danger" data-act="asst-delete" data-id="'+a.id+'">Delete</button>'+
-        "</div></div>").join("")+"</div>"
+        "</div></div>").join("")+"</div>"+
+      listMoreBtn("assistants",
+        listWindow(DB.assistants.length,listLimits.assistants,
+          LIST_PAGE_SMALL),"assistants")
     : '<div class="card small">No assistants yet. Make one — a Coder on your coding model, an everyday helper on a fast one — and start a chat with it in one tap.</div>';
   return setIntro("Saved ways of chatting: instructions, a preferred model, thinking, Fast and web search.")+
     list+
@@ -14905,11 +15032,15 @@ function renderPlugins(){
       esc(pluginQuery)+'" autocomplete="off">'+
     (mine.length
       ? '<div class="groupt" style="margin-top:4px">Your plugins</div><div class="stack">'+
-        mine.map(p=>'<button class="plugrow" data-act="plugin-manage" data-id="'+p.id+'">'+
+        mine.slice(0,listWindow(mine.length,listLimits.plugins,
+          LIST_PAGE_SMALL).shown).map(p=>'<button class="plugrow" data-act="plugin-manage" data-id="'+p.id+'">'+
           pluginTileHtml(p)+'<span class="grow"><div class="t">'+esc(p.name)+"</div>"+
           '<div class="d">'+esc(p.url)+'</div><div class="meta">'+
           (p.enabled===false ? "Off" : '<span class="on">On</span>')+" · "+esc(pluginToolCount(p))+
-          "</div></span>"+'<span class="faint">&#8250;</span></button>').join("")+"</div>"
+          "</div></span>"+'<span class="faint">&#8250;</span></button>').join("")+"</div>"+
+        listMoreBtn("plugins",
+          listWindow(mine.length,listLimits.plugins,
+            LIST_PAGE_SMALL),"plugins")
       : "")+
     cats+
     (!cats && !mine.length ? '<p class="small faint">No plugins match that. A custom MCP server can be anything that speaks Streamable HTTP.</p>'+
@@ -14930,7 +15061,8 @@ function renderPlugins(){
   var f=el("plugin-search");
   if(f) f.addEventListener("input", (e)=>{
     if(e && e.isComposing) return;
-    pluginQuery=f.value; var pos=f.selectionStart; renderPlugins();
+    pluginQuery=f.value; delete listLimits.plugins;
+    var pos=f.selectionStart; renderPlugins();
     var n=el("plugin-search"); if(n){ n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){} }
   });
 }
@@ -15464,11 +15596,26 @@ function renderOverlay(){
   var k=overlay.kind;
   if(k==="drawer"){
     var q=overlay.query||"";
+    /* Lookup maps once per render (batch 15): connById/chatAssistant
+       are linear finds, so filtering 20,000 chats against 1,000
+       connections and 500 assistants was tens of millions of
+       comparisons per keystroke. */
+    var connMap={}, asstMap={};
+    DB.connections.forEach(x=>{ connMap[x.id]=x; });
+    DB.assistants.forEach(x=>{ asstMap[x.id]=x; });
+    function drawerAssistant(c){
+      if(!c.assistantId) return null;
+      return asstMap[c.assistantId] || chatAssistant(c);
+    }
     var chats=sortChats(DB.chats).filter(c=>{
-      var conn0=connById(c.connId);
+      var conn0=connMap[c.connId]||null;
       return chatMatchesIndexed(c,q,
-        [((chatAssistant(c)||{}).name||""), conn0?connNickname(conn0):""].join(" "));
+        [((drawerAssistant(c)||{}).name||""), conn0?connNickname(conn0):""].join(" "));
     });
+    /* Rows are windowed, search is not (batch 15). */
+    var chatWin=listWindow(chats.length, overlay.chatLimit, LIST_PAGE);
+    var asstWin=listWindow(DB.assistants.length, overlay.asstLimit,
+      LIST_PAGE_SMALL);
     var noAnim = overlay._shown ? ' style="animation:none"' : ""; overlay._shown=true;
     $ov.innerHTML = '<div class="scrim" data-act="close-overlay"'+noAnim+'></div><div class="drawer"'+noAnim+'>'+
       '<div class="dhead"><span class="wordmark">'+prismSvg("")+"Prizora</span>"+
@@ -15478,14 +15625,17 @@ function renderOverlay(){
       '<div class="list">'+
       (!q && DB.assistants.length
         ? '<div class="groupt" style="margin-top:6px">Assistants</div>'+
-          DB.assistants.map(a=>'<button class="asstrow" data-act="asst-start" data-id="'+a.id+'">'+
+          DB.assistants.slice(0,asstWin.shown).map(a=>'<button class="asstrow" data-act="asst-start" data-id="'+a.id+'">'+
             assistantAvatar(a,true)+'<span class="grow"><div class="t">'+esc(a.name)+
             '</div><div class="d">'+esc(assistantBlurb(a))+"</div></span></button>").join("")+
+          (asstWin.hidden
+            ? '<button class="btn ghost" data-act="drawer-more-asst" style="min-height:44px">Show more assistants ('+asstWin.hidden+' more)</button>'
+            : "")+
           '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="min-height:42px;font-size:13.5px;color:var(--faint)">Manage assistants</button>'+
           '<div class="groupt">Chats</div>'
         : !q ? '<button class="btn ghost" data-act="open-settings" data-id="assistants" style="min-height:46px;font-size:14px;color:var(--muted)">+ Custom assistants</button>' : "")+
-      (chats.length ? chats.map(c=>{
-        var conn=connById(c.connId);
+      (chats.length ? chats.slice(0,chatWin.shown).map(c=>{
+        var conn=connMap[c.connId]||null;
         return '<div class="chatswipe"><div class="swipedel" aria-hidden="true">'+
           '<span>'+ICON.trash+'Delete</span><span>Delete'+ICON.trash+'</span></div>'+
           '<div class="chatrow'+(c.id===DB.activeChatId?" on":"")+'" data-chat-id="'+c.id+'">'+
@@ -15493,13 +15643,16 @@ function renderOverlay(){
           '<button class="main" data-act="open-chat" data-id="'+c.id+
           '" aria-label="'+esc((c.title||"New chat")+(c.pinned?", pinned":""))+'">'+
           '<div class="t">'+esc(c.title||"New chat")+"</div>"+
-          '<div class="d">'+esc([(chatAssistant(c)||{}).name||null, c.model?modelDisplayName(conn,c.model):null, conn?connNickname(conn):null].filter(Boolean).join(" · ")||"No model yet")+"</div></button>"+
+          '<div class="d">'+esc([(drawerAssistant(c)||{}).name||null, c.model?modelDisplayName(conn,c.model):null, conn?connNickname(conn):null].filter(Boolean).join(" · ")||"No model yet")+"</div></button>"+
           '<button class="more" data-act="chat-menu" data-id="'+c.id+'" aria-label="Chat options">&#8943;</button></div></div>';
       }).join("") : '<div style="padding:14px"><p class="small faint" style="margin:0 0 10px">'+
           (q?"No chats match \u201c"+esc(q)+"\u201d. Try fewer words, or check the spelling."
             :"No chats yet. Tap New chat above to start one.")+"</p>"+
           (q?'<button class="btn ghost" data-act="clear-chat-search" style="min-height:46px">Clear search</button>':"")+
           "</div>")+
+      (chatWin.hidden
+        ? '<button class="btn ghost" data-act="drawer-more" style="min-height:48px;width:100%">Show more chats ('+chatWin.hidden+' more)</button>'
+        : "")+
       "</div>"+
       '<div class="dfoot"><button class="btn settingspill" data-act="settings">'+ICON.gear+" Settings &amp; connections</button></div>"+
       "</div>";
@@ -15512,7 +15665,9 @@ function renderOverlay(){
       clearTimeout(f._pzT);
       f._pzT=setTimeout(function(){
         if(overlay!==mine) return;
-        overlay.query=f.value; renderOverlay();
+        overlay.query=f.value;
+        delete overlay.chatLimit; delete overlay.asstLimit;
+        renderOverlay();
         var n=el("chat-search"); if(n){ n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){} }
       }, 140);
     });
@@ -15699,10 +15854,14 @@ function renderOverlay(){
       '<button class="menuitem" data-act="asst-none"><span class="brand">'+prismSvg("")+'</span>'+
         '<span class="grow"><div class="t">No assistant</div><div class="d">Just the model, and your memory</div></span>'+
         (!pa?'<span class="check">&#10003;</span>':"")+"</button>"+
-      DB.assistants.map(a=>'<button class="menuitem" data-act="asst-apply" data-id="'+a.id+'">'+
+      DB.assistants.slice(0,listWindow(DB.assistants.length,
+        listLimits.picker,LIST_PAGE_SMALL).shown).map(a=>'<button class="menuitem" data-act="asst-apply" data-id="'+a.id+'">'+
         assistantAvatar(a)+'<span class="grow"><div class="t">'+esc(a.name)+'</div>'+
         '<div class="d">'+esc(assistantBlurb(a))+"</div></span>"+
         (pa && pa.id===a.id && !pa.deleted ? '<span class="check">&#10003;</span>' : "")+"</button>").join("")+
+      listMoreBtn("picker",
+        listWindow(DB.assistants.length,listLimits.picker,
+          LIST_PAGE_SMALL),"assistants")+
       (pa && pa.deleted ? '<p class="small" style="margin:10px 4px">'+esc(pa.name)+
         " was deleted, so this chat is keeping the instructions it had. Pick another assistant, or No assistant, to change that.</p>" : "")+
       '<div class="btnstack" style="margin-top:16px">'+
@@ -15854,7 +16013,7 @@ function renderOverlay(){
   if(k==="cameraDetails"){
     $ov.innerHTML = sheet("Camera details",
       '<p class="small" style="margin:0 4px 10px">What this phone tells Prizora about the camera — useful if zoom or a lens behaves strangely. Camera labels and modes only, nothing personal.</p>'+
-      '<div class="permargs" style="max-height:56dvh">'+esc(overlay.text||"")+"</div>"+
+      '<div class="permargs" style="max-height:56vh;max-height:56dvh">'+esc(overlay.text||"")+"</div>"+
       '<div class="btnrow" style="margin-top:14px"><button class="btn" data-act="camera-details-copy">Copy</button>'+
       '<button class="btn primary" data-act="close-overlay">Done</button></div>');
     return;
@@ -15876,7 +16035,7 @@ function renderOverlay(){
         '<details class="toolcard" style="margin-top:8px"><summary>'+
         '<span class="grow"><div class="t">Show all '+argsAll.length+
         ' characters of arguments</div><div class="d">Exactly what would be sent, nothing trimmed</div></span></summary>'+
-        '<div class="tin"><div class="permargs" style="max-height:52dvh">'+
+        '<div class="tin"><div class="permargs" style="max-height:52vh;max-height:52dvh">'+
         esc(argsAll)+"</div></div></details>";
     var desc = String(pi.description||"");
     $ov.innerHTML = sheet("Allow this plugin call?",
@@ -17573,6 +17732,24 @@ document.addEventListener("click", function(e){
 
     /* chats */
     case "drawer": overlay={kind:"drawer", query:""}; renderOverlay(); break;
+    case "drawer-more":
+      if(overlay && overlay.kind==="drawer"){
+        overlay.chatLimit=listWindow(DB.chats.length,
+          overlay.chatLimit, LIST_PAGE).next;
+        renderKeepingDrawerScroll(); } break;
+    case "list-more": {
+      var page = id==="plugins" ? LIST_PAGE_SMALL : LIST_PAGE;
+      listLimits[id]=listWindow(1000000000, listLimits[id], page).next;
+      if(screen==="settings" && settingsSection==="plugins")
+        renderPlugins();
+      else if(overlay) renderOverlay();
+      else render();
+      break; }
+    case "drawer-more-asst":
+      if(overlay && overlay.kind==="drawer"){
+        overlay.asstLimit=listWindow(DB.assistants.length,
+          overlay.asstLimit, LIST_PAGE_SMALL).next;
+        renderKeepingDrawerScroll(); } break;
     case "close-overlay": closeOverlay(); break;
     case "confirm-yes": { var run=overlay && overlay.run; overlay=null; if(run) run(); else renderOverlay(); break; }
     case "new-chat":

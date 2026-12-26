@@ -4867,8 +4867,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="87"/.test(manifest) && /versionName="0\.99\.28"/.test(manifest),
-     "0.99.28, versionCode 87");
+  ok(/versionCode="88"/.test(manifest) && /versionName="0\.99\.29"/.test(manifest),
+     "0.99.29, versionCode 88");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -9313,7 +9313,7 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
           if(r.error) ctx.window.__prizoraEvent(id,"error",b64(r.error));
           else ctx.window.__prizoraEvent(id,"end",b64("")); }, r.delay||5);
       },
-      cancel(){}, appVersion:()=>"0.99.28",
+      cancel(){}, appVersion:()=>"0.99.29",
       copyText:t=>{ copies.push(t); return true; },
       previewHtml:()=>true,
       hasPermission:()=>true,
@@ -9867,6 +9867,287 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
      D2.chat("chat2").title==="Renamed chat" &&
      D2.chat("chat2").draft==="draft in second",
      "batch14: pin, rename and draft survive restart");
+
+  /* ---- batch 15: stability, scale, storage, clock, timezone,
+     Android/WebView versions ---- */
+  console.log("batch 15 stability/scale/storage/clock/versions");
+  {
+    eq(P.listWindow(0,null,120),{shown:0,hidden:0,next:0},
+       "batch15: empty list windows to nothing");
+    eq(P.listWindow(350,null,120),{shown:120,hidden:230,next:240},
+       "batch15: first page of a long list");
+    eq(P.listWindow(350,240,120),{shown:240,hidden:110,next:350},
+       "batch15: show-more widens by a page");
+    eq(P.listWindow(50,9999,120),{shown:50,hidden:0,next:50},
+       "batch15: a stale huge limit clamps to the list");
+    eq(P.listWindow(350,"junk",60),{shown:60,hidden:290,next:120},
+       "batch15: a garbage limit falls back to one page");
+
+    /* Scale caps in migration: the documented ceilings hold. */
+    const big=P.migrateDB({
+      connections:Array.from({length:1001},(_,i)=>({id:"c"+i,
+        provider:"custom",name:"Conn "+i,
+        baseUrl:"https://h"+i+".example/v1",apiKey:""})),
+      chats:Array.from({length:20001},(_,i)=>({id:"chat"+i,
+        title:"Chat "+i,connId:"c0",model:"m",messages:[],
+        created:i,updated:i})),
+      assistants:Array.from({length:501},(_,i)=>({id:"a"+i,
+        name:"Assistant "+i,instructions:"Help."})),
+      plugins:Array.from({length:501},(_,i)=>({id:"p"+i,
+        name:"Plugin "+i,url:"https://mcp"+i+".example/mcp",
+        enabled:true,tools:[]})),
+      activeChatId:"chat0",skippedSetup:true,
+      settings:{defaultConnId:"c0",defaultModel:"m",
+        searchOnByDefaultMigrated:true,
+        searchOffByDefaultMigrated:true}});
+    eq([big.chats.length,big.connections.length,
+        big.assistants.length,big.plugins.length],
+       [20000,1000,500,500],
+       "batch15: migration caps chats/connections/assistants/plugins");
+
+    /* Clock skew: a far-future compact backoff must not block
+       auto-compact for years. */
+    const skewed=P.migrateDB({connections:[],chats:[{id:"chat1",
+      title:"T",messages:[],created:1,updated:2,
+      compactNotBefore:Date.now()+10*365*86400000}],
+      settings:{searchOnByDefaultMigrated:true,
+        searchOffByDefaultMigrated:true}});
+    ok(skewed.chats[0].compactNotBefore<=Date.now()+6*3600000+5000,
+       "batch15: far-future compactNotBefore clamped to longest backoff");
+    const compactBase={enabled:true,limit:10000,tokens:9000,pct:75,
+      messageCount:10,olderCount:5,olderTokens:5000,
+      now:1700000000000};
+    ok(P.shouldAutoCompact(Object.assign({},compactBase,
+        {notBefore:1700000000000+10*365*86400000})),
+       "batch15: skewed notBefore does not block auto-compact");
+    ok(!P.shouldAutoCompact(Object.assign({},compactBase,
+        {notBefore:1700000000000+3600000})),
+       "batch15: a real one-hour backoff still blocks");
+
+    /* Timezone travel across a month boundary: westbound local
+       month goes backwards; the synced count must survive, and
+       the real new month still resets. */
+    const tavSettings={tavilyCount:{keyTag:"",month:"",local:0,
+      synced:0,syncedLocal:0}};
+    const dec15=new Date(2026,11,15,12).getTime();
+    const nov30=new Date(2026,10,30,12).getTime();
+    const jan15=new Date(2027,0,15,12).getTime();
+    P.syncTavilyCount(tavSettings,"key-a",40,dec15);
+    P.noteTavilySearch(tavSettings,"key-a",dec15);
+    P.noteTavilySearch(tavSettings,"key-a",nov30);
+    eq([tavSettings.tavilyCount.month,tavSettings.tavilyCount.local,
+        tavSettings.tavilyCount.synced],
+       ["2026-12",2,40],
+       "batch15: travelling west over month-end keeps the count");
+    P.noteTavilySearch(tavSettings,"key-a",jan15);
+    eq([tavSettings.tavilyCount.month,tavSettings.tavilyCount.local,
+        tavSettings.tavilyCount.synced],
+       ["2027-01",1,0],
+       "batch15: the real new month still resets the count");
+    tavSettings.tavilyCount.month="2030-06";
+    P.noteTavilySearch(tavSettings,"key-a",jan15);
+    eq(tavSettings.tavilyCount.month,"2027-01",
+       "batch15: a far-future stored month is skew, reset to real");
+
+    /* Storage: full-disk stages, truncation, bounded cache,
+       long-running streaming saves. */
+    function fakeBackend(){
+      const files=new Map(); let fail=null, writes=0;
+      return {files,writes:()=>writes,
+        failOn:path=>{ fail=path; },
+        read:p=>files.has(p)?files.get(p):null,
+        write:(p,t)=>{ if(fail && p.includes(fail)) return false;
+          writes++; files.set(p,String(t)); return true; },
+        del:p=>files.delete(p),
+        list:p=>[...files.keys()].filter(k=>k.startsWith(p+"/"))
+          .map(k=>k.slice(p.length+1)).filter(k=>!k.includes("/")),
+        readB64:p=>files.has(p)?files.get(p):null,
+        writeB64:(p,t)=>{ if(fail && p.includes(fail)) return false;
+          writes++; files.set(p,String(t)); return true; },
+        size:p=>files.has(p)?files.get(p).length:-1};
+    }
+    const db15=()=>P.migrateDB({connections:[{id:"c1",
+        provider:"custom",name:"Server",
+        baseUrl:"https://example.ts.net/v1",apiKey:"k"}],
+      chats:[{id:"chat1",title:"One",connId:"c1",model:"m",
+        messages:[{role:"user",content:"hello"}],
+        created:1,updated:2}],
+      activeChatId:"chat1",skippedSetup:true,
+      settings:{defaultConnId:"c1",defaultModel:"m",
+        searchOnByDefaultMigrated:true,
+        searchOffByDefaultMigrated:true}});
+    {
+      const be=fakeBackend(), cache={}, db=db15();
+      ok(P.writeDbFiles(be,db,cache,{}).ok,
+         "batch15: baseline save lands");
+      const writesAfterFirst=be.writes();
+      ok(P.writeDbFiles(be,db,cache,{}).ok &&
+         be.writes()===writesAfterFirst,
+         "batch15: unchanged save rewrites nothing");
+      /* Truncated to empty behind the cache's back (full disk):
+         existence alone must not count as saved. */
+      be.files.set("chats/chat1.json","");
+      ok(P.writeDbFiles(be,db,cache,{}).ok &&
+         be.files.get("chats/chat1.json").includes("hello"),
+         "batch15: a truncated chat file is rewritten, not trusted");
+      be.files.set("core.json","");
+      ok(P.writeDbFiles(be,db,cache,{}).ok &&
+         be.files.get("core.json").includes("chatOrder"),
+         "batch15: a truncated core file is rewritten, not trusted");
+      /* Full disk at each stage: honest failure, retry lands. */
+      db.chats[0].messages.push({role:"assistant",content:"hi"});
+      be.failOn("chats/");
+      eq(P.writeDbFiles(be,db,cache,{}),{ok:false,stage:"chat"},
+         "batch15: full disk writing a chat fails as chat stage");
+      db.settings.defaultModel="m-two";  /* core itself changes */
+      be.failOn("core.json");
+      eq(P.writeDbFiles(be,db,cache,{}),{ok:false,stage:"core"},
+         "batch15: full disk writing core fails as core stage");
+      be.failOn(null);
+      ok(P.writeDbFiles(be,db,cache,{}).ok &&
+         P.readDbFiles(be,null).db.chats[0].messages.length===2,
+         "batch15: retry after freeing space lands whole");
+    }
+    {
+      /* Long-running: 500 streaming saves of one chat, then a
+         database whose serialised chats exceed the cache bound. */
+      const be=fakeBackend(), cache={}, db=db15();
+      let allOk=true;
+      for(let i=0;i<500;i++){
+        db.chats[0].messages[0].content="stream "+i+" "+"x".repeat(i%97);
+        if(!P.writeDbFiles(be,db,cache,{onlyChatId:"chat1"}).ok)
+          allOk=false;
+      }
+      ok(allOk && be.files.get("chats/chat1.json").includes("stream 499"),
+         "batch15: 500 streaming saves land, last one wins");
+      const many=db15();
+      many.chats=Array.from({length:150},(_,i)=>({id:"big"+i,
+        title:"Big "+i,connId:"c1",model:"m",
+        messages:[{role:"user",content:"y".repeat(200000)}],
+        created:i,updated:i,draft:"",staged:{photos:[],files:[]},
+        condenseArchives:[]}));
+      many.activeChatId="big0";
+      const be2=fakeBackend(), cache2={};
+      ok(P.writeDbFiles(be2,many,cache2,{}).ok,
+         "batch15: 150 large chats save");
+      ok(cache2.textChars<=24000000,
+         "batch15: save text cache stays bounded ("+
+         cache2.textChars+" chars held)");
+      ok(P.writeDbFiles(be2,many,cache2,{}).ok &&
+         P.readDbFiles(be2,null).db.chats.length===150,
+         "batch15: evicted cache entries rewrite cleanly, none lost");
+    }
+
+    /* Android / WebView version paths, statically. */
+    const mainJava15=fs.readFileSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora/MainActivity.java"),"utf8");
+    const manifest15=fs.readFileSync(path.join(__dirname,
+      "../AndroidManifest.xml"),"utf8");
+    ok(/onRenderProcessGone/.test(mainJava15) &&
+       /createMainWebView\(\)/.test(mainJava15),
+       "batch15: main WebView survives renderer death like preview");
+    ok(/minSdkVersion="26"/.test(manifest15),
+       "batch15: minSdk stays 26 (the guarded paths' floor)");
+    const dvhUses=html.match(/(?:height|max-height|min-height):\d+dvh/g)||[];
+    const vhFirst=html.match(
+      /(?:height|max-height|min-height):(\d+)vh;(?:height|max-height|min-height):\1dvh/g)||[];
+    ok(dvhUses.length>0 && dvhUses.length===vhFirst.length,
+       "batch15: every dvh has a vh fallback for old WebViews");
+  }
+
+  /* Scale through the real UI: drawer, settings lists, search. */
+  {
+    const chats15=Array.from({length:350},(_,i)=>({id:"chat"+i,
+      title:"Chat "+i,connId:"c0",model:"m-example",
+      messages:[{role:"user",content:"needleword"+i+"end"}],
+      thinking:null,fast:false,search:false,created:i,updated:i}));
+    const store15=new Map([["prizora.v1",JSON.stringify(seed14({},{},{
+      connections:Array.from({length:150},(_,i)=>({id:"c"+i,
+        provider:"custom",name:"Conn "+i,
+        baseUrl:"https://h"+i+".example/v1",apiKey:"k"+i,
+        knownModels:["m-example"]})),
+      chats:chats15,activeChatId:"chat349",
+      assistants:Array.from({length:80},(_,i)=>({id:"a"+i,
+        name:"Assistant "+i,instructions:"Help with topic "+i})),
+      plugins:Array.from({length:80},(_,i)=>({id:"p"+i,
+        name:"Plugin "+i,url:"https://mcp"+i+".example/mcp",
+        enabled:true,tools:[{name:"lookup",enabled:true}]})),
+      memories:Array.from({length:80},(_,i)=>({id:"mem"+i,
+        text:"Memory number "+i,created:i,updated:i}))
+    }))]]);
+    const W=make14(store15,req=>({status:200,
+      chunks:[sse("Answer."),"data: [DONE]\n"]}));
+    await sleep(60);
+    click({"data-act":"drawer"});
+    const rowCount=()=>(W.ov().match(/data-act="open-chat"/g)||[]).length;
+    const asstCount=()=>(W.ov().match(/data-act="asst-start"/g)||[]).length;
+    eq(rowCount(),120,"batch15: drawer builds one page of 350 chats");
+    eq(asstCount(),60,"batch15: drawer builds one page of assistants");
+    ok(/Show more chats \(230 more\)/.test(W.ov()) &&
+       /Show more assistants \(20 more\)/.test(W.ov()),
+       "batch15: drawer says plainly how many rows are hidden");
+    click({"data-act":"drawer-more"});
+    eq(rowCount(),240,"batch15: Show more chats widens the drawer");
+    click({"data-act":"drawer-more-asst"});
+    eq(asstCount(),80,"batch15: Show more assistants reaches the end");
+    /* Search still searches everything, not just built rows. */
+    registry.get("chat-search").value="needleword7end";
+    fire("chat-search","input"); await sleep(320);
+    ok(W.ov().includes("Chat 7") && rowCount()===1,
+       "batch15: drawer search finds a chat past the first page");
+    click({"data-act":"clear-chat-search"}); await sleep(60);
+    eq(rowCount(),120,
+       "batch15: clearing search re-windows the drawer");
+    /* Settings lists window the same way. */
+    click({"data-act":"open-settings","data-id":"connections"});
+    await sleep(60);
+    eq((W.app().match(/data-act="edit-conn"/g)||[]).length,120,
+       "batch15: connections build one page of 150");
+    click({"data-act":"list-more","data-id":"connections"});
+    await sleep(60);
+    eq((W.app().match(/data-act="edit-conn"/g)||[]).length,150,
+       "batch15: Show more connections reaches the end");
+    click({"data-act":"open-settings","data-id":"assistants"});
+    await sleep(60);
+    eq((W.app().match(/data-act="asst-edit"/g)||[]).length,60,
+       "batch15: assistants build one page of 80");
+    click({"data-act":"list-more","data-id":"assistants"});
+    await sleep(60);
+    eq((W.app().match(/data-act="asst-edit"/g)||[]).length,80,
+       "batch15: Show more assistants reaches the end");
+    click({"data-act":"open-settings","data-id":"plugins"});
+    await sleep(60);
+    eq((W.app().match(/data-act="plugin-manage"/g)||[]).length>=60,
+       true,"batch15: plugins build at least one page");
+    ok(/Show more plugins \(20 more\)/.test(W.app()),
+       "batch15: plugins say how many are hidden");
+    click({"data-act":"list-more","data-id":"plugins"});
+    await sleep(60);
+    ok(!/Show more plugins/.test(W.app()) &&
+       W.app().includes("Plugin 79"),
+       "batch15: Show more plugins reaches the end");
+    click({"data-act":"open-settings","data-id":"memory"});
+    await sleep(60);
+    eq((W.app().match(/data-act="memory-edit"/g)||[]).length,60,
+       "batch15: memories build one page of 80");
+    click({"data-act":"list-more","data-id":"memories"});
+    await sleep(60);
+    eq((W.app().match(/data-act="memory-edit"/g)||[]).length,80,
+       "batch15: Show more memories reaches the end");
+
+    /* Long-running in one session: repeated send cycles keep
+       landing and the drawer stays windowed afterwards. */
+    click({"data-act":"back-chat"}); await sleep(40);
+    for(let i=0;i<12;i++){
+      await W.send("round "+i); await sleep(320);
+    }
+    ok(W.last().content==="Answer." &&
+       W.chat().messages.length>=25,
+       "batch15: 12 send cycles in one session all land");
+    click({"data-act":"drawer"});
+    eq(rowCount(),120,
+       "batch15: drawer still windowed after a long session");
+  }
 }
 
 clearInterval(watchdog);

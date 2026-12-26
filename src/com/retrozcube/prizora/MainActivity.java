@@ -47,6 +47,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -354,13 +355,49 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        webView = new WebView(this);
-        webView.setBackgroundColor(BACKGROUND);
-        webView.setLayoutParams(new ViewGroup.LayoutParams(
+        webView = createMainWebView();
+        clearStaleUpdate();
+        // Share files prune on startup too (batch 4), not only when
+        // the next share happens to be made.
+        new Thread(new Runnable() {
+            @Override public void run() {
+                UpdateProvider.pruneShareDir(MainActivity.this, null);
+            }
+        }, "prizora-share-prune").start();
+        sweepPreviewCache();
+        sweepPendingDownloads();
+
+
+        setContentView(webView);
+
+        if (savedInstanceState == null) {
+            webView.loadUrl(ASSET_URL);
+        } else {
+            webView.restoreState(savedInstanceState);
+            if (webView.getUrl() == null) {
+                webView.loadUrl(ASSET_URL);
+            }
+        }
+        if (savedInstanceState == null) {
+            // A share or shortcut that started the app. Only on a
+            // fresh create: a recreation carries the same intent,
+            // and sharing the same PDF into a second new chat
+            // because Android rebuilt us would be a bug, not a feature.
+            handleIncomingIntent(getIntent());
+        }
+    }
+
+    /** The one configured main WebView. Also used to replace one
+     *  whose render process died (batch 15), so the replacement
+     *  carries exactly the same settings, bridge and clients. */
+    private WebView createMainWebView() {
+        final WebView view = new WebView(this);
+        view.setBackgroundColor(BACKGROUND);
+        view.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
-        WebSettings s = webView.getSettings();
+        WebSettings s = view.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
@@ -393,19 +430,8 @@ public class MainActivity extends Activity {
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
 
-        webView.addJavascriptInterface(bridge, "PrizoraNative");
-        clearStaleUpdate();
-        // Share files prune on startup too (batch 4), not only when
-        // the next share happens to be made.
-        new Thread(new Runnable() {
-            @Override public void run() {
-                UpdateProvider.pruneShareDir(MainActivity.this, null);
-            }
-        }, "prizora-share-prune").start();
-        sweepPreviewCache();
-        sweepPendingDownloads();
-
-        webView.setWebViewClient(new WebViewClient() {
+        view.addJavascriptInterface(bridge, "PrizoraNative");
+        view.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
@@ -440,9 +466,37 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
+
+            @Override
+            public boolean onRenderProcessGone(WebView gone,
+                                               RenderProcessGoneDetail detail) {
+                // The renderer died (batch 15): without this the
+                // whole app process dies with it -- PreviewActivity
+                // already survived this, the main screen did not.
+                // Chats live in files, drafts and staged attachments
+                // ride on their chat, and a reply that was streaming
+                // is marked interrupted on reload, so a fresh
+                // WebView over the same data is the honest recovery.
+                // In-flight bridge events for the dead page are
+                // ignored by the new page (unknown request ids).
+                if (gone == webView && !isFinishing() && !isDestroyed()) {
+                    if (fileChooserCallback != null) {
+                        try { fileChooserCallback.onReceiveValue(null); }
+                        catch (Exception ignored) { }
+                        fileChooserCallback = null;
+                    }
+                    mediaGestures.clear();
+                    WebView fresh = createMainWebView();
+                    webView = fresh;
+                    setContentView(fresh);
+                    try { gone.destroy(); } catch (Exception ignored) { }
+                    fresh.loadUrl(ASSET_URL);
+                }
+                return true;
+            }
         });
 
-        webView.setWebChromeClient(new WebChromeClient() {
+        view.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view,
                                              ValueCallback<Uri[]> callback,
@@ -510,23 +564,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        setContentView(webView);
-
-        if (savedInstanceState == null) {
-            webView.loadUrl(ASSET_URL);
-        } else {
-            webView.restoreState(savedInstanceState);
-            if (webView.getUrl() == null) {
-                webView.loadUrl(ASSET_URL);
-            }
-        }
-        if (savedInstanceState == null) {
-            // A share or shortcut that started the app. Only on a
-            // fresh create: a recreation carries the same intent,
-            // and sharing the same PDF into a second new chat
-            // because Android rebuilt us would be a bug, not a feature.
-            handleIncomingIntent(getIntent());
-        }
+        return view;
     }
 
     @Override
