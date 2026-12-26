@@ -8448,9 +8448,10 @@ function secretFields(db){
    decrypted into a different address than it was bound to. The
    app's own pre-import safety copy is the one exception: it never
    left the phone, so its addresses are the bound ones. */
-function openImportedSecrets(data, current, codec, ownSafetyCopy){
+function openImportedSecrets(data, current, codec, ownSafetyCopy, adoptVault){
   var refused = 0;
   if(!data || typeof data!=="object") return refused;
+  dedupeSecretRecordIds(data);
   var mine = {};
   secretFields(current).forEach(function(f){ mine[f.id] = f.bind; });
   var vault = createSecretVault(codec);
@@ -8460,7 +8461,16 @@ function openImportedSecrets(data, current, codec, ownSafetyCopy){
     if(ownSafetyCopy || mine[f.id]===f.bind) return; /* opens below */
     f.obj[f.key] = ""; refused++;
   });
-  vault.decryptDb(data);
+  var found = vault.decryptDb(data);
+  /* Round 13: undecryptable imported ciphertext used to die with
+     this throwaway vault. Adopt it into the live vault (bind was
+     already checked) so a later unlock can open it, and count it
+     so the preview says a locked key is being kept blank. */
+  if(found.locked){
+    if(adoptVault && adoptVault.adoptLocked)
+      adoptVault.adoptLocked(vault.lockedEntries());
+    refused += found.locked;
+  }
   return refused;
 }
 function dbUrlCredentials(db){
@@ -8487,10 +8497,27 @@ function storedTextHasPlaintext(text, backupShape){
   try{ obj = JSON.parse(text); }catch(e){ return false; }
   return hasPlaintextSecrets(backupShape ? obj && obj.data : obj);
 }
+/* Round 13: duplicate record ids cross-contaminated the vault
+   (keyed by id alone) because decryption ran before migrateDB
+   deduped. Later copies get fresh ids before any secret is read,
+   so each locked key keeps its own identity. */
+function dedupeSecretRecordIds(db){
+  if(!db || typeof db!=="object") return db;
+  ["connections","plugins"].forEach(function(k){
+    var seen=Object.create(null);
+    (Array.isArray(db[k])?db[k]:[]).forEach(function(x){
+      if(!x || typeof x!=="object") return;
+      if(!x.id || seen[x.id]) x.id=uid();
+      seen[x.id]=1;
+    });
+  });
+  return db;
+}
 function createSecretVault(codec){
   var cache = Object.create(null);    /* field -> {plain, stored} */
   var locked = Object.create(null);   /* field -> ciphertext that won't open */
   function decryptDb(db){
+    dedupeSecretRecordIds(db);
     var out = {decrypted:0, locked:0, plaintext:0};
     secretFields(db).forEach(function(f){
       var v = f.obj[f.key];
@@ -8545,6 +8572,7 @@ function createSecretVault(codec){
      records, not the database. */
   function encryptedCopy(db){
     if(!db || typeof db!=="object") return db;
+    dedupeSecretRecordIds(db);
     var copy = Object.assign({}, db);
     function records(list){
       return Array.isArray(list) ? list.map(function(x){
@@ -8615,6 +8643,18 @@ function createSecretVault(codec){
   return {get available(){ return !!codec; }, decryptDb:decryptDb, encryptedCopy:encryptedCopy,
           retryLocked:retryLocked,
           hasLocked:function(){ return Object.keys(locked).length>0; },
+          lockedCount:function(){ return Object.keys(locked).length; },
+          lockedEntries:function(){ return Object.keys(locked).map(function(id){
+            return {id:id, stored:locked[id].stored, bind:locked[id].bind}; }); },
+          adoptLocked:function(entries){
+            (entries||[]).forEach(function(e){
+              if(e && e.id && e.stored && !locked[e.id])
+                locked[e.id]={stored:e.stored, bind:e.bind}; }); },
+          snapshot:function(){ return {locked:JSON.parse(JSON.stringify(locked)),
+            cache:JSON.parse(JSON.stringify(cache))}; },
+          restore:function(snap){ if(!snap) return;
+            locked=snap.locked||Object.create(null);
+            cache=snap.cache||Object.create(null); },
           isLocked:function(id){ return !!locked[id]; },
           forgetLocked:function(){ locked = Object.create(null); },
           setCodec:function(next){ codec = next; }};
@@ -9414,11 +9454,11 @@ function validateBackup(obj){
 function sameConnAddress(a, b){
   var x = normalizeBaseUrl(a && a.baseUrl, a && a.provider);
   var y = normalizeBaseUrl(b && b.baseUrl, b && b.provider);
-  return !!x && x.toLowerCase()===y.toLowerCase();
+  return !!x && secretBind("conn",x)===secretBind("conn",y);
 }
 function samePluginAddress(a, b){
   var x = normalizePluginUrl(a && a.url), y = normalizePluginUrl(b && b.url);
-  return !!x && x.toLowerCase()===y.toLowerCase();
+  return !!x && secretBind("plugin",x)===secretBind("plugin",y);
 }
 function carryOverKeys(current, incoming){
   var conns = {}, plugs = {};
@@ -10338,7 +10378,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.56";
+var VERSION = "0.99.57";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -10566,7 +10606,7 @@ function noteSecrets(found){
 function openBackupSecrets(obj, ownSafetyCopy){
   if(obj && obj.data && typeof obj.data==="object")
     obj.refusedSecrets =
-      openImportedSecrets(obj.data, DB, secretCodec, !!ownSafetyCopy);
+      openImportedSecrets(obj.data, DB, secretCodec, !!ownSafetyCopy, secretVault);
   return obj;
 }
 var mediaCache = {};
@@ -13278,16 +13318,13 @@ async function generate(c, opts){
        !(msg.sources && msg.sources.length)){
       var unverified = {content:msg.content, reasoning:msg.reasoning, r:r};
       setStatus("Verifying with the web…", "searching");
-      var redo = await attempt({withOptional:withOptional, noImages:noImages,
+      var redo = await attemptDroppingOptional({withOptional:withOptional, noImages:noImages,
         tools:null, preserve:false, extra:[{role:"user", content:
           "[Prizora: you just answered that without calling web_search, "+
           "so the answer was thrown away. Today is "+todayText()+" and "+
           "your training data is older. Call web_search NOW for \""+query+
           "\" before writing anything else, then answer from the results. "+
           "Do not mention this note or the thrown-away answer.]"}]});
-      if((redo.status===400 || redo.status===422) &&
-         withOptional && redo.hadOptional && !redo.roundText)
-        droppedOptional = true;
       if(redo.cancelled || stopRequested || redo.status<200 ||
          redo.status>=300 || redo.sseError || !msg.content){
         msg.content = unverified.content; msg.reasoning = unverified.reasoning;
@@ -15414,6 +15451,10 @@ async function exportBackup(share){
   var summary = counts.chats+" chats, "+counts.photos+" photos, "+
     (counts.files ? counts.files+" attached file"+(counts.files===1?"":"s")+", " : "")+
     counts.connections+" connections"+(includeKeys ? ", keys included" : ", no keys")+
+    (includeKeys && secretVault.lockedCount && secretVault.lockedCount() ?
+      " ("+secretVault.lockedCount()+" locked key"+
+      (secretVault.lockedCount()===1?"":"s")+
+      " could not be unlocked and NOT included — paste again after importing)" : "")+
     " · "+fmtSize(text.length)+
     (backup.missingPhotos ? " · "+backup.missingPhotos+" photo file(s) were already missing and could not be included" : "")+
     (backup.missingFiles ? " · "+backup.missingFiles+" attached file(s) were already missing and could not be included" : "")+
@@ -15626,6 +15667,7 @@ function applyImportInner(backup, mode, ownSafetyCopy){
   if(!safetySnapshot())
     return "Prizora couldn't take a complete safety copy of what's on the phone first (a condense archive may be unreadable, or storage is full), so the import was stopped. Nothing was changed.";
   var previousDB = DB;
+  var vaultSnap = secretVault.snapshot ? secretVault.snapshot() : null;
   var created = [];   /* paths this import brought into being */
   function noteCreated(path){
     if(storageBackend && storageMode==="native" &&
@@ -15633,6 +15675,7 @@ function applyImportInner(backup, mode, ownSafetyCopy){
   }
   function rollback(message){
     DB = previousDB;
+    if(secretVault.restore) secretVault.restore(vaultSnap);
     storageCache = {hashes:{}}; mediaCache = {}; attachmentTextCache = {};
     created.forEach(function(path){
       storageBackend.del(path); storageBackend.del(path+".bak");
@@ -19732,8 +19775,9 @@ document.addEventListener("click", function(e){
     case "toggle-fastvoice": s.voice.fastVoice=!(s.voice.fastVoice!==false); save(); renderSettings(); break;
     /* storage & backup (0.5.0) */
     case "forget-locked-keys":
-      secretVault.forgetLocked(); save();
-      toast("Locked key forgotten. Paste a key again where you saved it.");
+      secretVault.forgetLocked();
+      if(save()) toast("Locked key forgotten. Paste a key again where you saved it.");
+      else toast("Could not save — the locked key may still be on the phone. Free some space and try again.");
       renderSettings(); break;
     case "storage-retry":
       if(save()) toast("Saved — everything is on the phone again");

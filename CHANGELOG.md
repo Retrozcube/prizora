@@ -1,5 +1,18 @@
 # Prizora changelog
 
+## 0.99.57 (versionCode 116)
+Search audit round 13: locked-secret identity. Duplicate
+connection/plugin ids are deduped before any secret is read, so
+two locked keys can no longer cross over or eat each other.
+Imported locked ciphertext is adopted into the live vault and
+counted in the preview instead of dying with a throwaway vault;
+a failed import rollback restores the vault, so locked keys
+survive it. Address matching keeps path case (/Alice is not
+/alice) for key carry-over. Export summary warns when locked
+keys could not be included; forgetting locked keys only claims
+success when the save lands. The verify redo now gets its clean
+retry without optional fields. 3,322 checks.
+
 ## 0.99.56 (versionCode 115)
 Search audit round 12: remaining items. The empty-reply retry
 gets its one clean retry without optional fields, and a verify

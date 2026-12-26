@@ -5367,8 +5367,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="115"/.test(manifest) && /versionName="0\.99\.56"/.test(manifest),
-     "0.99.56, versionCode 115");
+  ok(/versionCode="116"/.test(manifest) && /versionName="0\.99\.57"/.test(manifest),
+     "0.99.57, versionCode 116");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -12862,6 +12862,58 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      P.secretBind("conn","https://example.com/Alice/v1") !==
      P.secretBind("conn","https://example.com/alice/v1"),
      "round12: secret bind keeps path case, folds host case");
+
+
+  /* round 13: locked-secret identity */
+  {
+    const nc13=require("crypto");
+    const mk13=(key=nc13.randomBytes(32))=>({
+      encrypt(v){ const iv=nc13.randomBytes(12);
+        const c=nc13.createCipheriv("aes-256-gcm",key,iv);
+        c.setAAD(Buffer.from("prizora-secret-v1"));
+        const body=Buffer.concat([c.update(v,"utf8"),c.final(),c.getAuthTag()]);
+        return P.SECRET_PREFIX+iv.toString("base64")+"."+body.toString("base64"); },
+      decrypt(v){ try{ if(!P.isEncryptedSecret(v)) return null;
+        const [a,b]=v.slice(P.SECRET_PREFIX.length).split(".");
+        const body=Buffer.from(b,"base64");
+        const d=nc13.createDecipheriv("aes-256-gcm",key,Buffer.from(a,"base64"));
+        d.setAAD(Buffer.from("prizora-secret-v1")); d.setAuthTag(body.slice(-16));
+        return Buffer.concat([d.update(body.slice(0,-16)),d.final()]).toString("utf8");
+      }catch(e){ return null; } }});
+    const codec13=mk13(), wrong13=mk13();
+    const encA=codec13.encrypt("sk-alpha"), encB=codec13.encrypt("sk-beta");
+    const dup={connections:[
+      {id:"c1",baseUrl:"https://a.example/v1",apiKey:encA},
+      {id:"c1",baseUrl:"https://a.example/v1",apiKey:encB}],plugins:[],settings:{}};
+    const v13=P.createSecretVault(wrong13);
+    v13.decryptDb(dup);
+    ok(dup.connections[0].id!==dup.connections[1].id &&
+       v13.lockedCount()===2,
+       "round13: duplicate ids deduped before decrypt, both locked kept");
+    const saved13=v13.encryptedCopy(dup);
+    eq([saved13.connections[0].apiKey,saved13.connections[1].apiKey],
+       [encA,encB],
+       "round13: each duplicate keeps its own ciphertext, no cross-over");
+    /* import adopts undecryptable ciphertext into live vault */
+    const live13=P.createSecretVault(wrong13);
+    const imp13={connections:[{id:"c9",baseUrl:"https://a.example/v1",apiKey:encA}],
+      plugins:[],settings:{}};
+    const refused13=P.openImportedSecrets(imp13,{connections:[],plugins:[],settings:{}},
+      wrong13,true,live13);
+    ok(refused13===1 && live13.lockedCount()===1 &&
+       live13.encryptedCopy(imp13).connections[0].apiKey===encA,
+       "round13: import locked key adopted, counted, preserved on save");
+    /* snapshot/restore survives a subset encryptedCopy (rollback) */
+    const snap13=live13.snapshot();
+    live13.encryptedCopy({connections:[],plugins:[],settings:{}});
+    eq(live13.lockedCount(),0,"round13: subset copy prunes (setup)");
+    live13.restore(snap13);
+    eq(live13.lockedCount(),1,"round13: vault restore brings locked key back");
+    ok(html.includes("locked key") && html.includes("NOT included") &&
+       html.includes("attemptDroppingOptional({withOptional:withOptional, noImages:noImages,") &&
+       html.includes('secretBind("conn",x)===secretBind("conn",y)'),
+       "round13: export warning, verify redo retry, path-case address wired");
+  }
 
 
 clearInterval(watchdog);
