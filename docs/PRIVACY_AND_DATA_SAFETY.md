@@ -3,8 +3,9 @@
 Audit batch 22, 2026-12-25, against Prizora 0.99.36;
 re-checked in the batch 25 final sweep against 0.99.39
 (no endpoint or permission changed in between), and
-re-checked again in batch 27 against 0.99.41 (the batch 26
-performance work changed no permission and no endpoint;
+re-checked again in batch 27 against 0.99.41 and in
+batch 28 against 0.99.42 (neither changed a permission
+or an endpoint;
 every host named in the code is in the inventory below).
 This is the working draft a Play listing (or any store) would need, written
 from the code, plus the inventory it was written from so the next

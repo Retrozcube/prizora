@@ -1412,6 +1412,20 @@ public class AssistantDialogTest {
         ok(hugeText.length() <= 10000 && !hugeInfo.dropped.isEmpty()
                 && hugeText.contains("Do not cite a source number beyond"),
                 "batch4: tail drop named, kept/dropped reported");
+        // Batch 28: a tiny remaining budget gets the whole
+        // budget-full note, never a mid-word fragment, and an
+        // explicit 0 is no room rather than the full block.
+        AssistantSearch.ContextInfo tinyInfo =
+                new AssistantSearch.ContextInfo();
+        String tinyText = AssistantSearch.contextText(
+                "q", capped, "Searched", 5, tinyInfo);
+        String zeroText = AssistantSearch.contextText(
+                "q", capped, "Searched", 0, null);
+        ok(tinyText.endsWith("from this search.]")
+                && tinyText.equals(zeroText)
+                && tinyInfo.kept.isEmpty()
+                && AssistantSearch.cleanText("hello", 0).isEmpty(),
+                "batch28: tiny search budget gets the whole note");
         ok(AssistantSearch.verifyInstruction("service-tool")
                         .contains("not provided by the")
                 && AssistantSearch.verifyInstruction("unsloth")

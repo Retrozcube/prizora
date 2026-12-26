@@ -1,5 +1,38 @@
 # Prizora changelog
 
+## 0.99.42 (versionCode 101)
+Deep-audit batch 28: mutation-style spot checks and
+boundary values for every cap and limit. Six mutants were
+run against the suite on a copy -- per-domain cap 6->7,
+pinned-scroll <=72 -> <72, update-check >=day -> >day and
+relevance score<0.1 -> <=0.1 were killed at once, but
+context-limit <=10M -> <10M and speech-restart errors>=5
+-> >5 survived the whole suite; their exact boundaries
+are now pinned, and both mutants die against the new
+checks. Probing caps at cap-1/cap/cap+1 across the page
+and the Java cores found four real edges, all fixed:
+adding a saved model past the 2,000-entry or 500-char
+bounds that load enforces reported success, then the
+model silently vanished on the next load (the manual-add
+toast now says plainly when it cannot save);
+cleanSourceText with a max of exactly 0 returned 600
+chars instead of none; a tiny remaining search-context
+budget sliced the budget-full note mid-word and sent the
+fragment as the tool answer, in both the app and the
+assistant dialog -- the whole note is the minimum honest
+answer, and an explicit budget of 0 now means no room
+rather than the full block; and an attachment claiming
+fewer chars than its kept text made the token meter lie
+about a document that then went out whole. Everything
+else probed -- chat/list windows, swipe and camera
+thresholds, source and per-domain caps, clause/tool/
+toolset caps, migration and backup count caps, staged
+photo/file caps, LRU eviction, formatting edges, compact
+thresholds, SSE recovery -- was already exact and is now
+pinned by tests so an off-by-one cannot ship quietly.
+3144 checks. Same signing key, additive data only. Not
+yet verified on a phone.
+
 ## 0.99.41 (versionCode 100)
 Deep-audit batch 27: final verification pass. The full suite
 ran twice at 0.99.40 (3107 checks both times; only a reminted

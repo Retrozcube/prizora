@@ -1,6 +1,7 @@
 # Play Store readiness — gaps list (audit batch 16, 2026-12-25;
 re-checked batch 25 against 0.99.39 and again in batch 27
-against 0.99.41, every gap below still stands)
+against 0.99.41 and in batch 28 against 0.99.42,
+every gap below still stands)
 
 Report only: nothing here has been submitted, and Prizora is still
 sideload-only with in-app updates from GitHub Releases. This is the

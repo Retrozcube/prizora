@@ -683,7 +683,10 @@ final class AssistantSearch {
             info.kept.clear(); info.dropped.clear(); info.omitted = 0;
         }
         if (results == null || results.isEmpty()) return "";
-        int cap = budget > 0 ? Math.min(budget, CONTEXT_MAX) : CONTEXT_MAX;
+        // An explicit budget of 0 is no room, not the default
+        // (batch 28, as in the app); the no-budget overload
+        // above passes CONTEXT_MAX itself.
+        int cap = Math.min(budget, CONTEXT_MAX);
         java.util.List<Source> usable = new ArrayList<Source>();
         java.util.List<Integer> nums = new ArrayList<Integer>();
         int omitted = 0;
@@ -736,10 +739,12 @@ final class AssistantSearch {
             }
         }
         if (text.length() > cap) {
-            String note = "[Web search results were left out: this reply's "
+            // The plain note, whole (batch 28, as in the app):
+            // slicing it to a tiny remaining budget sent the
+            // model a mid-word fragment as the tool answer.
+            text = "[Web search results were left out: this reply's "
                     + "search-context budget is full. Do not cite sources "
                     + "from this search.]";
-            text = note.length() > cap ? note.substring(0, cap) : note;
             kept.clear(); keptNums.clear();
         }
         if (info != null) {

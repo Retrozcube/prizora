@@ -1463,6 +1463,10 @@ function addSavedModel(conn, id){
   conn.savedModels=normalizeSavedModels(conn.savedModels);
   conn.modelsCurated=true;                 /* adding starts the user's list */
   if(savedModelOf(conn,id)) return false;
+  /* The same bounds normalizeSavedModels enforces on load
+     (batch 28): adding past them used to report success, then
+     the model silently vanished on the next load. */
+  if(id.length>500 || conn.savedModels.length>=2000) return false;
   conn.savedModels.push({id:id}); return true;
 }
 function removeSavedModel(conn, id){
@@ -4334,7 +4338,11 @@ function cleanSourceText(x, max){
     .replace(/&nbsp;/gi," ").replace(/&amp;/gi,"&").replace(/&lt;/gi,"<")
     .replace(/&gt;/gi,">").replace(/&quot;/gi,'"').replace(/&#0?39;|&apos;/gi,"'")
     .replace(/\[\s*Prizora\s*:/gi,"[web page:")
-    .replace(/\s+/g," ").trim().slice(0,max||600);
+    /* A max of exactly 0 means no room, not the default
+       (batch 28): the single-source shrink below passes its
+       remaining room, and 0 used to hand back 600 chars. */
+    .replace(/\s+/g," ").trim()
+    .slice(0, max==null ? 600 : Math.max(0, max));
 }
 function registrableDomain(host){
   var parts=String(host||"").toLowerCase().split(".").filter(Boolean);
@@ -4740,7 +4748,10 @@ var SEARCH_CONTEXT_TOTAL_MAX = 20000; /* every search block in one reply */
 function searchContextText(query, results, label, startAt, budget, info){
   if(info){ info.kept=[]; info.dropped=[]; info.omitted=0; }
   if(!results || !results.length) return "";
-  budget = budget>0 ? Math.min(budget, SEARCH_CONTEXT_MAX) : SEARCH_CONTEXT_MAX;
+  /* An explicit budget of 0 is no room, not the default
+     (batch 28); only an omitted budget means the full block. */
+  budget = budget==null || !isFinite(+budget) ? SEARCH_CONTEXT_MAX
+    : Math.min(+budget, SEARCH_CONTEXT_MAX);
   var base = startAt||0;
   var usable=[], omitted=0;
   results.forEach(function(r,i){
@@ -4806,10 +4817,13 @@ function searchContextText(query, results, label, startAt, budget, info){
     }
   }
   if(text.length>budget){
-    /* Budget smaller than the header itself: a plain short note,
-       never a sliced URL. */
-    text=("[Web search results were left out: this reply's search-context "+
-      "budget is full. Do not cite sources from this search.]").slice(0,budget);
+    /* Budget smaller than the header itself: the plain note,
+       whole (batch 28). Slicing it to a tiny remaining budget
+       sent the model a mid-word fragment ("[Web ") as the tool
+       answer; the note is the minimum honest answer, and the
+       caller's budget-full branch already exceeds by as much. */
+    text="[Web search results were left out: this reply's search-context "+
+      "budget is full. Do not cite sources from this search.]";
     kept=[];
   }
   if(info){
@@ -9074,6 +9088,11 @@ function normalizeAttachment(f){
     ? f.stored : null;
   var text = typeof f.text==="string" ? f.text.slice(0,2000000) : null;
   var chars = Math.max(0, Math.round(+f.chars || (text ? text.length : 0)));
+  /* The kept text is part of the file, so the file cannot be
+     shorter than it (batch 28): an imported chars of 0 beside
+     real text made the meter claim ~40 tokens for a document
+     that then went out whole. */
+  if(text && chars<text.length) chars = text.length;
   var out = {
     name:String(f.name||"Attached file").replace(/[\u0000-\u001F\u007F]/g,"").slice(0,120),
     kind:ATTACHMENT_KINDS[f.kind] ? f.kind : "text",
@@ -9559,7 +9578,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.41";
+var VERSION = "0.99.42";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -19319,8 +19338,10 @@ document.addEventListener("click", function(e){
       var mt6=manageTarget(), mf=el("mgr-manual"), mv=mf?mf.value.trim():"";
       if(!mt6) break;
       if(!mv){ toast("Type the model name first"); break; }
-      addSavedModel(mt6,mv); modelMgr.manual=""; if(mf) mf.value=""; persistManage(); renderModelManage();
-      toast("Added to your models"); break; }
+      var added6=addSavedModel(mt6,mv); modelMgr.manual=""; if(mf) mf.value=""; persistManage(); renderModelManage();
+      toast(added6 ? "Added to your models"
+        : mv.length>500 ? "That model name is too long to save"
+        : "Your model list is full — remove one first"); break; }
     case "rename-model":
       overlay={kind:"modelRename", model:t.getAttribute("data-model")}; renderOverlay(); break;
     case "save-model-name": {

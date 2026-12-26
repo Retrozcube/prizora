@@ -4976,8 +4976,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="100"/.test(manifest) && /versionName="0\.99\.41"/.test(manifest),
-     "0.99.41, versionCode 100");
+  ok(/versionCode="101"/.test(manifest) && /versionName="0\.99\.42"/.test(manifest),
+     "0.99.42, versionCode 101");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -12081,6 +12081,221 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      read27("README.md").includes(
        "https://github.com/Retrozcube/prizora/releases/latest"),
      "batch27: README Android floor and download link match");
+}
+
+/* Batch 28: mutation-style spot checks and boundary values
+   for every cap/limit. Six mutants were run against the
+   suite on a copy: per-domain 6->7, pinned <=72 -> <72,
+   auto-check >=day -> >day and relevance score<0.1 -> <=0.1
+   were killed at once; context-limit <=10M -> <10M and
+   speech-restart errors>=5 -> >5 SURVIVED, so their exact
+   boundaries are pinned first below. Probing every cap at
+   cap-1/cap/cap+1 found four real edges, all fixed: adding
+   a saved model past the 2000/500-char load bounds reported
+   success then vanished on reload; cleanSourceText(x, 0)
+   returned 600 chars; a tiny remaining search budget sliced
+   the budget-full note mid-word (JS and Java); and an
+   attachment claiming fewer chars than its kept text made
+   the meter lie. The rest of the block pins the boundaries
+   that were already right, so a future off-by-one mutant
+   dies here instead of shipping. */
+{
+  eq([P.contextLimitFromModel({context_length:1023}),
+      P.contextLimitFromModel({context_length:1024}),
+      P.contextLimitFromModel({context_length:10000000}),
+      P.contextLimitFromModel({context_length:10000001})],
+     [null, 1024, 10000000, null],
+     "batch28: context limit floor and ceiling are exact");
+  eq([P.speechRestartDelay("fault",4), P.speechRestartDelay("fault",5),
+      P.speechRestartDelay("fault",6), P.speechRestartDelay("silence",99),
+      P.speechRestartDelay("busy",99)],
+     [1180, 2500, 2500, 350, 900],
+     "batch28: speech restart backoff caps at five faults");
+  {
+    const conn28 = {savedModels:Array.from({length:2000},
+      (_,i)=>({id:"m"+i}))};
+    eq([P.addSavedModel(conn28,"one-more"), conn28.savedModels.length,
+        P.addSavedModel({savedModels:[]},"x".repeat(500)),
+        P.addSavedModel({savedModels:[]},"y".repeat(501))],
+       [false, 2000, true, false],
+       "batch28: saved-model add refuses past the load bounds");
+  }
+  eq([P.cleanSourceText("hello world",0), P.cleanSourceText("hello",-1),
+      P.cleanSourceText("x".repeat(700)).length,
+      P.cleanSourceText("x".repeat(700),600).length],
+     ["", "", 600, 600],
+     "batch28: cleanSourceText zero max means no room");
+  {
+    const src28 = [{title:"T",url:"https://a.example/1",
+                    snippet:"x".repeat(600)}];
+    const info28 = {};
+    const tiny28 = P.searchContextText("q",src28,"web",0,5,info28);
+    const zero28 = P.searchContextText("q",src28,"web",0,0,{});
+    ok(/budget is full\. Do not cite sources from this search\.\]/.test(tiny28)
+       && tiny28 === zero28 && info28.kept.length===0
+       && info28.dropped.length===1,
+       "batch28: tiny search budget gets the whole note, never a fragment");
+    ok(P.searchContextText("q",src28,"web").length>500,
+       "batch28: omitted search budget still means the full block");
+  }
+  eq(P.normalizeAttachment({name:"a.txt",kind:"text",chars:0,
+       text:"x".repeat(5000)}).chars, 5000,
+     "batch28: attachment chars never below its kept text");
+  /* Windows, paging, scroll and swipe thresholds. */
+  eq([P.chatWindowStart(60), P.chatWindowStart(61),
+      P.chatWindowStart(120), P.chatWindowEarlier(120),
+      P.chatWindowEarlier(121), P.chatWindowEarlier(180)],
+     [0, 1, 60, 0, 1, 60],
+     "batch28: chat window boundaries at 60/120");
+  eq([P.listWindow(120,undefined,120).shown,
+      P.listWindow(121,undefined,120).shown,
+      P.listWindow(121,121,120).shown,
+      P.listWindow(100,30,60).shown],
+     [120, 120, 121, 60],
+     "batch28: list window page boundaries");
+  eq([72,73,120,121].map(d=>[P.nextPinnedToBottom(true,d),
+       P.nextPinnedToBottom(false,d)]),
+     [[true,true],[true,false],[true,false],[false,false]],
+     "batch28: pinned hysteresis at 72 and 120");
+  eq([P.chatSwipeThreshold(0), P.chatSwipeThreshold(1000),
+      P.chatSwipeDeletes(71,300), P.chatSwipeDeletes(72,300),
+      P.chatSwipeDeletes(109,300), P.chatSwipeDeletes(110,300)],
+     [72, 110, false, false, true, true],
+     "batch28: swipe threshold floor, ceiling and delete edge");
+  /* Search caps: sources, per-domain, relevance scores. */
+  eq(P.parseSearchResults("searxng",{results:Array.from({length:30},
+       (_,i)=>({title:"alpha beta "+i,
+                url:"https://d"+i+".example/x",
+                content:"alpha beta"}))},"alpha beta").length, 20,
+     "batch28: search sources cap at exactly 20");
+  eq(P.parseSearchResults("searxng",{results:Array.from({length:20},
+       (_,i)=>({title:"alpha beta "+i,
+                url:"https://same.example/"+i,
+                content:"alpha beta"}))},"alpha beta").length, 6,
+     "batch28: per-domain cap at exactly 6");
+  eq([0.09,0.1,0.49,0.5].map(s=>P.filterRelevantSources(
+       [{title:"zzz",url:"https://a.example/1",snippet:"zzz",score:s}],
+       "alpha beta gamma","tavily").length),
+     [0,0,0,1],
+     "batch28: tavily score floor and confident-keep edges");
+  eq(P.searchQueryFrom("word ".repeat(100)).length<=240, true,
+     "batch28: search query capped at 240");
+  /* Clause, tool and toolset caps. */
+  {
+    const c28 = P.extractClause("x".repeat(600),{final:true});
+    eq([c28.clause.length, c28.rest.length], [280,320],
+       "batch28: spoken clause caps at exactly 280");
+  }
+  eq([P.truncateToolText("x".repeat(8000),8000).length,
+      P.truncateToolText("x".repeat(8001),8000).startsWith(
+        "x".repeat(8000))],
+     [8000, true],
+     "batch28: tool text at cap untouched, past it marked");
+  {
+    const tools28 = n=>Array.from({length:n},(_,i)=>({name:"t"+i,
+      description:"d",inputSchema:{type:"object",properties:{}}}));
+    const t128 = P.buildToolset([{id:"p",name:"P",tools:tools28(128)}]);
+    const t129 = P.buildToolset([{id:"p",name:"P",tools:tools28(129)}]);
+    eq([t128.tools.length,t128.dropped,t129.tools.length,t129.dropped],
+       [128,0,128,1],
+       "batch28: toolset provider ceiling at exactly 128");
+  }
+  /* Storage caps through migration. */
+  {
+    const d28 = P.migrateDB({
+      assistants:Array.from({length:501},(_,i)=>({id:"a"+i,name:"A"+i})),
+      plugins:Array.from({length:501},(_,i)=>({id:"p"+i,name:"P"+i,
+        url:"https://x.example/mcp"})),
+      memories:Array.from({length:250},(_,i)=>({id:"m"+i,
+        text:"fact "+i+" "+"x".repeat(500)})),
+      chats:[{id:"c",messages:Array.from({length:50001},
+        ()=>({role:"user",content:"hi"}))}]});
+    eq([d28.assistants.length, d28.plugins.length,
+        d28.memories.length<=200,
+        d28.memories.reduce((a,m)=>a+m.text.length,0)<=100000,
+        d28.chats[0].messages.length],
+       [500,500,true,true,50000],
+       "batch28: migrate caps assistants/plugins/memories/messages");
+  }
+  eq(P.normalizeStaged({photos:Array(5).fill(
+       "data:image/png;base64,AA"),
+     files:Array.from({length:9},(_,i)=>({name:"f"+i+".txt",
+       text:"hi"}))}).photos.length, 3,
+     "batch28: staged photos cap at exactly 3");
+  eq(P.normalizeStaged({files:Array.from({length:9},(_,i)=>
+       ({name:"f"+i+".txt",text:"hi"}))}).files.length, 5,
+     "batch28: staged files cap at exactly 5");
+  eq([P.validateBackup({format:P.BACKUP_FORMAT,version:1,data:{
+        chats:Array.from({length:20000},(_,i)=>({id:"c"+i,messages:[]})),
+        connections:[],settings:{}}}).ok,
+      P.validateBackup({format:P.BACKUP_FORMAT,version:1,data:{
+        chats:Array.from({length:20001},(_,i)=>({id:"c"+i,messages:[]})),
+        connections:[],settings:{}}}).ok],
+     [true,false],
+     "batch28: backup chat count boundary at 20000");
+  /* LRU, camera, formatting and misc exact edges. */
+  {
+    const lru28 = P.createLruCache(3,100);
+    lru28.set("a",{v:1},100);
+    const atCap = [lru28.size(),lru28.chars()];
+    lru28.set("b",{v:2},1);
+    eq([atCap[0],atCap[1],lru28.size(),lru28.chars(),
+        !!lru28.get("a")],
+       [1,100,1,1,false],
+       "batch28: LRU char cap exact, one over evicts");
+  }
+  eq([P.clampCameraZoom(0.99),P.clampCameraZoom(1),
+      P.clampCameraZoom(5),P.clampCameraZoom(5.01),
+      P.cameraSnapshotSize({w:1024,h:512}).width,
+      P.cameraSnapshotSize({w:2048,h:512}).width],
+     [1,1,5,5,1024,1024],
+     "batch28: camera zoom and snapshot caps exact");
+  {
+    const tap28 = {x:100,y:100,t:1000};
+    eq([P.isCameraTap(tap28,100,100,1600),
+        P.isCameraTap(tap28,100,100,1601),
+        P.isCameraDoubleTap(tap28,100,100,1399),
+        P.isCameraDoubleTap(tap28,100,100,1400)],
+       [true,false,true,false],
+       "batch28: camera tap and double-tap time edges");
+  }
+  eq([P.fmtBytes(1023),P.fmtBytes(1024),P.fmtBytes(1048575),
+      P.fmtTokens(999),P.fmtTokens(1000),
+      P.updateProgress(101,0,0).percent,
+      P.updateProgress(-1,150,100).percent],
+     ["1023 B","1 KB","1 MB","999","1k",100,100],
+     "batch28: byte/token/progress formatting edges");
+  {
+    const now28 = 1000000000000;
+    eq([P.shouldAutoCheckUpdates({lastCheck:now28-86400000+1},now28),
+        P.shouldAutoCheckUpdates({lastCheck:now28-86400000},now28),
+        P.compareVersions("0.99.41","0.99.42"),
+        P.compareVersions("1.0","1.0.0")],
+       [false,true,-1,0],
+       "batch28: update-check day and version compare edges");
+  }
+  eq([P.compactBackoffMs(1),P.compactBackoffMs(2),
+      P.compactBackoffMs(4),P.compactBackoffMs(99),
+      P.shouldAutoCompact({enabled:true,tokens:7499,limit:10000,
+        pct:75,messageCount:10,olderCount:5,olderTokens:5000,now:1}),
+      P.shouldAutoCompact({enabled:true,tokens:7500,limit:10000,
+        pct:75,messageCount:10,olderCount:5,olderTokens:5000,now:1})],
+     [600000,1800000,21600000,21600000,false,true],
+     "batch28: compact backoff ceiling and threshold edge");
+  {
+    const p28 = P.createSSEParser();
+    p28.push("x".repeat(1000001));
+    const ev28 = p28.push(
+      'data: {"choices":[{"delta":{"content":"hi"}}]}\n');
+    ok(ev28.length===1 && ev28[0].content==="hi",
+       "batch28: SSE parser recovers after a hostile endless line");
+  }
+  eq([P.messageTokens({content:"hi",
+        images:Array(3).fill("data:image/png;base64,AA")}),
+      P.messageTokens({content:"hi",
+        images:Array(20).fill("data:image/png;base64,AA")})],
+     [3005,3005],
+     "batch28: only three photos ever counted per turn");
 }
 
 clearInterval(watchdog);
