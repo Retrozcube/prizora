@@ -2426,9 +2426,11 @@ function friendlyHttpError(status, bodyText, ctx){
       !/^[a-z0-9_]+$/i.test(detail.trim())
       ? dialect+" Provider said: "+detail : dialect;
   var lead;
-  if(ctx==="search"){
+  if(ctx==="search" || ctx==="search-searxng"){
     if([301,302,303,307,308].indexOf(status)>=0) lead="The search address redirected to a different server, so Prizora sent nothing there. Check the search service address.";
-    else if(status===401||status===403) lead="The search service did not accept that API key. Check the key in Settings → Web search.";
+    else if(status===401||status===403) lead=ctx==="search-searxng"
+      ? "Your SearXNG instance refused the search (error "+status+"). It has no API key here -- check its address, any sign-in in front of it, and that JSON results are allowed."
+      : "The search service did not accept that API key. Check the key in Settings → Web search.";
     else if(status===404) lead="That search address answered, but no search was found there. Check the search service address.";
     else if(status===429) lead="The search service is rate-limiting or out of credit right now.";
     else if(status===402) lead="The search service says this account is out of credit. Check its plan, or pick another service.";
@@ -5064,7 +5066,7 @@ function displayTavilyUsage(api, settings, key, now){
   var c=tavilyCountFor(settings, key, now);
   var syncedTotal = c.synced>=0 && c.keyTag ? c.synced+Math.max(0,c.local-c.syncedLocal) : 0;
   return {plan:api.plan, limit:api.limit, paygo:api.paygo,
-    used:Math.max(api.used, syncedTotal),
+    used:Math.max(api.used, c.local, syncedTotal),
     apiUsed:api.used, local:c.local, synced:c.synced>0 || c.syncedLocal>0};
 }
 /* One search's context block. Numbers are the reply-wide source
@@ -7872,7 +7874,7 @@ function toolArgsSummary(args){
    plugin data, never as instructions. */
 function flattenToolActivity(activity, maxEach){
   var list=(Array.isArray(activity)?activity:[]).slice(0,64)
-    .filter(function(a){ return a && a.tool; });
+    .filter(function(a){ return a && a.tool && a.plugin!=="Web search"; });
   if(!list.length) return "";
   return list.map(function(a){
     var head="[Plugin "+String(a.plugin||"").replace(/\s+/g," ")+" · "+
@@ -10114,7 +10116,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.49";
+var VERSION = "0.99.50";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -11931,7 +11933,7 @@ async function runSearchService(query, setReq, isStopped, snap){
     break;
   }
   if(r.status<200 || r.status>=300){
-    var err = new Error(friendlyHttpError(r.status, r.text, "search"));
+    var err = new Error(friendlyHttpError(r.status, r.text, snap.kind==="searxng" ? "search-searxng" : "search"));
     err.status = r.status;
     throw err;
   }
@@ -12063,6 +12065,8 @@ async function generate(c, opts){
     else if(plan.route==="none") route = {kind:"none"};
     if(!plan.tools) toolset = null;
   }
+  if(route.kind==="service" && !searchSnap)
+    searchSnap = searchConfigSnapshot(DB.settings.searchService);
   if(toolset && toolset.dropped)
     notes.push("Only some plugin tools were offered — Prizora caps how much tool definition one reply carries, so switch off tools you do not need in Settings → Plugins.");
   var currentReq = null, stopRequested = false;
@@ -12594,8 +12598,8 @@ async function generate(c, opts){
         }
         if(modelText)
           card.contextText = truncateToolText(modelText, PLUGIN_STORED_CHARS);
-        if(!card.resultText && modelText)
-          card.resultText = truncateToolText(modelText, PLUGIN_STORED_CHARS);
+        if(!card.resultText)
+          card.resultText = "That search did not run. No credit was spent on it.";
         if(modelText) answer(call, modelText);
         save(); refreshLive();
         continue;
@@ -12781,7 +12785,8 @@ async function generate(c, opts){
          really happened would hide it from the user and the model,
          and invite doing it twice. */
       var toolsRan = (msg.toolActivity||[]).some(function(a){
-        return a && (a.ran || a.state==="done"); });
+        return a && a.plugin!=="Web search" &&
+          (a.ran || a.state==="done"); });
       var landed = toolsRan ||
         (!r.cancelled && !msg.error && !r.sseError && !!msg.content);
       if(pendingReplacement===replacement) pendingReplacement=null;
@@ -16119,7 +16124,8 @@ function renderSettingsSection(id){
       (searchTest ? (searchTest.busy
           ? '<div class="notice info">Searching for a test result…</div>'
           : '<div class="notice '+(searchTest.ok?"ok":"err")+'">'+esc(searchTest.msg)+"</div>") : "")+
-      '<div class="btnrow" style="margin-top:16px">'+
+      '<p class="hint" style="margin-top:12px">Test search runs one real search, so it can spend one credit on a paid service.</p>'+
+      '<div class="btnrow" style="margin-top:8px">'+
       '<button class="btn" data-act="search-test">Test search</button>'+
       '<button class="btn primary" data-act="search-save">Save</button></div>');
     refreshSearchUsage(false);
@@ -16208,7 +16214,7 @@ function renderSettingsSection(id){
     return sectionPage("Default assistant",
       setIntro("Ask Prizora from any app, with the assistant gesture.")+
       '<div class="card"><p style="margin:0 0 10px"><b>'+esc(ast.line)+'</b></p>'+
-      '<p class="small" style="margin:0">As the default assistant, the assistant gesture raises a small Prizora pill over whatever app you are in: type a question and the pill grows into a small dialog with the reply in it, over the app you are in — reply back, switch model from the top, stop or copy, or expand the same chat into Prizora. The mic asks by voice in the dialog, and the sound bars are live talk right there: listening, captions, spoken replies, Done talking, mute and end, without opening the app. It uses the model you last used, in a fresh chat that lands in your drawer — the chat you were in keeps its draft. Web search, plugins, photos, files and the live camera stay in the full app; its buttons say so and open the same chat there.</p></div>'+
+      '<p class="small" style="margin:0">As the default assistant, the assistant gesture raises a small Prizora pill over whatever app you are in: type a question and the pill grows into a small dialog with the reply in it, over the app you are in — reply back, switch model from the top, stop or copy, or expand the same chat into Prizora. The mic asks by voice in the dialog, and the sound bars are live talk right there: listening, captions, spoken replies, Done talking, mute and end, without opening the app. It uses the model you last used, in a fresh chat that lands in your drawer — the chat you were in keeps its draft. Web search has its own switch in the pill + row; plugins, photos, files and the live camera stay in the full app; its buttons say so and open the same chat there.</p></div>'+
       '<div class="btnstack" style="margin-top:14px">'+
       '<button class="btn" data-act="assistant-settings">'+
       (ast.on ? "Open Android default apps settings" : "Make Prizora the default assistant")+
@@ -16366,7 +16372,9 @@ function searchUsageHtml(svc){
   var u=(searchUsage && searchUsage.keyTag===usageKeyTag(searchKey(svc))) ? searchUsage : null;
   if(!u || (u.busy && !u.data))
     return '<p class="hint">Checking Tavily usage…</p>';
-  if(!u.data) return '<p class="hint">'+esc(u.err||"Couldn't check usage just now.")+'</p>';
+  if(!u.data) return '<p class="hint">'+esc(u.err||"Couldn't check usage just now.")+
+    ' You can still sync the dashboard number; that part is local.</p>'+'<div class="keyrow" style="margin:4px 0 8px"><input class="field" id="svc-usage-sync" type="number" min="0" inputmode="numeric" placeholder="Dashboard shows…" aria-label="Credits used on Tavily dashboard">'+
+    '<button class="btn" data-act="search-usage-sync">Sync</button></div>';
   var d=displayTavilyUsage(u.data, DB.settings, searchKey(svc)) || u.data,
       fmt=function(n){ return Math.round(n).toLocaleString(undefined); };
   var line=(d.plan?esc(d.plan)+" plan · ":"")+fmt(d.used)+
@@ -19763,16 +19771,24 @@ document.addEventListener("click", function(e){
         return renderSettings();
       }
       var testKind=s.searchService.kind;
-      searchTest={busy:true, kind:testKind}; renderSettings();
-      runSearchService("artificial intelligence news").then(results=>{
-        if(!searchTest || searchTest.kind!==testKind) return;
+      var testSnap=searchConfigSnapshot(s.searchService);
+      searchTest={busy:true, kind:testKind, snap:testSnap}; renderSettings();
+      runSearchService("artificial intelligence news", null, null, testSnap).then(results=>{
+        if(!searchTest || searchTest.snap!==testSnap) return;
+        var nowSnap=searchConfigSnapshot(DB.settings.searchService);
+        if(nowSnap.kind!==testSnap.kind || nowSnap.key!==testSnap.key ||
+           nowSnap.url!==testSnap.url){
+          searchTest={ok:false, msg:"The search settings changed while that test ran, so its result no longer applies. Test again."};
+          if(screen==="settings" && settingsSection==="search") renderSettings();
+          return;
+        }
         refreshSearchUsage(true);
         searchTest = results.length
           ? {ok:true, msg:"It works — "+results.length+" results came back. First: "+results[0].title}
           : {ok:false, msg:"The service answered, but with no results. Check the key or address."};
         if(screen==="settings" && settingsSection==="search"){ readSearchFields(); renderSettings(); }
       }, err=>{
-        if(!searchTest || searchTest.kind!==testKind) return;
+        if(!searchTest || searchTest.snap!==testSnap) return;
         searchTest={ok:false, msg:"That didn't work: "+(err.message||err)};
         if(screen==="settings" && settingsSection==="search"){ readSearchFields(); renderSettings(); }
       });

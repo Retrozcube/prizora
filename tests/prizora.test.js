@@ -5315,8 +5315,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="108"/.test(manifest) && /versionName="0\.99\.49"/.test(manifest),
-     "0.99.49, versionCode 108");
+  ok(/versionCode="109"/.test(manifest) && /versionName="0\.99\.50"/.test(manifest),
+     "0.99.50, versionCode 109");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -12667,6 +12667,18 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      [3005,3005],
      "batch28: only three photos ever counted per turn");
 }
+
+  /* round 6: search UX/settings */
+  ok(P.flattenToolActivity([{plugin:"Web search",tool:"Tavily",state:"done",resultText:"OLD SNIPPET"}])==="",
+     "round6: extra-search snippets are not replayed on later turns");
+  ok(/SearXNG instance refused/.test(P.friendlyHttpError(403,"","search-searxng")) &&
+     !/did not accept that API key/.test(P.friendlyHttpError(403,"","search-searxng")),
+     "round6: SearXNG 403 does not blame an API key");
+  ok(html.includes('a.plugin!=="Web search"') &&
+     html.includes("Test search runs one real search") &&
+     html.includes("search settings changed while that test ran") &&
+     html.includes("Web search has its own switch in the pill"),
+     "round6: regenerate guard, test-search binding, pill copy");
 
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);

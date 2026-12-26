@@ -1,5 +1,19 @@
 # Prizora changelog
 
+## 0.99.50 (versionCode 109)
+Search audit round 6: search UX and settings. A read-only extra
+web search no longer counts as a landed plugin write, so a
+failed regenerate or edit restores the old chat as promised.
+Extra searches now work in Auto with Unsloth, plugins and your
+own search service together (the config snapshot is taken after
+that reroute, not before). Old extra-search snippets are no
+longer replayed into later turns. Blocked searches show a plain
+"did not run" instead of model instructions. Test search says
+it can spend a credit and its result is bound to the key/address
+it tested. SearXNG refusals no longer blame an API key it does
+not have, and the assistant settings copy admits the pill has
+its own web-search switch.
+
 ## 0.99.49 (versionCode 108)
 Search audit round 5, chat and assistant pill. The pill now
 actually trims its sources to the ones the answer cited (the
