@@ -884,7 +884,53 @@ function escapeHtml(s){
   return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;")
     .replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 }
-function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,9);}
+/* Ids must stay unique even when the clock is frozen, set
+   backwards, or the random source repeats (batch 24 chaos): a
+   repeated chat id overwrites another chat's file, and a repeated
+   request id resolves the wrong reply. A per-session counter
+   guarantees distinct ids in this session whatever the clock and
+   random do; the clock and random parts keep ids from different
+   sessions and phones apart. */
+var uidCounter = Math.floor(Math.random()*1679616);
+function uid(){
+  uidCounter = (uidCounter+1) % 60466176;   /* 36^5 */
+  var when = Math.abs(Math.floor(+Date.now())||0).toString(36);
+  var rand = Math.random().toString(36).slice(2,7);
+  while(rand.length<5) rand += "0";
+  var seq = uidCounter.toString(36);
+  while(seq.length<5) seq = "0"+seq;
+  return when+rand+seq;
+}
+/* Elapsed time is monotonic, never wall-clock (batch 24): the
+   phone clock jumping (travel, a manual set, a bad sync) must not
+   fire the voice watchdog mid-sentence, inflate a waiting hint to
+   hours, or turn tokens/sec into fiction. performance.now where
+   the page has it; Date.now only as the fallback. */
+function monoNow(){
+  try{
+    if(typeof performance!=="undefined" && performance &&
+       typeof performance.now==="function") return performance.now();
+  }catch(e){}
+  return Date.now();
+}
+/* UTF-8 byte length without encoding the whole string: what a
+   written file's size must be, so a partial write that still
+   claims success is caught by its size (batch 24). Lone
+   surrogates count as the 3-byte replacement the encoder writes. */
+function utf8ByteLength(text){
+  var str=String(text==null?"":text), bytes=0;
+  for(var i=0;i<str.length;i++){
+    var c=str.charCodeAt(i);
+    if(c<0x80) bytes+=1;
+    else if(c<0x800) bytes+=2;
+    else if(c>=0xD800 && c<=0xDBFF && i+1<str.length){
+      var d=str.charCodeAt(i+1);
+      if(d>=0xDC00 && d<=0xDFFF){ bytes+=4; i++; }
+      else bytes+=3;
+    } else bytes+=3;
+  }
+  return bytes;
+}
 /* Downgrade/upgrade fidelity (batch 17): a field a newer Prizora
    added to a record this version whitelists (assistant, plugin,
    tool, snapshot, saved model, attachment) rides through this
@@ -2934,7 +2980,8 @@ function migrateDB(d){
          source links stay http(s), whatever a backup claims
          (audit 0.99.4 -- stored XSS via stats/sources). */
       if(m.stats && typeof m.stats==="object"){
-        m.stats.rate = (typeof m.stats.rate==="number" && isFinite(m.stats.rate))
+        m.stats.rate = (typeof m.stats.rate==="number" && isFinite(m.stats.rate) &&
+            m.stats.rate>0 && m.stats.rate<=20000)
           ? m.stats.rate : null;
         m.stats.tokens = (typeof m.stats.tokens==="number" && isFinite(m.stats.tokens))
           ? m.stats.tokens : null;
@@ -4504,13 +4551,22 @@ function usageKeyTag(key){ /* fingerprint only, never the key itself */
   return key.length+":"+h;
 }
 function tavilyMonth(now){
-  var d=new Date(now||Date.now());
+  var d=new Date(now==null ? Date.now() : now);
+  /* An unreadable clock is not a new month (batch 24): falling
+     back to the real now keeps the count instead of resetting
+     the synced dashboard total over a NaN. */
+  if(isNaN(d.getTime())) d=new Date();
   return d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2);
 }
 function normalizeTavilyCount(c){
   if(!c || typeof c!=="object") c={};
   function n(v){ v=Math.floor(+v); return isFinite(v)&&v>0?v:0; }
-  return {keyTag:String(c.keyTag||""), month:String(c.month||""),
+  var month=String(c.month||"");
+  /* A stored month must be a real one (batch 24): "2026-13" used
+     to index as January 2027 and could keep a stale count alive
+     a month too long; "2026-00" indexed as the December before. */
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) month="";
+  return {keyTag:String(c.keyTag||""), month:month,
     local:n(c.local), synced:n(c.synced), syncedLocal:n(c.syncedLocal)};
 }
 /* The count only ever describes one key in one month; a new month or
@@ -5956,8 +6012,13 @@ function computeTokPerSec(o){
   if(!isFinite(tokens) || tokens<0) tokens = 0;
   if(!tokens) tokens = estimateTokens((o.content||"")+(o.reasoning||""));
   if(tokens<8) return null;
+  /* A clock jump or an absurd usage count must not store a rate
+     no model has (batch 24): the same ceiling the server-reported
+     rate already had. Past it, no rate is shown at all. */
+  var rate=tokens/secs;
+  if(!isFinite(rate) || rate>20000) return null;
   /* Even with reported tokens the clock is ours (network included). */
-  return {rate:Math.round(tokens/secs*10)/10, exact:false, tokens:tokens, seconds:Math.round(secs*10)/10};
+  return {rate:Math.round(rate*10)/10, exact:false, tokens:tokens, seconds:Math.round(secs*10)/10};
 }
 /* Can this model probably see pictures, from its name alone
    (batch 18)? A warning heuristic, never a gate: a reported
@@ -7769,7 +7830,12 @@ function scrubPlaintextBak(backend, path, currentText, backupShape){
     var bak = backend.read(path+".bak");
     if(bak==null || !storedTextHasPlaintext(bak, backupShape)) return true;
     backend.del(path+".bak");
-    return !!backend.write(path, currentText);
+    /* Verified, not believed (batch 24): a partial write that
+       still claims success would leave a truncated primary with
+       the plaintext .bak already deleted. Only an exact readback
+       counts as clean. */
+    return !!backend.write(path, currentText) &&
+      backend.read(path)===currentText;
   }catch(e){ return false; }
 }
 /* One stored copy -- the pre-0.5.0 blob, the pre-import safety copy
@@ -8051,7 +8117,15 @@ function extractMedia(backend, db){
           backend.readB64("media/"+name)===p.b64))
         return MEDIA_REF+name;      /* already stored */
       if(size>=0) name = hashText(p.b64)+"-"+p.bytes+"-"+uid()+"."+p.ext;
-      if(backend.writeB64("media/"+name, p.b64)){ written++; return MEDIA_REF+name; }
+      /* Read back before the data URL is dropped (batch 24, the
+         archive discipline): a partial photo write that claims
+         success used to replace the only copy with a reference
+         to a truncated file. */
+      if(backend.writeB64("media/"+name, p.b64) &&
+         backend.size("media/"+name)===p.bytes &&
+         (!backend.readB64 || backend.readB64("media/"+name)===p.b64)){
+        written++; return MEDIA_REF+name;
+      }
       failed++; return u;
     });
   }
@@ -8103,7 +8177,7 @@ function writeDbFiles(backend, db, cache, opts){
     }
     cache.texts[path]=text;
     cache.textChars = (cache.textChars||0) + text.length;
-    cache.sizes[path]=backend.size(path);
+    cache.sizes[path]=utf8ByteLength(text);
     while(cache.textChars > CACHE_TEXT_MAX){
       var oldest = Object.keys(cache.texts)[0];
       if(oldest===undefined || oldest===path) break;
@@ -8123,7 +8197,26 @@ function writeDbFiles(backend, db, cache, opts){
     if(cache.texts[path]===text && cache.sizes[path]>=0 &&
        backend.size(path)===cache.sizes[path]) return true;
     if(!backend.write(path, text)) return false;
-    cachePut(path, text); return true;
+    /* A write that claims success but landed short (batch 24):
+       the old code recorded the truncated size as the expected
+       size, so every later save saw text-and-size "unchanged"
+       and never rewrote the hole, while reporting success. The
+       size on disk must be the size of the text; anything else
+       is a failed save, uncached, so Retry really rewrites. A
+       size that cannot be read at all (-1) is not proof of a
+       hole -- the write is believed but not cached, so the next
+       save writes again rather than trusting it. */
+    var landed = backend.size(path);
+    if(landed>=0 && landed!==utf8ByteLength(text)) return false;
+    if(landed>=0) cachePut(path, text);
+    else {
+      if(cache.texts[path]!==undefined){
+        cache.textChars=(cache.textChars||0)-cache.texts[path].length;
+        delete cache.texts[path];
+      }
+      delete cache.sizes[path];
+    }
+    return true;
   }
   if(only){
     if(!only.length) return {ok:true, mediaWritten:0};
@@ -8158,9 +8251,14 @@ function writeDbFiles(backend, db, cache, opts){
   var keepUnnamed = {};
   if(Array.isArray(opts.preserveUnnamed))
     opts.preserveUnnamed.forEach(function(n){ keepUnnamed[n]=1; });
+  var deleteFailed = false;
   if(opts.preserveUnnamed!==true) (backend.list("chats")||[]).forEach(function(name){
     if(/\.json$/.test(name) && !expected[name] && !keepUnnamed[name]){
       backend.del("chats/"+name); backend.del("chats/"+name+".bak");
+      /* A delete that did not delete (batch 24) resurrects the
+         chat as an orphan on next load; say the save failed so
+         Retry sweeps again instead of claiming success. */
+      if(backend.size("chats/"+name)>=0) deleteFailed = true;
       delete cache.hashes["chats/"+name];
       if(cache.texts && cache.texts["chats/"+name]!==undefined){
         cache.textChars=(cache.textChars||0)-cache.texts["chats/"+name].length;
@@ -8168,6 +8266,7 @@ function writeDbFiles(backend, db, cache, opts){
       if(cache.sizes) delete cache.sizes["chats/"+name];
     }
   });
+  if(deleteFailed) return {ok:false, stage:"delete"};
   return {ok:true, mediaWritten:media.written};
 }
 function readJsonWithBak(backend, path, validate){
@@ -8225,10 +8324,9 @@ function preserveRecoveryCore(backend, text){
   try{
     var kept = backend.read("recovery/core-corrupt.json");
     if(kept===text) return true;
-    if(kept==null)
-      return !!backend.write("recovery/core-corrupt.json", text);
-    return !!backend.write(
-      "recovery/core-corrupt-"+hashText(text).slice(0,12)+".json", text);
+    var target = kept==null ? "recovery/core-corrupt.json"
+      : "recovery/core-corrupt-"+hashText(text).slice(0,12)+".json";
+    return !!backend.write(target, text) && backend.read(target)===text;
   }catch(e){ return false; }
 }
 /* null when there is no file storage yet; {error} when core exists
@@ -9253,7 +9351,7 @@ if(typeof module!=="undefined" && module.exports){
     shouldAutoCompact:shouldAutoCompact,memoryBlock:memoryBlock,buildSystemPrompt:buildSystemPrompt,nowText:nowText,defangPrizoraMarker:defangPrizoraMarker,
     PDF_INSTRUCTION:PDF_INSTRUCTION,FILE_INSTRUCTION:FILE_INSTRUCTION,wantsPdf:wantsPdf,wantsExport:wantsExport,
     ACTION_INSTRUCTION:ACTION_INSTRUCTION,parseAppActions:parseAppActions,stripAppActions:stripAppActions,
-    validateAppAction:validateAppAction,appActionTitle:appActionTitle,appActionDetail:appActionDetail,
+    validateAppAction:validateAppAction,parseActionWhen:parseActionWhen,appActionTitle:appActionTitle,appActionDetail:appActionDetail,
     PHONE_ACCESS:PHONE_ACCESS,phoneAccessKinds:phoneAccessKinds,phoneAccessOn:phoneAccessOn,phoneQuestionText:phoneQuestionText,phoneNegated:phoneNegated,
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
@@ -9347,6 +9445,7 @@ if(typeof module!=="undefined" && module.exports){
     cameraErrorNote:cameraErrorNote,
     cameraSnapshotSize:cameraSnapshotSize, CAMERA_SNAPSHOT_MAX:CAMERA_SNAPSHOT_MAX,
     MEDIA_REF:MEDIA_REF, hashText:hashText, canonicalJson:canonicalJson,
+    uid:uid, monoNow:monoNow, utf8ByteLength:utf8ByteLength,
     preserveUnknownFields:preserveUnknownFields,
     scrubFutureSecrets:scrubFutureSecrets,
     saneTimestamp:saneTimestamp, STORAGE_SCHEMA:STORAGE_SCHEMA,
@@ -9432,7 +9531,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.37";
+var VERSION = "0.99.38";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -9588,8 +9687,13 @@ function syncSecureWindow(){
   if(headersNode && headersNode.value &&
      headersNode.offsetParent !== null) revealed = true;
   if(revealed!==secureWindowOn){
-    secureWindowOn = revealed;
-    nativeCall("setSecureWindow", revealed);
+    /* Only believed once the shell acks (batch 24): marking it
+       on after a failed call left a revealed key screenshot-able
+       while this side thought it protected, and nothing retried
+       until the reveal state changed again. Unacked, the state
+       stays mismatched so the next sync tries again. */
+    if(nativeCall("setSecureWindow", revealed)===true)
+      secureWindowOn = revealed;
   }
 }
 function initSecrets(){
@@ -9713,7 +9817,7 @@ function load(){
       /* Belt and braces: the native deny list agrees that a
          recovered core shares nothing until switched on again. */
       PHONE_ACCESS.forEach(function(x){
-        if(nativeHas("phoneOff")) nativeCall("phoneOff", x.id); });
+        phoneOffNative(x.id); });
     }
     noteSecrets(got.secrets);
     return migrateDB(got.db);
@@ -9818,8 +9922,14 @@ function save(opts){
             ? storageHealth.preserveChatFiles : false)});
     if(storageMode==="native" && storageBackend)
       ok = writeDbFiles(storageBackend, DB, storageCache, opts).ok;
-    else { localStorage.setItem(LS_KEY,
-             JSON.stringify(secretVault.encryptedCopy(DB))); ok = true; }
+    else {
+      var localText = JSON.stringify(secretVault.encryptedCopy(DB));
+      localStorage.setItem(LS_KEY, localText);
+      /* Believed only on readback (batch 24): a partial or
+         silently dropped local write must raise the same banner
+         a full disk does, not report a save that is not there. */
+      ok = localStorage.getItem(LS_KEY)===localText;
+    }
     if(ok){ setStorageError(null); return true; }
     setStorageError(storageMode==="native"
       ? "Prizora couldn't save — the phone's storage may be full. Your newest changes are only in memory until a save works."
@@ -9872,8 +9982,12 @@ function encryptOtherStoredCopies(){
       var text = storageBackend.read(pair[0]);
       var enc = encryptStoredCopy(text, secretCodec, pair[1]);
       if(enc){
-        if(storageBackend.write(pair[0], enc))
+        if(storageBackend.write(pair[0], enc) &&
+           storageBackend.read(pair[0])===enc)
           scrubPlaintextBak(storageBackend, pair[0], enc, pair[1]);
+        else if(text) storageBackend.write(pair[0], text);
+          /* partial encrypt-write: put the original back rather
+             than leave a truncated safety copy (batch 24) */
       } else if(text && !storedTextHasPlaintext(text, pair[1]))
         scrubPlaintextBak(storageBackend, pair[0], text, pair[1]);
     }catch(e){}
@@ -9997,6 +10111,29 @@ function nativeCall(m){
   try{ return window.PrizoraNative[m].apply(window.PrizoraNative, [].slice.call(arguments,1)); }
   catch(e){ return undefined; }
 }
+/* Bridge acks (batch 24 chaos): a void bridge call that throws
+   looks exactly like one that worked, so every call whose failure
+   would strand state -- a file guard, a picker queue, a pending
+   permission, a speaking clause -- now returns true only when
+   the shell accepted it, and the caller rolls back on anything
+   else. The download ack (batch 4) was the first; this is the
+   rest of the bridge held to the same rule. */
+/* The native deny list is the privacy boundary for the pill, so
+   recording "off" is retried before it is believed failed; a
+   random bridge failure must not leave a kind shareable after
+   the user switched it off. */
+function phoneOffNative(kind){
+  if(!nativeHas("phoneOff")) return false;
+  for(var i=0;i<3;i++)
+    if(nativeCall("phoneOff", kind)===true) return true;
+  return false;
+}
+function phoneOnNative(kind){
+  if(!nativeHas("phoneOn")) return false;
+  for(var i=0;i<3;i++)
+    if(nativeCall("phoneOn", kind)===true) return true;
+  return false;
+}
 /* Phone access (0.11.14, fixed 0.11.15): these two must live in
    this closure -- DB and the native bridge are private to it. */
 /* Ask the phone for this question's context. Native re-checks
@@ -10017,7 +10154,7 @@ function screenBindingFor(chat, msg, ai, action){
   var key=(chat&&chat.id)+"|"+(msg&&msg.id)+"|"+ai;
   var held=screenBindings[key];
   if(held && held.expiresAt>Date.now()) return held;
-  if(held && held.none && Date.now()-held.at<5000) return null;
+  if(held && held.none && monoNow()-held.at<5000) return null;
   try{
     var got=JSON.parse(nativeCall("screenActionBind",
       JSON.stringify(action))||"null");
@@ -10026,7 +10163,7 @@ function screenBindingFor(chat, msg, ai, action){
       return got;
     }
   }catch(e){}
-  screenBindingPut(key, {none:true, at:Date.now(), expiresAt:0});
+  screenBindingPut(key, {none:true, at:monoNow(), expiresAt:0});
   return null;
 }
 function phoneContextFor(text){
@@ -10061,16 +10198,16 @@ function reconcilePhoneAccess(){
         /* On only once the yes is saved (audit 0.99.16); a
            failed save fails closed into the native deny list. */
         if(save()){
-          if(nativeHas("phoneOn")) nativeCall("phoneOn", k);
+          phoneOnNative(k);
           turnedOn=true;
         } else {
           DB.settings.phoneAccess[k]=false;
-          if(nativeHas("phoneOff")) nativeCall("phoneOff", k);
+          phoneOffNative(k);
         }
       }
     } else if(DB.settings.phoneAccess[k]===true && st[k]!==true && !phonePending[k]){
       DB.settings.phoneAccess[k]=false;
-      if(nativeHas("phoneOff")) nativeCall("phoneOff", k);
+      phoneOffNative(k);
       save();
     }
   });
@@ -10110,6 +10247,15 @@ function claimFileWaiter(waiter, exportId){
   fileWaiter = mine;
   return true;
 }
+/* The shell never accepted the file operation (batch 24): no
+   terminal event is coming, so release the one-at-a-time guard
+   now and tell the waiter, instead of every later export being
+   refused as "still making the last file" for the session. */
+function failFileWaiter(message){
+  var w = fileWaiter;
+  fileWaiter = null; fileBusy = false;
+  if(w) w("error", {message:message});
+}
 function b64ToText(b64){
   if(!b64) return "";
   var bin = atob(b64), bytes = new Uint8Array(bin.length);
@@ -10132,16 +10278,16 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
         if(p.granted){
           DB.settings.phoneAccess[p.kind] = true;
           if(save()){
-            if(nativeHas("phoneOn")) nativeCall("phoneOn", p.kind);
+            phoneOnNative(p.kind);
             toast("On -- only shared when you ask about it");
           } else {
             DB.settings.phoneAccess[p.kind] = false;
-            if(nativeHas("phoneOff")) nativeCall("phoneOff", p.kind);
+            phoneOffNative(p.kind);
             toast("That could not be saved, so it stays off");
           }
         } else {
           DB.settings.phoneAccess[p.kind] = false;
-          if(nativeHas("phoneOff")) nativeCall("phoneOff", p.kind);
+          phoneOffNative(p.kind);
           save();
           toast("Not granted, so it stays off");
         }
@@ -10168,7 +10314,7 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
   } else if(channel==="tts"){
     if(type==="voices"){
       ttsState.ready = !!p.ready; ttsState.voices = Array.isArray(p.voices)?p.voices:[];
-      if(!p.ready) ttsState.failedAt = Date.now();
+      if(!p.ready) ttsState.failedAt = monoNow();
       if(screen==="settings" && settingsSection==="voice") renderSettings();
     }
     if(voiceTest && p.id===voiceTest.id) handleVoiceTestEvent(type, p);
@@ -10256,7 +10402,14 @@ function ensurePermission(name){
        stacking a second one. Native serializes across names. */
     if(!permissionAsking[name]){
       permissionAsking[name]=true;
-      nativeCall("requestPermission", name);
+      /* Unacked, no dialog is coming (batch 24): clear the
+         asking flag and answer now, instead of every later ask
+         joining a dialog that never opened and timing out. */
+      if(nativeCall("requestPermission", name)!==true){
+        delete permissionAsking[name];
+        finish(!!nativeCall("hasPermission", name));
+        return;
+      }
     }
     setTimeout(()=>finish(!!nativeCall("hasPermission", name)), 25000);
   });
@@ -10266,9 +10419,14 @@ function initTTS(){
   /* A failed engine is retried, at most once a minute, instead
      of never again for the life of the page (audit 0.99.13). */
   if(ttsState.asked && !(ttsState.failedAt
-      && Date.now()-ttsState.failedAt>60000)) return;
+      && monoNow()-ttsState.failedAt>60000)) return;
   ttsState.asked = true; ttsState.failedAt = 0;
-  nativeCall("ttsInit");
+  if(nativeCall("ttsInit")!==true){
+    /* No voices event is coming (batch 24): count it as a failed
+       engine so the once-a-minute retry can happen, instead of
+       "asked" stranding voice for the session. */
+    ttsState.failedAt = monoNow();
+  }
 }
 /* One clause, whichever voice is chosen (0.11.1). Returns "server",
    "phone" or false, so a call knows exactly what it is waiting on
@@ -10291,16 +10449,20 @@ function speakText(id, text, opts){
     } else {
     var cfg = voiceServerConfig(v);
     if(cfg){
-      nativeCall("voiceServerSpeak", id, text, JSON.stringify(cfg));
-      return "server";
+      if(nativeCall("voiceServerSpeak", id, text,
+                    JSON.stringify(cfg))===true)
+        return "server";
+      if(opts.server) return false;
+      /* Unacked server clause: the phone voice below takes it,
+         exactly as if the server had errored (batch 24). */
     }
     if(opts.server) return false;
     }
   }
   initTTS();
   if(!nativeHas("ttsSpeak")) return false;
-  nativeCall("ttsSpeak", id, text, +v.rate||1, v.name||"");
-  return "phone";
+  return nativeCall("ttsSpeak", id, text, +v.rate||1, v.name||"")===true
+    ? "phone" : false;
 }
 function handleVoiceTestEvent(type, p){
   if(type==="start"){
@@ -10439,7 +10601,10 @@ function saveTextFileUi(filename, mime, text, onDone){
       if(onDone) onDone("busy", {});
       return false;
     }
-    nativeCall("saveTextFile", filename, mime, text);
+    if(nativeCall("saveTextFile", filename, mime, text)!==true){
+      failFileWaiter("That file could not be saved.");
+      return false;
+    }
     return true;
   }
   /* Desktop fallback: a normal download. */
@@ -10450,7 +10615,8 @@ function saveTextFileUi(filename, mime, text, onDone){
   return true;
 }
 function shareOrCopy(title, text){
-  if(nativeHas("shareText")){ nativeCall("shareText", title, text); return; }
+  if(nativeHas("shareText") &&
+     nativeCall("shareText", title, text)===true) return;
   copyText(text, ()=>toast("Copied — sharing needs the Android app"));
 }
 /* A reply as a file (PDF 0.11.9, Word + spreadsheet 0.11.12):
@@ -10498,8 +10664,9 @@ function exportUi(kind, action, c, m){
        or the preview closing already said it. */
   }, exportId)) return;
   if(action!=="share") toast("Making your "+meta.label+"\u2026");
-  nativeCall("exportFile", kind, action, pdfTitleHint(c),
-             stripAppActions(m.content), exportId);
+  if(nativeCall("exportFile", kind, action, pdfTitleHint(c),
+                stripAppActions(m.content), exportId)!==true)
+    failFileWaiter("That "+meta.label+" could not be made.");
 }
 
 /* ---------------- HTTP: native bridge, else fetch ---------------- */
@@ -10611,14 +10778,18 @@ function httpRequest(opts){
       if(!pending[id].cancelReason) pending[id].cancelReason=cancelReason; }
     if(window.PrizoraNative && window.PrizoraNative.cancel){
       try{ window.PrizoraNative.cancel(id); }catch(e){}
-      setTimeout(function(){
-        var p=pending[id]; if(p){ delete pending[id];
-          var why=p.cancelReason||cancelReason||"stop";
-          p.resolve({status:p.status, text:p.text, headers:p.headers||{},
-                     cancelled:why==="stop", timedOut:/timeout/.test(why),
-                     cancelReason:why, tooLarge:!!p.tooLarge}); }
-      }, 600);
     }
+    /* The settle fallback is armed whether or not the shell has
+       a cancel (batch 24): a bridge with request but no cancel
+       used to leave a stopped reply pending until its timeout,
+       if it had one. */
+    if(pending[id]) setTimeout(function(){
+      var p=pending[id]; if(p){ delete pending[id];
+        var why=p.cancelReason||cancelReason||"stop";
+        p.resolve({status:p.status, text:p.text, headers:p.headers||{},
+                   cancelled:why==="stop", timedOut:/timeout/.test(why),
+                   cancelReason:why, tooLarge:!!p.tooLarge}); }
+    }, 600);
     if(controller) controller.abort();
   }};
   if(pending[id]) pending[id].onTooLarge = ()=>req.cancel("too-large");
@@ -11303,15 +11474,15 @@ async function generate(c, opts){
   var waitLocal = ["unsloth","llamacpp","ollama","custom"]
     .indexOf(detectProvider(conn,c.model))>=0;
   var waitTimer = setInterval(function(){
-    if(!waitSince || stream!==myStream) return;
-    var hint = waitingHint(Date.now()-waitSince, waitLocal);
+    if(waitSince==null || stream!==myStream) return;
+    var hint = waitingHint(monoNow()-waitSince, waitLocal);
     if(!hint) return;
     waitHintShown = true;
     stream.statusText = hint;
     if(opts.onWait) opts.onWait(hint);
     if(!opts.voice) refreshLive();
   }, 1000);
-  function startWaiting(){ waitSince = Date.now(); }
+  function startWaiting(){ waitSince = monoNow(); }
   function stopWaiting(){
     waitSince = null;
     if(waitHintShown){ waitHintShown = false;
@@ -11479,7 +11650,7 @@ async function generate(c, opts){
       events.forEach(ev=>{
         if(ev.type==="delta"){
           sawDelta=true; stopWaiting();
-          if(!firstAt) firstAt=Date.now();
+          if(firstAt==null) firstAt=monoNow();
           if(ev.reasoning && (msg.reasoning||"").length<REASONING_MAX)
             msg.reasoning = (msg.reasoning||"")+ev.reasoning.slice(0, REASONING_MAX-(msg.reasoning||"").length);
           if(ev.content){
@@ -11492,7 +11663,7 @@ async function generate(c, opts){
             streamCapped=true;
             if(currentReq) currentReq.cancel("capped");   /* keep what arrived, stop the flood */
           }
-          if(Date.now()-lastStreamSave>1500){ lastStreamSave=Date.now(); save({onlyChatId:c.id}); }
+          if(monoNow()-lastStreamSave>1500){ lastStreamSave=monoNow(); save({onlyChatId:c.id}); }
           if(opts.onDelta) opts.onDelta(msg);
         } else if(ev.type==="finish"){ finishReason=ev.reason;
         } else if(ev.type==="tool"){
@@ -11968,7 +12139,7 @@ async function generate(c, opts){
       /* No tokens/sec on a plugin reply: the clock included tool
          calls and the user's own reading time at the sheet. */
       var stats = computeTokPerSec({content:msg.content, reasoning:msg.reasoning||"",
-        firstAt:r.firstAt, endAt:Date.now(), usage:r.usage, timings:r.timings});
+        firstAt:r.firstAt, endAt:monoNow(), usage:r.usage, timings:r.timings});
       if(stats) msg.stats = stats;
     }
     save();
@@ -12245,7 +12416,7 @@ function condenseContextText(c){
 }
 function busyStatusText(){
   if(!busyTask) return "";
-  var ms = Date.now()-busyTask.startedAt;
+  var ms = monoNow()-busyTask.startedAt;
   var hint = waitingHint(ms, busyTask.local);
   return hint || (Math.floor(ms/1000)+"s");
 }
@@ -12283,7 +12454,7 @@ async function condenseChat(c, o){
   }
   var code = codeToKeep(older);
   var currentReq = null;
-  busyTask = {chatId:c.id, startedAt:Date.now(), auto:!!o.auto,
+  busyTask = {chatId:c.id, startedAt:monoNow(), auto:!!o.auto,
     beforeSend:!!o.beforeSend, cancelled:false,
     local:["unsloth","llamacpp","ollama","custom"]
       .indexOf(detectProvider(conn,c.model))>=0,
@@ -13711,7 +13882,17 @@ function addBrowserFiles(files){
 }
 function pickFilesUi(){
   attachmentTargetChatId = ensureChat().id;
-  if(nativeHas("pickFiles")){ attachmentTargets.push(attachmentTargetChatId); nativeCall("pickFiles"); return; }
+  if(nativeHas("pickFiles")){
+    attachmentTargets.push(attachmentTargetChatId);
+    if(nativeCall("pickFiles")!==true){
+      /* No picker, no terminal event (batch 24): take the queue
+         entry back, or the next pick stages into this chat. */
+      attachmentTargets.pop();
+      attachmentTargetChatId = attachmentTargets[0] || null;
+      toast("The file picker could not open. Try again in a moment.");
+    }
+    return;
+  }
   var input = el("docfiles");
   if(input) input.click();
 }
@@ -13723,7 +13904,15 @@ function pickFilesUi(){
    only for a plain browser. */
 function pickPhotosUi(){
   attachmentTargetChatId = ensureChat().id;
-  if(nativeHas("pickPhotos")){ attachmentTargets.push(attachmentTargetChatId); nativeCall("pickPhotos"); return; }
+  if(nativeHas("pickPhotos")){
+    attachmentTargets.push(attachmentTargetChatId);
+    if(nativeCall("pickPhotos")!==true){
+      attachmentTargets.pop();
+      attachmentTargetChatId = attachmentTargets[0] || null;
+      toast("The photo picker could not open. Try again in a moment.");
+    }
+    return;
+  }
   var input = el("photofiles");
   if(input) input.click();
 }
@@ -13901,7 +14090,7 @@ function startUpdateInstall(){
    download (or the install) the user already asked for. */
 function resumeUpdateAfterSettings(){
   if(!updateUi.resume || !updateUi.needsPermission) return;
-  if(Date.now()-(updateUi.resumeAt||0)>10*60*1000){
+  if(monoNow()-(updateUi.resumeAt||0)>10*60*1000){
     updateUi.resume=false; updateUi.needsPermission=false; refreshUpdateUi(); return;
   }
   if(!nativeCall("canInstallUpdates")){
@@ -14223,7 +14412,8 @@ async function exportBackup(share){
     if(!claimFileWaiter(settled)){
       backupUi.busy=""; renderSettings(); return;
     }
-    nativeCall("shareBackupFile", text);
+    if(nativeCall("shareBackupFile", text)!==true)
+      failFileWaiter("That backup could not be shared. Saving it to a file still works.");
   } else {
     saveTextFileUi(backupFilename(), "application/json", text, settled);
   }
@@ -14287,19 +14477,32 @@ function safetySnapshot(){
   var text = JSON.stringify(backup);
   backup = null;
   if(storageBackend && storageMode==="native"){
-    var ok = storageBackend.write("backups/pre-import.next.json", text);
+    /* Exact readback or no import (batch 24): the safety copy is
+       the undo, and a partial one that claims success is worse
+       than stopping, because the import then proceeds. */
+    var ok = storageBackend.write("backups/pre-import.next.json", text) &&
+      storageBackend.read("backups/pre-import.next.json")===text;
     if(ok) scrubPlaintextBak(storageBackend,
       "backups/pre-import.next.json", text, true);
     return ok;
   }
-  try{ localStorage.setItem("prizora.preimport.next", text); return true; }
-  catch(e){ return false; }
+  try{
+    localStorage.setItem("prizora.preimport.next", text);
+    return localStorage.getItem("prizora.preimport.next")===text;
+  }catch(e){ return false; }
 }
 function promoteSafetySnapshot(){
   if(storageBackend && storageMode==="native"){
     var text = storageBackend.read("backups/pre-import.next.json");
     if(text==null) return false;
-    var ok = storageBackend.write("backups/pre-import.json", text);
+    /* Verified before the staged copy goes (batch 24): deleting
+       the only exact copy after a partial promote would leave
+       the undo truncated. On failure the staged copy stays, and
+       preImportText falls back to it. */
+    var ok = false;
+    for(var attempt=0; attempt<3 && !ok; attempt++)
+      ok = storageBackend.write("backups/pre-import.json", text) &&
+        storageBackend.read("backups/pre-import.json")===text;
     if(ok){
       scrubPlaintextBak(storageBackend, "backups/pre-import.json", text, true);
       storageBackend.del("backups/pre-import.next.json");
@@ -14311,6 +14514,7 @@ function promoteSafetySnapshot(){
     var next = localStorage.getItem("prizora.preimport.next");
     if(next==null) return false;
     localStorage.setItem("prizora.preimport", next);
+    if(localStorage.getItem("prizora.preimport")!==next) return false;
     localStorage.removeItem("prizora.preimport.next");
     return true;
   }catch(e){ return false; }
@@ -14324,9 +14528,25 @@ function dropStagedSnapshot(){
   }
 }
 function preImportText(){
-  if(storageBackend && storageMode==="native")
-    return storageBackend.read("backups/pre-import.json");
-  try{ return localStorage.getItem("prizora.preimport"); }catch(e){ return null; }
+  if(storageBackend && storageMode==="native"){
+    var text = storageBackend.read("backups/pre-import.json");
+    /* A promote that could not verify kept the staged copy
+       (batch 24); it is the same undo, so read it rather than
+       offering a truncated one. Only when the promoted copy is
+       missing or unreadable as JSON -- a staged copy from an
+       import that never ran must not replace a good undo. */
+    var usable = false;
+    try{ usable = !!JSON.parse(text||"null"); }catch(e){}
+    return usable ? text
+      : (storageBackend.read("backups/pre-import.next.json") || text);
+  }
+  try{
+    var local = localStorage.getItem("prizora.preimport");
+    var localUsable = false;
+    try{ localUsable = !!JSON.parse(local||"null"); }catch(e){}
+    return localUsable ? local
+      : (localStorage.getItem("prizora.preimport.next") || local);
+  }catch(e){ return null; }
 }
 /* A renamed import file must still be a name the rest of the app
    accepts (batch 4): base truncated so base + "-" + uid + ext
@@ -14419,7 +14639,9 @@ function applyImportInner(backup, mode, ownSafetyCopy){
       }
       if(storageBackend.size("media/"+target)!==p.bytes){
         noteCreated("media/"+target);
-        if(!storageBackend.writeB64("media/"+target, p.b64))
+        if(!storageBackend.writeB64("media/"+target, p.b64) ||
+           storageBackend.size("media/"+target)!==p.bytes ||
+           storageBackend.readB64("media/"+target)!==p.b64)
           return rollback("A photo from the backup could not be written — the phone's storage may be full. Your chats were not changed.");
       }
     }
@@ -14482,7 +14704,8 @@ function applyImportInner(backup, mode, ownSafetyCopy){
       }
       if(storageBackend.size("attachments/"+ftarget)<0){
         noteCreated("attachments/"+ftarget);
-        if(!storageBackend.write("attachments/"+ftarget, backupFiles[fileNames[j]]))
+        if(!storageBackend.write("attachments/"+ftarget, backupFiles[fileNames[j]]) ||
+           storageBackend.read("attachments/"+ftarget)!==backupFiles[fileNames[j]])
           return rollback("An attached document from the backup could not be written — the phone's storage may be full. Your chats were not changed.");
       }
     }
@@ -14594,8 +14817,8 @@ function applyImportInner(backup, mode, ownSafetyCopy){
   if(DB.settings.phoneAccess)
     Object.keys(DB.settings.phoneAccess).forEach(function(k){
       if(DB.settings.phoneAccess[k]===true){
-        if(nativeHas("phoneOn")) nativeCall("phoneOn", k);
-      } else if(nativeHas("phoneOff")) nativeCall("phoneOff", k);
+        phoneOnNative(k);
+      } else phoneOffNative(k);
     });
   if(storageBackend && storageMode==="native"){
     var keepPaths = {};
@@ -16574,7 +16797,7 @@ function wireChatSwipe(){
       if(!g || e.pointerId!==g.id) return;
       var mine=g; g=null;
       if(!mine.locked) return;
-      chatSwipeSuppressClickUntil=Date.now()+450;
+      chatSwipeSuppressClickUntil=monoNow()+450;
       var first=mine.points[0], last=mine.points[mine.points.length-1];
       var velocity=last.t>first.t ? (last.x-first.x)/(last.t-first.t) : 0;
       if(cancelled || !chatSwipeDeletes(mine.dx, mine.width, velocity))
@@ -17504,7 +17727,15 @@ function startListening(){
   if(!(L.pendingDone && L.pendingDone.queued)) L.donePressed=false;
   else L.pendingDone.session=L.session;
   speechHandler=liveSpeechEvent;
-  nativeCall("speechStart", L.session);
+  if(nativeCall("speechStart", L.session)!==true){
+    /* No recognizer and no error event coming (batch 24): say
+       so through the ordinary error path, with its backoff,
+       instead of "Listening" for ever. */
+    liveSpeechEvent("error", {session:L.session, code:5,
+      restartable:true,
+      message:"Speech recognition could not start."});
+    return;
+  }
   updateLive();
 }
 function restartListening(delay){
@@ -17571,8 +17802,8 @@ function liveSpeechEvent(type, p){
     if(/^The speech recognizer keeps/.test(L.note||"")) L.note="";
     scheduleLiveUpdate();
   } else if(type==="level"){
-    if(Date.now()-(L._rmsAt||0)<50) return;   /* meter, not a repaint storm */
-    L._rmsAt=Date.now();
+    if(monoNow()-(L._rmsAt||0)<50) return;   /* meter, not a repaint storm */
+    L._rmsAt=monoNow();
     var orb=el("orb");
     if(orb){
       var n=Math.max(0, Math.min(1, ((+p.rms||0)+2)/12));
@@ -17662,7 +17893,7 @@ async function handleLiveTurn(text){
   var streamer=createSpeechStreamer(clause=>queueClause(clause, turn));
   ttsHandler=(type,p)=>{
     if(!L || turn!==L.turnId) return;
-    L.ttsLastEvent=Date.now();
+    L.ttsLastEvent=monoNow();
     if(type==="error" && p.server && L.ttsPending.has(p.id) &&
        !L.voiceFallback){
       /* The voice server failed mid-call (0.11.1). The reply is not
@@ -17685,7 +17916,7 @@ async function handleLiveTurn(text){
           if(L.ttsChars) delete L.ttsChars[w.id];
         }
       });
-      L.ttsLastEvent=Date.now();
+      L.ttsLastEvent=monoNow();
       updateLive(); maybeFinishTurn(turn);
       return;
     }
@@ -17757,7 +17988,7 @@ function queueClause(clause, turn){
   (L.ttsTexts = L.ttsTexts||{})[id]=String(clause);
   (L.ttsOrder = L.ttsOrder||[]).push(id);
   L.ttsServerIds = L.ttsServerIds||new Set();
-  L.ttsLastEvent=Date.now();
+  L.ttsLastEvent=monoNow();
   L.state=callTransition(L.state,{type:"clause"});
   /* Asked for the moment it streams: the native queue fetches this
      sentence while the last one is still playing. */
@@ -17782,7 +18013,7 @@ function scheduleTtsWatchdog(turn){
     var longest=0;
     Object.keys(call.ttsChars||{}).forEach(function(k){
       longest=Math.max(longest, call.ttsChars[k]||0); });
-    if(Date.now()-(call.ttsLastEvent||0) <
+    if(monoNow()-(call.ttsLastEvent||0) <
        ttsWatchdogMs(longest, DB.settings.voice.rate,
                      !!(call.ttsServerIds && call.ttsServerIds.size)))
       return;
@@ -17963,7 +18194,7 @@ function wireCameraPinch(){
       pinch={d:touchDistance(e.touches[0], e.touches[1]), z:L.camZoom};
       e.preventDefault();
     } else if(e.touches.length===1){
-      touchStart={x:e.touches[0].clientX, y:e.touches[0].clientY, t:Date.now()};
+      touchStart={x:e.touches[0].clientX, y:e.touches[0].clientY, t:monoNow()};
     }
   }, {passive:false});
   wrap.addEventListener("touchmove", function(e){
@@ -17974,17 +18205,17 @@ function wireCameraPinch(){
     applyCameraZoom(true);
   }, {passive:false});
   function endTouch(e){
-    if(pinch && e.touches.length<2){ pinch=null; touchStart=null; pinchedAt=Date.now(); return; }
+    if(pinch && e.touches.length<2){ pinch=null; touchStart=null; pinchedAt=monoNow(); return; }
     if(!L || !L.state.camera || e.touches.length) return;
     var start=touchStart; touchStart=null;
     /* Mid-flip taps are forgotten entirely, not remembered: a tap on
        the freeze-frame must not pair with one after the new camera
        lands and flip straight back. */
     if(L.cameraBusy){ lastTap=null; return; }
-    if(Date.now()-pinchedAt<350) return;   /* fingers lifting is not a tap */
+    if(monoNow()-pinchedAt<350) return;   /* fingers lifting is not a tap */
     var t=(e.changedTouches && e.changedTouches[0]) || null;
-    if(!t || !isCameraTap(start, t.clientX, t.clientY, Date.now())) return;
-    var now=Date.now();
+    if(!t || !isCameraTap(start, t.clientX, t.clientY, monoNow())) return;
+    var now=monoNow();
     if(isCameraDoubleTap(lastTap, t.clientX, t.clientY, now)){
       lastTap=null; flipCamera();          /* double-tap: other camera */
     } else lastTap={x:t.clientX, y:t.clientY, t:now};
@@ -18212,8 +18443,8 @@ document.addEventListener("visibilitychange", ()=>{
     /* A process can live for days (0.6.0): checking only at page load
        meant never checking. Returning to the app asks again, still
        at most once a day, and never more than hourly even to look. */
-    if(Date.now()-(window._pzUpdateLook||0) > 3600000){
-      window._pzUpdateLook = Date.now();
+    if(monoNow()-(window._pzUpdateLook||0) > 3600000){
+      window._pzUpdateLook = monoNow();
       setTimeout(maybeAutoCheckUpdates, 600);
     }
   }
@@ -18276,7 +18507,11 @@ async function toggleDictation(autoSend){
       if(p.restartable===false) toast("The microphone isn't available on this phone.");
     }
   };
-  nativeCall("speechStart", dictation.session);
+  if(nativeCall("speechStart", dictation.session)!==true){
+    stopDictation(true);
+    toast("The microphone isn't available on this phone.");
+    return;
+  }
   renderChat(true);
 }
 function stopDictation(cancel){
@@ -18301,7 +18536,7 @@ function stopDictation(cancel){
 document.addEventListener("click", function(e){
   /* The click a swipe leaves behind is not a tap: without this,
      letting go of a half-swiped chat would open it. */
-  if(Date.now()<chatSwipeSuppressClickUntil) return;
+  if(monoNow()<chatSwipeSuppressClickUntil) return;
   var closest = sel => e.target.closest ? e.target.closest(sel) : null;
   function blobText(ref, field){
     var b=codeBlob(ref);
@@ -18696,7 +18931,7 @@ document.addEventListener("click", function(e){
     case "update-download": startUpdateInstall(); break;
     case "update-cancel": updateUi.cancelling=true; nativeCall("cancelUpdateDownload"); break;
     case "update-install-settings":
-      updateUi.resume = true; updateUi.resumeAt=Date.now(); if(!nativeCall("openInstallSettings")) updateUi.resume=false; break;
+      updateUi.resume = true; updateUi.resumeAt=monoNow(); if(!nativeCall("openInstallSettings")) updateUi.resume=false; break;
     case "toggle-auto-update":
       s.updates.autoCheck = s.updates.autoCheck===false; save(); renderSettings(); break;
     case "update-view":
@@ -18714,8 +18949,7 @@ document.addEventListener("click", function(e){
         /* Fail closed (audit 0.99.16): the native deny is
            recorded first, and "off" is only claimed when that
            deny or a verified save makes it true. */
-        var denied = nativeHas("phoneOff") &&
-          nativeCall("phoneOff", id)===true;
+        var denied = phoneOffNative(id);
         s.phoneAccess[id]=false;
         var savedOff = save();
         renderSettings();
@@ -18725,11 +18959,10 @@ document.addEventListener("click", function(e){
             "but check again before asking about it");
       } else if(id==="photos"){
         s.phoneAccess[id]=true;
-        if(save()){
-          if(nativeHas("phoneOn")) nativeCall("phoneOn", id);
+        if(save() && phoneOnNative(id)){
         } else {
           s.phoneAccess[id]=false;
-          if(nativeHas("phoneOff")) nativeCall("phoneOff", id);
+          phoneOffNative(id);
           toast("That could not be saved, so it stays off");
         }
         renderSettings();
@@ -18737,7 +18970,11 @@ document.addEventListener("click", function(e){
         /* Consent is not saved until Android grants and this is
            still the latest tap. Until then it is only pending. */
         phonePending[id]=true; renderSettings();
-        nativeCall("phoneRequest", id);
+        if(nativeCall("phoneRequest", id)!==true){
+          delete phonePending[id];
+          renderSettings();
+          toast("That could not be asked for, so it stays off");
+        }
       }
       break;
     }
@@ -19062,10 +19299,14 @@ document.addEventListener("click", function(e){
           {screenToken:binding2.token});
       }
       var result=nativeCall("appAction", JSON.stringify(action));
-      if(result && result!=="ok") toast(result);
-      else {
+      if(result==="ok"){
         am.actionsUsed=(am.actionsUsed||[]).concat([aai]);
         save(); render();
+      } else {
+        /* No answer is not success (batch 24): a bridge failure
+           used to mark the card used and save that, so the tap
+           that never ran could never be tried again. */
+        toast(result || "That could not be opened. Nothing was done — try again.");
       }
       break; }
     case "export-menu":
@@ -19080,16 +19321,21 @@ document.addEventListener("click", function(e){
     }
     case "toggle-circle": {
       var circleOn = !nativeCall("circleToAsk");
-      nativeCall("setCircleToAsk", circleOn);
+      var circleSet = nativeCall("setCircleToAsk", circleOn)===true &&
+        !!nativeCall("circleToAsk")===circleOn;
       renderSettings();
-      toast(circleOn ? "Circle to Ask on — call up the pill and draw a loop above it"
+      toast(!circleSet ? "That switch could not be changed — it is still "+
+              (circleOn ? "off" : "on")+". Try again."
+            : circleOn ? "Circle to Ask on — call up the pill and draw a loop above it"
                      : "Circle to Ask off — no screenshot is collected");
       break; }
     case "toggle-circle-open": {
       var openOn = !nativeCall("circleOnOpen");
-      nativeCall("setCircleOnOpen", openOn);
+      var openSet = nativeCall("setCircleOnOpen", openOn)===true &&
+        !!nativeCall("circleOnOpen")===openOn;
       renderSettings();
-      toast(openOn ? "Circle to Ask opens ready to circle"
+      toast(!openSet ? "That switch could not be changed. Try again."
+            : openOn ? "Circle to Ask opens ready to circle"
                    : "Pill first — draw a loop above it to circle");
       break; }
     case "assistant-settings": {

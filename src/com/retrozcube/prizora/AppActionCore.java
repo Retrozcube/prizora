@@ -379,7 +379,7 @@ final class AppActionCore {
         String fp = fingerprint(a);
         for (ScreenBinding b : BINDINGS.values()) {
             if (b.fingerprint.equals(fp) && !b.consumed
-                    && now <= b.expiresAt) {
+                    && now >= b.issuedAt && now <= b.expiresAt) {
                 return b;
             }
         }
@@ -430,7 +430,7 @@ final class AppActionCore {
             return "That screen action was already used, so nothing "
                     + "was done again.";
         }
-        if (now > b.expiresAt) {
+        if (now < b.issuedAt || now > b.expiresAt) {
             b.consumed = true;
             return "That screen action expired -- it was proposed "
                     + "against " + b.label + " a while ago. Ask again "

@@ -62,8 +62,15 @@ final class AssistantModelClient {
     private final AtomicBoolean timedOut = new AtomicBoolean(false);
     long totalTimeoutMsForTest = 0;
 
+    /* Whole-reply deadline on a monotonic clock (batch 24): a
+       wall jump forwards used to time a healthy reply out, and
+       backwards stretched the cap without limit. */
+    private static long monotonicMs() {
+        return System.nanoTime() / 1000000L;
+    }
+
     private boolean pastDeadline() {
-        if (deadlineMs > 0 && System.currentTimeMillis() > deadlineMs
+        if (deadlineMs != 0 && monotonicMs() > deadlineMs
                 && !cancelled.get()) {
             if (timedOut.compareAndSet(false, true)) {
                 HttpURLConnection conn = live;
@@ -120,7 +127,7 @@ final class AssistantModelClient {
         Result result = new Result();
         long totalMs = totalTimeoutMsForTest > 0 ? totalTimeoutMsForTest
                 : voice ? 5L * 60 * 1000 : 15L * 60 * 1000;
-        deadlineMs = System.currentTimeMillis() + totalMs;
+        deadlineMs = monotonicMs() + totalMs;
         // Search config frozen at entry (0.99.14): kind, key and
         // address as they were when the reply started. Parsing and
         // counting answer to the snapshot, never to a config that

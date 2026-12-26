@@ -28,11 +28,19 @@ final class ScreenConsent {
         }
     }
 
-    static void setCircleToAsk(Context context, boolean on) {
+    /** True only when the switch really changed (batch 24):
+        commit, not apply, and read back -- turning Circle off is
+        a consent boundary, so "off" is never claimed on a write
+        that did not land. */
+    static boolean setCircleToAsk(Context context, boolean on) {
         try {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().putBoolean(KEY, on).apply();
-        } catch (Exception ignored) { }
+            boolean ok = context.getSharedPreferences(
+                    PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean(KEY, on).commit();
+            return ok && circleToAsk(context) == on;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** Go straight to circling when the assistant is called up
@@ -47,7 +55,7 @@ final class ScreenConsent {
                     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             if (!prefs.getBoolean(KEY_PILL_FIRST, false)) {
                 prefs.edit().putBoolean(KEY_PILL_FIRST, true)
-                        .putBoolean(KEY_ON_OPEN, false).apply();
+                        .putBoolean(KEY_ON_OPEN, false).commit();
                 return false;
             }
             return prefs.getBoolean(KEY_ON_OPEN, false);
@@ -56,10 +64,14 @@ final class ScreenConsent {
         }
     }
 
-    static void setCircleOnOpen(Context context, boolean on) {
+    static boolean setCircleOnOpen(Context context, boolean on) {
         try {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().putBoolean(KEY_ON_OPEN, on).apply();
-        } catch (Exception ignored) { }
+            boolean ok = context.getSharedPreferences(
+                    PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean(KEY_ON_OPEN, on).commit();
+            return ok && circleOnOpen(context) == on;
+        } catch (Exception e) {
+            return false;
+        }
     }
 }

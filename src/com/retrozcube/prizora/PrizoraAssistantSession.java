@@ -364,7 +364,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             }
             return;
         }
-        screenShotAt = System.currentTimeMillis();
+        screenShotAt = SystemClock.elapsedRealtime();
         try {
             screenShot = screenshot.copy(Bitmap.Config.ARGB_8888, false);
         } catch (Exception e) {
@@ -465,7 +465,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
 
     private boolean screenshotFresh() {
         return screenShot != null && CircleCore.screenshotFresh(
-                screenShotAt, System.currentTimeMillis());
+                screenShotAt, SystemClock.elapsedRealtime());
     }
 
     private boolean mayDrawCircle() {
@@ -1493,7 +1493,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 getContext().getSystemService(Context.KEYGUARD_SERVICE);
         locked = keyguard == null || keyguard.isKeyguardLocked();
         if (locked || (screenShot != null
-                && System.currentTimeMillis() - screenShotAt
+                && SystemClock.elapsedRealtime() - screenShotAt
                         > (wasShown ? 3000 : 60000))) {
             // Shown again without ever being hidden: a picture more
             // than a moment old is the previous invocation's. One
@@ -1506,7 +1506,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
             if (captured != null
                     && ScreenConsent.circleToAsk(getContext())) {
                 screenShot = captured;
-                screenShotAt = System.currentTimeMillis();
+                screenShotAt = SystemClock.elapsedRealtime();
             } else if (captured != null) {
                 captured.recycle();
             }
@@ -2653,7 +2653,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                             "live".equals(state)
                                     ? AppActionCore.bindScreenAction(
                                             action,
-                                            System.currentTimeMillis())
+                                            SystemClock.elapsedRealtime())
                                     : null;
                     boolean screenCard = String.valueOf(
                             action.get("type")).startsWith("screen_");

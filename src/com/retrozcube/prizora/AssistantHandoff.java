@@ -48,6 +48,14 @@ final class AssistantHandoff {
 
     private AssistantHandoff() { }
 
+    /* Token life is elapsed time, not wall time (batch 24): a
+       clock set backwards must not keep a one-time token alive
+       until the wall catches up, and a jump forwards must not
+       kill a tap already in flight. */
+    private static long monotonicMs() {
+        return System.nanoTime() / 1000000L;
+    }
+
     static synchronized String issueToken() {
         byte[] bytes = new byte[24];
         new SecureRandom().nextBytes(bytes);
@@ -56,7 +64,7 @@ final class AssistantHandoff {
             out.append(Character.forDigit((b >> 4) & 0xF, 16));
             out.append(Character.forDigit(b & 0xF, 16));
         }
-        long now = System.currentTimeMillis();
+        long now = monotonicMs();
         java.util.Iterator<java.util.Map.Entry<String, Long>> it =
                 pendingTokens.entrySet().iterator();
         while (it.hasNext()) {
@@ -73,7 +81,7 @@ final class AssistantHandoff {
     /** One use only: a replayed intent is untrusted. */
     static synchronized boolean spendToken(String token) {
         if (token == null || token.length() == 0) return false;
-        long now = System.currentTimeMillis();
+        long now = monotonicMs();
         String match = null;
         for (java.util.Map.Entry<String, Long> e
                 : pendingTokens.entrySet()) {
@@ -99,7 +107,7 @@ final class AssistantHandoff {
             out.append(Character.forDigit((b >> 4) & 0xF, 16));
             out.append(Character.forDigit(b & 0xF, 16));
         }
-        long now = System.currentTimeMillis();
+        long now = monotonicMs();
         java.util.Iterator<java.util.Map.Entry<String, String[]>> it =
                 notificationTokens.entrySet().iterator();
         while (it.hasNext()) {
@@ -122,7 +130,7 @@ final class AssistantHandoff {
         if (token == null || token.length() == 0 || chatId == null) {
             return false;
         }
-        long now = System.currentTimeMillis();
+        long now = monotonicMs();
         String match = null;
         for (java.util.Map.Entry<String, String[]> e
                 : notificationTokens.entrySet()) {

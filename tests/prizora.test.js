@@ -133,27 +133,27 @@ const PrizoraNative = {
   },
   cancel(){ bridge.cancels++; },
   hasPermission:name=>!!bridge.perms[name],
-  requestPermission:name=>setTimeout(()=>emitNative("permission","result",{name,granted:!!bridge.perms[name]}),1),
-  speechStart:session=>{ bridge.speech.push({type:"start",session}); emitNative("speech","ready",{}); },
+  requestPermission:name=>{ setTimeout(()=>emitNative("permission","result",{name,granted:!!bridge.perms[name]}),1); return true; },
+  speechStart:session=>{ bridge.speech.push({type:"start",session}); emitNative("speech","ready",{}); return true; },
   speechStop:()=>bridge.speech.push({type:"stop"}),
   speechCancel:()=>bridge.speech.push({type:"cancel"}),
-  ttsInit:()=>setTimeout(()=>emitNative("tts","voices",{ready:true,voices:[
-    {name:"en-us-x",label:"English (US)",locale:"en-US",network:false}]}),1),
-  ttsSpeak:(id,text,rate,voiceName)=>bridge.tts.push({id,text,rate,voiceName}),
+  ttsInit:()=>{ setTimeout(()=>emitNative("tts","voices",{ready:true,voices:[
+    {name:"en-us-x",label:"English (US)",locale:"en-US",network:false}]}),1); return true; },
+  ttsSpeak:(id,text,rate,voiceName)=>{ bridge.tts.push({id,text,rate,voiceName}); return true; },
   ttsStop:()=>{ bridge.ttsStops++; },          /* silent flush, like the shell */
   keepAwake:v=>bridge.keepAwake.push(v),
-  shareText:(t,x)=>bridge.shares.push({t,x}),
+  shareText:(t,x)=>{ bridge.shares.push({t,x}); return true; },
   saveTextFile:(filename,mime,text)=>{ bridge.files.push({filename,mime,text});
-    setTimeout(()=>emitNative("file","saved",{}),1); },
+    setTimeout(()=>emitNative("file","saved",{}),1); return true; },
   copyText:()=>true,
   notify:(t,b,c)=>bridge.notified.push({t,b,c}),
-  setSecureWindow:v=>{ (bridge.secureWindow=bridge.secureWindow||[]).push(v); },
+  setSecureWindow:v=>{ (bridge.secureWindow=bridge.secureWindow||[]).push(v); return true; },
   /* Phone access bridge (0.11.14): like the real shell, so the
      Permissions tab renders its switches, not the browser card. */
   phoneStatus:()=>JSON.stringify({calendar:false,contacts:false,
     location:false,photos:true,notifications:false,sms:false,
     calllog:false,usage:false,accessibility:false}),
-  phoneRequest:kind=>{ (bridge.phoneRequests=bridge.phoneRequests||[]).push(kind); },
+  phoneRequest:kind=>{ (bridge.phoneRequests=bridge.phoneRequests||[]).push(kind); return true; },
   phoneContext:q=>JSON.stringify({text:"",shared:[]}),
   appVersion:()=>"0.2.0"
 };
@@ -2969,8 +2969,8 @@ console.log("0.5.0 storage files: migration, failure, recovery");
       storageInfo:()=>JSON.stringify({freeBytes:50*1024*1024*1024,
         files:[...files.files.keys()].map(p=>({path:p,bytes:files.size(p)}))}),
       saveTextFile:(filename,mime,text)=>{ saved.push({filename,mime,text});
-        setTimeout(()=>ctx.window.__prizoraNativeEvent("file","saved",b64("{}")),1); },
-      shareBackupFile:text=>saved.push({filename:"shared",text})
+        setTimeout(()=>ctx.window.__prizoraNativeEvent("file","saved",b64("{}")),1); return true; },
+      shareBackupFile:text=>{ saved.push({filename:"shared",text}); return true; }
     };
     ctx=vm.createContext({
       console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,TextEncoder,
@@ -3278,7 +3278,7 @@ console.log("0.5.1 condense safety: validation, guards, code, archives");
       .map(p=>p.slice(d.length+1)),
     readB64:p=>files.has(p)?files.get(p):null,
     writeB64:(p,t)=>{ files.set(p,String(t)); return true; },
-    size:p=>files.has(p)?files.get(p).length:-1};
+    size:p=>files.has(p)?(p.startsWith("media/")?Buffer.from(files.get(p),"base64").length:Buffer.byteLength(files.get(p))):-1};
   const photo="data:image/jpeg;base64,"+
     Buffer.from("jpeg-bytes-".repeat(200)).toString("base64");
   const olderMsgs=[M("user","look at this",{images:[photo]}),
@@ -3354,7 +3354,7 @@ console.log("0.5.1 through the UI: refusal, cut-off, cancel, archive, undo, skip
       del:p=>{ files.delete(p); return true; },
       list:d=>[...files.keys()].filter(p=>p.startsWith(d+"/")&&!p.slice(d.length+1).includes("/"))
         .map(p=>p.slice(d.length+1)),
-      size:p=>files.has(p)?files.get(p).length:-1};
+      size:p=>files.has(p)?(p.startsWith("media/")?Buffer.from(files.get(p),"base64").length:Buffer.byteLength(files.get(p))):-1};
     const savedFiles=[];
     ["app","overlay","toast","updatebar","storagebar"].forEach(id=>{
       const e=new El("div"); e.id=id; registry.set(id,e); });
@@ -3373,7 +3373,8 @@ console.log("0.5.1 through the UI: refusal, cut-off, cancel, archive, undo, skip
       storageSize:backend.size,
       storageInfo:()=>JSON.stringify({freeBytes:1000000000,
         files:[...files.keys()].map(p=>({path:p,bytes:backend.size(p)}))}),
-      saveTextFile:(f,m,t)=>savedFiles.push({f,t}), shareBackupFile(){}};
+      saveTextFile:(f,m,t)=>{ savedFiles.push({f,t}); return true; },
+      shareBackupFile(){ return true; }};
     ctx=vm.createContext({console,setTimeout,clearTimeout,setInterval,clearInterval,
       TextDecoder,TextEncoder,crypto:globalThis.crypto,URL,
       atob:s=>Buffer.from(s,"base64").toString("binary"),
@@ -4393,7 +4394,7 @@ console.log("0.6.0 pure: context honesty, overflow, markdown, silence, redaction
     const be={read:p=>files.has(p)?files.get(p):null,
       write:(p,t)=>{writes.push(p);files.set(p,t);return true;},
       del:p=>files.delete(p), list:()=>[], readB64:()=>null,
-      writeB64:()=>true, size:p=>files.has(p)?files.get(p).length:-1};
+      writeB64:()=>true, size:p=>files.has(p)?(p.startsWith("media/")?Buffer.from(files.get(p),"base64").length:Buffer.byteLength(files.get(p))):-1};
     const db2={connections:[],chats:[
       {id:"a",messages:[{role:"user",content:"one"}]},
       {id:"b",messages:[{role:"user",content:"two ".repeat(500)}]}],settings:{}};
@@ -4434,11 +4435,11 @@ console.log("0.6.0 through the UI: overflow, live silence, picker, updater, mode
           ctx.window.__prizoraEvent(id,"end",b64("")); }, r.delay||5);
       },
       cancel(){}, appVersion:()=>"0.6.0", copyText:()=>true, previewHtml:()=>true,
-      hasPermission:()=>true, requestPermission(){}, keepAwake(){},
-      speechStart:s=>speech.push({type:"start",session:s}),
+      hasPermission:()=>true, requestPermission(){ return true; }, keepAwake(){},
+      speechStart:s=>{ speech.push({type:"start",session:s}); return true; },
       speechStop:()=>speech.push({type:"stop"}),
       speechCancel:()=>speech.push({type:"cancel"}),
-      ttsInit(){}, ttsSpeak:(id,text)=>tts.push({id,text}), ttsStop(){},
+      ttsInit(){ return true; }, ttsSpeak:(id,text)=>{ tts.push({id,text}); return true; }, ttsStop(){},
       canInstallUpdates:()=>true, openInstallSettings:()=>true,
       downloadUpdate:(url,size,version)=>downloads.push({url,size,version}),
       cancelUpdateDownload(){}, installUpdate:()=>"ok", notify(){}
@@ -4975,8 +4976,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="96"/.test(manifest) && /versionName="0\.99\.37"/.test(manifest),
-     "0.99.37, versionCode 96");
+  ok(/versionCode="97"/.test(manifest) && /versionName="0\.99\.38"/.test(manifest),
+     "0.99.38, versionCode 97");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -5299,23 +5300,23 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
           ctx.window.__prizoraEvent(id,"end",b64("")); }, r.delay||5);
       },
       cancel(){}, appVersion:()=>"0.7.0", copyText:()=>true, notify(){},
-      hasPermission:()=>true, requestPermission(){}, keepAwake(){},
-      speechStart:s=>speech.push({type:"start",session:s}),
-      speechStop(){}, speechCancel(){}, ttsInit(){}, ttsSpeak(){}, ttsStop(){},
-      shareText:(t,x)=>shares.push({t,x}),
+      hasPermission:()=>true, requestPermission(){ return true; }, keepAwake(){},
+      speechStart:s=>{ speech.push({type:"start",session:s}); return true; },
+      speechStop(){}, speechCancel(){}, ttsInit(){ return true; }, ttsSpeak(){ return true; }, ttsStop(){},
+      shareText:(t,x)=>{ shares.push({t,x}); return true; },
       storageRead:backend.read, storageWrite:backend.write,
       storageDelete:backend.del, storageList:p=>JSON.stringify(backend.list(p)),
       storageReadBase64:backend.readB64, storageWriteBase64:backend.writeB64,
       storageSize:backend.size,
       storageInfo:()=>JSON.stringify({freeBytes:1e10,
         files:[...files.keys()].map(p=>({path:p,bytes:backend.size(p)}))}),
-      incomingReady:()=>{ ready++; }, pickFiles:()=>{ picks++; },
-      pickPhotos:()=>{ photoPicks++; },
+      incomingReady:()=>{ ready++; }, pickFiles:()=>{ picks++; return true; },
+      pickPhotos:()=>{ photoPicks++; return true; },
       pinShortcut:k=>{ pins.push(k); return "asked"; },
       assistantStatus:()=>JSON.stringify(assistantState),
       openAssistantSettings:()=>{ assistantOpens++; return "default-apps"; },
       assistantActiveChats:()=>JSON.stringify(assistantActive),
-      circleToAsk:()=>circle, setCircleToAsk:v=>{ circle=!!v; }
+      circleToAsk:()=>circle, setCircleToAsk:v=>{ circle=!!v; return true; }
     };
     ctx=vm.createContext({
       console,setTimeout,clearTimeout,setInterval,clearInterval,TextDecoder,TextEncoder,
@@ -6353,9 +6354,9 @@ console.log("0.11.0 secrets at rest: migration, failure, backups, first open");
           ctx.window.__prizoraEvent(id,"end",b64("")); },5);
       },
       cancel(){}, appVersion:()=>"0.11.0", copyText:()=>true, notify(){},
-      hasPermission:()=>true, requestPermission(){}, keepAwake(){},
+      hasPermission:()=>true, requestPermission(){ return true; }, keepAwake(){},
       speechStart(){}, speechStop(){}, speechCancel(){},
-      ttsInit(){}, ttsSpeak(){}, ttsStop(){}, shareText(){},
+      ttsInit(){ return true; }, ttsSpeak(){ return true; }, ttsStop(){}, shareText(){},
       storageRead:be.read, storageWrite:be.write, storageDelete:be.del,
       storageList:p=>JSON.stringify(be.list(p)),
       storageReadBase64:be.readB64, storageWriteBase64:be.writeB64,
@@ -6544,19 +6545,19 @@ console.log("your own voice server (0.11.1, mocked -- no Kokoro here)");
         c2.window.__prizoraEvent(id,"end",b64("")); },5);
     },
     cancel(){}, appVersion:()=>"0.11.1", copyText:()=>true, notify(){},
-    hasPermission:()=>true, requestPermission(){}, keepAwake(){},
-    speechStart:s=>calls.speech.push(s), speechStop(){}, speechCancel(){},
-    ttsInit:()=>setTimeout(()=>c2.window.__prizoraNativeEvent("tts","voices",
-      b64(JSON.stringify({ready:true,voices:[]}))),1),
-    ttsSpeak:(id,text)=>calls.phone.push({id,text}),
+    hasPermission:()=>true, requestPermission(){ return true; }, keepAwake(){},
+    speechStart:s=>{ calls.speech.push(s); return true; }, speechStop(){}, speechCancel(){},
+    ttsInit:()=>{ setTimeout(()=>c2.window.__prizoraNativeEvent("tts","voices",
+      b64(JSON.stringify({ready:true,voices:[]}))),1); return true; },
+    ttsSpeak:(id,text)=>{ calls.phone.push({id,text}); return true; },
     ttsStop:()=>calls.stops++,
-    voiceServerSpeak:(id,text,cfg)=>calls.server.push({id,text,cfg:JSON.parse(cfg)}),
+    voiceServerSpeak:(id,text,cfg)=>{ calls.server.push({id,text,cfg:JSON.parse(cfg)}); return true; },
     voiceServerStop:()=>calls.serverStops++,
-    shareText(){}, incomingReady(){}, assistantActiveChats:()=>"[]",
+    shareText(){ return true; }, incomingReady(){}, assistantActiveChats:()=>"[]",
     phoneStatus:()=>JSON.stringify({calendar:false,contacts:false,
       location:false,photos:true,notifications:false,sms:false,
       calllog:false,usage:false,accessibility:false}),
-    phoneRequest:kind=>{ (bridge.phoneRequests=bridge.phoneRequests||[]).push(kind); },
+    phoneRequest:kind=>{ (bridge.phoneRequests=bridge.phoneRequests||[]).push(kind); return true; },
     phoneContext:q=>JSON.stringify({text:"",shared:[]})
   };
   c2=vm.createContext({console,setTimeout,clearTimeout,setInterval,clearInterval,
@@ -7768,7 +7769,7 @@ console.log("batch 3 pill/permissions/voice (0.99.16)");
   {
     const be={files:new Map(),
       read:function(p){ return this.files.has(p)?this.files.get(p):null; },
-      size:function(p){ return this.files.has(p)?this.files.get(p).length:-1; },
+      size:function(p){ return this.files.has(p)?Buffer.byteLength(this.files.get(p)):-1; },
       list:function(){ return []; }};
     be.files.set("core.json","{not json");
     be.files.set("core.json.bak",JSON.stringify({
@@ -9007,32 +9008,32 @@ console.log("batch 13 end-to-end journeys");
       cancel(){}, appVersion:()=>"0.99.27", copyText:()=>true,
       previewHtml:()=>true,
       hasPermission:n=>!perms||perms[n]!==false,
-      requestPermission:n=>setTimeout(()=>ctx.window.__prizoraNativeEvent(
+      requestPermission:n=>{ setTimeout(()=>ctx.window.__prizoraNativeEvent(
         "permission","result",b64(JSON.stringify(
-          {name:n,granted:!perms||perms[n]!==false}))),1),
+          {name:n,granted:!perms||perms[n]!==false}))),1); return true; },
       speechStart:s=>{ speech.push(["start",s]);
-        ctx.window.__prizoraNativeEvent("speech","ready",b64("{}")); },
+        ctx.window.__prizoraNativeEvent("speech","ready",b64("{}")); return true; },
       speechStop:()=>speech.push(["stop"]),
       speechCancel:()=>speech.push(["cancel"]),
-      ttsInit:()=>setTimeout(()=>ctx.window.__prizoraNativeEvent("tts",
+      ttsInit:()=>{ setTimeout(()=>ctx.window.__prizoraNativeEvent("tts",
         "voices",b64(JSON.stringify({ready:true,voices:[
           {name:"en-us-x",label:"English (US)",locale:"en-US",
-           network:false}]}))),1),
-      ttsSpeak:(id,text,rate,v)=>tts.push({id,text,rate,v}),
+           network:false}]}))),1); return true; },
+      ttsSpeak:(id,text,rate,v)=>{ tts.push({id,text,rate,v}); return true; },
       ttsStop:()=>{}, keepAwake:()=>{},
-      shareText:(t,x)=>shares.push({t,x}),
+      shareText:(t,x)=>{ shares.push({t,x}); return true; },
       saveTextFile:(filename,mime,text)=>{ files.push({filename,mime,text});
         setTimeout(()=>ctx.window.__prizoraNativeEvent(
-          "file","saved",b64("{}")),1); },
+          "file","saved",b64("{}")),1); return true; },
       exportFile:(kind,action,title,md,id)=>{
         files.push({filename:"export."+kind,mime:kind,text:md,action});
         setTimeout(()=>ctx.window.__prizoraNativeEvent("file","saved",
-          b64(JSON.stringify({id,name:"export."+kind}))),1); },
-      notify:()=>{}, setSecureWindow:()=>{},
+          b64(JSON.stringify({id,name:"export."+kind}))),1); return true; },
+      notify:()=>{}, setSecureWindow:()=>true,
       phoneStatus:()=>JSON.stringify({calendar:false,contacts:false,
         location:false,photos:true,notifications:false,sms:false,
         calllog:false,usage:false,accessibility:false}),
-      phoneRequest:()=>{},
+      phoneRequest:()=>true,
       phoneContext:()=>JSON.stringify({text:"",shared:[]})
     };
     ctx=vm.createContext({
@@ -9432,42 +9433,43 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
       copyText:t=>{ copies.push(t); return true; },
       previewHtml:()=>true,
       hasPermission:()=>true,
-      requestPermission:n=>setTimeout(()=>ctx.window.__prizoraNativeEvent(
-        "permission","result",b64(JSON.stringify({name:n,granted:true}))),1),
+      requestPermission:n=>{ setTimeout(()=>ctx.window.__prizoraNativeEvent(
+        "permission","result",b64(JSON.stringify({name:n,granted:true}))),1); return true; },
       speechStart:s=>{ speech.push(["start",s]);
-        ctx.window.__prizoraNativeEvent("speech","ready",b64("{}")); },
+        ctx.window.__prizoraNativeEvent("speech","ready",b64("{}")); return true; },
       speechStop:()=>speech.push(["stop"]),
       speechCancel:()=>speech.push(["cancel"]),
-      ttsInit:()=>setTimeout(()=>ctx.window.__prizoraNativeEvent("tts",
+      ttsInit:()=>{ setTimeout(()=>ctx.window.__prizoraNativeEvent("tts",
         "voices",b64(JSON.stringify({ready:true,voices:[
           {name:"en-us-x",label:"English (US)",locale:"en-US",network:false},
-          {name:"en-gb-x",label:"English (UK)",locale:"en-GB",network:true}]}))),1),
-      ttsSpeak:(id,text,rate,v)=>tts.push({id,text,rate,v}),
+          {name:"en-gb-x",label:"English (UK)",locale:"en-GB",network:true}]}))),1);
+        return true; },
+      ttsSpeak:(id,text,rate,v)=>{ tts.push({id,text,rate,v}); return true; },
       ttsStop:()=>{}, keepAwake:()=>{},
-      shareText:(t,x)=>shares.push({t,x}),
+      shareText:(t,x)=>{ shares.push({t,x}); return true; },
       saveTextFile:(filename,mime,text)=>{ files.push({filename,mime,text});
         setTimeout(()=>ctx.window.__prizoraNativeEvent(
-          "file","saved",b64("{}")),1); },
+          "file","saved",b64("{}")),1); return true; },
       exportFile:(kind,action,title,md,id)=>{
         files.push({filename:"export."+kind,mime:kind,text:md,action});
         setTimeout(()=>ctx.window.__prizoraNativeEvent("file","saved",
-          b64(JSON.stringify({id,name:"export."+kind}))),1); },
-      notify:()=>{}, setSecureWindow:()=>{},
+          b64(JSON.stringify({id,name:"export."+kind}))),1); return true; },
+      notify:()=>{}, setSecureWindow:()=>true,
       phoneStatus:()=>JSON.stringify(phone),
       phoneRequest:kind=>{ calls.push(["phoneRequest",kind]);
         phone[kind]=true;
         setTimeout(()=>ctx.window.__prizoraNativeEvent("phone","result",
-          b64(JSON.stringify({kind,granted:true}))),5); },
+          b64(JSON.stringify({kind,granted:true}))),5); return true; },
       phoneOn:kind=>{ calls.push(["phoneOn",kind]); phone[kind]=true; return true; },
       phoneOff:kind=>{ calls.push(["phoneOff",kind]); phone[kind]=false; return true; },
       phoneContext:()=>JSON.stringify({text:"",shared:[]}),
-      pickPhotos:()=>calls.push(["pickPhotos"]),
-      pickFiles:()=>calls.push(["pickFiles"]),
+      pickPhotos:()=>{ calls.push(["pickPhotos"]); return true; },
+      pickFiles:()=>{ calls.push(["pickFiles"]); return true; },
       assistantStatus:()=>JSON.stringify({state:"other",current:"Other"}),
       circleToAsk:()=>!!opts.circle,
-      setCircleToAsk:v=>{ opts.circle=v; calls.push(["setCircle",v]); },
+      setCircleToAsk:v=>{ opts.circle=v; calls.push(["setCircle",v]); return true; },
       circleOnOpen:()=>!!opts.circleOpen,
-      setCircleOnOpen:v=>{ opts.circleOpen=v; calls.push(["setCircleOpen",v]); },
+      setCircleOnOpen:v=>{ opts.circleOpen=v; calls.push(["setCircleOpen",v]); return true; },
       pinShortcut:v=>{ calls.push(["pin",v]); return "asked"; }
     };
     ctx=vm.createContext({
@@ -10079,7 +10081,7 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
         readB64:p=>files.has(p)?files.get(p):null,
         writeB64:(p,t)=>{ if(fail && p.includes(fail)) return false;
           writes++; files.set(p,String(t)); return true; },
-        size:p=>files.has(p)?files.get(p).length:-1};
+        size:p=>files.has(p)?(p.startsWith("media/")?Buffer.from(files.get(p),"base64").length:Buffer.byteLength(files.get(p))):-1};
     }
     const db15=()=>P.migrateDB({connections:[{id:"c1",
         provider:"custom",name:"Server",
@@ -10313,7 +10315,7 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
         .map(k=>k.slice(p.length+1)).filter(k=>!k.includes("/")),
       readB64:p=>files.has(p)?files.get(p):null,
       writeB64:(p,t)=>{ files.set(p,String(t)); return true; },
-      size:p=>files.has(p)?files.get(p).length:-1};
+      size:p=>files.has(p)?(p.startsWith("media/")?Buffer.from(files.get(p),"base64").length:Buffer.byteLength(files.get(p))):-1};
   };
   const rich17 = () => ({
     connections:[{id:"c1",provider:"custom",name:"Home server",
@@ -11439,6 +11441,448 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      "batch23: first-connection save schedules the update check");
 }
 
+
+/* Batch 24: chaos/fault injection (random failures at every
+   bridge call), partial writes, clock/timezone fuzz. Real finds:
+   a bridge throw stranded the file guard, the attachment queue,
+   permission asking, phone pending, TTS init and live speech
+   for the session; an app action that never ran was marked
+   used; a truncated write that claimed success poisoned the
+   write cache so the hole was never rewritten, and photos,
+   safety copies and imports trusted write success without
+   readback; elapsed time ran on the wall clock, uid could
+   repeat under a frozen clock, and Java token/deadline TTLs
+   stretched when the clock moved backwards. */
+{
+  /* --- clock helpers --- */
+  const ids24 = new Set();
+  for (let i = 0; i < 20000; i++) ids24.add(P.uid());
+  eq(ids24.size, 20000, "batch24: uid never repeats in a session");
+  ok([...ids24].every(id => /^[A-Za-z0-9_-]{1,80}$/.test(id)),
+     "batch24: uid stays a safe storage id");
+  const mono24a = P.monoNow(), mono24b = P.monoNow();
+  ok(isFinite(mono24a) && mono24b >= mono24a,
+     "batch24: monoNow is finite and non-decreasing");
+  eq(P.utf8ByteLength(""), 0, "batch24: utf8 length of empty");
+  eq(P.utf8ByteLength("abc"), 3, "batch24: utf8 length of ascii");
+  eq(P.utf8ByteLength("café"), Buffer.byteLength("café"),
+     "batch24: utf8 length of accented text");
+  eq(P.utf8ByteLength("日本語"), Buffer.byteLength("日本語"),
+     "batch24: utf8 length of CJK");
+  eq(P.utf8ByteLength("a\u{1F600}b"),
+     Buffer.byteLength("a\u{1F600}b"),
+     "batch24: utf8 length of a surrogate pair");
+  eq(P.utf8ByteLength("\uD800"), 3,
+     "batch24: utf8 length of a lone surrogate");
+  eq(P.computeTokPerSec({tokens:1000000, secs:1, exact:true}), null,
+     "batch24: an absurd local token rate is not stored");
+  eq(P.computeTokPerSec({tokens:100, secs:-5, exact:true}), null,
+     "batch24: a backwards clock yields no token rate");
+  eq(P.waitingHint(-3000), "",
+     "batch24: a backwards clock yields no waiting hint");
+  const rateMig24 = P.migrateDB({connections:[], chats:[{id:"c",
+    title:"t", connId:"", model:"", created:1, updated:2,
+    messages:[{role:"assistant", content:"a",
+      stats:{rate:-4, tokens:10, exact:true}},
+      {role:"assistant", content:"b",
+      stats:{rate:99999, tokens:10, exact:true}},
+      {role:"assistant", content:"c",
+      stats:{rate:42, tokens:10, exact:true}}]}],
+    settings:{}});
+  eq(rateMig24.chats[0].messages[0].stats.rate, null,
+     "batch24: a negative stored rate is dropped");
+  eq(rateMig24.chats[0].messages[1].stats.rate, null,
+     "batch24: an absurd stored rate is dropped");
+  eq(rateMig24.chats[0].messages[2].stats.rate, 42,
+     "batch24: a sane stored rate is kept");
+  eq(P.normalizeTavilyCount({month:"2026-13", local:5}).month, "",
+     "batch24: month 13 is not a month");
+  eq(P.normalizeTavilyCount({month:"2026-00", local:5}).month, "",
+     "batch24: month 00 is not a month");
+  eq(P.normalizeTavilyCount({month:"2026-12", local:5}).month,
+     "2026-12", "batch24: a real month is kept");
+  const now24 = new Date();
+  const month24 = now24.getFullYear() + "-" +
+    String(now24.getMonth() + 1).padStart(2, "0");
+  const tav24 = {searchService:{apiKey:"k"}};
+  P.noteTavilySearch(tav24, "k");
+  tav24.tavilyCount.local = 3;
+  tav24.tavilyCount.synced = 7;
+  tav24.tavilyCount.syncedLocal = 3;
+  P.noteTavilySearch(tav24, "k", NaN);
+  ok(tav24.tavilyCount.month === month24 &&
+     tav24.tavilyCount.local === 4 && tav24.tavilyCount.synced === 7,
+     "batch24: an invalid clock does not reset the synced count");
+  const upd24 = {autoCheck:true, lastCheck:2000000000000};
+  ok(P.shouldAutoCheckUpdates(upd24, 2000000000000 - 86400000),
+     "batch24: a clock moved backwards makes the check due");
+  ok(!P.shouldAutoCheckUpdates(upd24, 2000000000000 + 3600000),
+     "batch24: an hour later is not due");
+  ok(P.shouldAutoCheckUpdates(upd24, 2000000000000 + 90000000),
+     "batch24: 25 hours later is due");
+  eq(P.parseActionWhen("2028-02-29T10:00:00+14:00") !== null, true,
+     "batch24: leap day at UTC+14 parses");
+  eq(P.parseActionWhen("2027-02-29T10:00:00+14:00"), null,
+     "batch24: a nonexistent leap day is refused");
+  eq(P.parseActionWhen("2028-03-01T10:00:00+15:00"), null,
+     "batch24: an offset past UTC+14 is refused");
+
+  /* --- partial writes: a truncated write that claims success --- */
+  const mkBackend24 = () => {
+    const files = new Map();
+    const be = {files, faults:{},
+      read:p => files.has(p) ? files.get(p) : null,
+      write(p, t) {
+        if (be.faults.truncate && p.startsWith(be.faults.truncate)) {
+          files.set(p, t.slice(0, Math.floor(t.length / 2)));
+          return true;   /* claims success, landed half */
+        }
+        if (files.has(p)) files.set(p + ".bak", files.get(p));
+        files.set(p, t); return true;
+      },
+      del:p => { if (be.faults.delNoop) return true;
+                 files.delete(p); return true; },
+      list:pre => [...files.keys()]
+        .filter(k => k.startsWith(pre + "/"))
+        .map(k => k.slice(pre.length + 1))
+        .filter(k => !k.includes("/")),
+      readB64:p => files.has(p) ? files.get(p) : null,
+      writeB64(p, b) {
+        if (be.faults.truncateMedia) {
+          files.set(p, b.slice(0, 8)); return true;
+        }
+        files.set(p, b); return true;
+      },
+      size:p => !files.has(p) ? -1
+        : p.startsWith("media/")
+          ? Buffer.from(files.get(p), "base64").length
+          : Buffer.byteLength(files.get(p))};
+    return be;
+  };
+  const db24 = () => ({
+    connections:[{id:"c1", provider:"custom", name:"Home",
+      baseUrl:"https://example.ts.net/v1", apiKey:"key-one"}],
+    chats:[{id:"chat1", title:"Café \u{1F600}", connId:"c1",
+      model:"m", created:1, updated:2,
+      messages:[{role:"assistant", content:"Answer café"}]}],
+    memories:[], activeChatId:"chat1", skippedSetup:true,
+    settings:P.defaultSettings()});
+  {
+    const be = mkBackend24(), cache = {};
+    const db = db24();
+    ok(P.writeDbFiles(be, db, cache).ok,
+       "batch24: honest first save lands");
+    db.chats[0].title = "Changed title with more text";
+    be.faults.truncate = "chats/";
+    const torn = P.writeDbFiles(be, db, cache);
+    ok(!torn.ok, "batch24: a truncated chat write fails the save");
+    be.faults.truncate = null;
+    ok(P.writeDbFiles(be, db, cache).ok,
+       "batch24: the retry after a partial write lands");
+    const back = P.readDbFiles(be, null);
+    ok(!back.error && back.db.chats[0].title ===
+       "Changed title with more text",
+       "batch24: the cache was not poisoned by the truncated size");
+    db.settings.defaultModel = "other-model";
+    be.faults.truncate = "core.json";
+    ok(!P.writeDbFiles(be, db, cache).ok,
+       "batch24: a truncated core write fails the save");
+    be.faults.truncate = null;
+    ok(P.writeDbFiles(be, db, cache).ok &&
+       P.readDbFiles(be, null).db.settings.defaultModel ===
+       "other-model",
+       "batch24: core converges after the fault heals");
+    /* Delete sweep that silently keeps the file. */
+    db.chats = [];
+    be.faults.delNoop = true;
+    const delRes = P.writeDbFiles(be, db, cache);
+    ok(!delRes.ok && delRes.stage === "delete",
+       "batch24: a delete that did not delete fails the save");
+    be.faults.delNoop = false;
+    ok(P.writeDbFiles(be, db, cache).ok &&
+       !be.files.has("chats/chat1.json"),
+       "batch24: the delete retry sweeps the file away");
+  }
+  {
+    const be = mkBackend24();
+    const photo = "data:image/jpeg;base64," +
+      Buffer.from("x".repeat(300)).toString("base64");
+    const db = db24();
+    db.chats[0].messages[0].images = [photo];
+    be.faults.truncateMedia = true;
+    const ex = P.extractMedia(be, db);
+    ok(ex.failed > 0 &&
+       db.chats[0].messages[0].images[0] === photo,
+       "batch24: a truncated photo write keeps the only copy");
+    be.faults.truncateMedia = false;
+    const ex2 = P.extractMedia(be, db);
+    ok(ex2.failed === 0 &&
+       /^prizora-media:/.test(db.chats[0].messages[0].images[0]),
+       "batch24: the healed photo write becomes a reference");
+  }
+  {
+    const be = mkBackend24();
+    be.files.set("core.json", '{"connections":[]}');
+    be.files.set("core.json.bak",
+      '{"connections":[{"apiKey":"plain"}]}');
+    be.faults.truncate = "core.json";
+    eq(P.scrubPlaintextBak(be, "core.json",
+       '{"connections":[]}'), false,
+       "batch24: a partial scrub write does not claim clean");
+  }
+
+  /* Seeded chaos over the storage backend: random write
+     failures, truncated writes, read/size/delete/list faults.
+     Invariants: a save that says ok reads back exactly; a save
+     that fails never leaves torn JSON accepted as the DB; once
+     faults heal, one save converges. */
+  {
+    let seed24 = 20261225;
+    const rnd24 = () => (seed24 =
+      (seed24 * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const be = mkBackend24(), cache = {};
+    const db = db24();
+    db.chats[0].messages[0].images = ["data:image/jpeg;base64," +
+      Buffer.from("y".repeat(200)).toString("base64")];
+    ok(P.writeDbFiles(be, db, cache).ok,
+       "batch24 chaos: seed save lands");
+    const rawWrite = be.write, rawRead = be.read,
+          rawSize = be.size, rawDel = be.del, rawList = be.list,
+          rawWriteB64 = be.writeB64;
+    let chaosOn = true;
+    be.write = (p, t) => {
+      if (!chaosOn) return rawWrite(p, t);
+      const r = rnd24();
+      if (r < 0.15) return false;
+      if (r < 0.30) { be.files.set(p, t.slice(0, 17)); return true; }
+      return rawWrite(p, t);
+    };
+    be.read = p => chaosOn && rnd24() < 0.1 ? null : rawRead(p);
+    be.size = p => chaosOn && rnd24() < 0.1 ? -1 : rawSize(p);
+    be.del = p => chaosOn && rnd24() < 0.2 ? true : rawDel(p);
+    be.list = pre => chaosOn && rnd24() < 0.1 ? [] : rawList(pre);
+    be.writeB64 = (p, b) => {
+      if (chaosOn && rnd24() < 0.3) {
+        be.files.set(p, b.slice(0, 8)); return true;
+      }
+      return rawWriteB64(p, b);
+    };
+    let okSaves = 0, failedSaves = 0, tornAccepted = 0;
+    for (let round = 0; round < 80; round++) {
+      db.chats[0].title = "Round " + round + " café";
+      db.chats[0].messages.push({role:"user",
+        content:"message " + round});
+      const res = P.writeDbFiles(be, db, cache);
+      if (res.ok) okSaves++; else failedSaves++;
+      chaosOn = false;
+      const back = P.readDbFiles(be, null);
+      if (back.error || !back.db || !back.db.chats.length ||
+          !Array.isArray(back.db.chats[0].messages)) tornAccepted++;
+      else if (res.ok &&
+               P.canonicalJson(back.db.chats[0].messages) !==
+               P.canonicalJson(db.chats[0].messages)) tornAccepted++;
+      chaosOn = true;
+    }
+    eq(tornAccepted, 0,
+       "batch24 chaos: torn state is never accepted as the DB");
+    ok(okSaves > 0 && failedSaves > 0,
+       "batch24 chaos: faults both landed and failed saves (" +
+       okSaves + "/" + failedSaves + ")");
+    chaosOn = false;
+    ok(P.writeDbFiles(be, db, cache).ok,
+       "batch24 chaos: one healed save converges");
+    const healed = P.readDbFiles(be, null);
+    ok(!healed.error &&
+       P.canonicalJson(healed.db.chats[0].messages) ===
+       P.canonicalJson(db.chats[0].messages) &&
+       healed.db.chats[0].title === db.chats[0].title,
+       "batch24 chaos: healed state reads back exactly");
+  }
+
+  /* --- bridge chaos, driven: acked calls that throw --- */
+  {
+    const seedDb24 = {
+      connections:[{id:"c1", provider:"custom", name:"Home",
+        baseUrl:"https://example.ts.net/v1", apiKey:"k",
+        knownModels:["m"]}],
+      chats:[
+        {id:"chatA", title:"Alpha", connId:"c1", model:"m",
+         created:1, updated:2, messages:[
+           {role:"user", content:"hi"},
+           {role:"assistant", content:"Answer A", model:"m"}]},
+        {id:"chatB", title:"Beta", connId:"c1", model:"m",
+         created:1, updated:3, messages:[
+           {role:"user", content:"hi"},
+           {role:"assistant", content:"Answer B", model:"m"}]}],
+      memories:[], activeChatId:"chatA", skippedSetup:true,
+      settings:Object.assign(P.defaultSettings(),
+        {defaultConnId:"c1", defaultModel:"m",
+         updates:{autoCheck:false}})};
+    const store24 = new Map([["prizora.v1",
+      JSON.stringify(seedDb24)]]);
+    ["app", "overlay", "toast", "updatebar"].forEach(id => {
+      const e = new El("div"); e.id = id; registry.set(id, e); });
+    const chaos = {exportFile:0, saveTextFile:0, pickFiles:0,
+                   shareText:0, appAction:0};
+    const calls24 = {exportFile:0, saveTextFile:0, pickFiles:0,
+                     shareText:0, copied:0};
+    let ctx24 = null;
+    const native24 = {
+      request(id) {
+        setTimeout(() => ctx24.window.__prizoraEvent(id, "end",
+          b64("")), 5);
+      },
+      cancel(){}, appVersion:() => "0.99.38",
+      copyText:() => { calls24.copied++; return true; },
+      exportFile() { calls24.exportFile++;
+        if (chaos.exportFile > 0) { chaos.exportFile--;
+          throw new Error("bridge died"); }
+        setTimeout(() => ctx24.window.__prizoraNativeEvent(
+          "file", "saved", b64(JSON.stringify(
+            {name:"Answer.pdf", kind:"pdf"}))), 5);
+        return true; },
+      saveTextFile() { calls24.saveTextFile++;
+        if (chaos.saveTextFile > 0) { chaos.saveTextFile--;
+          throw new Error("bridge died"); }
+        setTimeout(() => ctx24.window.__prizoraNativeEvent(
+          "file", "saved", b64(JSON.stringify(
+            {name:"chat.md"}))), 5);
+        return true; },
+      pickFiles() { calls24.pickFiles++;
+        if (chaos.pickFiles > 0) { chaos.pickFiles--;
+          throw new Error("bridge died"); }
+        return true; },
+      shareText() { calls24.shareText++;
+        if (chaos.shareText > 0) { chaos.shareText--;
+          throw new Error("bridge died"); }
+        return true; },
+      appAction() {
+        if (chaos.appAction > 0) { chaos.appAction--;
+          throw new Error("bridge died"); }
+        return "ok"; },
+      hasPermission:() => true,
+      requestPermission:() => true,
+      phoneState:() => "{}", phoneOff:() => true,
+      phoneOn:() => true, phoneRequest:() => true,
+      circleToAsk:() => false, setCircleToAsk:() => true,
+      circleOnOpen:() => false, setCircleOnOpen:() => true,
+      setSecureWindow:() => true };
+    ctx24 = vm.createContext({
+      console, setTimeout, clearTimeout, setInterval, clearInterval,
+      TextDecoder, URL,
+      atob:s => Buffer.from(s, "base64").toString("binary"),
+      module:{exports:{}}, document:documentStub,
+      localStorage:{getItem:k => store24.has(k) ? store24.get(k) : null,
+                    setItem:(k, v) => store24.set(k, String(v)),
+                    removeItem:k => store24.delete(k)},
+      navigator:{}, Image:class{}, Blob:class{},
+      fetch:async () => { throw new Error("no fetch in tests"); },
+      window:null });
+    ctx24.window = ctx24; ctx24.window.PrizoraNative = native24;
+    ctx24.window.matchMedia = () => ({matches:false});
+    vm.runInContext(script, ctx24, {filename:"index.html"});
+    await sleep(30);
+    const toast24 = () => registry.get("toast").textContent;
+    const app24 = () => registry.get("app").innerHTML;
+
+    /* Export ack failure releases the file guard. */
+    chaos.exportFile = 1;
+    click({"data-act":"export-file", "data-kind":"pdf",
+           "data-how":"save", "data-i":"1"});
+    await sleep(20);
+    ok(/could not be made/.test(toast24()),
+       "batch24 bridge: a dead export bridge says so");
+    click({"data-act":"export-file", "data-kind":"pdf",
+           "data-how":"save", "data-i":"1"});
+    await sleep(30);
+    ok(calls24.exportFile === 2 && /Saved/.test(toast24()),
+       "batch24 bridge: the next export works, guard not stranded");
+
+    /* Save-text ack failure releases the guard too. */
+    chaos.saveTextFile = 1;
+    click({"data-act":"export-save", "data-id":"chatA"});
+    await sleep(20);
+    ok(/could not be saved/.test(toast24()),
+       "batch24 bridge: a dead save bridge says so");
+    click({"data-act":"export-save", "data-id":"chatA"});
+    await sleep(30);
+    ok(calls24.saveTextFile === 2 && /Saved/.test(toast24()),
+       "batch24 bridge: the next save works, guard not stranded");
+
+    /* Share ack failure falls back to copy. */
+    chaos.shareText = 1;
+    const copiedBefore = calls24.copied;
+    click({"data-act":"export-share", "data-id":"chatA"});
+    await sleep(20);
+    ok(calls24.copied > copiedBefore,
+       "batch24 bridge: a dead share bridge copies instead");
+
+    /* Picker ack failure does not leak the attachment target:
+       fail in Alpha, pick in Beta, the file stages in Beta. */
+    chaos.pickFiles = 1;
+    click({"data-act":"add-files"});
+    await sleep(20);
+    ok(/could not open/.test(toast24()),
+       "batch24 bridge: a dead picker bridge says so");
+    click({"data-act":"open-chat", "data-id":"chatB"});
+    await sleep(20);
+    click({"data-act":"add-files"});
+    await sleep(20);
+    ctx24.window.__prizoraNativeEvent("attachments", "picked",
+      b64(JSON.stringify({files:[{name:"notes-24.txt",
+        kind:"text", text:"hello", bytes:5, chars:5}]})));
+    await sleep(30);
+    ok(app24().includes("notes-24.txt"),
+       "batch24 bridge: the picked file stages in the chat that asked");
+    click({"data-act":"open-chat", "data-id":"chatA"});
+    await sleep(20);
+    ok(!app24().includes("notes-24.txt"),
+       "batch24 bridge: no leaked target stages into the old chat");
+  }
+
+  /* Java side: acks, terminal events, monotonic clocks, consent
+     commit. Source pins (the driven tests above cover JS). */
+  const javaDir24 = path.join(__dirname,
+    "../src/com/retrozcube/prizora");
+  const main24 = fs.readFileSync(
+    path.join(javaDir24, "MainActivity.java"), "utf8");
+  ["requestPermission", "phoneRequest", "speechStart", "ttsInit",
+   "ttsSpeak", "voiceServerSpeak", "shareText", "saveTextFile",
+   "exportFile", "setSecureWindow", "shareBackupFile",
+   "pickFiles", "pickPhotos", "setCircleToAsk",
+   "setCircleOnOpen"].forEach(m => {
+    ok(new RegExp("public boolean " + m + "\\(").test(main24),
+       "batch24 java: " + m + " acks with a boolean");
+  });
+  ok(/emitSpeechError\(orEmpty\(sessionId\)/.test(main24) &&
+     /emitTtsError\(orEmpty\(id\)/.test(main24) &&
+     /emitVoiceServerError\(orEmpty\(id\)/.test(main24),
+     "batch24 java: finishing speech/TTS paths emit terminal errors");
+  const consent24 = fs.readFileSync(
+    path.join(javaDir24, "ScreenConsent.java"), "utf8");
+  ok(/static boolean setCircleToAsk/.test(consent24) &&
+     /\.commit\(\)/.test(consent24) &&
+     !/\.apply\(\)/.test(consent24),
+     "batch24 java: consent switches commit and read back");
+  const handoff24 = fs.readFileSync(
+    path.join(javaDir24, "AssistantHandoff.java"), "utf8");
+  ok(!/currentTimeMillis/.test(handoff24) &&
+     /nanoTime/.test(handoff24),
+     "batch24 java: handoff token life is monotonic");
+  const model24 = fs.readFileSync(
+    path.join(javaDir24, "AssistantModelClient.java"), "utf8");
+  ok(/monotonicMs\(\) \+ totalMs/.test(model24),
+     "batch24 java: the whole-reply deadline is monotonic");
+  const capture24 = fs.readFileSync(
+    path.join(javaDir24, "ScreenCapture.java"), "utf8");
+  ok(/elapsedRealtime/.test(capture24) &&
+     !/currentTimeMillis/.test(capture24),
+     "batch24 java: screen freshness is monotonic");
+  const core24 = fs.readFileSync(
+    path.join(javaDir24, "AppActionCore.java"), "utf8");
+  ok(/now < b\.issuedAt/.test(core24),
+     "batch24 java: a binding from the future is refused");
+}
 
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);

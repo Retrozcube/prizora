@@ -992,6 +992,12 @@ public class MainActivity extends Activity {
 
     private void startSpeech(String sessionId) {
         if (isFinishing() || isDestroyed()) {
+            /* Terminal, not silent (batch 24): JS acked the start
+               and is waiting on this session. */
+            emitSpeechError(orEmpty(sessionId),
+                    SpeechRecognizer.ERROR_CLIENT,
+                    "Speech recognition could not start on this phone.",
+                    false);
             return;
         }
         destroySpeechRecognizer(true); // a previous session ends silently
@@ -1286,6 +1292,9 @@ public class MainActivity extends Activity {
 
     private void initTts(boolean emitIfReady) {
         if (isFinishing() || isDestroyed()) {
+            if (emitIfReady) {
+                emitTtsVoices();   // ready:false, never silence
+            }
             return;
         }
         if (ttsReady) {
@@ -1412,6 +1421,8 @@ public class MainActivity extends Activity {
 
     private void speakTts(String id, String text, double rate, String voiceName) {
         if (isFinishing() || isDestroyed()) {
+            emitTtsError(orEmpty(id),
+                    "Text-to-speech is not available on this phone.");
             return;
         }
         id = orEmpty(id);
@@ -1564,6 +1575,8 @@ public class MainActivity extends Activity {
      */
     private void speakVoiceServer(String id, String text, String configJson) {
         if (isFinishing() || isDestroyed()) {
+            emitVoiceServerError(orEmpty(id),
+                    "That voice server could not be reached.");
             return;
         }
         id = orEmpty(id);
@@ -3307,7 +3320,10 @@ public class MainActivity extends Activity {
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         if (isFinishing() || isDestroyed()) {
-                            return;   // no chooser after leaving
+                            /* No chooser after leaving, but the
+                               file guard still settles (batch 24). */
+                            emitBackupShareError();
+                            return;
                         }
                         try {
                             Intent intent = new Intent(Intent.ACTION_SEND);
@@ -3795,7 +3811,7 @@ public class MainActivity extends Activity {
         if (in == null) {
             throw new IllegalStateException("not readable");
         }
-        final long deadline = System.currentTimeMillis() + 120000L;
+        final long deadline = SystemClock.elapsedRealtime() + 120000L;
         Thread watchdog = new Thread(new Runnable() {
             @Override public void run() {
                 try { Thread.sleep(120000L); } catch (Exception ignored) { }
@@ -3813,7 +3829,7 @@ public class MainActivity extends Activity {
             byte[] buffer = new byte[32768];
             int n;
             while ((n = in.read(buffer)) > 0) {
-                if (System.currentTimeMillis() > deadline) {
+                if (SystemClock.elapsedRealtime() > deadline) {
                     throw new IllegalStateException("provider timed out");
                 }
                 if (out.size() + n > cap) {
@@ -4325,11 +4341,20 @@ public class MainActivity extends Activity {
             return hasNamedPermission(name);
         }
 
+        /* Bridge acks (batch 24 chaos): calls whose failure would
+           strand JS state return true only once accepted here.
+           A bridge throw then reads as "not accepted" in JS,
+           which rolls back its guard/queue/pending flag instead
+           of waiting for a terminal event that is not coming.
+           True means accepted, not finished: the terminal event
+           still governs completion, and the native paths below
+           emit one on their own failures too. */
         @JavascriptInterface
-        public void requestPermission(final String name) {
+        public boolean requestPermission(final String name) {
             runOnUiThread(new Runnable() {
                 @Override public void run() { requestNamedPermission(name); }
             });
+            return true;
         }
 
         /** The UI is about to ask getUserMedia for this resource,
@@ -4358,10 +4383,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void phoneRequest(final String kind) {
+        public boolean phoneRequest(final String kind) {
             runOnUiThread(new Runnable() {
                 @Override public void run() { requestPhoneAccess(kind); }
             });
+            return true;
         }
 
         /**
@@ -4388,10 +4414,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void speechStart(final String sessionId) {
+        public boolean speechStart(final String sessionId) {
             runOnUiThread(new Runnable() {
                 @Override public void run() { startSpeech(sessionId); }
             });
+            return true;
         }
 
         @JavascriptInterface
@@ -4409,18 +4436,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void ttsInit() {
+        public boolean ttsInit() {
             runOnUiThread(new Runnable() {
                 @Override public void run() { initTts(true); }
             });
+            return true;
         }
 
         @JavascriptInterface
-        public void ttsSpeak(final String id, final String text, final double rate,
+        public boolean ttsSpeak(final String id, final String text, final double rate,
                              final String voiceName) {
             runOnUiThread(new Runnable() {
                 @Override public void run() { speakTts(id, text, rate, voiceName); }
             });
+            return true;
         }
 
         @JavascriptInterface
@@ -4431,13 +4460,14 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void voiceServerSpeak(final String id, final String text,
+        public boolean voiceServerSpeak(final String id, final String text,
                                      final String configJson) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     speakVoiceServer(id, text, configJson);
                 }
             });
+            return true;
         }
 
         @JavascriptInterface
@@ -4467,18 +4497,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void shareText(final String title, final String text) {
+        public boolean shareText(final String title, final String text) {
             runOnUiThread(new Runnable() {
                 @Override public void run() { shareTextNative(title, text); }
             });
+            return true;
         }
 
         @JavascriptInterface
-        public void saveTextFile(final String filename, final String mime,
+        public boolean saveTextFile(final String filename, final String mime,
                                  final String text) {
             runOnUiThread(new Runnable() {
                 @Override public void run() { saveTextFileNative(filename, mime, text); }
             });
+            return true;
         }
 
         @JavascriptInterface
@@ -4515,7 +4547,7 @@ public class MainActivity extends Activity {
          *  export id is echoed in the terminal result so JS can
          *  tell its own operation's answer from a stale one. */
         @JavascriptInterface
-        public void exportFile(final String kind, final String action,
+        public boolean exportFile(final String kind, final String action,
                                final String titleHint,
                                final String markdown,
                                final String exportId) {
@@ -4525,6 +4557,7 @@ public class MainActivity extends Activity {
                             exportId);
                 }
             });
+            return true;
         }
 
         @JavascriptInterface
@@ -4547,7 +4580,7 @@ public class MainActivity extends Activity {
                         AppActionCore.validate(raw);
                 AppActionCore.ScreenBinding b = a == null ? null
                         : AppActionCore.bindScreenAction(a,
-                                System.currentTimeMillis());
+                                SystemClock.elapsedRealtime());
                 if (b == null) {
                     return "";
                 }
@@ -4555,7 +4588,14 @@ public class MainActivity extends Activity {
                         new java.util.LinkedHashMap<String, Object>();
                 out.put("token", b.token);
                 out.put("label", b.label);
-                out.put("expiresAt", Long.valueOf(b.expiresAt));
+                /* The binding clock is monotonic (batch 24), so a
+                   wall jump cannot extend it; JS only caches the
+                   card, so it gets the remaining window as a
+                   wall-clock expiry. Native consume re-checks. */
+                long remaining = Math.max(0L, b.expiresAt
+                        - SystemClock.elapsedRealtime());
+                out.put("expiresAt", Long.valueOf(
+                        System.currentTimeMillis() + remaining));
                 return AssistantJson.write(out);
             } catch (Exception e) {
                 return "";
@@ -4579,7 +4619,7 @@ public class MainActivity extends Activity {
 
         /** Screenshot-proof only while JS says a key is revealed. */
         @JavascriptInterface
-        public void setSecureWindow(final boolean secure) {
+        public boolean setSecureWindow(final boolean secure) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     try {
@@ -4593,6 +4633,7 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) { }
                 }
             });
+            return true;
         }
 
         @JavascriptInterface
@@ -4711,8 +4752,9 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void shareBackupFile(final String text) {
+        public boolean shareBackupFile(final String text) {
             shareBackupNative(text);
+            return true;
         }
 
         // ---- Share, attachments, shortcuts (0.7.0)
@@ -4725,17 +4767,19 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void pickFiles() {
+        public boolean pickFiles() {
             runOnUiThread(new Runnable() {
                 @Override public void run() { pickFilesNative(); }
             });
+            return true;
         }
 
         @JavascriptInterface
-        public void pickPhotos() {
+        public boolean pickPhotos() {
             runOnUiThread(new Runnable() {
                 @Override public void run() { pickPhotosNative(); }
             });
+            return true;
         }
 
         @JavascriptInterface
@@ -4771,8 +4815,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setCircleToAsk(boolean on) {
-            ScreenConsent.setCircleToAsk(MainActivity.this, on);
+        public boolean setCircleToAsk(boolean on) {
+            return ScreenConsent.setCircleToAsk(MainActivity.this, on);
         }
 
         @JavascriptInterface
@@ -4781,8 +4825,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setCircleOnOpen(boolean on) {
-            ScreenConsent.setCircleOnOpen(MainActivity.this, on);
+        public boolean setCircleOnOpen(boolean on) {
+            return ScreenConsent.setCircleOnOpen(MainActivity.this, on);
         }
 
         /** Cancel every in-flight request but keep the pool

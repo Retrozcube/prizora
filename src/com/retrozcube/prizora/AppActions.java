@@ -64,7 +64,7 @@ final class AppActions {
             String front =
                     PrizoraAccessibilityService.foregroundPackage();
             String refused = AppActionCore.consumeScreenBinding(
-                    token, a, front, System.currentTimeMillis());
+                    token, a, front, android.os.SystemClock.elapsedRealtime());
             if (refused != null) {
                 return refused;
             }

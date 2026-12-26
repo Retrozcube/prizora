@@ -1,5 +1,50 @@
 # Prizora changelog
 
+## 0.99.38 (versionCode 97)
+Deep-audit batch 24: chaos/fault injection (random failures at
+every bridge call), partial writes, and clock/timezone fuzz.
+Real finds, all fixed: a bridge call that threw stranded JS
+state for the whole session -- the file guard never released
+after a dead export/save/backup-share, a leaked attachment
+target staged the next pick into the wrong chat, permission
+asking and phone-access pending flags stuck, TTS init never
+retried, live speech and dictation sat listening to nothing,
+and an app action that never ran was marked used so its card
+could not be tried again. Stateful bridge calls now ack with
+a boolean (accepted, not finished -- terminal events still
+govern completion, and the native finishing paths emit them
+instead of returning silently), and JS rolls its guard, queue
+or pending flag back on anything but true. Circle consent
+switches commit and read back before claiming on or off, and
+phone on/off retries and is believed only on ack. A stopped
+HTTP request settles even when the shell has no cancel.
+Partial writes: a truncated write that claimed success
+poisoned the write cache with the truncated size, so the hole
+was never rewritten; landed size is now checked against the
+text's real byte length and a mismatch fails the save without
+caching. Photos, imports, safety snapshots and their promote,
+recovery cores, plaintext-bak scrubs and re-encrypted copies
+are verified by exact readback before the old copy is dropped
+or success is claimed, local-storage saves read back too, and
+a delete sweep that silently kept a chat file now fails the
+save so Retry sweeps again. Clock fuzz: elapsed time (voice
+watchdog, waiting hints, token timing, throttles) runs on a
+monotonic clock, uid carries a per-session counter so a frozen
+clock cannot repeat an id, absurd or negative token rates are
+dropped, Tavily month counting rejects month 00/13 and an
+invalid clock, and Java token life, the whole-reply deadline,
+screen freshness and screen-action bindings run on monotonic
+time so a clock moved backwards cannot stretch them.
+Honest limits: an ack means the shell accepted the work, not
+that a chooser opened; ordinary chat/core writes verify size,
+not a content hash, so same-length corruption is caught only
+where exact readback guards dropping the old copy; chaos tests
+are seeded and deterministic, not proof against every Android
+or WebView failure; a local time in the DST fall-back overlap
+stays ambiguous and is confirmed in the calendar app.
+3073 checks. Same signing key, additive data only.
+Not yet verified on a phone.
+
 ## 0.99.37 (versionCode 96)
 Deep-audit batch 23: adversarial regression review of the
 0.99.14-0.99.36 diff (the seams between batches, not each batch

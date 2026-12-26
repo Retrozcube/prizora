@@ -59,7 +59,7 @@ final class ScreenCapture {
             bitmap.recycle();   // a replaced frame is not leaked
         }
         bitmap = bmp;
-        at = System.currentTimeMillis();
+        at = android.os.SystemClock.elapsedRealtime();
         PrizoraAssistantSession s = session == null ? null : session.get();
         if (s != null) {
             s.captureReady();
@@ -80,7 +80,8 @@ final class ScreenCapture {
         bitmap = null;
         long deliveredAt = at;
         at = 0;
-        if (bmp == null || System.currentTimeMillis() - deliveredAt > 60000) {
+        if (bmp == null || deliveredAt <= 0
+                || android.os.SystemClock.elapsedRealtime() - deliveredAt > 60000) {
             if (bmp != null) {
                 bmp.recycle();
             }

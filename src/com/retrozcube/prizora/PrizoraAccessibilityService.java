@@ -128,7 +128,7 @@ public class PrizoraAccessibilityService extends AccessibilityService {
             }
             String label = service.appLabel(app);
             AppActionCore.noteScreenSummary(app, label,
-                    System.currentTimeMillis());
+                    android.os.SystemClock.elapsedRealtime());
             List<String> lines = new ArrayList<String>();
             java.util.Set<String> seenLines =
                     new java.util.HashSet<String>();
