@@ -858,8 +858,22 @@ final class AssistantCore {
         final LinkedHashMap<String, String> headers =
                 new LinkedHashMap<String, String>();
         String body;
+        /** Droppable fields present (thinking dialect,
+         *  stream_options, the voice cap). */
         boolean hadOptional;
+        /** Kept fields present (the Unsloth enable_tools pair /
+         *  trio, OpenRouter search plugins): the first clean
+         *  retry keeps them, only a second refusal drops them. */
+        boolean hadKeep;
     }
+
+    // Round 14, as in the app: full optional fields, then one
+    // clean retry keeping the tools pair / search plugins, then
+    // one truly bare retry. The pair is a promise -- false keeps
+    // server tools off, true is the search the user asked for.
+    static final int OPTIONAL_BARE = 0;
+    static final int OPTIONAL_CLEAN = 1;
+    static final int OPTIONAL_FULL = 2;
 
     /**
      * One turn, as the app would send it. History is the dialog's
@@ -901,6 +915,17 @@ final class AssistantCore {
                                 boolean withOptional, String searchKind,
                                 String searchContext, String phoneContext,
                                 List<Object> extra, boolean searchTool) {
+        return buildRequest(config, conn, chat, generating, voice,
+                withOptional ? OPTIONAL_FULL : OPTIONAL_BARE, searchKind,
+                searchContext, phoneContext, extra, searchTool, null);
+    }
+
+    static Request buildRequest(Config config, Connection conn, Chat chat,
+                                Message generating, boolean voice,
+                                int optionalMode, String searchKind,
+                                String searchContext, String phoneContext,
+                                List<Object> extra, boolean searchTool,
+                                String levelOverride) {
         String provider = detectProvider(conn, chat.model);
         List<Object> messages = new ArrayList<Object>();
         String system = systemPrompt(config, voice);
@@ -1014,9 +1039,11 @@ final class AssistantCore {
             body.put("tool_choice", "auto");
         }
         Map<String, Object> optional = new LinkedHashMap<String, Object>();
-        if (withOptional) {
+        boolean hadKeep = false;
+        if (optionalMode != OPTIONAL_BARE) {
             boolean fastVoice = voice && config.fastVoice;
-            String level = fastVoice ? "none" : config.thinking;
+            String level = levelOverride != null ? levelOverride
+                    : fastVoice ? "none" : config.thinking;
             optional.putAll(thinkingFields(provider, chat.model, level,
                     "unsloth".equals(searchKind)));
             if ("openrouter".equals(searchKind)) {
@@ -1040,6 +1067,23 @@ final class AssistantCore {
                 usage.put("include_usage", Boolean.TRUE);
                 optional.put("stream_options", usage);
             }
+            hadKeep = optional.containsKey("enable_tools")
+                    || optional.containsKey("enabled_tools")
+                    || optional.containsKey("permission_mode")
+                    || optional.containsKey("plugins");
+            if (optionalMode == OPTIONAL_CLEAN) {
+                java.util.Iterator<String> it =
+                        optional.keySet().iterator();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    if (!"enable_tools".equals(k)
+                            && !"enabled_tools".equals(k)
+                            && !"permission_mode".equals(k)
+                            && !"plugins".equals(k)) {
+                        it.remove();
+                    }
+                }
+            }
         }
         body.putAll(optional);
 
@@ -1052,7 +1096,7 @@ final class AssistantCore {
             request.headers.put("Authorization",
                     "Bearer " + cleanHeaderValue(conn.apiKey));
         }
-        if (withOptional && "unsloth".equals(searchKind)) {
+        if (optionalMode != OPTIONAL_BARE && "unsloth".equals(searchKind)) {
             request.headers.put("X-Unsloth-Events", "1");
         }
         if ("anthropic".equals(provider)) {
@@ -1062,7 +1106,15 @@ final class AssistantCore {
             }
         }
         request.body = AssistantJson.write(body);
-        request.hadOptional = !optional.isEmpty();
+        request.hadKeep = hadKeep;
+        for (String k : optional.keySet()) {
+            if (!"enable_tools".equals(k) && !"enabled_tools".equals(k)
+                    && !"permission_mode".equals(k)
+                    && !"plugins".equals(k)) {
+                request.hadOptional = true;
+                break;
+            }
+        }
         return request;
     }
 

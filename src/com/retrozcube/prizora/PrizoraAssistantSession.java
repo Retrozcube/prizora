@@ -903,7 +903,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                         // search already frozen for this reply
                         // (round 7); flipping it then only lied
                         // about what was running.
-                        if (locked || turn != null) return;
+                        if (locked || turn != null || awaitingAnswer) return;
                         webSearchOverride = Boolean.valueOf(
                                 !effectiveWebSearch());
                         syncWebButton();
@@ -1834,6 +1834,12 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         webSearchOverride = null;
         syncWebButton();
         awaitingAnswer = false;
+        // Round 14: queued config callbacks belonged to the old
+        // chat's question; left queued, one could answer the new
+        // chat from the old setup. Same reset as resetDialog.
+        whenConfig.clear();
+        configLoading = false;
+        configGeneration++;
         holders.clear();
         messagesLayout.removeAllViews();
         mode = MODE_PILL;
@@ -2178,17 +2184,20 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         applySelection();
         updateModelChip();
         if (config.problem != null) {
+            awaitingAnswer = false;
             setupNotice(config.problem, "Open Prizora");
             return false;
         }
         AssistantCore.Connection conn = config.connection(chat.connId);
         if (conn == null) {
+            awaitingAnswer = false;
             setupNotice("No connection is set up yet, so there is no model "
                     + "to answer. Your question is kept in this chat \u2014 set "
                     + "one up in Prizora and it is right there.", "Open setup");
             return false;
         }
         if (conn.keyLocked) {
+            awaitingAnswer = false;
             setupNotice("This connection's saved key could not be "
                     + "unlocked on this phone, so Prizora will not send "
                     + "anything with it. Nothing was deleted \u2014 open "
@@ -2216,6 +2225,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                                     }
                                 }});
             } else {
+                awaitingAnswer = false;
                 setupNotice("This connection has no model chosen yet. Fetch or "
                         + "name one in Prizora \u2014 your question is kept in "
                         + "this chat.", "Choose in Prizora");
@@ -2931,6 +2941,12 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (locked || turn != null) {
             return;
         }
+        // Round 14: switching model mid-question would answer it
+        // from a setup the question never chose -- except the
+        // recovery pick, where no model is chosen yet.
+        if (awaitingAnswer && chat != null && chat.model != null) {
+            return;
+        }
         if (switchOpen) {
             switchOpen = false;
             renderMode(true);
@@ -2946,7 +2962,10 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     }
 
     private void openSwitch() {
-        if (!shown || locked || config == null) {
+        if (!shown || locked || config == null || turn != null) {
+            return;
+        }
+        if (awaitingAnswer && chat != null && chat.model != null) {
             return;
         }
         if (mode == MODE_LIVE && listening) {

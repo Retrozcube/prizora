@@ -5367,8 +5367,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="116"/.test(manifest) && /versionName="0\.99\.57"/.test(manifest),
-     "0.99.57, versionCode 116");
+  ok(/versionCode="117"/.test(manifest) && /versionName="0\.99\.58"/.test(manifest),
+     "0.99.58, versionCode 117");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -7851,19 +7851,19 @@ console.log("Deep audit 0.99.14 regressions");
     /* Imported ciphertext: same address opens, different refused. */
     const current=connDb("https://a.example/v1","sk-current");
     const same=connDb("https://a.example/v1",enc);
-    eq(P.openImportedSecrets(same,current,fakeCodec,false),0,
+    eq(P.openImportedSecrets(same,current,fakeCodec,false).refused,0,
        "backup ciphertext for the same address opens");
     eq(same.connections[0].apiKey,"sk-bound-secret","and yields the key");
     const moved=connDb("https://b.example/v1",enc);
-    eq(P.openImportedSecrets(moved,current,fakeCodec,false),1,
+    eq(P.openImportedSecrets(moved,current,fakeCodec,false).refused,1,
        "backup ciphertext for a different address is refused");
     eq(moved.connections[0].apiKey,"","and blanked, never decrypted there");
     const unknown=connDb("https://a.example/v1",enc);
     unknown.connections[0].id="c-new";
-    eq(P.openImportedSecrets(unknown,current,fakeCodec,false),1,
+    eq(P.openImportedSecrets(unknown,current,fakeCodec,false).refused,1,
        "unbound ciphertext with no matching record is refused");
     const own=connDb("https://b.example/v1",enc);
-    eq(P.openImportedSecrets(own,current,fakeCodec,true),0,
+    eq(P.openImportedSecrets(own,current,fakeCodec,true).refused,0,
        "the phone's own safety copy still opens");
   }
 
@@ -7961,8 +7961,8 @@ console.log("Deep audit 0.99.14 regressions");
        && /service brave/.test(lines)
        && /Plugin permissions: ask once/.test(lines),
        "preview shows web-search and plugin-permission diffs");
-    ok(/1 locked key was left blank/.test(lines),
-       "preview says refused locked keys were blanked");
+    ok(/1 locked key was dropped/.test(lines),
+       "preview says refused locked keys were dropped");
     const lying=P.validateBackup({format:"prizora-backup",version:1,
       includesKeys:false,data:incoming,media:{},files:{}});
     ok(lying.ok && lying.backup.includesKeys===true,
@@ -12894,15 +12894,19 @@ console.log("batch18 pure: native shapes, capability, error dialects");
     eq([saved13.connections[0].apiKey,saved13.connections[1].apiKey],
        [encA,encB],
        "round13: each duplicate keeps its own ciphertext, no cross-over");
-    /* import adopts undecryptable ciphertext into live vault */
+    /* import locked ciphertext is carried, adopted only on apply */
     const live13=P.createSecretVault(wrong13);
     const imp13={connections:[{id:"c9",baseUrl:"https://a.example/v1",apiKey:encA}],
       plugins:[],settings:{}};
-    const refused13=P.openImportedSecrets(imp13,{connections:[],plugins:[],settings:{}},
-      wrong13,true,live13);
-    ok(refused13===1 && live13.lockedCount()===1 &&
+    const opened13=P.openImportedSecrets(imp13,{connections:[],plugins:[],settings:{}},
+      wrong13,true);
+    ok(opened13.lockedKept===1 && opened13.refused===0 &&
+       live13.lockedCount()===0,
+       "round14: preview does not adopt locked key into live vault");
+    live13.adoptLocked(opened13.lockedEntries);
+    ok(live13.lockedCount()===1 &&
        live13.encryptedCopy(imp13).connections[0].apiKey===encA,
-       "round13: import locked key adopted, counted, preserved on save");
+       "round13: adopted on apply, counted, preserved on save");
     /* snapshot/restore survives a subset encryptedCopy (rollback) */
     const snap13=live13.snapshot();
     live13.encryptedCopy({connections:[],plugins:[],settings:{}});
@@ -12913,6 +12917,162 @@ console.log("batch18 pure: native shapes, capability, error dialects");
        html.includes("attemptDroppingOptional({withOptional:withOptional, noImages:noImages,") &&
        html.includes('secretBind("conn",x)===secretBind("conn",y)'),
        "round13: export warning, verify redo retry, path-case address wired");
+  }
+
+
+  /* round 14: enable_tools keep, locked/.bak/preview, Tavily races */
+  {
+    ok(html.includes('withOptional="clean"') &&
+       html.includes('"enable_tools","enabled_tools","permission_mode","plugins"') &&
+       html.includes("droppedPair && nativeSearchWasOn") &&
+       html.includes('ask("clean")') &&
+       html.includes("clean.enable_tools=false"),
+       "round14: clean retry keeps tools pair/plugins, bare retry notes search loss");
+    eq(P.lockedKeyCount(["search:apiKey:tavily","search:keys:tavily","conn:c1:apiKey"]),2,
+       "round14: search mirror counts as one locked key");
+    const enc14=P.SECRET_PREFIX+"AAAAAAAAAAAAAAAA."+"A".repeat(24);
+    const v14=P.createSecretVault(null);
+    const db14={connections:[],plugins:[],settings:{searchService:
+      {kind:"tavily",apiKey:enc14,keys:{tavily:enc14}}}};
+    v14.decryptDb(db14);
+    eq(v14.lockedCount(),1,"round14: locked search mirror is one key in the vault");
+    ok(/forget-locked-keys[\s\S]{0,600}secretVault\.snapshot/.test(html) &&
+       /forget-locked-keys[\s\S]{0,900}secretVault\.restore/.test(html) &&
+       html.includes('Forget the locked key'),
+       "round14: forget-locked snapshots and restores on save failure");
+    /* .bak scrub through writeDbFiles, twice (latch must not skip) */
+    const files14=new Map();
+    const be14={files:files14,
+      read:p=>files14.has(p)?files14.get(p):null,
+      write:(p,t)=>{ if(files14.has(p)) files14.set(p+".bak",files14.get(p));
+        files14.set(p,String(t)); return true; },
+      del:p=>{ files14.delete(p); return true; },
+      list:d=>[...files14.keys()].filter(p=>p.startsWith(d+"/"))
+        .map(p=>p.slice(d.length+1)),
+      readB64:()=>null, writeB64:()=>true,
+      size:p=>files14.has(p)?Buffer.byteLength(files14.get(p)):-1};
+    const vault14=P.createSecretVault(null);
+    const core14=()=>({chats:[],connections:[
+        {id:"c1",provider:"custom",baseUrl:"https://a.example/v1",apiKey:"sk-one"},
+        {id:"c2",provider:"custom",baseUrl:"https://b.example/v1",apiKey:"sk-two"}],
+      plugins:[],assistants:[],memories:[],
+      settings:{phoneAccess:{sms:true}}});
+    let d14=core14();
+    ok(P.writeDbFiles(be14,d14,{hashes:{}},{secrets:vault14}).ok,
+       "round14: bak scrub setup save lands");
+    const cache14={hashes:{}};
+    d14=core14(); d14.connections[0].apiKey=""; d14.settings.phoneAccess.sms=false;
+    P.writeDbFiles(be14,d14,cache14,{secrets:vault14});
+    ok(!(be14.read("core.json.bak")||"").includes("sk-one") &&
+       !(be14.read("core.json.bak")||"").includes('"sms":true'),
+       "round14: removed key and revoked phone access scrubbed from .bak");
+    d14=core14(); d14.connections[0].apiKey=""; d14.connections[1].apiKey="";
+    d14.settings.phoneAccess.sms=false;
+    P.writeDbFiles(be14,d14,cache14,{secrets:vault14});
+    ok(!(be14.read("core.json.bak")||"").includes("sk-two"),
+       "round14: a later removal is scrubbed too, latch does not skip it");
+    const replaced14=core14(); replaced14.connections[0].apiKey="sk-new";
+    eq(P.bakHoldsRemoved(JSON.stringify(core14()),JSON.stringify(replaced14)),
+       false,"round14: a replaced secret is the ordinary previous save, kept");
+    const removed14=core14(); removed14.connections[0].apiKey="";
+    eq(P.bakHoldsRemoved(JSON.stringify(core14()),JSON.stringify(removed14)),
+       true,"round14: a removed secret in the bak owes a scrub");
+    /* preview split + forged entries refused */
+    const lines14=P.importPreviewLines({connections:[],settings:{}},
+      {data:{connections:[],plugins:[],settings:{}},refusedSecrets:1,
+       lockedKeptSecrets:2},"merge").join("\n");
+    ok(/1 locked key was dropped/.test(lines14) &&
+       /2 locked keys could not be unlocked/.test(lines14) &&
+       /kept, still blank, if you import/.test(lines14),
+       "round14: preview splits dropped vs kept locked keys");
+    const forged14=P.validateBackup({format:"prizora-backup",version:1,
+      data:{chats:[],connections:[]},
+      lockedSecretEntries:[{id:"conn:x:apiKey",stored:enc14,bind:"conn|https://a.example/v1"}],
+      media:{},files:{}});
+    ok(forged14.ok && forged14.backup.lockedSecretEntries.length===0,
+       "round14: a file cannot forge locked entries for adoption");
+    ok(html.includes("backup.includesKeys ? \", keys included\"") &&
+       /b\.keys!=="none" && secretVault\.lockedCount/.test(html),
+       "round14: export summary honest, locked warning before export");
+    /* Tavily races */
+    const mk14=()=>{ const f=new Map(); return {files:f,
+      read:p=>f.has(p)?f.get(p):null,
+      write:(p,t)=>{ if(f.has(p)) f.set(p+".bak",f.get(p)); f.set(p,String(t)); return true; },
+      del:p=>{ f.delete(p); return true; }}; };
+    const setA={searchService:{kind:"tavily",apiKey:"tvly-a",keys:{tavily:"tvly-a"}}};
+    P.noteTavilySearch(setA,"tvly-a"); P.noteTavilySearch(setA,"tvly-a");
+    const tagA=setA.tavilyCount.keyTag, monthA=setA.tavilyCount.month;
+    const setB=JSON.parse(JSON.stringify(setA));
+    setB.searchService={kind:"tavily",apiKey:"tvly-b",keys:{tavily:"tvly-b"}};
+    const beB=mk14();
+    beB.files.set("assistant/tavily-pending.json",JSON.stringify(
+      {entries:[{keyTag:"other",month:monthA,count:9}]}));
+    eq(P.mergePendingTavily(beB,{settings:setB},()=>true),0,
+       "round14: no matching pending entry merges nothing");
+    eq([setB.tavilyCount.keyTag,setB.tavilyCount.local],[tagA,2],
+       "round14: viewing another key does not wipe the stored count");
+    const disp14=P.displayTavilyUsage({plan:"",limit:1000,paygo:0,used:3},
+      setB,"tvly-b");
+    eq(setB.tavilyCount.local,2,
+       "round14: usage display does not persist a reset");
+    const beDup=mk14();
+    beDup.files.set("assistant/tavily-pending.json",JSON.stringify({entries:[
+      {keyTag:tagA,month:monthA,count:"junk"},
+      {keyTag:tagA,month:monthA,count:"Infinity"},
+      {keyTag:tagA,month:monthA,count:3}]}));
+    eq(P.mergePendingTavily(beDup,{settings:setA},()=>true),3,
+       "round14: invalid duplicates cannot suppress or inflate the valid count");
+    eq(setA.tavilyCount.local,5,"round14: duplicate merge counts the valid mirror once");
+    const beBak=mk14();
+    beBak.files.set("assistant/tavily-pending.json.bak",JSON.stringify({entries:[
+      {keyTag:tagA,month:monthA,count:2},{keyTag:"other",month:monthA,count:7}]}));
+    eq(P.mergePendingTavily(beBak,{settings:setA},()=>true),2,
+       "round14: bak pending merges");
+    ok(/other/.test(beBak.files.get("assistant/tavily-pending.json")||"") &&
+       !beBak.files.has("assistant/tavily-pending.json.bak"),
+       "round14: fromBak rest entries preserved in primary, bak gone");
+    const beRest=mk14();
+    beRest.files.set("assistant/tavily-pending.json",JSON.stringify({entries:[
+      {keyTag:tagA,month:monthA,count:1},{keyTag:"other",month:monthA,count:7}]}));
+    beRest.files.set("assistant/tavily-pending.json.bak",JSON.stringify({entries:[
+      {keyTag:tagA,month:monthA,count:1}]}));
+    eq(P.mergePendingTavily(beRest,{settings:setA},()=>true),1,
+       "round14: rest merge counts once");
+    ok(/other/.test(beRest.files.get("assistant/tavily-pending.json")||"") &&
+       !beRest.files.has("assistant/tavily-pending.json.bak"),
+       "round14: rest write leaves no stale bak mirror");
+    const beFail=mk14();
+    beFail.files.set("assistant/tavily-pending.json",JSON.stringify(
+      {entries:[{keyTag:tagA,month:monthA,count:4}]}));
+    const realDel=beFail.del; let delFails=true;
+    beFail.del=p=> delFails ? false : realDel(p);
+    const beforeFail=setA.tavilyCount.local;
+    P.mergePendingTavily(beFail,{settings:setA},()=>true);
+    eq(setA.tavilyCount.local,beforeFail+4,
+       "round14: clear failure still merged the count once");
+    P.mergePendingTavily(beFail,{settings:setA},()=>true);
+    eq(setA.tavilyCount.local,beforeFail+4,
+       "round14: clear failure keeps the mark, retry does not double-count");
+    delFails=false;
+    P.mergePendingTavily(beFail,{settings:setA},()=>true);
+    ok(!beFail.files.has("assistant/tavily-pending.json"),
+       "round14: retry clears once deletes work");
+    ok(/search-usage-sync[\s\S]{0,700}mergePendingTavily\(storageBackend, DB, save\)/.test(html) &&
+       html.includes("That sync could not be saved"),
+       "round14: sync merges first and only claims success on save");
+    const session14=fs.readFileSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8");
+    const fresh14=session14.slice(session14.indexOf("private void freshChat()"),
+      session14.indexOf("private void renderMode"));
+    ok(fresh14.includes("whenConfig.clear()") &&
+       fresh14.includes("configLoading = false") &&
+       fresh14.includes("configGeneration++"),
+       "round14: freshChat clears queued config like resetDialog");
+    ok((session14.match(/awaitingAnswer = false;/g)||[]).length>=8 &&
+       session14.includes("if (!shown || locked || config == null || turn != null)") &&
+       session14.includes("awaitingAnswer && chat != null && chat.model != null") &&
+       session14.includes("locked || turn != null || awaitingAnswer) return;"),
+       "round14: terminal notices clear awaiting, switch/web blocked while awaiting");
   }
 
 

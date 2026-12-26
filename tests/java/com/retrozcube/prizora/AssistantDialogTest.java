@@ -308,6 +308,42 @@ public class AssistantDialogTest {
         ok(!clean.hadOptional && !json(clean.body).containsKey("enable_thinking"),
                 "the clean retry carries no optional fields at all");
 
+        // Round 14: the first clean retry keeps the tools pair /
+        // search plugins; only the bare retry drops them.
+        AssistantCore.Request cleanKeep = AssistantCore.buildRequest(
+                config, unsloth, c, generating, false,
+                AssistantCore.OPTIONAL_CLEAN, "unsloth", "", "",
+                null, false, null);
+        Map<String, Object> keepBody = json(cleanKeep.body);
+        ok(Boolean.TRUE.equals(keepBody.get("enable_tools"))
+                && keepBody.containsKey("enabled_tools")
+                && "off".equals(keepBody.get("permission_mode"))
+                && !keepBody.containsKey("enable_thinking")
+                && !keepBody.containsKey("stream_options")
+                && "1".equals(cleanKeep.headers.get("X-Unsloth-Events"))
+                && !cleanKeep.hadOptional && cleanKeep.hadKeep,
+                "round14: clean retry keeps Unsloth search trio + header");
+        AssistantCore.Request cleanOff = AssistantCore.buildRequest(
+                config, unsloth, c, generating, false,
+                AssistantCore.OPTIONAL_CLEAN, "none", "", "",
+                null, false, null);
+        ok(Boolean.FALSE.equals(json(cleanOff.body).get("enable_tools"))
+                && json(cleanOff.body).containsKey("enabled_tools")
+                && !cleanOff.headers.containsKey("X-Unsloth-Events"),
+                "round14: clean retry keeps tools-off pair, no events header");
+        AssistantCore.Connection orConn = conn("openrouter",
+                "https://openrouter.ai/api/v1", "k");
+        AssistantCore.Request orClean = AssistantCore.buildRequest(
+                config, orConn, c, generating, false,
+                AssistantCore.OPTIONAL_CLEAN, "openrouter", "", "",
+                null, false, null);
+        ok(json(orClean.body).containsKey("plugins")
+                && !json(orClean.body).containsKey("reasoning_effort")
+                && orClean.hadKeep && !orClean.hadOptional,
+                "round14: clean retry keeps OpenRouter search plugins");
+        ok(r.hadOptional && r.hadKeep,
+                "round14: hadOptional counts droppable fields only");
+
         AssistantCore.Request voice = AssistantCore.buildRequest(
                 config, unsloth, c, generating, true, true);
         Map<String, Object> voiceBody = json(voice.body);
@@ -720,7 +756,11 @@ public class AssistantDialogTest {
                 return status;
             }
             if (lastBody.contains("rewrite a chat follow-up")) {
-                if ("search-rewrite-down".equals(mode)) {
+                if ("search-rewrite-refuse".equals(mode)
+                        && lastBody.contains("\"temperature\"")) {
+                    status = 400;
+                    body = "{\"error\":{\"message\":\"unknown field\"}}";
+                } else if ("search-rewrite-down".equals(mode)) {
                     status = 500;
                     body = "{\"error\":\"no\"}";
                 } else {
@@ -731,7 +771,85 @@ public class AssistantDialogTest {
                 return status;
             }
             lastAuth = String.valueOf(getRequestProperty("Authorization"));
-            if ("refuse-optional".equals(mode)
+            if (("refuse-pair".equals(mode)
+                    || "refuse-pair-search".equals(mode))
+                    && (lastBody.contains("enable_thinking")
+                            || lastBody.contains("enable_tools"))) {
+                status = 400;
+                body = "{\"error\":{\"message\":\"unknown field\"}}";
+            } else if ("verify-refuse-clean".equals(mode)
+                    && lastBody.contains("thrown away")
+                    && lastBody.contains("enable_thinking")) {
+                status = 400;
+                body = "{\"error\":{\"message\":\"unknown field\"}}";
+            } else if ("verify-refuse-clean".equals(mode)
+                    && !lastBody.contains("thrown away")) {
+                status = 200;
+                body = "data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"From memory.\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if ("verify-refuse-clean".equals(mode)) {
+                status = 200;
+                body = "data: {\"type\":\"tool_event\","
+                        + "\"name\":\"web_search\"}\n"
+                        + "data: {\"type\":\"tool_result\","
+                        + "\"urls\":[\"https://a.example/1\"]}\n"
+                        + "data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"Checked answer.\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if ("verify-refuse-pair".equals(mode)
+                    && lastBody.contains("thrown away")) {
+                status = 400;
+                body = "{\"error\":{\"message\":\"unknown field\"}}";
+            } else if ("verify-refuse-pair".equals(mode)) {
+                status = 200;
+                body = "data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"From memory.\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if ("empty-then-answer".equals(mode)
+                    && lastBody.contains("no reply text after")) {
+                status = 200;
+                body = "data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"Answer from sources.\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if ("empty-then-answer".equals(mode)) {
+                status = 200;
+                body = "data: {\"type\":\"tool_event\","
+                        + "\"name\":\"web_search\"}\n"
+                        + "data: {\"type\":\"tool_result\","
+                        + "\"urls\":[\"https://a.example/1\"]}\n"
+                        + "data: {\"choices\":[{\"delta\":"
+                        + "{\"reasoning_content\":\"thinking\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if ("tool-then-refuse".equals(mode)
+                    && lastBody.contains("tool_call_id")
+                    && lastBody.contains("enable_thinking")) {
+                status = 400;
+                body = "{\"error\":{\"message\":\"unknown field\"}}";
+            } else if ("tool-then-refuse".equals(mode)
+                    && lastBody.contains("tool_call_id")) {
+                status = 200;
+                body = "data: {\"choices\":[{\"delta\":"
+                        + "{\"content\":\"Final answer.\"},"
+                        + "\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if ("tool-then-refuse".equals(mode)
+                    && !lastBody.contains("tool_call_id")) {
+                status = 200;
+                body = "data: {\"choices\":[{\"delta\":"
+                        + "{\"reasoning_content\":\"first-thought\","
+                        + "\"content\":\"Checking. \"}}]}\n\n"
+                        + "data: {\"choices\":[{\"delta\":{\"tool_calls\":"
+                        + "[{\"index\":0,\"id\":\"call_14\",\"function\":"
+                        + "{\"name\":\"web_search\",\"arguments\":"
+                        + "\"{\\\"query\\\":\\\"Rovers score tonight\\\"}\"}}]}}]}\n\n"
+                        + "data: [DONE]\n\n";
+            } else if ("refuse-optional".equals(mode)
                     && lastBody.contains("enable_thinking")) {
                 status = 400;
                 body = "{\"error\":{\"message\":\"unknown field\"}}";
@@ -2042,6 +2160,118 @@ public class AssistantDialogTest {
                 ok(searchHits == 1,
                         "round 10: " + pm + " extra search never runs");
             }
+        }
+        // Round 14 driven: pair keep, bare retry, verify restore,
+        // empty-retry thinking off, per-round guard, rewrite retry.
+        {
+            AssistantCore.Config auto14 = new AssistantCore.Config();
+            auto14.webSearch = true;
+            mode = "refuse-pair";
+            requests = 0;
+            AssistantCore.Chat pc14 = chat("unsloth/qwen-example", "Hi");
+            AssistantCore.Message pm14 =
+                    new AssistantCore.Message("assistant", "");
+            pc14.messages.add(pm14);
+            AssistantModelClient.Result pr14 = client().send(
+                    new AssistantCore.Config(),
+                    conn("custom", "https://pc.example/v1", "k"),
+                    pc14, pm14, false, false, null);
+            ok(requests == 3 && pr14.droppedPair
+                            && pm14.content.length() > 0
+                            && !lastBody.contains("enable_tools"),
+                    "round14: second refusal goes truly bare, pair dropped");
+            mode = "refuse-pair-search";
+            requests = 0;
+            AssistantCore.Chat sc14 = chat("unsloth/qwen-example",
+                    "Latest Rovers score tonight?");
+            AssistantCore.Message sm14 =
+                    new AssistantCore.Message("assistant", "");
+            sc14.messages.add(sm14);
+            AssistantModelClient.Result sr14 = client().send(auto14,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    sc14, sm14, false, true, null);
+            ok(requests == 3 && sr14.droppedPair && sr14.note != null
+                            && sr14.note.contains("thinking/search")
+                            && sr14.note.contains("No web search ran"),
+                    "round14: bare retry with search on says no search ran");
+            mode = "verify-refuse-clean";
+            requests = 0;
+            AssistantCore.Chat vc14 = chat("unsloth/qwen-example",
+                    "Latest Rovers score tonight?");
+            AssistantCore.Message vm14 =
+                    new AssistantCore.Message("assistant", "");
+            vc14.messages.add(vm14);
+            AssistantModelClient.Result vr14 = client().send(auto14,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    vc14, vm14, false, true, null);
+            ok(requests == 3 && vr14.sawSearch
+                            && "Checked answer.".equals(vm14.content)
+                            && lastBody.contains("\"enable_tools\":true"),
+                    "round14: verify redo clean-retries keeping search on");
+            mode = "verify-refuse-pair";
+            requests = 0;
+            AssistantCore.Chat wc14 = chat("unsloth/qwen-example",
+                    "Latest Rovers score tonight?");
+            AssistantCore.Message wm14 =
+                    new AssistantCore.Message("assistant", "");
+            wc14.messages.add(wm14);
+            AssistantModelClient.Result wr14 = client().send(auto14,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    wc14, wm14, false, true, null);
+            ok(requests == 3
+                            && "From memory.".equals(wm14.content)
+                            && !wr14.droppedOptional && wr14.note != null
+                            && wr14.note.contains("verify retry didn't land")
+                            && !wr14.note.contains("retried without"),
+                    "round14: verify restore claims no clean retry");
+            mode = "empty-then-answer";
+            requests = 0;
+            AssistantCore.Chat ec14 = chat("unsloth/qwen-example",
+                    "Latest Rovers score tonight?");
+            AssistantCore.Message em14 =
+                    new AssistantCore.Message("assistant", "");
+            ec14.messages.add(em14);
+            AssistantModelClient.Result er14 = client().send(auto14,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    ec14, em14, false, true, null);
+            ok(er14.error == null
+                            && "Answer from sources.".equals(em14.content)
+                            && lastBody.contains("\"enable_thinking\":false")
+                            && lastBody.contains("\"enable_tools\":false"),
+                    "round14: empty-reply retry forces thinking none, tools off");
+            mode = "tool-then-refuse";
+            searchHits = 0;
+            requests = 0;
+            AssistantCore.Chat tc14 = chat("unsloth/qwen-example",
+                    "Latest Rovers score tonight?");
+            AssistantCore.Message tm14 =
+                    new AssistantCore.Message("assistant", "");
+            tc14.messages.add(tm14);
+            AssistantModelClient.Result tr14 = client().send(config,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    tc14, tm14, false, true, null);
+            ok(tr14.error == null
+                            && tm14.content.contains("Checking.")
+                            && tm14.content.contains("Final answer.")
+                            && tm14.reasoning.contains("first-thought"),
+                    "round14: per-round guard retries after tool text, reasoning kept");
+            mode = "search-rewrite-refuse";
+            searchHits = 0;
+            lastSearchBody = "";
+            AssistantCore.Chat rc14 = chat("unsloth/qwen-example",
+                    "Is the guard coming back from his calf injury?",
+                    "The guard is managing a calf blood clot.",
+                    "so he's not coming back in 2027?");
+            AssistantCore.Message rm14 =
+                    new AssistantCore.Message("assistant", "");
+            rc14.messages.add(rm14);
+            AssistantModelClient.Result rr14 = client().send(config,
+                    conn("custom", "https://pc.example/v1", "k"),
+                    rc14, rm14, false, true, null);
+            ok(rr14.error == null
+                            && lastSearchBody.contains(
+                                    "guard calf blood clot timeline"),
+                    "round14: rewrite clean retry keeps tools off, query rewritten");
         }
         mode = "stream";
         gen.sources.addAll(found);

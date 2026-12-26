@@ -5074,36 +5074,66 @@ function mergePendingTavily(backend, db, saveFn){
       var svc = db.settings.searchService||{};
       if(!pend || svc.kind!=="tavily" || !searchKey(svc))
         return merged; /* locked/blank key: keep the file, touch nothing */
-      var c = tavilyCountFor(db.settings, searchKey(svc));
       /* Entries (round 4): the pill used to keep one slot, so a
          search under a new key/month wiped an unmerged count for
          the old one. The file may now hold several entries; only
-         the matching one merges, the rest stay for their turn. */
+         the matching one merges, the rest stay for their turn.
+         Round 14: peek first -- tavilyCountFor resets a stored
+         count whose key differs, so merely merging while another
+         key is showing used to wipe that key's count even when
+         nothing matched. It is only called once a matching
+         entry exists. */
       var entries = Array.isArray(pend.entries) ? pend.entries
         : [{keyTag:pend.keyTag, month:pend.month, count:pend.count}];
+      var wantTag = usageKeyTag(searchKey(svc));
+      var storedCount = normalizeTavilyCount(db.settings.tavilyCount);
+      var wantMonth = tavilyMonth();
+      if(storedCount.keyTag===wantTag && storedCount.month){
+        var mi = function(m){ var mm=/^(\d{4})-(\d{2})$/.exec(m);
+          return mm ? (+mm[1])*12+(+mm[2])-1 : null; };
+        var si = mi(storedCount.month), ci = mi(wantMonth);
+        if(si!==null && ci!==null && (si===ci || si===ci+1))
+          wantMonth = storedCount.month;
+      }
+      function normCount(v){
+        v = Math.floor(+v);
+        return isFinite(v) && v>0 ? Math.min(10000, v) : 0;
+      }
       var mine = null, rest = [];
       entries.forEach(function(e){
-        if(e && e.keyTag===c.keyTag && e.month===c.month){
+        if(e && e.keyTag===wantTag && e.month===wantMonth){
           /* Round 12: duplicate entries for one key/month are
              mirrors of one count (the pill writer incremented
              every duplicate), not separate counts. Merging the
              first and leaving the rest merged the same searches
              again next resume. Take the largest mirror, drop
-             them all. */
-          if(!mine || (+e.count||0) > (+mine.count||0)) mine = e;
+             them all. Round 14: counts are normalised before
+             the max, so an invalid duplicate (NaN, Infinity)
+             cannot suppress or inflate a valid one. */
+          if(!mine || normCount(e.count) > normCount(mine.count)) mine = e;
         } else if(e) rest.push(e);
       });
       if(!mine) return merged; /* another key/month: leave it */
-      var count = Math.min(10000, Math.floor(+mine.count)||0);
+      var c = tavilyCountFor(db.settings, searchKey(svc));
+      var count = normCount(mine.count);
       function clearMerged(){
-        if(rest.length && !fromBak){
-          backend.write("assistant/tavily-pending.json",
+        /* Round 14: write/delete results are checked. A failed
+           clear keeps the mark and the file, so the retry merges
+           only the difference instead of claiming cleared. Rest
+           entries are preserved wherever the merged entry was
+           read from, and the stale .bak mirror goes after the
+           rest write so it cannot resurrect the merged count. */
+        var ok;
+        if(rest.length){
+          ok = !!backend.write("assistant/tavily-pending.json",
             JSON.stringify({entries:rest}));
+          if(ok) ok = !!backend.del("assistant/tavily-pending.json.bak");
         } else {
-          backend.del("assistant/tavily-pending.json");
-          backend.del("assistant/tavily-pending.json.bak");
+          ok = !!backend.del("assistant/tavily-pending.json");
+          if(ok) ok = !!backend.del("assistant/tavily-pending.json.bak");
         }
-        mergedPendingMark = "";
+        if(ok) mergedPendingMark = "";
+        return ok;
       }
       if(count<=0){ clearMerged(); return merged; }
       /* Diff-only retry (round 4): the mark records how much of
@@ -5152,7 +5182,11 @@ function syncTavilyCount(settings, key, dashboardUsed, now){
    returned so the UI can show them plainly. */
 function displayTavilyUsage(api, settings, key, now){
   if(!api) return null;
-  var c=tavilyCountFor(settings, key, now);
+  /* Round 14: showing usage for another key must not wipe the
+     stored count -- the reset tavilyCountFor would persist
+     happens on a copy, never on the real settings. */
+  var c=tavilyCountFor({tavilyCount:settings && settings.tavilyCount},
+                       key, now);
   var syncedTotal = c.synced>=0 && c.keyTag ? c.synced+Math.max(0,c.local-c.syncedLocal) : 0;
   return {plan:api.plan, limit:api.limit, paygo:api.paygo,
     used:Math.max(api.used, c.local, syncedTotal),
@@ -8448,9 +8482,11 @@ function secretFields(db){
    decrypted into a different address than it was bound to. The
    app's own pre-import safety copy is the one exception: it never
    left the phone, so its addresses are the bound ones. */
-function openImportedSecrets(data, current, codec, ownSafetyCopy, adoptVault){
-  var refused = 0;
-  if(!data || typeof data!=="object") return refused;
+var pendingLockedEntries = typeof WeakMap!=="undefined" ? new WeakMap() : null;
+function openImportedSecrets(data, current, codec, ownSafetyCopy){
+  var refusedIds = [];
+  if(!data || typeof data!=="object")
+    return {refused:0, lockedKept:0, lockedEntries:[]};
   dedupeSecretRecordIds(data);
   var mine = {};
   secretFields(current).forEach(function(f){ mine[f.id] = f.bind; });
@@ -8459,19 +8495,19 @@ function openImportedSecrets(data, current, codec, ownSafetyCopy, adoptVault){
     var v = f.obj[f.key];
     if(typeof v!=="string" || !v || !isEncryptedSecret(v)) return;
     if(ownSafetyCopy || mine[f.id]===f.bind) return; /* opens below */
-    f.obj[f.key] = ""; refused++;
+    f.obj[f.key] = ""; refusedIds.push(f.id);
   });
-  var found = vault.decryptDb(data);
-  /* Round 13: undecryptable imported ciphertext used to die with
-     this throwaway vault. Adopt it into the live vault (bind was
-     already checked) so a later unlock can open it, and count it
-     so the preview says a locked key is being kept blank. */
-  if(found.locked){
-    if(adoptVault && adoptVault.adoptLocked)
-      adoptVault.adoptLocked(vault.lockedEntries());
-    refused += found.locked;
-  }
-  return refused;
+  vault.decryptDb(data);
+  /* Round 14: undecryptable same-address ciphertext is carried
+     on the backup object and adopted into the live vault only
+     when the import is applied -- previewing (or cancelling)
+     must change nothing on this phone. The two counts stay
+     separate so the preview can say which keys were dropped
+     for a different address and which are kept, still locked. */
+  var entries = vault.lockedEntries();
+  return {refused:lockedKeyCount(refusedIds),
+          lockedKept:lockedKeyCount(entries.map(function(e){ return e.id; })),
+          lockedEntries:entries};
 }
 function dbUrlCredentials(db){
   if(!db || typeof db!=="object") return false;
@@ -8512,6 +8548,18 @@ function dedupeSecretRecordIds(db){
     });
   });
   return db;
+}
+/* Round 14: the search key lives in two fields -- the chosen
+   service's apiKey mirror and keys[kind] -- but it is one key.
+   Counting both said "2 locked keys" for one Tavily key. */
+function lockedKeyCount(ids){
+  var seen = {}, n = 0;
+  (ids||[]).forEach(function(id){
+    var m = /^search:(?:apiKey|keys):(.+)$/.exec(String(id||""));
+    var key = m ? "search:"+m[1] : String(id||"");
+    if(!seen[key]){ seen[key]=1; n++; }
+  });
+  return n;
 }
 function createSecretVault(codec){
   var cache = Object.create(null);    /* field -> {plain, stored} */
@@ -8643,7 +8691,7 @@ function createSecretVault(codec){
   return {get available(){ return !!codec; }, decryptDb:decryptDb, encryptedCopy:encryptedCopy,
           retryLocked:retryLocked,
           hasLocked:function(){ return Object.keys(locked).length>0; },
-          lockedCount:function(){ return Object.keys(locked).length; },
+          lockedCount:function(){ return lockedKeyCount(Object.keys(locked)); },
           lockedEntries:function(){ return Object.keys(locked).map(function(id){
             return {id:id, stored:locked[id].stored, bind:locked[id].bind}; }); },
           adoptLocked:function(entries){
@@ -8675,6 +8723,47 @@ function scrubPlaintextBak(backend, path, currentText, backupShape){
        still claims success would leave a truncated primary with
        the plaintext .bak already deleted. Only an exact readback
        counts as clean. */
+    return !!backend.write(path, currentText) &&
+      backend.read(path)===currentText;
+  }catch(e){ return false; }
+}
+/* Round 14: the .bak is the previous save, so removing a key or
+   revoking phone access left the old copy holding exactly what
+   was just removed -- a locked ciphertext (or plaintext) the
+   user forgot, a phone-access switch they turned off. When the
+   .bak carries a secret the current core removed, or a
+   phoneAccess kind true there but not true now, the .bak is
+   scrubbed to the current text with the same crash-safe dance
+   as the plaintext scrub. A merely replaced secret is the
+   ordinary previous save and stays; an unreadable .bak is left
+   for recovery, as before. True when no scrub is owed. */
+function bakHoldsRemoved(bakText, currentText){
+  var bak, cur;
+  try{ bak = JSON.parse(bakText); cur = JSON.parse(currentText); }
+  catch(e){ return false; }
+  if(!bak || typeof bak!=="object" || !cur || typeof cur!=="object")
+    return false;
+  var curFields = {};
+  secretFields(cur).forEach(function(f){
+    curFields[f.id] = f.obj[f.key]; });
+  var removed = secretFields(bak).some(function(f){
+    var v = f.obj[f.key];
+    return typeof v==="string" && !!v && !curFields[f.id];
+  });
+  if(removed) return true;
+  var bakPhone = bak.settings && bak.settings.phoneAccess;
+  var curPhone = cur.settings && cur.settings.phoneAccess;
+  if(bakPhone && typeof bakPhone==="object")
+    return Object.keys(bakPhone).some(function(k){
+      return bakPhone[k]===true && !(curPhone && curPhone[k]===true);
+    });
+  return false;
+}
+function scrubRemovedBak(backend, path, currentText){
+  try{
+    var bak = backend.read(path+".bak");
+    if(bak==null || !bakHoldsRemoved(bak, currentText)) return true;
+    backend.del(path+".bak");
     return !!backend.write(path, currentText) &&
       backend.read(path)===currentText;
   }catch(e){ return false; }
@@ -9084,6 +9173,17 @@ function writeDbFiles(backend, db, cache, opts){
   if(opts.secrets && opts.secrets.available && !cache.secretsBakClean)
     cache.secretsBakClean =
       scrubPlaintextBak(backend, "core.json", coreText, false);
+  if(opts.secrets){
+    /* The latch is the secret/phone state itself, so a later
+       removal re-checks instead of being skipped by an earlier
+       clean scrub (round 14). */
+    var scrubKey = hashText(JSON.stringify([
+      secretFields(core).map(function(f){ return [f.id, f.obj[f.key]||""]; }),
+      (core.settings && core.settings.phoneAccess) || null]));
+    if(cache.bakScrubKey!==scrubKey &&
+       scrubRemovedBak(backend, "core.json", coreText))
+      cache.bakScrubKey = scrubKey;
+  }
   /* Only now: chat files core no longer names are really deleted
      chats. Photos are never garbage-collected here — an edit in
      flight deliberately saves the previous messages, and its new
@@ -9421,6 +9521,9 @@ function validateBackup(obj){
        a file saying "no keys" while carrying keys must say so. */
     includesKeys:backupIncludesKeys(d),
     refusedSecrets:+obj.refusedSecrets||0,
+    lockedKeptSecrets:+obj.lockedKeptSecrets||0,
+    lockedSecretEntries:(pendingLockedEntries &&
+      pendingLockedEntries.get(obj)) || [],
     droppedHeaders:droppedHeaders,
     data:migrateDB(d), media:media, files:files};
   /* Duplicate chat ids would fight over one file; later ones get a
@@ -9741,8 +9844,18 @@ function importPreviewLines(current, backup, mode){
   if(backup && backup.refusedSecrets)
     lines.push(backup.refusedSecrets+" locked key"+
       (backup.refusedSecrets===1?" was":"s were")+
-      " left blank: locked keys only open for the same address "+
-      "already on this phone, so paste those again if you need them.");
+      " dropped: locked for a different address than any record "+
+      "on this phone, so left blank — paste "+
+      (backup.refusedSecrets===1?"it":"those")+
+      " again if you need "+(backup.refusedSecrets===1?"it.":"them."));
+  if(backup && backup.lockedKeptSecrets)
+    lines.push(backup.lockedKeptSecrets+" locked key"+
+      (backup.lockedKeptSecrets===1?"":"s")+
+      " could not be unlocked on this phone but match"+
+      (backup.lockedKeptSecrets===1?"es":"")+
+      " an address already here, so the locked copy will be kept, "+
+      "still blank, if you import — paste the key again to replace "+
+      "it, or it may unlock later.");
   if(backup && backup.droppedHeaders)
     lines.push(backup.droppedHeaders+" plugin's extra headers "+
       "were too large to import and were left blank, not trimmed.");
@@ -10306,7 +10419,8 @@ if(typeof module!=="undefined" && module.exports){
     secretFields:secretFields, hasPlaintextSecrets:hasPlaintextSecrets,
     storedTextHasPlaintext:storedTextHasPlaintext,
     createSecretVault:createSecretVault,
-    scrubPlaintextBak:scrubPlaintextBak,
+    scrubPlaintextBak:scrubPlaintextBak, scrubRemovedBak:scrubRemovedBak,
+    bakHoldsRemoved:bakHoldsRemoved, lockedKeyCount:lockedKeyCount,
     encryptStoredCopy:encryptStoredCopy,
     makeBackup:makeBackup, backupCounts:backupCounts,
     validateBackup:validateBackup, carryOverKeys:carryOverKeys,
@@ -10378,7 +10492,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.57";
+var VERSION = "0.99.58";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -10604,9 +10718,17 @@ function noteSecrets(found){
    another phone's ciphertext becomes blank rather than a key
    Prizora would send somewhere. Its own vault, always. */
 function openBackupSecrets(obj, ownSafetyCopy){
-  if(obj && obj.data && typeof obj.data==="object")
-    obj.refusedSecrets =
-      openImportedSecrets(obj.data, DB, secretCodec, !!ownSafetyCopy, secretVault);
+  if(obj && obj.data && typeof obj.data==="object"){
+    var opened = openImportedSecrets(obj.data, DB, secretCodec,
+                                     !!ownSafetyCopy);
+    obj.refusedSecrets = opened.refused;
+    obj.lockedKeptSecrets = opened.lockedKept;
+    /* Carried out of band, never as a file field a crafted
+       backup could forge: validateBackup only picks entries up
+       from this map, keyed by the exact object opened here. */
+    if(pendingLockedEntries)
+      pendingLockedEntries.set(obj, opened.lockedEntries);
+  }
   return obj;
 }
 var mediaCache = {};
@@ -12227,11 +12349,25 @@ async function rewriteSearchQuery(conn, model, prior, latest, fallback, setReq, 
     else { body.temperature=0; body.max_tokens=60; }
     Object.assign(body, thinkingFields(detectProvider(conn, model),
                                        model, "none", false));
-    var req = httpRequest({method:"POST", url:conn.baseUrl+"/chat/completions",
-      headers:authHeaders(conn), body:JSON.stringify(body),
-      stream:false, timeoutMs:timeoutMs||12000, maxChars:200000});
-    if(setReq) setReq(req);
-    var r = await req.promise;
+    async function askOnce(b){
+      var req = httpRequest({method:"POST", url:conn.baseUrl+"/chat/completions",
+        headers:authHeaders(conn), body:JSON.stringify(b),
+        stream:false, timeoutMs:timeoutMs||12000, maxChars:200000});
+      if(setReq) setReq(req);
+      return req.promise;
+    }
+    var r = await askOnce(body);
+    if((r.status===400 || r.status===422) && !r.cancelled && !r.timedOut){
+      /* Round 14: one clean retry -- temperature, the token cap
+         and the thinking dialect go, but Unsloth's tools-off
+         pair stays, so a server-side default cannot start
+         searching mid-rewrite. */
+      var clean = {model:model, stream:false, messages:body.messages};
+      if(detectProvider(conn, model)==="unsloth"){
+        clean.enable_tools=false; clean.enabled_tools=[];
+      }
+      r = await askOnce(clean);
+    }
     if(r.cancelled || r.timedOut || r.status<200 || r.status>=300) return fallback;
     var j = JSON.parse(r.text);
     return cleanSearchRewrite(wholeReply(j).content, fallback,
@@ -12548,7 +12684,7 @@ async function generate(c, opts){
                      "Do not repeat any of it, do not summarize it, and do not add a preamble like \"Continuing\": "+
                      "your first character should be the next character of the reply.]"}] : [])
                  .concat(o.extra||[])};
-    var optional = {};
+    var optional = {}, hadKeep = false;
     if(withOptional){
       optional = thinkingFields(detectProvider(conn,c.model), c.model, o.level||level, route.kind==="unsloth" && !o.level && !o.noProviderSearch);
       if(route.kind==="openrouter" && !o.noProviderSearch) optional.plugins = [{id:"web", max_results:SEARCH_MAX_SOURCES}];
@@ -12561,11 +12697,24 @@ async function generate(c, opts){
          clean 400-retry drops it anywhere it isn't. */
       if(["openai","openrouter","deepseek","unsloth","llamacpp"].includes(detectProvider(conn,c.model)))
         optional.stream_options = {include_usage:true};
+      /* Round 14: the clean retry drops only droppable fields
+         (thinking dialect, stream_options, the voice cap). The
+         Unsloth enable_tools pair is a promise, not decoration --
+         false keeps server tools off, true+permission_mode is the
+         search the user asked for -- and OpenRouter plugins are
+         the search itself, so both ride the first clean retry.
+         Only a second refusal goes truly bare. */
+      var keepKeys = ["enable_tools","enabled_tools","permission_mode","plugins"];
+      hadKeep = keepKeys.some(k=>k in optional);
+      if(withOptional==="clean")
+        Object.keys(optional).forEach(k=>{
+          if(keepKeys.indexOf(k)<0) delete optional[k]; });
     }
     Object.assign(body, optional);
     if(o.tools){ body.tools=o.tools.tools; body.tool_choice="auto"; }
     var headers = authHeaders(conn,
-      (withOptional && route.kind==="unsloth") ? {"X-Unsloth-Events":"1"} : null);
+      (withOptional && route.kind==="unsloth" && !o.noProviderSearch && !o.level)
+        ? {"X-Unsloth-Events":"1"} : null);
     var parser = createSSEParser(), status=0, sawDelta=false, sseError=null, sawTool=false;
     var streamCapped=false;
     /* A reply is bounded (0.6.0): a server looping for ever used to
@@ -12675,7 +12824,8 @@ async function generate(c, opts){
                 (!!r.cancelled||stopRequested),
               sawDelta:sawDelta, sawTool:sawTool, sawSearch:sawSearch,
               finishReason:finishReason, sseError:sseError, firstAt:firstAt, usage:usage,
-              timings:timings, hadOptional:Object.keys(optional).length>0,
+              timings:timings, hadOptional:Object.keys(optional).some(k=>["enable_tools","enabled_tools","permission_mode","plugins"].indexOf(k)<0),
+              hadKeep:hadKeep,
               toolCalls:o.tools ? finalizedToolCalls(callState) : [],
               roundText:msg.content.slice(contentAtStart),
               capped:streamCapped || !!r.tooLarge,
@@ -13154,7 +13304,7 @@ async function generate(c, opts){
   try{
     var withOptional=true, noImages=false,
         toolsOn=!!(toolset && toolset.tools.length);
-    var extra=[], steps=0, droppedOptional=false, droppedTools=false,
+    var extra=[], steps=0, droppedOptional=false, droppedPair=false, droppedTools=false,
         droppedImages=false, limitNoted=false, budgetNoted=false,
         offNoted=false, toolDrops=0, refusedTools=[], simplifiedTools=false;
     var flattenedExtra=()=> (msg.toolActivity && msg.toolActivity.length)
@@ -13211,7 +13361,15 @@ async function generate(c, opts){
           continue;
         }
         if(withOptional && r.hadOptional){
-          withOptional=false; droppedOptional=true;
+          withOptional="clean"; droppedOptional=true;
+          setStatus("Thinking…", "thinking");
+          continue;
+        }
+        if(withOptional && r.hadKeep){
+          /* The clean retry was refused too (or there was nothing
+             droppable to begin with): one final truly-clean retry
+             without the tools pair / search plugins. */
+          withOptional=false; droppedOptional=true; droppedPair=true;
           setStatus("Thinking…", "thinking");
           continue;
         }
@@ -13258,7 +13416,14 @@ async function generate(c, opts){
       if((first.status===400 || first.status===422) &&
          o.withOptional && first.hadOptional && !first.roundText &&
          !first.cancelled && !stopRequested){
-        withOptional = false; droppedOptional = true;
+        withOptional = "clean"; droppedOptional = true;
+        o.withOptional = "clean";
+        first = await attempt(o);
+      }
+      if((first.status===400 || first.status===422) &&
+         o.withOptional && first.hadKeep && !first.roundText &&
+         !first.cancelled && !stopRequested){
+        withOptional = false; droppedOptional = true; droppedPair = true;
         o.withOptional = false;
         return attempt(o);
       }
@@ -13316,7 +13481,9 @@ async function generate(c, opts){
        !droppedOptional && r && r.status>=200 && r.status<300 &&
        !r.cancelled && !r.sseError && !r.sawSearch && msg.content &&
        !(msg.sources && msg.sources.length)){
-      var unverified = {content:msg.content, reasoning:msg.reasoning, r:r};
+      var unverified = {content:msg.content, reasoning:msg.reasoning, r:r,
+        droppedOptional:droppedOptional, droppedPair:droppedPair,
+        withOptional:withOptional};
       setStatus("Verifying with the web…", "searching");
       var redo = await attemptDroppingOptional({withOptional:withOptional, noImages:noImages,
         tools:null, preserve:false, extra:[{role:"user", content:
@@ -13329,6 +13496,11 @@ async function generate(c, opts){
          redo.status>=300 || redo.sseError || !msg.content){
         msg.content = unverified.content; msg.reasoning = unverified.reasoning;
         msg.sources = [];
+        /* The restored answer never rode a clean retry, so it
+           must not claim one (round 14, as in the pill). */
+        droppedOptional = unverified.droppedOptional;
+        droppedPair = unverified.droppedPair;
+        withOptional = unverified.withOptional;
         r = unverified.r; if(stopRequested) r.cancelled = true;
         if(!stopRequested)
           notes.push("The model didn't search, and Prizora's one verify retry didn't land, so this answer is from the model alone.");
@@ -13342,10 +13514,15 @@ async function generate(c, opts){
       if(droppedOptional){
         var nativeSearchWasOn = route.kind==="unsloth" || route.kind==="openrouter";
         var searchRan = (msg.sources && msg.sources.length) || searchContext;
-        notes.push("This provider did not accept the thinking"+(nativeSearchWasOn?"/search":"")+
+        /* Round 14: the first clean retry keeps the search
+           switch, so only the final bare retry can claim no
+           search ran. */
+        notes.push("This provider did not accept the thinking"+
+                   (droppedPair && nativeSearchWasOn ? "/search" : "")+
                    " options, so Prizora retried without them."+
-                   (nativeSearchWasOn && !searchRan ? " No web search ran for this reply." : ""));
-        if(nativeSearchWasOn) route = {kind:"none"};
+                   (droppedPair && nativeSearchWasOn && !searchRan
+                     ? " No web search ran for this reply." : ""));
+        if(droppedPair && nativeSearchWasOn) route = {kind:"none"};
       }
       if(droppedTools && pluginToolCount)
         notes.push("This model or provider didn't accept plugin tools for this reply, so Prizora answered without them. Tool calling varies a lot by model — a coding model like Qwen usually does it best.");
@@ -13532,6 +13709,14 @@ async function condenseChat(c, o){
       if(withOptional){
         Object.assign(body, thinkingFields(detectProvider(snapConn,snapModel), snapModel, "none", false));
         if(detectProvider(snapConn,snapModel)!=="openai") body.max_tokens=2200;
+        if(withOptional==="clean"){
+          /* Round 14: drop the thinking dialect and the cap, keep
+             Unsloth's tools-off pair -- condensing must never
+             start a server-side search. */
+          ["enable_thinking","reasoning_effort","thinking",
+           "chat_template_kwargs","max_tokens"].forEach(function(k){
+            delete body[k]; });
+        }
       }
       currentReq = httpRequest({method:"POST", url:snapConn.baseUrl+"/chat/completions",
         headers:authHeaders(snapConn), body:JSON.stringify(body), stream:false,
@@ -13551,11 +13736,19 @@ async function condenseChat(c, o){
       messages[1] = {role:"user", content:condenseTranscript(
         older, Math.max(8000, Math.floor(maxChars/2)), condenseContextText(c))};
       transcript = messages[1].content;
-      r = await ask(false);
+      r = await ask("clean");
       if(isContextOverflow(r.status, r.text))
         throw new Error("even a trimmed transcript is too long for this model — try a model with more context, or start a new chat");
+      if((r.status===400 || r.status===422) &&
+         detectProvider(snapConn,snapModel)==="unsloth")
+        r = await ask(false);
     }
-    else if(r.status===400 || r.status===422) r = await ask(false);
+    else if(r.status===400 || r.status===422){
+      r = await ask("clean");
+      if((r.status===400 || r.status===422) &&
+         detectProvider(snapConn,snapModel)==="unsloth")
+        r = await ask(false);
+    }
     if(task.cancelled) throw new Error("cancelled");
     if(r.cancelled) throw new Error("condensing took too long");
     if(r.status<200 || r.status>=300) throw new Error(friendlyHttpError(r.status, r.text, "chat"));
@@ -15450,7 +15643,7 @@ async function exportBackup(share){
   var counts = backupCounts(backup);
   var summary = counts.chats+" chats, "+counts.photos+" photos, "+
     (counts.files ? counts.files+" attached file"+(counts.files===1?"":"s")+", " : "")+
-    counts.connections+" connections"+(includeKeys ? ", keys included" : ", no keys")+
+    counts.connections+" connections"+(backup.includesKeys ? ", keys included" : ", no keys")+
     (includeKeys && secretVault.lockedCount && secretVault.lockedCount() ?
       " ("+secretVault.lockedCount()+" locked key"+
       (secretVault.lockedCount()===1?"":"s")+
@@ -15668,6 +15861,12 @@ function applyImportInner(backup, mode, ownSafetyCopy){
     return "Prizora couldn't take a complete safety copy of what's on the phone first (a condense archive may be unreadable, or storage is full), so the import was stopped. Nothing was changed.";
   var previousDB = DB;
   var vaultSnap = secretVault.snapshot ? secretVault.snapshot() : null;
+  /* Round 14: preview kept locked ciphertext out of the live
+     vault; adopting is part of applying, after the snapshot so
+     a rollback restores the vault exactly as it was. */
+  if(backup.lockedSecretEntries && backup.lockedSecretEntries.length &&
+     secretVault.adoptLocked)
+    secretVault.adoptLocked(backup.lockedSecretEntries);
   var created = [];   /* paths this import brought into being */
   function noteCreated(path){
     if(storageBackend && storageMode==="native" &&
@@ -15961,6 +16160,14 @@ function storageSectionHtml(){
         '<input class="field" id="backup-pw2" type="password" autocomplete="new-password" placeholder="Type it again">'
       : b.keys==="plain"
       ? '<div class="notice err">This file will contain your API keys and plugin tokens in plain text. Treat it like the keys themselves: no email, no cloud drive you don\'t trust, no sharing.</div>'
+      : "")+
+    (b.keys!=="none" && secretVault.lockedCount && secretVault.lockedCount()
+      ? '<div class="notice err">'+secretVault.lockedCount()+
+        " locked key"+(secretVault.lockedCount()===1?"":"s")+
+        " could not be unlocked on this phone and will NOT be "+
+        "included in this backup — paste "+
+        (secretVault.lockedCount()===1?"it":"them")+
+        " again after importing.</div>"
       : "")+
     '<div class="btnrow" style="margin-top:16px">'+
     '<button class="btn primary" data-act="backup-export">Save backup file</button>'+
@@ -16286,12 +16493,20 @@ function secretsPrivacyHtml(){
       "phone, so keep a good one on it. Chats themselves are in Prizora's "+
       "private storage, which Android keeps from other apps, but they are "+
       "not encrypted this way.</p>";
-  if(secretVault.hasLocked())
-    h += '<p class="small" style="margin:0 0 10px"><b>A saved key could not '+
-      "be unlocked on this phone.</b> It was not deleted or overwritten, and "+
-      "it is never sent anywhere — paste that key again where you first "+
-      "saved it, and the new one replaces it.</p>"+
-      '<button class="btn" data-act="forget-locked-keys" style="margin:0 0 10px">Forget the locked key</button>';
+  if(secretVault.hasLocked()){
+    var lockedN = secretVault.lockedCount ? secretVault.lockedCount() : 1;
+    h += '<p class="small" style="margin:0 0 10px"><b>'+
+      (lockedN===1 ? "A saved key could not be unlocked on this phone.</b> It was"
+                   : lockedN+" saved keys could not be unlocked on this phone.</b> They were")+
+      " not deleted or overwritten, and "+
+      (lockedN===1 ? "it is" : "they are")+
+      " never sent anywhere — paste "+
+      (lockedN===1 ? "that key" : "those keys")+
+      " again where you first saved "+
+      (lockedN===1 ? "it, and the new one replaces it." : "them, and the new ones replace them.")+"</p>"+
+      '<button class="btn" data-act="forget-locked-keys" style="margin:0 0 10px">Forget the locked key'+
+      (lockedN===1 ? "" : "s ("+lockedN+")")+"</button>";
+  }
   return h;
 }
 function renderSettingsSection(id){
@@ -19774,11 +19989,22 @@ document.addEventListener("click", function(e){
     case "toggle-compact": s.autoCompact=!s.autoCompact; save(); renderSettings(); break;
     case "toggle-fastvoice": s.voice.fastVoice=!(s.voice.fastVoice!==false); save(); renderSettings(); break;
     /* storage & backup (0.5.0) */
-    case "forget-locked-keys":
+    case "forget-locked-keys": {
+      /* Round 14: if the save fails the vault is restored, so
+         the button (and the locked copy) survives for a retry
+         instead of vanishing while the file still holds it. */
+      var lockedSnap = secretVault.snapshot ? secretVault.snapshot() : null;
+      var lockedN = secretVault.lockedCount ? secretVault.lockedCount() : 1;
       secretVault.forgetLocked();
-      if(save()) toast("Locked key forgotten. Paste a key again where you saved it.");
-      else toast("Could not save — the locked key may still be on the phone. Free some space and try again.");
-      renderSettings(); break;
+      if(save()) toast(lockedN===1
+        ? "Locked key forgotten. Paste a key again where you saved it."
+        : lockedN+" locked keys forgotten. Paste them again where you saved them.");
+      else {
+        if(secretVault.restore && lockedSnap) secretVault.restore(lockedSnap);
+        toast("Could not save — the locked key"+(lockedN===1?" is":"s are")+
+              " still on the phone. Free some space and try again.");
+      }
+      renderSettings(); break; }
     case "storage-retry":
       if(save()) toast("Saved — everything is on the phone again");
       else renderStorageBanner();
@@ -20091,8 +20317,18 @@ document.addEventListener("click", function(e){
       var v=el("svc-usage-sync") ? el("svc-usage-sync").value.trim() : "";
       if(v==="" || !/^\d+$/.test(v) || +v>1000000)
         toast("Type the number Tavily's dashboard shows first");
-      else if(syncTavilyCount(s, searchKey(s.searchService), +v)){ save(); searchSyncDraft=""; toast("Synced to your Tavily dashboard"); }
-      else toast("Type the number Tavily's dashboard shows first");
+      else {
+        /* Round 14: pill searches merge first, so the sync
+           baseline includes them; success is claimed only when
+           the save lands, and the typed number stays on failure. */
+        mergePendingTavily(storageBackend, DB, save);
+        if(syncTavilyCount(s, searchKey(s.searchService), +v)){
+          if(save()){ searchSyncDraft="";
+            toast("Synced to your Tavily dashboard"); }
+          else toast("That sync could not be saved — the number is kept here, try again");
+        }
+        else toast("Type the number Tavily's dashboard shows first");
+      }
       renderSettings(); break; }
     case "search-test": {
       if(searchTest && searchTest.busy) break;

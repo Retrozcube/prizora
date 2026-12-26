@@ -1,5 +1,27 @@
 # Prizora changelog
 
+## 0.99.58 (versionCode 117)
+Search audit round 14: the clean retry keeps its promises. A
+refused thinking field no longer takes Unsloth's tools switch
+(or OpenRouter's search plugins) with it — the first clean retry
+keeps enable_tools exactly as chosen, and only a second refusal
+goes truly bare, saying plainly when no search ran. Chat,
+condense, query rewrite and the pill all follow the same rule;
+the pill's retry guard is per-round, its empty-reply retry
+forces thinking off, and a restored verify answer claims no
+clean retry. Locked keys count once (the search mirror is one
+key), forgetting them restores on a failed save, a removed key
+or revoked phone-access switch is scrubbed from the previous
+save too, and import preview no longer adopts locked keys
+before you agree — dropped and kept locked keys are named
+separately, and the export screen warns before, not after.
+The pill drops stale queued setup on a fresh chat and blocks
+model/web switches while a question is waiting. Tavily sync
+merges pill searches first and only claims success on save;
+merging never wipes another key's count, invalid duplicate
+counts cannot suppress valid ones, and a failed clear retries
+without double-counting. 3,361 checks.
+
 ## 0.99.57 (versionCode 116)
 Search audit round 13: locked-secret identity. Duplicate
 connection/plugin ids are deduped before any secret is read, so

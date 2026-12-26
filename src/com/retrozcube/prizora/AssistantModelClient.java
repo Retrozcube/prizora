@@ -48,6 +48,9 @@ final class AssistantModelClient {
         boolean timedOut;
         boolean capped;
         boolean droppedOptional;
+        /** The final bare retry dropped the tools pair / search
+         *  plugins too, so provider search did not run. */
+        boolean droppedPair;
         String error;
         String note;
         String finishReason;
@@ -323,6 +326,11 @@ final class AssistantModelClient {
         boolean verifyRedone = false;
         String unverifiedContent = null;
         String unverifiedReasoning = null;
+        // Round 14: a restored verify answer must not claim the
+        // clean retry its redo rode; the flags go back with it.
+        boolean droppedOptionalBeforeVerify = false;
+        boolean droppedPairBeforeVerify = false;
+        int optionalModeBeforeVerify = AssistantCore.OPTIONAL_FULL;
         // Round 9: the empty-after-search retry must not run
         // provider search a second time (a second paid search
         // for the same reply).
@@ -330,7 +338,7 @@ final class AssistantModelClient {
         java.util.List<Object> extra = new java.util.ArrayList<Object>();
         java.util.Set<String> usedCallIds = new java.util.HashSet<String>();
         int callSeq = 0;
-        boolean withOptional = true;
+        int optionalMode = AssistantCore.OPTIONAL_FULL;
         /* Hard round cap (audit 0.99.4): searches were capped, but
            duplicate/empty/unknown tool calls looped forever,
            billing a model request each round. */
@@ -348,11 +356,15 @@ final class AssistantModelClient {
                 break;
             }
             int contentBefore = msg.content.length();
+            int reasoningBefore = msg.reasoning.length();
             AssistantCore.Request request = AssistantCore.buildRequest(
-                    config, conn, chat, msg, voice, withOptional,
+                    config, conn, chat, msg, voice, optionalMode,
                     providerSearchOff ? "none" : searchKind, context,
                     phoneContext == null ? "" : phoneContext,
-                    extra, searchTool && !toolsDropped);
+                    extra, searchTool && !toolsDropped,
+                    // Round 14, as in the app: the empty-reply
+                    // retry forces thinking off, not just tools.
+                    emptyRetried ? "none" : null);
             Attempt attempt;
             try {
                 attempt = attempt(request, msg, listener);
@@ -364,6 +376,9 @@ final class AssistantModelClient {
                     msg.reasoning = unverifiedReasoning;
                     msg.sources.clear();
                     unverifiedContent = null;
+                    result.droppedOptional = droppedOptionalBeforeVerify;
+                    result.droppedPair = droppedPairBeforeVerify;
+                    optionalMode = optionalModeBeforeVerify;
                     if (cancelled.get()) {
                         result.cancelled = true;
                     } else {
@@ -395,6 +410,9 @@ final class AssistantModelClient {
                     msg.reasoning = unverifiedReasoning;
                     msg.sources.clear();
                     unverifiedContent = null;
+                    result.droppedOptional = droppedOptionalBeforeVerify;
+                    result.droppedPair = droppedPairBeforeVerify;
+                    optionalMode = optionalModeBeforeVerify;
                 }
                 result.timedOut = timedOut.get() && !cancelled.get();
                 result.cancelled = !attempt.capped && !result.timedOut;
@@ -414,6 +432,9 @@ final class AssistantModelClient {
                     msg.reasoning = unverifiedReasoning;
                     msg.sources.clear();
                     unverifiedContent = null;
+                    result.droppedOptional = droppedOptionalBeforeVerify;
+                    result.droppedPair = droppedPairBeforeVerify;
+                    optionalMode = optionalModeBeforeVerify;
                     result.note = join(result.note,
                             "The model didn't search, and Prizora's "
                             + "one verify retry didn't land, so this "
@@ -428,34 +449,43 @@ final class AssistantModelClient {
                 return result;
             }
             if ((attempt.status == 400 || attempt.status == 422)
-                    && unverifiedContent != null
-                    && withOptional && request.hadOptional) {
-                // Round 12: the verify redo was refused for the
-                // optional fields -- the search switch is among
-                // them, so a retry without could not verify
-                // anything. Restore the original answer and say
-                // plainly, instead of spending a second request
-                // on another unverified answer.
+                    && msg.content.length() == contentBefore
+                    && optionalMode != AssistantCore.OPTIONAL_BARE
+                    && (request.hadOptional || request.hadKeep)) {
+                // Round 14, as in the app: the first clean retry
+                // drops only droppable fields and keeps the
+                // enable_tools pair / search plugins -- so a verify
+                // redo can still verify. Only a second refusal
+                // goes truly bare, and a verify redo never spends
+                // that one: without the search switch it cannot
+                // verify, so the original answer stands instead,
+                // claiming no clean retry it never rode. The guard
+                // is this round's text, not the whole reply's, and
+                // earlier rounds' reasoning is kept.
+                boolean bareNext = !request.hadOptional;
+                if (bareNext && unverifiedContent != null) {
+                    msg.content = unverifiedContent;
+                    msg.reasoning = unverifiedReasoning;
+                    msg.sources.clear();
+                    unverifiedContent = null;
+                    result.droppedOptional = droppedOptionalBeforeVerify;
+                    result.droppedPair = droppedPairBeforeVerify;
+                    optionalMode = optionalModeBeforeVerify;
+                    result.note = join(result.note,
+                            "The model didn't search, and Prizora's "
+                            + "one verify retry didn't land, so this "
+                            + "answer is from the model alone.");
+                    result.sawSearch = false;
+                    break;
+                }
+                optionalMode = bareNext ? AssistantCore.OPTIONAL_BARE
+                        : AssistantCore.OPTIONAL_CLEAN;
                 result.droppedOptional = true;
-                msg.content = unverifiedContent;
-                msg.reasoning = unverifiedReasoning;
-                msg.sources.clear();
-                unverifiedContent = null;
-                result.note = join(result.note,
-                        "The model didn't search, and Prizora's "
-                        + "one verify retry didn't land, so this "
-                        + "answer is from the model alone.");
-                result.sawSearch = false;
-                break;
-            }
-            if ((attempt.status == 400 || attempt.status == 422)
-                    && msg.content.length() == 0
-                    && withOptional && request.hadOptional) {
-                // One clean retry, exactly as the app does: some
-                // servers refuse a thinking field they never had.
-                withOptional = false;
-                result.droppedOptional = true;
-                msg.reasoning = "";
+                if (bareNext) result.droppedPair = true;
+                if (msg.reasoning.length() > reasoningBefore) {
+                    msg.reasoning =
+                            msg.reasoning.substring(0, reasoningBefore);
+                }
                 continue;
             }
             if ((attempt.status == 400 || attempt.status == 422)
@@ -791,6 +821,9 @@ final class AssistantModelClient {
                 verifyRedone = true;
                 unverifiedContent = msg.content;
                 unverifiedReasoning = msg.reasoning;
+                droppedOptionalBeforeVerify = result.droppedOptional;
+                droppedPairBeforeVerify = result.droppedPair;
+                optionalModeBeforeVerify = optionalMode;
                 msg.content = "";
                 msg.reasoning = "";
                 AssistantCore.Message lastUser = chat.lastUser();
@@ -860,6 +893,9 @@ final class AssistantModelClient {
                     msg.reasoning = unverifiedReasoning;
                     msg.sources.clear();
                     unverifiedContent = null;
+                    result.droppedOptional = droppedOptionalBeforeVerify;
+                    result.droppedPair = droppedPairBeforeVerify;
+                    optionalMode = optionalModeBeforeVerify;
                     result.note = join(result.note,
                             "The model didn't search, and Prizora's "
                             + "one verify retry didn't land, so this "
@@ -906,9 +942,18 @@ final class AssistantModelClient {
 
         if (result.droppedOptional && result.error == null
                 && !result.cancelled) {
+            boolean providerSearchWasOn = "unsloth".equals(searchKind)
+                    || "openrouter".equals(searchKind);
+            boolean searchRan = result.sawSearch
+                    || !msg.sources.isEmpty();
             result.note = join(result.note,
-                    "This provider did not accept the thinking options, "
-                    + "so Prizora retried without them.");
+                    "This provider did not accept the thinking"
+                    + (result.droppedPair && providerSearchWasOn
+                            ? "/search" : "")
+                    + " options, so Prizora retried without them."
+                    + (result.droppedPair && providerSearchWasOn
+                            && !searchRan
+                            ? " No web search ran for this reply." : ""));
         }
         if (searchNote != null && result.error == null && !result.cancelled) {
             result.note = join(result.note, searchNote);
@@ -1251,6 +1296,10 @@ final class AssistantModelClient {
                     live = c;
                 }
             };
+            // Round 14, as in the app: one clean retry on a
+            // refusal -- temperature, the cap and the thinking
+            // dialect go, Unsloth's tools-off pair stays.
+            for (int attemptNo = 0; ; attemptNo++) {
             byte[] payload = AssistantJson.write(body)
                     .getBytes(Charset.forName("UTF-8"));
             HttpURLConnection http = opener == null
@@ -1263,6 +1312,22 @@ final class AssistantModelClient {
             live = http;
             try {
                 int status = http.getResponseCode();
+                if ((status == 400 || status == 422) && attemptNo == 0
+                        && !cancelled.get()) {
+                    java.util.Map<String, Object> clean =
+                            new java.util.LinkedHashMap<String, Object>();
+                    clean.put("model", chat.model);
+                    clean.put("stream", Boolean.FALSE);
+                    clean.put("messages", messages);
+                    if ("unsloth".equals(AssistantCore.detectProvider(
+                            conn, chat.model))) {
+                        clean.put("enable_tools", Boolean.FALSE);
+                        clean.put("enabled_tools",
+                                new java.util.ArrayList<Object>());
+                    }
+                    body = clean;
+                    continue;
+                }
                 if (status < 200 || status >= 300) return fallback;
                 InputStream in = http.getInputStream();
                 StringBuilder whole = new StringBuilder();
@@ -1300,6 +1365,7 @@ final class AssistantModelClient {
             } finally {
                 live = null;
                 try { http.disconnect(); } catch (Exception ignored) { }
+            }
             }
         } catch (Exception e) {
             return fallback;
