@@ -141,17 +141,54 @@ final class AssistantStore {
                             cal.get(java.util.Calendar.MONTH) + 1);
             File target = new File(new File(root, "assistant"),
                     "tavily-pending.json");
-            int count = 0;
+            // Entries, not one slot (round 4): a search under a
+            // new key or in a new month used to wipe an unmerged
+            // count for the old one. Keep every key/month entry;
+            // the app merges the matching one and leaves the rest.
+            java.util.List<Object> entries =
+                    new java.util.ArrayList<Object>();
             Map<String, Object> old = readJsonWithBak(target);
-            if (old != null && tag.equals(AssistantJson.string(old, "keyTag"))
-                    && month.equals(AssistantJson.string(old, "month"))) {
-                Object c = old.get("count");
-                if (c instanceof Number) count = ((Number) c).intValue();
+            if (old != null) {
+                Object rawEntries = old.get("entries");
+                if (rawEntries instanceof java.util.List) {
+                    for (Object e : (java.util.List<?>) rawEntries) {
+                        if (e instanceof Map) entries.add(e);
+                    }
+                } else if (old.get("keyTag") != null) {
+                    Map<String, Object> legacy =
+                            new LinkedHashMap<String, Object>();
+                    legacy.put("keyTag", old.get("keyTag"));
+                    legacy.put("month", old.get("month"));
+                    legacy.put("count", old.get("count"));
+                    entries.add(legacy);
+                }
+            }
+            boolean found = false;
+            for (Object e : entries) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> entry = (Map<String, Object>) e;
+                if (tag.equals(AssistantJson.string(entry, "keyTag"))
+                        && month.equals(
+                                AssistantJson.string(entry, "month"))) {
+                    Object c = entry.get("count");
+                    int count = c instanceof Number
+                            ? ((Number) c).intValue() : 0;
+                    entry.put("count", Long.valueOf(
+                            Math.min(10000, count + 1)));
+                    found = true;
+                }
+            }
+            if (!found) {
+                Map<String, Object> entry =
+                        new LinkedHashMap<String, Object>();
+                entry.put("keyTag", tag);
+                entry.put("month", month);
+                entry.put("count", Long.valueOf(1));
+                entries.add(entry);
+                while (entries.size() > 8) entries.remove(0);
             }
             Map<String, Object> out = new LinkedHashMap<String, Object>();
-            out.put("keyTag", tag);
-            out.put("month", month);
-            out.put("count", Long.valueOf(Math.min(10000, count + 1)));
+            out.put("entries", entries);
             writeAtomic(target, AssistantJson.write(out).getBytes(UTF8));
         } catch (Exception ignored) { }
       }

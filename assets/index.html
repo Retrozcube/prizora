@@ -4467,9 +4467,19 @@ function normalizeSourceUrl(url){
 function cleanSourceText(x, max){
   return String(x==null?"":x)
     .replace(/<[^>]+>/g," ")
+    /* Hostile-result hygiene (round 4): invisible/bidi characters
+       and entity-encoded brackets could forge a trusted marker
+       the plain-text regex never saw ("&#91;Prizora:", a
+       zero-width joiner inside "[Prizora:", fullwidth brackets).
+       Strip invisibles, decode bracket entities, then defang
+       every role marker, not just Prizora's. */
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g,"")
     .replace(/&nbsp;/gi," ").replace(/&amp;/gi,"&").replace(/&lt;/gi,"<")
     .replace(/&gt;/gi,">").replace(/&quot;/gi,'"').replace(/&#0?39;|&apos;/gi,"'")
-    .replace(/\[\s*Prizora\s*:/gi,"[web page:")
+    .replace(/&#0*91;|&#x0*5b;|&lsqb;/gi,"[")
+    .replace(/&#0*93;|&#x0*5d;|&rsqb;/gi,"]")
+    .replace(/&#0*58;|&#x0*3a;|&colon;/gi,":")
+    .replace(/[\[\uFF3B]\s*(?:Prizora|system|user|assistant)\s*[:\uFF1A]/gi,"[web page:")
     /* A max of exactly 0 means no room, not the default
        (batch 28): the single-source shrink below passes its
        remaining room, and 0 used to hand back 600 chars. */
@@ -4929,49 +4939,74 @@ function mergePendingTavily(backend, db, saveFn){
   try{
     for(var round=0; round<4; round++){
       var raw = backend.read("assistant/tavily-pending.json");
+      var fromBak = false;
+      if(!raw){ raw = backend.read("assistant/tavily-pending.json.bak");
+                fromBak = !!raw; }
       if(!raw) return merged;
       var pend;
-      try{ pend = JSON.parse(raw); }catch(e){ return merged; }
+      try{ pend = JSON.parse(raw); }
+      catch(e){
+        if(!fromBak){
+          raw = backend.read("assistant/tavily-pending.json.bak");
+          if(!raw) return merged;
+          fromBak = true;
+          try{ pend = JSON.parse(raw); }catch(e2){ return merged; }
+        } else return merged;
+      }
       var svc = db.settings.searchService||{};
       if(!pend || svc.kind!=="tavily") return merged;
       var c = tavilyCountFor(db.settings, searchKey(svc));
-      if(pend.keyTag!==c.keyTag || pend.month!==c.month)
-        return merged;   /* another key/month: leave it for then */
-      var count = Math.min(10000, Math.floor(+pend.count)||0);
-      if(count<=0){ backend.del("assistant/tavily-pending.json");
-                    backend.del("assistant/tavily-pending.json.bak");
-                    return merged; }
-      var mark = pend.keyTag+"|"+pend.month+"|"+count;
-      if(mergedPendingMark!==mark){
-        c.local += count; merged += count;
-        mergedPendingMark = mark;
+      /* Entries (round 4): the pill used to keep one slot, so a
+         search under a new key/month wiped an unmerged count for
+         the old one. The file may now hold several entries; only
+         the matching one merges, the rest stay for their turn. */
+      var entries = Array.isArray(pend.entries) ? pend.entries
+        : [{keyTag:pend.keyTag, month:pend.month, count:pend.count}];
+      var mine = null, rest = [];
+      entries.forEach(function(e){
+        if(e && e.keyTag===c.keyTag && e.month===c.month && !mine)
+          mine = e; else if(e) rest.push(e);
+      });
+      if(!mine) return merged; /* another key/month: leave it */
+      var count = Math.min(10000, Math.floor(+mine.count)||0);
+      function clearMerged(){
+        if(rest.length && !fromBak){
+          backend.write("assistant/tavily-pending.json",
+            JSON.stringify({entries:rest}));
+        } else {
+          backend.del("assistant/tavily-pending.json");
+          backend.del("assistant/tavily-pending.json.bak");
+        }
+        mergedPendingMark = "";
+      }
+      if(count<=0){ clearMerged(); return merged; }
+      /* Diff-only retry (round 4): the mark records how much of
+         this pending total is already in local memory. A failed
+         save followed by one more pill search used to re-add the
+         full new total on top of the part already added. */
+      var markPrefix = mine.keyTag+"|"+mine.month+"|";
+      var already = mergedPendingMark.indexOf(markPrefix)===0
+        ? Math.min(count, +mergedPendingMark.slice(markPrefix.length)||0)
+        : 0;
+      if(count>already){
+        c.local += count-already; merged += count-already;
+        mergedPendingMark = markPrefix+count;
       }
       if(saveFn && !saveFn()) return merged; /* file stays; retry later */
       var again = backend.read("assistant/tavily-pending.json");
-      if(again===raw){
-        backend.del("assistant/tavily-pending.json");
-        backend.del("assistant/tavily-pending.json.bak");
-        mergedPendingMark = "";
-        return merged;
-      }
-      /* The pill counted more while we merged: take the new total
-         minus what is already in, next round. */
+      if(fromBak || again===raw){ clearMerged(); return merged; }
+      /* The pill counted more while we merged: loop and take
+         only the difference (the mark knows what is already in),
+         unless the file changed to another key/month. */
       var next;
       try{ next = JSON.parse(again||"null"); }catch(e){ return merged; }
-      if(next && next.keyTag===pend.keyTag && next.month===pend.month)
-        mergedPendingMark = pend.keyTag+"|"+pend.month+"|"+
-          Math.min(10000, Math.floor(+next.count)||0);
-      else return merged;
-      /* Adjust: only the difference is still owed. */
-      var owed = Math.min(10000, Math.floor(+next.count)||0) - count;
-      if(owed>0){ c.local += owed; merged += owed; }
-      if(saveFn && !saveFn()) return merged;
-      if(backend.read("assistant/tavily-pending.json")===again){
-        backend.del("assistant/tavily-pending.json");
-        backend.del("assistant/tavily-pending.json.bak");
-        mergedPendingMark = "";
-      }
-      return merged;
+      var nextEntries = next && Array.isArray(next.entries)
+        ? next.entries
+        : next ? [{keyTag:next.keyTag, month:next.month,
+                   count:next.count}] : [];
+      var stillMine = nextEntries.some(function(e){
+        return e && e.keyTag===c.keyTag && e.month===c.month; });
+      if(!stillMine) return merged;
     }
   }catch(e){}
   return merged;
@@ -5125,6 +5160,11 @@ function citedSourceNumbers(content, max){
   var out=[], seen={};
   var re=/\[(\d{1,3}(?:\s*[,\u2013-]\s*\d{1,3})*)\]/g, m;
   while((m=re.exec(text))!==null){
+    /* "arr[3]" in prose is an index, "[3](url)" is a markdown
+       link -- neither is a citation (round 4). */
+    var before = m.index ? text.charAt(m.index-1) : "";
+    if(/[\w\])]/.test(before)) continue;
+    if(text.charAt(m.index+m[0].length)==="(") continue;
     m[1].split(",").forEach(function(part){
       var range=part.split(/[\u2013-]/).map(function(x){ return parseInt(x,10); });
       var lo=range[0], hi=range.length>1?range[1]:range[0];
@@ -5137,14 +5177,41 @@ function citedSourceNumbers(content, max){
   }
   return out;
 }
+/* Fake citations (round 4): a model citing [99] when eight
+   sources exist left a dangling number pointing at no row, and
+   "[1, 99]" trimmed to source 1 while [99] stayed in the text.
+   Citation tokens are rebuilt from the numbers that really
+   exist; a token with none is removed. Code spans/fences and
+   markdown links are untouched, as in citedSourceNumbers. */
+function stripFakeCitations(content, valid){
+  var text = String(content||"");
+  var parts = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g);
+  return parts.map(function(part, idx){
+    if(idx%2===1) return part;
+    return part.replace(/\[(\d{1,3}(?:\s*[,\u2013-]\s*\d{1,3})*)\]/g,
+      function(tok, inner, offset, whole){
+        var before = offset ? whole.charAt(offset-1) : "";
+        if(/[\w\])]/.test(before)) return tok;
+        if(whole.charAt(offset+tok.length)==="(") return tok;
+        var keep=[];
+        inner.split(",").forEach(function(piece){
+          var range=piece.split(/[\u2013-]/)
+            .map(function(x){ return parseInt(x,10); });
+          var lo=range[0], hi=range.length>1?range[1]:range[0];
+          if(!(lo>=1) || !(hi>=lo) || hi-lo>50) return;
+          for(var n=lo;n<=hi;n++)
+            if(valid[n] && keep.indexOf(n)<0) keep.push(n);
+        });
+        if(!keep.length) return "";
+        var rebuilt="["+keep.join(", ")+"]";
+        return rebuilt===tok ? tok : rebuilt;
+      })
+      .replace(/[ \t]+([.,;:!?])/g,"$1")
+      .replace(/[ \t]{2,}(?=[^\s])/g," ");
+  }).join("");
+}
 function trimSourcesToCited(msg){
   if(!msg || !Array.isArray(msg.sources) || !msg.sources.length) return false;
-  var maxNum=msg.sources.length;
-  msg.sources.forEach(function(src){
-    if(src && typeof src==="object" && typeof src.num==="number")
-      maxNum=Math.max(maxNum, src.num); });
-  var cited = citedSourceNumbers(msg.content, maxNum);
-  if(!cited.length) return false;
   var byNum={};
   msg.sources.forEach(function(src,i){
     var num = src && typeof src==="object" &&
@@ -5152,6 +5219,13 @@ function trimSourcesToCited(msg){
       ? src.num : i+1;
     if(!byNum[num]) byNum[num]=src;
   });
+  if(typeof msg.content==="string" && msg.content)
+    msg.content = stripFakeCitations(msg.content, byNum);
+  var maxNum=msg.sources.length;
+  Object.keys(byNum).forEach(function(k){
+    maxNum=Math.max(maxNum, +k); });
+  var cited = citedSourceNumbers(msg.content, maxNum);
+  if(!cited.length) return false;
   var kept=[];
   cited.forEach(function(n){
     var src=byNum[n]; if(!src) return;
@@ -9794,7 +9868,7 @@ if(typeof module!=="undefined" && module.exports){
     buildSearchRequest:buildSearchRequest,searchFreshnessWindow:searchFreshnessWindow,extraSearchQueryProblem:extraSearchQueryProblem,isNearDuplicateSearchQuery:isNearDuplicateSearchQuery,dateAwareSearchQuery:dateAwareSearchQuery,isScheduleSearchQuery:isScheduleSearchQuery,sourceDateClass:sourceDateClass,SEARCH_SCHEDULE_MAX_SOURCES:SEARCH_SCHEDULE_MAX_SOURCES,fixWeekdays:fixWeekdays,weekdayAnchors:weekdayAnchors,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,
     searchContextText:searchContextText,SEARCH_CONTEXT_TOTAL_MAX:SEARCH_CONTEXT_TOTAL_MAX,providerErrorText:providerErrorText,reasoningDetailsText:reasoningDetailsText,refusalTextOf:refusalTextOf,deltaTextOf:deltaTextOf,validateToolArgs:validateToolArgs,parseSearchTrigger:parseSearchTrigger,normalizeSourceUrl:normalizeSourceUrl,cleanSourceText:cleanSourceText,SEARCH_CONTEXT_MAX:SEARCH_CONTEXT_MAX,
     SEARCH_MAX_SOURCES:SEARCH_MAX_SOURCES,SEARCH_MAX_ROUNDS:SEARCH_MAX_ROUNDS,webSearchTool:webSearchTool,
-    filterRelevantSources:filterRelevantSources,citedSourceNumbers:citedSourceNumbers,trimSourcesToCited:trimSourcesToCited,searchDistinctiveTerms:searchDistinctiveTerms,
+    filterRelevantSources:filterRelevantSources,citedSourceNumbers:citedSourceNumbers,trimSourcesToCited:trimSourcesToCited,stripFakeCitations:stripFakeCitations,searchDistinctiveTerms:searchDistinctiveTerms,
     searchRewriteNeeded:searchRewriteNeeded,buildSearchRewriteMessages:buildSearchRewriteMessages,
     cleanSearchRewrite:cleanSearchRewrite,
     needsWebVerification:needsWebVerification,isSmallTalk:isSmallTalk,webVerifyInstruction:webVerifyInstruction,todayText:todayText,
@@ -9967,7 +10041,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.47";
+var VERSION = "0.99.48";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -11762,6 +11836,17 @@ async function runSearchService(query, setReq, isStopped, snap){
       {timeoutMs:20000, maxChars:SEARCH_RESPONSE_MAX}));
     if(setReq) setReq(req);
     r = await req.promise;
+    /* A 2xx already arrived means the credit was spent even if
+       the body then stalled, was stopped, or was too large
+       (round 4): count it before throwing. Counting against a
+       snapshot key the user has since replaced would wipe the
+       new key's totals, so that case is skipped, not reset. */
+    if(snap.kind==="tavily" && r.status>=200 && r.status<300 &&
+       searchKey(DB.settings.searchService)===snap.key &&
+       DB.settings.searchService.kind==="tavily"){
+      noteTavilySearch(DB.settings, snap.key); save();
+      r.counted = true;
+    }
     if(r.timedOut) throw new Error("the search took too long");
     if(r.cancelled) throw new Error("stopped");
     if(attempt===0 && (r.status===429 || r.status===503)){
@@ -11772,9 +11857,11 @@ async function runSearchService(query, setReq, isStopped, snap){
     }
     break;
   }
-  if(r.status<200 || r.status>=300)
-    throw new Error(friendlyHttpError(r.status, r.text, "search"));
-  if(snap.kind==="tavily"){ noteTavilySearch(DB.settings, snap.key); save(); }
+  if(r.status<200 || r.status>=300){
+    var err = new Error(friendlyHttpError(r.status, r.text, "search"));
+    err.status = r.status;
+    throw err;
+  }
   if(r.tooLarge)
     throw new Error("the search service answered with more than Prizora will read");
   var j; try{ j=JSON.parse(r.text); }
@@ -11882,6 +11969,7 @@ async function generate(c, opts){
   var searchSnap = route.kind==="service"
     ? searchConfigSnapshot(DB.settings.searchService) : null;
   var searchedQueries = [];   /* queries already paid for this reply */
+  var searchDead = false;     /* final 401/402/403/429: no more tries */
   /* Plugins are typed-chat only: a permission sheet mid-sentence
      would wreck live talk, and the Plugins screen says so. */
   var toolset = (opts.voice || continuing || phone.shared.length) ? null : buildToolset(pluginsForChat(c));
@@ -12028,6 +12116,7 @@ async function generate(c, opts){
          on top would break the limit the user was promised. */
       searchRounds = 1; msg.searches = 1;
       searchedQueries.push(query);
+      if([401,402,403,429].indexOf(e.status)>=0) searchDead = true;
       if(!stopRequested) notes.push("Web search failed ("+(e.message||e)+
         "), so this answer is from the model alone.");
     }
@@ -12332,6 +12421,12 @@ async function generate(c, opts){
                   searchConfigSnapshot(DB.settings.searchService).url!==searchSnap.url){
           card.state="error";
           modelText="The search service changed mid-reply, so that search did not run. Answer with the results you already have.";
+        } else if(searchDead){
+          /* Circuit breaker (round 4): a final key/credit/rate
+             failure will fail every retry the same way; four
+             more doomed searches only waste minutes. */
+          card.state="error";
+          modelText="Web search already failed for this reply with a key, credit or rate-limit error, so that search did not run. Answer with the results you already have, and say plainly what could not be verified.";
         } else if(searchRounds>=SEARCH_MAX_ROUNDS){
           card.state="error";
           modelText="This reply has reached Prizora's search limit ("+SEARCH_MAX_ROUNDS+
@@ -12400,6 +12495,7 @@ async function generate(c, opts){
               card.resultText="Stopped while this search was running.";
               save(); refreshLive(); break; }
             card.state="error";
+            if([401,402,403,429].indexOf(e.status)>=0) searchDead = true;
             modelText="That web search failed ("+(e.message||e)+
               "). Answer with the results you already have, and say plainly what could not be verified.";
           }

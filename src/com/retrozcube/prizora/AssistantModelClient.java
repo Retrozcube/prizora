@@ -151,6 +151,9 @@ final class AssistantModelClient {
                 new java.util.ArrayList<String>();
         java.util.List<String> searchedQueries =
                 new java.util.ArrayList<String>();
+        // Circuit breaker (round 4): a final key/credit/rate
+        // failure fails every retry the same way.
+        final boolean[] searchDead = new boolean[1];
         if (searchOn) {
             String provider = AssistantCore.detectProvider(conn, chat.model);
             route = AssistantSearch.route(searchConfig, provider);
@@ -247,6 +250,11 @@ final class AssistantModelClient {
                     searchRounds = 1;
                     msg.searches = 1;
                     searchedQueries.add(query);
+                    if (e instanceof SearchHttpException) {
+                        int st = ((SearchHttpException) e).status;
+                        if (st == 401 || st == 402 || st == 403
+                                || st == 429) searchDead[0] = true;
+                    }
                     searchNote = "Web search failed ("
                             + AssistantCore.redactSecrets(
                                     String.valueOf(e.getMessage()), 200)
@@ -472,6 +480,14 @@ final class AssistantModelClient {
                                     + "Search with a different, sharper "
                                     + "query, or answer with the results "
                                     + "you have.";
+                        } else if (searchDead[0]) {
+                            modelText = "Web search already failed "
+                                    + "for this reply with a key, "
+                                    + "credit or rate-limit error, so "
+                                    + "that search did not run. Answer "
+                                    + "with the results you already "
+                                    + "have, and say plainly what could "
+                                    + "not be verified.";
                         } else if (searchRounds >= AssistantSearch.MAX_ROUNDS) {
                             modelText = "This reply has reached Prizora's "
                                     + "search limit (" + AssistantSearch.MAX_ROUNDS
@@ -566,6 +582,13 @@ final class AssistantModelClient {
                                 if (cancelled.get()) {
                                     result.cancelled = true;
                                     return result;
+                                }
+                                if (e instanceof SearchHttpException) {
+                                    int st = ((SearchHttpException) e).status;
+                                    if (st == 401 || st == 402
+                                            || st == 403 || st == 429) {
+                                        searchDead[0] = true;
+                                    }
                                 }
                                 modelText = "That web search failed ("
                                         + AssistantCore.redactSecrets(
@@ -1088,6 +1111,16 @@ final class AssistantModelClient {
         live = conn;
         try {
             int status = conn.getResponseCode();
+            // Count on 2xx headers (round 4): the credit is spent
+            // once the service answers, even if the body then
+            // stalls, is stopped, or is too large to read.
+            if (status >= 200 && status < 300
+                    && "tavily".equals(config.searchKind)
+                    && tavilyCounter != null) {
+                try {
+                    tavilyCounter.count(config.searchKey);
+                } catch (Exception ignored) { }
+            }
             InputStream in = status >= 400 ? conn.getErrorStream()
                     : conn.getInputStream();
             StringBuilder whole = new StringBuilder();
@@ -1109,12 +1142,6 @@ final class AssistantModelClient {
                 throw new SearchHttpException(status,
                         AssistantCore.friendlyHttpError(
                                 status, whole.toString()));
-            }
-            if ("tavily".equals(config.searchKind)
-                    && tavilyCounter != null) {
-                try {
-                    tavilyCounter.count(config.searchKey);
-                } catch (Exception ignored) { }
             }
             if (whole.length() >= 1000000) {
                 throw new SearchHttpException(status,

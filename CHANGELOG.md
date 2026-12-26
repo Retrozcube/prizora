@@ -1,5 +1,24 @@
 # Prizora changelog
 
+## 0.99.48 (versionCode 107)
+Search audit round 4: citations, credits and hostile results,
+chat and assistant pill. A model citing [99] when eight sources
+exist no longer leaves a dangling number pointing at no row --
+citation tokens rebuild from the numbers that really exist, a
+token with none is removed, and "arr[3]" or a numeric markdown
+link is not a citation. Hostile snippets cannot forge a trusted
+marker with entity-encoded brackets, zero-width or bidi
+characters, or fullwidth role markers; those are stripped or
+defanged before the model sees them. Credits: a 2xx answer
+counts even if the body then stalls or is stopped; counting
+against a replaced key no longer wipes the new key's totals;
+pill pending counts keep an entry per key/month instead of one
+slot a new key wiped, a failed-save merge that grows merges
+only the difference, and a corrupt pending file recovers its
+backup count. A final key, credit or rate-limit failure stops
+further model-chosen searches that reply instead of retrying
+the same failure four more times. 3,246 checks.
+
 ## 0.99.47 (versionCode 106)
 Search audit round 3: provider request/response edges, chat and
 assistant pill. Freshness is by intent, not keyword alone -- "how

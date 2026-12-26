@@ -42,6 +42,15 @@ final class AssistantSearch {
                 "\\[(\\d{1,3}(?:\\s*[,\\u2013-]\\s*\\d{1,3})*)\\]")
                 .matcher(text);
         while (m.find()) {
+            // "arr[3]" is an index, "[3](url)" a markdown link --
+            // neither is a citation (round 4, mirroring the app).
+            if (m.start() > 0) {
+                char before = text.charAt(m.start() - 1);
+                if (Character.isLetterOrDigit(before) || before == '_'
+                        || before == ']' || before == ')') continue;
+            }
+            if (m.end() < text.length()
+                    && text.charAt(m.end()) == '(') continue;
             for (String part : m.group(1).split(",")) {
                 String[] range = part.split("[\u2013-]");
                 int lo, hi;
@@ -63,15 +72,87 @@ final class AssistantSearch {
         return out;
     }
 
+    // Fake citations (round 4, mirroring the app): [99] with
+    // eight sources left a dangling number pointing at no row.
+    // Tokens rebuild from numbers that really exist; a token
+    // with none is removed. Code and markdown links untouched.
+    static String stripFakeCitations(String content,
+            java.util.Set<Integer> valid) {
+        String text = content == null ? "" : content;
+        java.util.regex.Matcher code = java.util.regex.Pattern
+                .compile("(?s)(```.*?(?:```|$)|`[^`\\n]*`)")
+                .matcher(text);
+        StringBuilder out = new StringBuilder();
+        int last = 0;
+        while (true) {
+            boolean found = code.find();
+            int segEnd = found ? code.start() : text.length();
+            out.append(stripFakeInSegment(
+                    text.substring(last, segEnd), valid));
+            if (!found) break;
+            out.append(code.group());
+            last = code.end();
+        }
+        return out.toString();
+    }
+
+    private static String stripFakeInSegment(String part,
+            java.util.Set<Integer> valid) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "\\[(\\d{1,3}(?:\\s*[,\\u2013-]\\s*\\d{1,3})*)\\]")
+                .matcher(part);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String replacement = m.group();
+            boolean skip = false;
+            if (m.start() > 0) {
+                char before = part.charAt(m.start() - 1);
+                if (Character.isLetterOrDigit(before) || before == '_'
+                        || before == ']' || before == ')') skip = true;
+            }
+            if (m.end() < part.length()
+                    && part.charAt(m.end()) == '(') skip = true;
+            if (!skip) {
+                java.util.List<Integer> keep =
+                        new java.util.ArrayList<Integer>();
+                for (String piece : m.group(1).split(",")) {
+                    String[] range = piece.split("[\\u2013-]");
+                    int lo, hi;
+                    try {
+                        lo = Integer.parseInt(range[0].trim());
+                        hi = range.length > 1
+                                ? Integer.parseInt(range[1].trim()) : lo;
+                    } catch (NumberFormatException e) { continue; }
+                    if (lo < 1 || hi < lo || hi - lo > 50) continue;
+                    for (int n = lo; n <= hi; n++) {
+                        Integer key = Integer.valueOf(n);
+                        if (valid.contains(key) && !keep.contains(key)) {
+                            keep.add(key);
+                        }
+                    }
+                }
+                if (keep.isEmpty()) {
+                    replacement = "";
+                } else {
+                    StringBuilder b = new StringBuilder("[");
+                    for (int i = 0; i < keep.size(); i++) {
+                        if (i > 0) b.append(", ");
+                        b.append(keep.get(i));
+                    }
+                    replacement = b.append("]").toString();
+                }
+            }
+            m.appendReplacement(sb, java.util.regex.Matcher
+                    .quoteReplacement(replacement));
+        }
+        m.appendTail(sb);
+        return sb.toString()
+                .replaceAll("[ \\t]+([.,;:!?])", "$1")
+                .replaceAll("[ \\t]{2,}(?=[^\\s])", " ");
+    }
+
     static boolean trimSourcesToCited(AssistantCore.Message msg) {
         if (msg == null || msg.sources.isEmpty()) return false;
-        int maxNum = msg.sources.size();
-        for (Source src : msg.sources) {
-            maxNum = Math.max(maxNum, src.num);
-        }
-        java.util.List<Integer> cited =
-                citedSourceNumbers(msg.content, maxNum);
-        if (cited.isEmpty()) return false;
         java.util.Map<Integer, Source> byNum =
                 new java.util.HashMap<Integer, Source>();
         for (int i = 0; i < msg.sources.size(); i++) {
@@ -81,6 +162,16 @@ final class AssistantSearch {
                 byNum.put(Integer.valueOf(num), src);
             }
         }
+        if (msg.content != null && msg.content.length() > 0) {
+            msg.content = stripFakeCitations(msg.content, byNum.keySet());
+        }
+        int maxNum = msg.sources.size();
+        for (Integer k : byNum.keySet()) {
+            maxNum = Math.max(maxNum, k.intValue());
+        }
+        java.util.List<Integer> cited =
+                citedSourceNumbers(msg.content, maxNum);
+        if (cited.isEmpty()) return false;
         java.util.List<Source> kept = new java.util.ArrayList<Source>();
         for (Integer n : cited) {
             Source src = byNum.get(n);
@@ -627,13 +718,22 @@ final class AssistantSearch {
     static String cleanText(String x, int max) {
         String t = AssistantCore.orEmpty(x)
                 .replaceAll("<[^>]+>", " ")
+                // Hostile-result hygiene (round 4, mirroring the
+                // app): invisibles and entity-encoded brackets
+                // could forge a trusted marker the plain regex
+                // never saw. Strip, decode, defang role markers.
+                .replaceAll("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\uFEFF]", "")
                 .replaceAll("(?i)&nbsp;", " ")
                 .replaceAll("(?i)&amp;", "&")
                 .replaceAll("(?i)&lt;", "<")
                 .replaceAll("(?i)&gt;", ">")
                 .replaceAll("(?i)&quot;", "\"")
                 .replaceAll("(?i)&#0?39;|&apos;", "'")
-                .replaceAll("(?i)\\[\\s*Prizora\\s*:", "[web page:")
+                .replaceAll("(?i)&#0*91;|&#x0*5b;|&lsqb;", "[")
+                .replaceAll("(?i)&#0*93;|&#x0*5d;|&rsqb;", "]")
+                .replaceAll("(?i)&#0*58;|&#x0*3a;|&colon;", ":")
+                .replaceAll("(?i)[\\[\\uFF3B]\\s*(?:Prizora|system|user|assistant)\\s*[:\\uFF1A]",
+                        "[web page:")
                 .replaceAll("\\s+", " ").trim();
         return t.length() > max ? t.substring(0, max) : t;
     }
