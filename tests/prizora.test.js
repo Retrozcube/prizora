@@ -1230,7 +1230,11 @@ console.log("provider detection (Unsloth added as custom)");
   eq(P.routeSearch({mode:"auto",provider:P.detectProvider({provider:"custom",baseUrl:"https://api.example.com/v1"}),service:{}}).kind,"unavailable","plain custom still prompts honestly");
   eq(P.detectProvider({provider:"custom",baseUrl:"https://openrouter.ai/api/v1"}),"openrouter","OpenRouter host detection");
   eq(P.detectProvider({provider:"custom",baseUrl:"https://api.openai.com/v1"}),"openai","OpenAI host detection");
-  eq(P.detectProvider({provider:"custom",baseUrl:"http://localhost:11434/v1"}),"custom","local port alone proves nothing");
+  eq(P.detectProvider({provider:"custom",baseUrl:"http://localhost:11434/v1"}),"ollama","0.99.65: Ollama's port on a local host is Ollama");
+  eq(P.detectProvider({provider:"openai",baseUrl:"http://192.168.1.20:8080/v1"}),"llamacpp","0.99.65: a home server added as OpenAI is a local server, not OpenAI");
+  eq(P.detectProvider({provider:"custom",baseUrl:"https://pc.example.ts.net/v1"}),"llamacpp","0.99.65: a Tailscale server added as Custom gets the local dialect");
+  eq(P.detectProvider({provider:"openai",baseUrl:"https://api.openai.com/v1"}),"openai","real OpenAI stays OpenAI");
+  eq(P.detectProvider({provider:"anthropic",baseUrl:"http://192.168.1.20:4000/v1"}),"anthropic","a deliberate Anthropic proxy label is left alone");
 }
 
 console.log("connection nicknames (0.11.2)");
@@ -1837,8 +1841,8 @@ console.log("custom assistants");
               assistantId:null,assistantSnapshot:null,messages:[]};
   eq(P.applyAssistantToChat(chat,coder,conns).note,"","applying a good assistant needs no note");
   eq([chat.assistantId,chat.model,chat.thinking,chat.fast,chat.search],
-     ["a1","code-model","high",false,false],
-     "assistant writes the chat's own model/thinking/fast/search");
+     ["a1","code-model","high",undefined,false],
+     "assistant writes the chat's own model/thinking/search, old fast dropped");
   eq(chat.assistantSnapshot.name,"Coder","chat keeps a snapshot");
   eq(P.assistantForChat(chat,[coder]).deleted,false,"live assistant wins while it exists");
   const edited=Object.assign({},coder,{instructions:"New instructions."});
@@ -5428,8 +5432,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="123"/.test(manifest) && /versionName="0\.99\.64"/.test(manifest),
-     "0.99.64, versionCode 123");
+  ok(/versionCode="124"/.test(manifest) && /versionName="0\.99\.65"/.test(manifest),
+     "0.99.65, versionCode 124");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -6305,9 +6309,9 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
   click({"data-act":"options"});
   {
     const ov=A.ov();
-    ["add-photos","add-files","toggle-fast","toggle-search"].forEach(a=>{
+    ["add-photos","add-files","toggle-search"].forEach(a=>{
        if(!ov.includes('data-act="'+a+'"')) throw new Error("+ sheet lost "+a); });
-    ["asst-picker","toggle-plugins","condense",
+    ["asst-picker","toggle-plugins","condense","toggle-fast",
      "archives-open","export-chat"].forEach(a=>{
        if(ov.includes('data-act="'+a+'"')) throw new Error("+ sheet still carries "+a); });
     ok((ov.match(/class="setlist"/g)||[]).length===2 && !/groupt/.test(ov),
@@ -6337,10 +6341,10 @@ console.log("0.7.0 through the UI: pick, scan, book, share, shortcuts");
       click({"data-act":"options"});
     }
   }
-  click({"data-act":"toggle-fast"});
-  ok(/Fast answer is on, so thinking is skipped/.test(A.ov()),
-     "fast answer still explains the dimmed levels");
-  click({"data-act":"toggle-fast"});
+  ok(!/Fast answer/.test(A.ov()),"0.99.65: no Fast answer toggle, None is the off switch");
+  click({"data-act":"chat-thinking","data-v":"none"});
+  ok(/class="choice on" data-act="chat-thinking" data-v="none"/.test(A.ov()),
+     "0.99.65: None takes in the + sheet");
   click({"data-act":"chat-thinking","data-v":"high"});
   ok(/class="choice on" data-act="chat-thinking" data-v="high"/.test(A.ov()),
      "and a level tap still takes");
@@ -8789,9 +8793,12 @@ console.log("batch 6 plugins/assistants/condense/camera/preview (0.99.20)");
   eq(P.thinkingFields("openrouter","m","bogus;evil",false).reasoning_effort,"medium",
      "batch6: bogus thinking level becomes medium");
   const junk=P.migrateDB({connections:[],settings:{},chats:[
-    {id:"c1",thinking:"bogus",fast:"yes",search:"yes",messages:[]}]});
+    {id:"c1",thinking:"bogus",fast:"yes",search:"yes",messages:[]},
+    {id:"c2",thinking:"high",fast:true,search:false,messages:[]}]});
   eq([junk.chats[0].thinking,junk.chats[0].fast,junk.chats[0].search],
-     [null,false,false],"batch6: chat thinking/fast/search types repaired");
+     [null,undefined,false],"batch6: chat thinking/search types repaired, junk fast dropped");
+  eq([junk.chats[1].thinking,junk.chats[1].fast],["none",undefined],
+     "0.99.65: a Fast answer chat migrates to No thinking");
   /* Context meter counts what is sent, not what is stored. */
   const manyTools=[{id:"p",name:"P",enabled:true,tools:
     Array.from({length:300},(_,i)=>({name:"t"+i,description:"d".repeat(2000),
@@ -10120,7 +10127,8 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   open14("assistants"); click({"data-act":"asst-new"}); await sleep(40);
   registry.get("asst-name").value="Helper One";
   registry.get("asst-instructions").value="Be brief.";
-  click({"data-act":"asst-toggle-fast"});
+  ok(!/Fast answer/.test(S.app()),"0.99.65: assistant form has no Fast answer switch");
+  click({"data-act":"asst-thinking","data-v":"none"});
   click({"data-act":"asst-toggle-search"});
   click({"data-act":"asst-save"}); await sleep(60);
   open14("connections"); click({"data-act":"edit-conn","data-id":"c1"});
@@ -10161,7 +10169,8 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   ok(JSON.stringify(afterS)===JSON.stringify(beforeS) &&
      S2.db().memories.some(m=>/very short/.test(m.text)) &&
      S2.db().assistants.length===1 &&
-     S2.db().assistants[0].fast===true &&
+     S2.db().assistants[0].thinking==="none" &&
+     S2.db().assistants[0].fast===undefined &&
      S2.db().connections[0].name==="Renamed server" &&
      S2.chat().model==="m-two" &&
      S2.db().settings.defaultModel==="m-two",
@@ -10305,15 +10314,13 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   click({"data-act":"options"});
   ok(/Add &amp; options/.test(Pp.ov()) && /Photos/.test(Pp.ov()) &&
      /Web search/.test(Pp.ov()),
-     "batch14: + sheet holds photos, files, search, fast, thinking");
-  click({"data-act":"toggle-fast"});
+     "batch14: + sheet holds photos, files, search, thinking");
   click({"data-act":"chat-thinking","data-v":"low"});
-  click({"data-act":"toggle-fast"});
   click({"data-act":"toggle-search","data-id":"chat1"});
   ok(/isn&#39;t set up/.test(Pp.ov()) && Pp.chat().search===false,
      "batch14: search switch without a route prompts, stays off");
   click({"data-act":"close-overlay"});
-  ok(Pp.chat().thinking==="low" && Pp.chat().fast===false,
+  ok(Pp.chat().thinking==="low" && Pp.chat().fast===undefined,
      "batch14: + sheet choices land on this chat");
   registry.get("composer").value="look at these";
   fire("composer","input");
@@ -11324,17 +11331,35 @@ console.log("batch18 pure: native shapes, capability, error dialects");
       P.thinkingFields("deepseek","d","medium"),
       P.thinkingFields("deepseek","d","extra"),
       P.thinkingFields("custom","m","high")],
-     [{reasoning_effort:"none"},{},{reasoning_effort:"high"},
+     [{reasoning_effort:"none"},{reasoning_effort:"low"},{reasoning_effort:"high"},
       {reasoning_effort:"none"},{reasoning_effort:"high"},
-      {thinking:{type:"enabled",budget_tokens:4096},max_tokens:8192},{},
-      {chat_template_kwargs:{enable_thinking:false}},
-      {chat_template_kwargs:{enable_thinking:true,reasoning_effort:"low"}},
+      {thinking:{type:"enabled",budget_tokens:4096},max_tokens:8192},
+      {thinking:{type:"disabled"}},
+      {enable_thinking:false,reasoning_effort:"none",
+       chat_template_kwargs:{enable_thinking:false,reasoning_effort:"none"}},
+      {enable_thinking:true,reasoning_effort:"low",
+       chat_template_kwargs:{enable_thinking:true,reasoning_effort:"low"}},
       {reasoning_effort:"none"},{reasoning_effort:"high"},
       {reasoning_effort:"max"},{}],
-     "batch18: thinking fields per provider dialect");
+     "batch18+0.99.65: thinking fields per provider dialect, none really off where supported");
+  eq([P.thinkingFields("openai","gpt-5.1","none"),
+      P.thinkingFields("openai","gpt-5","none"),
+      P.thinkingFields("openai","o3","none"),
+      P.thinkingFields("openai","gpt-4o","none"),
+      P.thinkingFields("unsloth","gemma-example","none",false)],
+     [{reasoning_effort:"none"},{reasoning_effort:"low"},
+      {reasoning_effort:"low"},{},
+      {enable_thinking:false,reasoning_effort:"none",
+       enable_tools:false,enabled_tools:[]}],
+     "0.99.65: OpenAI none is real on GPT-5.1+, lowest elsewhere, Unsloth off is explicit");
   ok(P.thinkingSupportNote("gemini","gemini-2.5-flash","none")===null &&
-     /cannot switch thinking off/.test(
+     /cannot switch thinking off, so No thinking sends the lowest/.test(
        P.thinkingSupportNote("gemini","gemini-3-flash","none")) &&
+     /cannot switch thinking off, so No thinking sends the lowest/.test(
+       P.thinkingSupportNote("openai","gpt-5","none")) &&
+     P.thinkingSupportNote("openai","gpt-5.1","none")===null &&
+     P.thinkingSupportNote("llamacpp","gemma-example","none")===null &&
+     P.thinkingSupportNote("anthropic","claude-x","none")===null &&
      /does not do thinking/.test(
        P.thinkingSupportNote("ollama","m","high",{thinking:false})),
      "batch18: thinking note matches what is really sent");

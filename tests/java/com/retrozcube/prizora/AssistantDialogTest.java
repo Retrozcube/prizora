@@ -457,9 +457,13 @@ public class AssistantDialogTest {
                 "Gemini's compatible path is never tidied away");
         ok("openrouter".equals(AssistantCore.detectProvider(
                         conn("custom", "https://openrouter.ai/api/v1", ""), "m"))
-                && "custom".equals(AssistantCore.detectProvider(
-                        conn("custom", "http://localhost:11434/v1", ""), "m")),
-                "known hosts detected, a local port proves nothing");
+                && "ollama".equals(AssistantCore.detectProvider(
+                        conn("custom", "http://localhost:11434/v1", ""), "m"))
+                && "llamacpp".equals(AssistantCore.detectProvider(
+                        conn("openai", "http://192.168.1.20:8080/v1", ""), "m"))
+                && "openai".equals(AssistantCore.detectProvider(
+                        conn("openai", "https://api.openai.com/v1", ""), "m")),
+                "known hosts detected, a home server is not OpenAI");
         ok(AssistantCore.thinkingFields("openai", "gpt-4o", "high").isEmpty()
                 && !AssistantCore.thinkingFields("openai", "gpt-5", "high").isEmpty()
                 && "high".equals(AssistantCore.thinkingFields(
@@ -616,8 +620,16 @@ public class AssistantDialogTest {
         ok("none".equals(AssistantCore.thinkingFields(
                         "gemini", "gemini-2.5-flash", "none")
                         .get("reasoning_effort"))
-                && AssistantCore.thinkingFields(
-                        "gemini", "gemini-2.5-pro", "none").isEmpty()
+                && "low".equals(AssistantCore.thinkingFields(
+                        "gemini", "gemini-2.5-pro", "none")
+                        .get("reasoning_effort"))
+                && "none".equals(AssistantCore.thinkingFields(
+                        "openai", "gpt-5.1", "none").get("reasoning_effort"))
+                && "low".equals(AssistantCore.thinkingFields(
+                        "openai", "gpt-5", "none").get("reasoning_effort"))
+                && Boolean.FALSE.equals(AssistantCore.thinkingFields(
+                        "llamacpp", "gemma-example", "none")
+                        .get("enable_thinking"))
                 && "high".equals(AssistantCore.thinkingFields(
                         "ollama", "qwen3", "extra").get("reasoning_effort"))
                 && AssistantCore.thinkingFields(

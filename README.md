@@ -79,7 +79,7 @@ provider you chose for it, and there is no Prizora server in between.
   it is holding up a send — and auto-compact backs off rather than
   retrying after every reply.
 - **Your own assistants.** A Coder on your coding model, an everyday
-  helper on a fast one — saved instructions, model, thinking, Fast and
+  helper on a fast one — saved instructions, model, thinking and
   web search, in a spectrum colour, started in one tap from the drawer.
   Four templates to start from, or make your own from scratch. Deleting
   one never breaks its old chats.
@@ -127,7 +127,8 @@ provider you chose for it, and there is no Prizora server in between.
   read on the phone, with scanned PDFs offered as page photos for a
   vision model. Long-press the icon for Live talk and New chat.
 - **The everyday stuff, done right.** Streaming replies, thinking
-  effort, Fast answer, edit and regenerate that never give up the old
+  effort (None really switches thinking off where the model allows),
+  edit and regenerate that never give up the old
   reply until the new one lands, a Continue button on replies cut off
   at a token limit, photo attachments,
   dictation, tokens/sec, chat search, pinning, export, an in-app text-size

@@ -476,7 +476,6 @@ final class AssistantCore {
         }
         c.put("messages", messages);
         c.put("thinking", null);
-        c.put("fast", Boolean.FALSE);
         c.put("search", Boolean.valueOf(chat.search));
         if (chat.searchUnavailableNoted != null) {
             c.put("searchUnavailableNoted", chat.searchUnavailableNoted);
@@ -609,6 +608,31 @@ final class AssistantCore {
      * is the case that matters, and it must get Unsloth's thinking
      * fields and tools-off here just as it does in the app.
      */
+    /** Private/LAN/Tailscale host, as the app's isPrivateVoiceHost. */
+    static boolean isPrivateHost(String host) {
+        String h = orEmpty(host).toLowerCase(Locale.US)
+                .replaceAll("^\\[|\\]$", "");
+        return "localhost".equals(h) || "::1".equals(h)
+                || "0.0.0.0".equals(h) || h.startsWith("127.")
+                || h.startsWith("192.168.") || h.startsWith("10.")
+                || h.matches("^172\\.(1[6-9]|2\\d|3[01])\\..*")
+                || h.matches("^100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\..*")
+                || h.startsWith("169.254.")
+                || h.matches("^f[cd][0-9a-f]{2}:.*")
+                || h.matches("^fe[89ab][0-9a-f]:.*")
+                || h.matches(".*\\.(local|home|lan|internal|ts\\.net)$")
+                || h.indexOf('.') < 0;
+    }
+
+    static int portOf(String url) {
+        Matcher m = Pattern.compile(
+                "^[a-z][a-z0-9+.-]*://([^/@:?#]+@)?[^/:?#]+:(\\d+)",
+                Pattern.CASE_INSENSITIVE).matcher(orEmpty(url).trim());
+        if (!m.find()) return -1;
+        try { return Integer.parseInt(m.group(2)); }
+        catch (NumberFormatException e) { return -1; }
+    }
+
     static String detectProvider(Connection conn, String model) {
         if (conn == null) {
             return "custom";
@@ -633,6 +657,14 @@ final class AssistantCore {
         }
         if ("api.deepseek.com".equals(host)) {
             return "deepseek";
+        }
+        // A server on the user's own network is not OpenAI,
+        // whatever card it was added under (0.99.65, as the app):
+        // a home llama.cpp labelled OpenAI/Custom used to get no
+        // thinking fields, so No thinking did nothing there.
+        if (host.length() > 0 && isPrivateHost(host)
+                && ("openai".equals(chosen) || "custom".equals(chosen))) {
+            return portOf(conn.baseUrl) == 11434 ? "ollama" : "llamacpp";
         }
         if ("custom".equals(chosen)) {
             List<String> models = new ArrayList<String>(conn.knownModels);
@@ -702,29 +734,49 @@ final class AssistantCore {
                 f.put("reasoning_effort", effort);
             } else if (m.contains("gemini-2.5") && !m.contains("pro")) {
                 f.put("reasoning_effort", "none");
+            } else {
+                // Cannot switch thinking off: the lowest level.
+                f.put("reasoning_effort", "low");
             }
-        } else if ("anthropic".equals(provider) && !"none".equals(level)) {
+        } else if ("anthropic".equals(provider)) {
             Map<String, Object> thinking =
                     new LinkedHashMap<String, Object>();
-            thinking.put("type", "enabled");
-            thinking.put("budget_tokens", Long.valueOf(
-                    "low".equals(level) ? 1024
-                    : "medium".equals(level) ? 2048
-                    : "high".equals(level) ? 4096 : 6144));
-            f.put("thinking", thinking);
-            f.put("max_tokens", Long.valueOf(8192));
+            if ("none".equals(level)) {
+                // Said out loud, not left to a model default.
+                thinking.put("type", "disabled");
+                f.put("thinking", thinking);
+            } else {
+                thinking.put("type", "enabled");
+                thinking.put("budget_tokens", Long.valueOf(
+                        "low".equals(level) ? 1024
+                        : "medium".equals(level) ? 2048
+                        : "high".equals(level) ? 4096 : 6144));
+                f.put("thinking", thinking);
+                f.put("max_tokens", Long.valueOf(8192));
+            }
         } else if ("llamacpp".equals(provider)) {
+            // Top level and template kwargs both: llama.cpp, vLLM
+            // and Unsloth-style servers each read a different seat.
+            f.put("enable_thinking",
+                    Boolean.valueOf(!"none".equals(level)));
+            f.put("reasoning_effort", effort);
             Map<String, Object> kwargs =
                     new LinkedHashMap<String, Object>();
             kwargs.put("enable_thinking",
                     Boolean.valueOf(!"none".equals(level)));
-            if (!"none".equals(level)) {
-                kwargs.put("reasoning_effort", effort);
-            }
+            kwargs.put("reasoning_effort", effort);
             f.put("chat_template_kwargs", kwargs);
-        } else if ("openai".equals(provider) && !"none".equals(level)
+        } else if ("openai".equals(provider)
                 && OPENAI_THINKING_MODEL.matcher(orEmpty(model)).find()) {
-            f.put("reasoning_effort", effort);
+            if (!"none".equals(level)) {
+                f.put("reasoning_effort", effort);
+            } else if (m.matches(".*gpt-5\\.[1-9].*")) {
+                // GPT-5.1 and later take a real off.
+                f.put("reasoning_effort", "none");
+            } else {
+                // o-series / GPT-5.0 cannot switch off: lowest.
+                f.put("reasoning_effort", "low");
+            }
         }
         return f;
     }

@@ -1,5 +1,23 @@
 # Prizora changelog
 
+## 0.99.65 (versionCode 124)
+Thinking effort audited, and the Fast answer switch removed --
+it only ever meant No thinking, so old Fast chats and assistants
+migrate to thinking None and the + sheet and assistant form just
+show the five levels. The audit found why No thinking could do
+nothing on a home server: a llama.cpp server added under the
+OpenAI or Custom card was treated as OpenAI, so no thinking
+fields were ever sent and the model thought anyway. A
+private-network address under those labels is now detected as a
+local server (Ollama on its own port) in chat and the pill, and
+local servers get enable_thinking and reasoning_effort both at
+the top level and in chat_template_kwargs. None is now explicit
+everywhere it can be: Anthropic gets thinking type disabled
+instead of trusting a default, GPT-5.1 and later get a real
+reasoning_effort none, and models that cannot switch thinking
+off (o-series, GPT-5.0, Gemini Pro/3) get the lowest level with
+a note in the + sheet saying so. 3,458 checks.
+
 ## 0.99.64 (versionCode 123)
 Memory fixes after RAM was seen growing through a session and
 not dropping when a chat was cleared or deleted. The chat DOM

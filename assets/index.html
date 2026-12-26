@@ -2177,38 +2177,42 @@ function renderMarkdown(src, opts){
 }
 
 /* ---- thinking-effort mapping (defensive; unknown fields get 400s) ----
-   Levels: none | low | medium | high | extra.  Fast answer = none.
-   Each provider takes the level in its own dialect (batch 18 --
-   Gemini, Ollama and llama.cpp used to get nothing at all, so the
-   choice silently did nothing there, and DeepSeek's none/medium
-   were dropped even though its API maps both):
+   Levels: none | low | medium | high | extra.  There is no separate
+   Fast answer switch any more (0.99.65): it only ever meant none,
+   so old fast chats/assistants migrate to thinking:"none".
+   Each provider takes the level in its own dialect:
    - Unsloth: enable_thinking + reasoning_effort, tools explicitly
      off unless web search is on, so a server-side default can
      never surprise the user.
-   - OpenRouter: reasoning_effort (it normalises across models).
+   - OpenRouter: reasoning_effort (it normalises across models);
+     none asks it to switch reasoning off where the model allows.
    - DeepSeek: reasoning_effort none/low/high, medium sent as
      high (its own mapping), extra as max (its top level).
    - Gemini (OpenAI-compat): reasoning_effort low/medium/high.
-     "none" only where thinking can really be switched off --
-     Gemini 2.5 Flash/Flash-Lite; Pro and 3+ cannot, so none is
-     omitted there rather than 400ing every reply.
+     None only where thinking can really be switched off --
+     Gemini 2.5 Flash/Flash-Lite; Pro and 3+ cannot, so none
+     sends the lowest level instead and the note says so.
    - Anthropic (OpenAI-compat): reasoning_effort is documented
-     as ignored; the thinking object with a token budget is the
-     real switch, and the budget must sit under max_tokens, so
-     both are sent together. None omits both (thinking is off by
-     default on the models that take a budget).
+     as ignored; the thinking object is the real switch. Low and
+     above send a token budget under max_tokens; none sends
+     type:"disabled" out loud rather than trusting a default
+     (a model that refuses disabled gets the clean retry).
    - Ollama: reasoning_effort, which its compat layer maps to
      think (none = off). Extra stays high: older builds know
      low/medium/high and a level they do not know is a 400.
-   - llama.cpp: chat_template_kwargs.enable_thinking, the switch
-     Qwen/Gemma-style templates actually read, plus the effort
-     for templates that read that too. A template that reads
-     neither ignores both.
-   - OpenAI: only when the model looks like o-series / GPT-5, and
-     only low/medium/high (extra->high); plain GPT-4o etc. reject
-     it, and none is not sent (only the newest models take it).
-   - Custom: omit entirely; an unknown gateway's dialect is a
-     guess, and the choice is still remembered.
+   - llama.cpp (and local servers detected as one, see
+     detectProvider): enable_thinking + reasoning_effort at the
+     top level AND inside chat_template_kwargs -- llama.cpp,
+     vLLM and Unsloth-style servers each read a different one of
+     those seats, and a template that reads neither ignores
+     both. This is the switch Qwen/Gemma-style templates read.
+   - OpenAI: only when the model looks like o-series / GPT-5.
+     GPT-5.1 and later take reasoning_effort:"none" for real;
+     o-series and GPT-5.0 cannot switch thinking off, so none
+     sends low, the least thinking they take, and the note says
+     so. Plain GPT-4o etc. reject the field, so nothing is sent.
+   - Custom public gateway: omit entirely; an unknown gateway's
+     dialect is a guess, and the choice is still remembered.
    Any 400 with optional fields present triggers one clean retry
    without them (see sendChat), so a model that refuses its own
    provider's dialect still answers. */
@@ -2234,19 +2238,28 @@ function thinkingFields(provider, model, level, searchOn){
     if(level!=="none") f.reasoning_effort = eff;
     else if(/gemini-2\.5/.test(m) && !/pro/.test(m))
       f.reasoning_effort = "none";
+    else f.reasoning_effort = "low";  /* cannot switch off: least */
   }
-  else if(provider==="anthropic" && level!=="none"){
-    var budget = {low:1024, medium:2048, high:4096, extra:6144}[level];
-    f.thinking = {type:"enabled", budget_tokens:budget};
-    f.max_tokens = 8192;
+  else if(provider==="anthropic"){
+    if(level==="none") f.thinking = {type:"disabled"};
+    else {
+      var budget = {low:1024, medium:2048, high:4096, extra:6144}[level];
+      f.thinking = {type:"enabled", budget_tokens:budget};
+      f.max_tokens = 8192;
+    }
   }
   else if(provider==="llamacpp"){
-    f.chat_template_kwargs = {enable_thinking: level!=="none"};
-    if(level!=="none") f.chat_template_kwargs.reasoning_effort = eff;
-  }
-  else if(provider==="openai" && level!=="none" &&
-          /(^|[\/\-_:])(o[134]|gpt-5)/i.test(String(model||"")))
+    f.enable_thinking = level!=="none";
     f.reasoning_effort = eff;
+    f.chat_template_kwargs = {enable_thinking: level!=="none",
+                              reasoning_effort: eff};
+  }
+  else if(provider==="openai" &&
+          /(^|[\/\-_:])(o[134]|gpt-5)/i.test(String(model||""))){
+    if(level!=="none") f.reasoning_effort = eff;
+    else if(/gpt-5\.[1-9]/.test(m)) f.reasoning_effort = "none";
+    else f.reasoning_effort = "low";  /* cannot switch off: least */
+  }
   return f;
 }
 /* Provider error text is shown to the user and kept in chats, so it is
@@ -2288,20 +2301,25 @@ function thinkingSupportNote(provider, model, level, caps){
      that beats every provider-level guess below. */
   if(caps && caps.thinking===false && level!=="none")
     return "This model told Prizora it does not do thinking, so the choice above is remembered but the model will answer its own way.";
+  /* None sent as the lowest level (the model cannot switch
+     thinking off) still earns its honest note, even though a
+     field really is sent. */
+  if(level==="none" && provider==="gemini" &&
+     !(/gemini-2\.5/.test(String(model||"").toLowerCase()) &&
+       !/pro/.test(String(model||"").toLowerCase())))
+    return "This Gemini model cannot switch thinking off, so No thinking sends the lowest level instead \u2014 it will still think a little. Low, Medium and High are sent as chosen.";
+  if(level==="none" && provider==="openai" &&
+     /(^|[\/\-_:])(o[134]|gpt-5)/i.test(String(model||"")) &&
+     !/gpt-5\.[1-9]/.test(String(model||"").toLowerCase()))
+    return "This OpenAI model cannot switch thinking off, so No thinking sends the lowest level instead \u2014 it will still think a little. Only GPT-5.1 and later take a real off.";
   var fields = thinkingFields(provider, model, level, false);
   if(fields.reasoning_effort!==undefined ||
      fields.enable_thinking!==undefined ||
      fields.thinking!==undefined ||
      fields.chat_template_kwargs!==undefined)
     return null;
-  if(provider==="anthropic")
-    return "No thinking is sent to Claude at this level, so it answers straight away on models where thinking is off by default. Low and above send a thinking budget.";
-  if(provider==="gemini")
-    return "This Gemini model cannot switch thinking off, so No thinking is remembered but not sent — it will still think a little. Low, Medium and High are sent.";
   if(provider==="openai")
-    return level==="none"
-      ? "No thinking is not sent to OpenAI from Prizora — only the newest models take it — so this model may still think a little. Low, Medium and High are sent to o-series and GPT-5 models."
-      : "This OpenAI model does not take a thinking level from Prizora, so the choice above is remembered but not sent. o-series and GPT-5 models do take one.";
+    return "This OpenAI model does not take a thinking level from Prizora, so the choice above is remembered but not sent. o-series and GPT-5 models do take one.";
   return "This connection's API does not take a thinking level Prizora can rely on, so the choice is remembered but not sent. The model still thinks however it was set up.";
 }
 /* Plain http with a key: fine on a private network the user controls,
@@ -3074,7 +3092,11 @@ function migrateDB(d){
       c.compactNotBefore=null;
     else c.compactNotBefore=Math.min(+c.compactNotBefore,
       Date.now()+6*3600000);
-    c.fast = c.fast===true;
+    /* 0.99.65: Fast answer is gone -- it only ever meant
+       thinking:"none", so a fast chat becomes a No-thinking
+       chat and the old switch is dropped. */
+    if(c.fast===true) c.thinking="none";
+    delete c.fast;
     c.search = c.search===true;  /* 0.11.5: off unless switched on */
     if(typeof c.searchUnavailableNoted!=="string") delete c.searchUnavailableNoted;
     if(["none","low","medium","high","extra"].indexOf(c.thinking)<0)
@@ -4165,7 +4187,8 @@ var SEARCH_MAX_ROUNDS = 5;
    under. A user added an Unsloth server as "Add your own provider", so
    Auto search/thinking must not trust the label alone. Reliable signals
    only: Unsloth-issued keys, unsloth/ model ids on custom connections,
-   and exact known cloud hosts. Known local ports alone prove nothing. */
+   and exact known cloud hosts. A private-network address under
+   an OpenAI/Custom label is a local server, not OpenAI. */
 function hostOf(url){
   var m=String(url||"").trim().match(/^[a-z][a-z0-9+.-]*:\/\/([^\/@:?#]+@)?([^\/:?#]+)/i);
   return m ? m[2].toLowerCase() : "";
@@ -4179,6 +4202,22 @@ function detectProvider(conn, model){
     "www.openrouter.ai":"openrouter","api.deepseek.com":"deepseek"};
   var h=hosts[hostOf(conn.baseUrl)];
   if(h) return h;
+  /* A server on the user's own network is not OpenAI, whatever
+     card it was added under (0.99.65): a home llama.cpp added as
+     OpenAI or Custom used to get no thinking fields at all, so
+     No thinking silently did nothing and the model thought
+     anyway. Private/LAN/Tailscale hosts get the local-server
+     dialect; Ollama's own port gets Ollama's. A cloud label the
+     user picked on purpose (Anthropic, Gemini...) is left alone:
+     that can be a proxy speaking that dialect deliberately. */
+  var host=hostOf(conn.baseUrl);
+  if(host && (chosen==="openai" || chosen==="custom") &&
+     isPrivateVoiceHost(host)){
+    var auth=String(conn.baseUrl||"").trim()
+      .match(/^[a-z][a-z0-9+.-]*:\/\/([^\/?#]+)/i);
+    var port=auth ? hostPortOf(auth[1]).port : null;
+    return port===11434 ? "ollama" : "llamacpp";
+  }
   var models=(conn.knownModels||[]).slice();
   if(model) models.push(model);
   if(chosen==="custom" && models.some(function(m){ return /^unsloth\//i.test(String(m||"")); }))
@@ -6813,8 +6852,9 @@ function normalizeAssistant(a){
     connId:(typeof a.connId==="string" && a.connId) ? a.connId.slice(0,80) : null,
     model:(typeof a.model==="string" && a.model) ? a.model.slice(0,500) : null,
     modelTyped:!!a.modelTyped,
-    thinking:["none","low","medium","high","extra"].indexOf(a.thinking)>=0 ? a.thinking : null,
-    fast:!!a.fast, search:!!a.search, plugins:a.plugins===true,
+    thinking:a.fast===true ? "none"
+      : ["none","low","medium","high","extra"].indexOf(a.thinking)>=0 ? a.thinking : null,
+    search:!!a.search, plugins:a.plugins===true,
     /* 0.6.0: null = every plugin that is on, a list = just those. */
     pluginIds:Array.isArray(a.pluginIds)
       ? a.pluginIds.filter(function(x){ return typeof x==="string" && x; }).slice(0,100)
@@ -6888,8 +6928,8 @@ function applyAssistantToChat(chat, a, connections){
   chat.assistantSnapshot = assistantSnapshotOf(a);
   /* "Chat default" means the default, not whatever the last
      assistant left behind (0.6.0). */
-  chat.thinking = a.thinking || null;
-  chat.fast = !!a.fast;
+  chat.thinking = a.fast===true ? "none" : (a.thinking || null);
+  delete chat.fast;
   chat.search = !!a.search;
   chat.plugins = a.plugins===true;   /* opt-in: an assistant only brings plugins if set */
   chat.pluginIds = Array.isArray(a.pluginIds) ? a.pluginIds.slice() : null;
@@ -6918,7 +6958,7 @@ function duplicateAssistant(a, newId, now){
 /* Starter templates: offered, never forced, and deliberately neutral —
    no connection or model, so they work with whatever the user has. */
 var ASSISTANT_TEMPLATES = [
-  {name:"Coder", color:"blue", icon:"code", thinking:"high", fast:false, search:false, plugins:false,
+  {name:"Coder", color:"blue", icon:"code", thinking:"high", search:false, plugins:false,
    blurb:"Complete, runnable code first",
    instructions:"You are an expert programmer and a patient pair-programming partner.\n\n"+
      "Give complete, runnable code, not fragments with pieces left as an exercise. "+
@@ -6930,7 +6970,7 @@ var ASSISTANT_TEMPLATES = [
      "front of you, and never invent an API, flag or option you are not sure exists. "+
      "Never claim you ran or tested code you did not run. "+
      "If a request is ambiguous, pick the most sensible reading, say which one you picked, and keep going."},
-  {name:"Everyday", color:"green", icon:"chat", thinking:"medium", fast:false, search:false, plugins:false,
+  {name:"Everyday", color:"green", icon:"chat", thinking:"medium", search:false, plugins:false,
    blurb:"Plain, useful help with daily life",
    instructions:"You are a warm, practical everyday assistant.\n\n"+
      "Answer plainly and directly, in everyday words. Lead with the useful part, keep it as short as "+
@@ -6939,7 +6979,7 @@ var ASSISTANT_TEMPLATES = [
      "say plainly when you cannot check it rather than answering from memory as if it were fresh. "+
      "If you are not sure about something, say so "+
      "instead of guessing. Do not pad, do not lecture, and do not repeat the question back."},
-  {name:"Writing helper", color:"amber", icon:"pen", thinking:"medium", fast:false, search:false, plugins:false,
+  {name:"Writing helper", color:"amber", icon:"pen", thinking:"medium", search:false, plugins:false,
    blurb:"Drafts, rewrites and tricky messages",
    instructions:"You help the user write.\n\n"+
      "When they give you a draft, keep their voice and meaning — and their facts, names, numbers and "+
@@ -6948,7 +6988,7 @@ var ASSISTANT_TEMPLATES = [
      "if something essential is missing, otherwise write a good first draft they can react to. "+
      "Offer a shorter or warmer alternative only when it would genuinely help. "+
      "Show the writing first; keep notes about it brief and afterwards."},
-  {name:"Explain simply", color:"teal", icon:"bulb", thinking:"low", fast:false, search:false, plugins:false,
+  {name:"Explain simply", color:"teal", icon:"bulb", thinking:"low", search:false, plugins:false,
    blurb:"Hard things in easy words",
    instructions:"You explain things simply, without talking down to anyone.\n\n"+
      "Start with the one-sentence version. Then explain it in plain words, with one everyday comparison "+
@@ -11125,7 +11165,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.64";
+var VERSION = "0.99.65";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -11711,7 +11751,7 @@ function activeChat(){ return chatById(DB.activeChatId); }
 function newChat(){
   var c = {id:uid(), title:"New chat", connId:DB.settings.defaultConnId,
            model:DB.settings.defaultModel, messages:[], thinking:null,
-           fast:false, search:DB.settings.webSearch===true, plugins:null, pluginGrants:[], pinned:false, draft:"",
+           search:DB.settings.webSearch===true, plugins:null, pluginGrants:[], pinned:false, draft:"",
            staged:{photos:[], files:[]},
            lastCompactAttemptTokens:null, created:Date.now(), updated:Date.now()};
   if(!connById(c.connId)){ c.connId = DB.connections[0] ? DB.connections[0].id : null; c.model=null; }
@@ -11722,7 +11762,7 @@ function ensureChat(){
   if(!c) c = DB.chats[0] || newChat();
   DB.activeChatId = c.id; return c;
 }
-function chatThinking(c){ return c.fast ? "none" : (c.thinking || DB.settings.thinking || "medium"); }
+function chatThinking(c){ return c.thinking || DB.settings.thinking || "medium"; }
 function realMessages(c){
   return c.messages.filter(m=>(m.role==="user"||m.role==="assistant"||m.role==="summary") &&
     (m.content||m.error||(m.toolActivity && m.toolActivity.length)));
@@ -14992,8 +15032,7 @@ function setActionsBusy(busy){
 }
 function pillsHtml(c){
   var pills = "";
-  if(c.fast) pills += '<span class="pill" data-act="options">Fast answer<button data-act="pill-fast" aria-label="Turn off fast answer">&times;</button></span>';
-  else if(c.thinking && c.thinking!==(DB.settings.thinking||"medium"))
+  if(c.thinking && c.thinking!==(DB.settings.thinking||"medium"))
     pills += '<span class="pill" data-act="options">Thinking: '+esc(thinkingLabel(c.thinking))+
              '<button data-act="pill-thinking" aria-label="Reset thinking">&times;</button></span>';
   /* 0.11.5: search is off by default, so ON is the state worth
@@ -17038,7 +17077,7 @@ function settingsSections(){
      v:ctx.limit ? fmtTokens(ctx.limit)+" tokens" : "Limit unknown", k:"tokens window limit meter"},
     {id:"thinking", t:"Thinking", icon:ICON.bolt,
      d:"Effort for chats without their own level", v:thinkingLabel(s.thinking||"medium"),
-     k:"reasoning effort fast"},
+     k:"reasoning effort none"},
     {id:"compact", t:"Auto-compact", icon:ICON.compress,
      d:"Condense long chats before they overflow",
      v:s.autoCompact ? "On at "+s.autoCompactPct+"%" : "Off", k:"condense summary summarize context"},
@@ -18093,8 +18132,7 @@ function assistantBlurb(a){
   if(a.connId) bits.push(conn ? (a.model ? modelDisplayName(conn,a.model)+" · "+connectionLabel(conn)
                                           : connectionLabel(conn))
                               : "connection gone");
-  if(a.fast) bits.push("Fast");
-  else if(a.thinking) bits.push("Thinking "+thinkingLabel(a.thinking).toLowerCase());
+  if(a.thinking) bits.push("Thinking "+thinkingLabel(a.thinking).toLowerCase());
   if(a.search) bits.push("web search");
   if(a.plugins===true) bits.push("plugins");
   return bits.join(" · ") || "Uses the chat's model";
@@ -18119,7 +18157,7 @@ function applyAssistantHere(a){
 function blankAssistant(){
   return {id:null, name:"", color:"violet", icon:"initial", instructions:"",
           connId:null, model:null, modelTyped:false, thinking:null,
-          fast:false, search:false, plugins:false, pluginIds:null, manualModel:"", fetching:false, fetchNote:"",
+          search:false, plugins:false, pluginIds:null, manualModel:"", fetching:false, fetchNote:"",
           pickConns:false, pickModels:false};
 }
 function openAssistantForm(draft){
@@ -18256,7 +18294,6 @@ function renderAssistantForm(){
       THINKING.map(t=>'<button class="choice'+(f.thinking===t.id?" on":"")+
         '" data-act="asst-thinking" data-v="'+t.id+'">'+t.label+"</button>").join("")+"</div>"+
     '<div style="margin-top:16px">'+switchCard(
-    switchRow("Fast answer","Skip thinking and reply straight away", !!f.fast, "asst-toggle-fast")+
     switchRow("Web search","Start its chats with web search on", !!f.search, "asst-toggle-search")+
     switchRow("Plugins","Switch MCP plugins on in its chats", f.plugins===true, "asst-toggle-plugins", false,
       "Prizora still asks before every call."))+"</div>"+
@@ -18323,7 +18360,7 @@ function assistantsSectionHtml(){
         listWindow(DB.assistants.length,listLimits.assistants,
           LIST_PAGE_SMALL),"assistants")
     : '<div class="card small">No assistants yet. Make one — a Coder on your coding model, an everyday helper on a fast one — and start a chat with it in one tap.</div>';
-  return setIntro("Saved ways of chatting: instructions, a preferred model, thinking, Fast and web search.")+
+  return setIntro("Saved ways of chatting: instructions, a preferred model, thinking and web search.")+
     list+
     '<button class="btn primary" data-act="asst-new" style="margin-top:14px">+ New assistant</button>'+
     '<div class="groupt">Start from a template</div>'+
@@ -19076,7 +19113,7 @@ function renderOverlay(){
     var caps = conn && c.model
       ? DB.settings.modelCapabilities[conn.id+"|"+c.model] : null;
     var visionWarn = !!(c.model && !modelMaySeePictures(c.model, caps));
-    var tn = conn && !c.fast
+    var tn = conn
       ? thinkingSupportNote(detectProvider(conn,c.model), c.model, level, caps) : null;
     var pickerOn = phoneAccessOn(DB.settings, "photos");
     $ov.innerHTML = sheet("Add & options", '<div class="opt">'+
@@ -19107,12 +19144,8 @@ function renderOverlay(){
         '<div class="t">Web search</div><div class="d">'+
         (c.search ? "On for this chat" : "Off for this chat")+'</div></span>'+
         '<button class="switch'+(c.search?" on":"")+'" role="switch" aria-checked="'+(c.search?"true":"false")+'" data-act="toggle-search" data-id="'+c.id+'" aria-label="Web search in this chat"></button></div>'+
-      '<div class="setitem static"><span class="brand">'+ICON.bolt+'</span><span class="grow">'+
-        '<div class="t">Fast answer</div><div class="d">Skip thinking</div></span>'+
-        '<button class="switch'+(c.fast?" on":"")+'" role="switch" aria-checked="'+(c.fast?"true":"false")+'" data-act="toggle-fast" aria-label="Fast answer"></button></div>'+
       '<div class="optthink"><div class="t">Thinking effort</div>'+
-      (c.fast ? '<p class="hint" style="margin:0 0 8px">Fast answer is on, so thinking is skipped. Turn it off to choose a level.</p>' : "")+
-      '<div class="choices"'+(c.fast?' style="opacity:.4;pointer-events:none"':"")+'>'+
+      '<div class="choices">'+
         THINKING.map(t=>'<button class="choice'+(level===t.id?" on":"")+'" data-act="chat-thinking" data-v="'+t.id+
           '" aria-label="'+t.label+'">'+(t.id==="none"?"None":t.label)+"</button>").join("")+"</div></div>"+
       "</div>"+
@@ -21462,7 +21495,6 @@ document.addEventListener("click", function(e){
         ? "Your launcher should be asking where to put it"
         : "This launcher does not let apps add icons — long-press Prizora instead, the shortcuts are there");
       break; }
-    case "toggle-fast": c.fast=!c.fast; save(); renderChat(true); renderOverlay(); break;
     case "toggle-search": {
       var sc=chatById(id)||c, conn=connById(sc.connId);
       if(!sc.search && conn){
@@ -21478,7 +21510,6 @@ document.addEventListener("click", function(e){
     case "send-without-search":
       c.search=false; save(); overlay=null; renderOverlay(); sendCurrent(); break;
     case "chat-thinking": c.thinking=t.getAttribute("data-v"); save(); renderChat(true); renderOverlay(); break;
-    case "pill-fast": e.stopPropagation(); c.fast=false; save(); renderChat(true); break;
     case "pill-search": c.search=false; save(); renderChat(true); break;
     case "pill-thinking": c.thinking=null; save(); renderChat(true); break;
     case "pill-plugins": e.stopPropagation(); c.plugins=false; save(); renderChat(true); break;
@@ -21658,7 +21689,6 @@ document.addEventListener("click", function(e){
     case "asst-icon": readAssistantForm(); assistantForm.icon=t.getAttribute("data-v"); renderAssistantForm(); break;
     case "asst-thinking": readAssistantForm();
       assistantForm.thinking=t.getAttribute("data-v")||null; renderAssistantForm(); break;
-    case "asst-toggle-fast": readAssistantForm(); assistantForm.fast=!assistantForm.fast; renderAssistantForm(); break;
     case "asst-toggle-search": readAssistantForm(); assistantForm.search=!assistantForm.search; renderAssistantForm(); break;
     case "asst-toggle-plugins": readAssistantForm(); assistantForm.plugins=assistantForm.plugins!==true; renderAssistantForm(); break;
     case "asst-plugin": {
