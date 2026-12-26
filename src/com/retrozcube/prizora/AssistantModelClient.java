@@ -428,6 +428,27 @@ final class AssistantModelClient {
                 return result;
             }
             if ((attempt.status == 400 || attempt.status == 422)
+                    && unverifiedContent != null
+                    && withOptional && request.hadOptional) {
+                // Round 12: the verify redo was refused for the
+                // optional fields -- the search switch is among
+                // them, so a retry without could not verify
+                // anything. Restore the original answer and say
+                // plainly, instead of spending a second request
+                // on another unverified answer.
+                result.droppedOptional = true;
+                msg.content = unverifiedContent;
+                msg.reasoning = unverifiedReasoning;
+                msg.sources.clear();
+                unverifiedContent = null;
+                result.note = join(result.note,
+                        "The model didn't search, and Prizora's "
+                        + "one verify retry didn't land, so this "
+                        + "answer is from the model alone.");
+                result.sawSearch = false;
+                break;
+            }
+            if ((attempt.status == 400 || attempt.status == 422)
                     && msg.content.length() == 0
                     && withOptional && request.hadOptional) {
                 // One clean retry, exactly as the app does: some

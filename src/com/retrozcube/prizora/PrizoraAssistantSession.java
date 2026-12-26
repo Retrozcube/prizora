@@ -211,6 +211,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     private AssistantStore store;
     private AssistantCore.Config config;
     private boolean configLoading;
+    private int configGeneration;
     private int invocation;
     private final List<Runnable> whenConfig = new ArrayList<Runnable>();
     private AssistantCore.Chat chat;
@@ -1797,6 +1798,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         chat = null;
         config = null;
         configLoading = false;
+        configGeneration++;
         whenConfig.clear();
         awaitingAnswer = false;
         holders.clear();
@@ -1973,11 +1975,26 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     // The setup and the chat
 
     private void loadConfig() {
-        if (config != null || configLoading) {
+        loadConfig(false);
+    }
+
+    private void loadConfig(boolean force) {
+        if (!force && (config != null || configLoading)) {
             return;
+        }
+        if (force) {
+            // Round 12: per-turn reload. Config used to load once
+            // per invocation, so a search service, key, toggle or
+            // connection changed in the app between pill turns
+            // (or after freshChat) was ignored until the dialog
+            // was dismissed and re-summoned -- the old key kept
+            // being sent. Every turn re-reads; the generation
+            // guard drops a slower earlier load.
+            config = null;
         }
         configLoading = true;
         final int mine = invocation;
+        final int generation = ++configGeneration;
         new Thread(new Runnable() {
             @Override public void run() {
                 AssistantCore.Config loaded;
@@ -1994,8 +2011,9 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                 final AssistantCore.Config ready = loaded;
                 ui.post(new Runnable() {
                     @Override public void run() {
-                        if (mine != invocation) {
-                            return; // a later invocation reads its own
+                        if (mine != invocation
+                                || generation != configGeneration) {
+                            return; // a later load reads its own
                         }
                         config = ready;
                         configLoading = false;
@@ -2023,6 +2041,12 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         whenConfig.add(r);
         loadConfig();
+    }
+
+    /** A turn always answers from the setup as it is now. */
+    private void withFreshConfig(Runnable r) {
+        whenConfig.add(r);
+        loadConfig(true);
     }
 
     private AssistantCore.Chat ensureChat() {
@@ -2110,7 +2134,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         if (config == null) {
             showNotice("Thinking\u2026", null, null);
         }
-        withConfig(new Runnable() {
+        withFreshConfig(new Runnable() {
             @Override public void run() {
                 if (shown && awaitingAnswer && mode == MODE_CHAT) {
                     answerIfReady(voice, false);
@@ -2876,7 +2900,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         }
         awaitingAnswer = true;
         saveChat();
-        withConfig(new Runnable() {
+        withFreshConfig(new Runnable() {
             @Override public void run() {
                 if (shown && awaitingAnswer) {
                     answerIfReady(false, false);
@@ -3515,7 +3539,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         saveChat();
         livePhase = LIVE_THINKING;
         renderLive();
-        withConfig(new Runnable() {
+        withFreshConfig(new Runnable() {
             @Override public void run() {
                 if (shown && awaitingAnswer && mode == MODE_LIVE) {
                     answerIfReady(true, true);

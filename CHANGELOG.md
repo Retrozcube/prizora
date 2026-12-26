@@ -1,5 +1,22 @@
 # Prizora changelog
 
+## 0.99.56 (versionCode 115)
+Search audit round 12: remaining items. The empty-reply retry
+gets its one clean retry without optional fields, and a verify
+redo refused for those fields restores the original answer
+plainly instead of spending a second unverified request, chat
+and pill. The pill re-reads its config every turn, so a search
+service, key, toggle or connection changed in the app between
+turns is honoured instead of the old setup being sent again.
+Duplicate Tavily pending entries are one count, merged and
+written once, never double-counted. Extra searches are grounded
+to the first query: prior extra queries no longer legitimise
+copied snippet words, a wholly novel topic is refused, novel
+terms are budgeted across the reply, dot-joined/plural copied
+words count, and plugin results join the untrusted corpus.
+Locked-secret identity keeps path case: /Alice and /alice are
+different binds, host case still folds. 3,315 checks.
+
 ## 0.99.55 (versionCode 114)
 Search audit round 11: remaining addendum items. A server
 dripping response headers is cut off by a watchdog at the

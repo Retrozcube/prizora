@@ -569,6 +569,39 @@ final class AssistantSearch {
             List<String> untrusted, List<String> allowed) {
         String base = extraQueryProblem(raw, prior);
         if (base.length() > 0) return base;
+        // Round 12 grounding, mirroring the app: anchored to
+        // the first query or at most two novel distinctive
+        // terms, three novel at most in one query, few novel
+        // across the reply. Runs even with no untrusted text
+        // (a failed first search left this unchecked).
+        java.util.Set<String> allowedTerms =
+                new java.util.HashSet<String>();
+        if (allowed != null) for (String a : allowed) {
+            allowedTerms.addAll(stemmedTerms(a));
+        }
+        java.util.Set<String> qTerms = stemmedTerms(queryFrom(raw));
+        java.util.Set<String> novel =
+                new java.util.HashSet<String>(qTerms);
+        novel.removeAll(allowedTerms);
+        boolean anchored = false;
+        for (String w : qTerms) {
+            if (allowedTerms.contains(w)) anchored = true;
+        }
+        if (novel.size() > 3
+                || (!allowedTerms.isEmpty() && !anchored
+                    && novel.size() > 2)) {
+            return "private";
+        }
+        java.util.Set<String> spentNovel =
+                new java.util.HashSet<String>(novel);
+        if (prior != null) {
+            for (int i = 1; i < prior.size(); i++) {
+                for (String w : stemmedTerms(prior.get(i))) {
+                    if (!allowedTerms.contains(w)) spentNovel.add(w);
+                }
+            }
+        }
+        if (spentNovel.size() > 8) return "private";
         if (untrusted == null || untrusted.isEmpty()) return "";
         /* Round 11, mirroring the app: reordering defeated the
            4-gram check. Two or more distinctive words copied
@@ -576,16 +609,18 @@ final class AssistantSearch {
            in any order. */
         java.util.Set<String> okWords = new java.util.HashSet<String>();
         if (allowed != null) for (String a : allowed) {
-            okWords.addAll(searchWords(a));
+            for (String w : searchWords(a)) okWords.add(stem(w));
         }
-        if (prior != null) for (String a : prior) {
-            okWords.addAll(searchWords(a));
-        }
+        // Round 12, mirroring the app: prior extra queries are
+        // not allowed wording, or each hop legitimises two more
+        // copied words and the chain widens away from the user.
         java.util.Set<String> badWords = new java.util.HashSet<String>();
-        for (String a : untrusted) badWords.addAll(searchWords(a));
+        for (String a : untrusted) {
+            for (String w : searchWords(a)) badWords.add(stem(w));
+        }
         int copied = 0;
         boolean copiedNumber = false;
-        for (String w : distinctiveTerms(queryFrom(raw))) {
+        for (String w : stemmedTerms(queryFrom(raw))) {
             if (badWords.contains(w) && !okWords.contains(w)) {
                 copied++;
                 if (w.matches(".*\\d.*")) copiedNumber = true;
@@ -600,9 +635,7 @@ final class AssistantSearch {
         if (allowed != null) for (String a : allowed) {
             okB.append(String.join(" ", searchWords(a))).append(" ");
         }
-        if (prior != null) for (String a : prior) {
-            okB.append(String.join(" ", searchWords(a))).append(" ");
-        }
+
         StringBuilder badB = new StringBuilder(" ");
         for (String a : untrusted) {
             badB.append(String.join(" ", searchWords(a))).append(" ");
@@ -616,6 +649,21 @@ final class AssistantSearch {
             }
         }
         return "";
+    }
+
+    static String stem(String w) {
+        return w.replaceAll("ies$", "y")
+                .replaceAll("(ses|xes|zes|ches|shes)$", "")
+                .replaceAll("s$", "");
+    }
+
+    static java.util.Set<String> stemmedTerms(String text) {
+        java.util.Set<String> out = new java.util.HashSet<String>();
+        for (String w : distinctiveTerms(
+                AssistantCore.orEmpty(text).replace(".", " "))) {
+            out.add(stem(w));
+        }
+        return out;
     }
 
     static List<String> searchWords(String x) {

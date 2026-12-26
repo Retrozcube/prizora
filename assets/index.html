@@ -5083,8 +5083,15 @@ function mergePendingTavily(backend, db, saveFn){
         : [{keyTag:pend.keyTag, month:pend.month, count:pend.count}];
       var mine = null, rest = [];
       entries.forEach(function(e){
-        if(e && e.keyTag===c.keyTag && e.month===c.month && !mine)
-          mine = e; else if(e) rest.push(e);
+        if(e && e.keyTag===c.keyTag && e.month===c.month){
+          /* Round 12: duplicate entries for one key/month are
+             mirrors of one count (the pill writer incremented
+             every duplicate), not separate counts. Merging the
+             first and leaving the rest merged the same searches
+             again next resume. Take the largest mirror, drop
+             them all. */
+          if(!mine || (+e.count||0) > (+mine.count||0)) mine = e;
+        } else if(e) rest.push(e);
       });
       if(!mine) return merged; /* another key/month: leave it */
       var count = Math.min(10000, Math.floor(+mine.count)||0);
@@ -5698,6 +5705,38 @@ function extraSearchQueryProblem(raw, prior, untrusted, allowed){
   if(!searchDistinctiveTerms(q).length) return "vague";
   if(isNearDuplicateSearchQuery(q, prior)) return "duplicate";
   var words = searchWords(q);
+  /* Round 12 grounding: the copied-word check below is a
+     blacklist -- a wholly novel topic (or a synonym swap)
+     copied nothing and passed. An extra search must stay
+     anchored to the first query or introduce at most two
+     novel distinctive terms, at most three novel terms in
+     one query, and at most eight novel terms across the
+     whole reply, so drift-by-replacement runs out of road.
+     Dot-joined and plural forms count as their parts. */
+  function stem(w){
+    return w.replace(/ies$/,"y").replace(/(ses|xes|zes|ches|shes)$/,"")
+      .replace(/s$/,"");
+  }
+  function termsOf(text){
+    var out={};
+    searchDistinctiveTerms(String(text||"").replace(/\./g," "))
+      .forEach(function(w){ out[stem(w)]=1; });
+    return out;
+  }
+  var allowedTerms = termsOf((allowed||[]).join(" "));
+  var qTerms = Object.keys(termsOf(q));
+  var novel = qTerms.filter(function(w){ return !allowedTerms[w]; });
+  var anchored = qTerms.some(function(w){ return allowedTerms[w]; });
+  if(novel.length>3 ||
+     (Object.keys(allowedTerms).length && !anchored && novel.length>2))
+    return "private";
+  var spentNovel = {};
+  (prior||[]).slice(1).forEach(function(priorQ){
+    Object.keys(termsOf(priorQ)).forEach(function(w){
+      if(!allowedTerms[w]) spentNovel[w]=1; });
+  });
+  novel.forEach(function(w){ spentNovel[w]=1; });
+  if(Object.keys(spentNovel).length>8) return "private";
   /* Round 11: reordering defeated the 4-gram check ("Alex
      Example Springfield 998877" passed). Two or more distinctive
      words copied from untrusted text that the user never used
@@ -5705,12 +5744,18 @@ function extraSearchQueryProblem(raw, prior, untrusted, allowed){
      distinctive word is ordinary topical overlap. */
   if(untrusted && untrusted.length){
     var okWords = {};
-    searchWords((allowed||[]).join(" ")+" "+(prior||[]).join(" "))
-      .forEach(function(w){ okWords[w]=1; });
+    /* Round 12: prior extra queries are NOT allowed wording.
+       Each extra search could legitimise two copied words, and
+       the next could spend those plus two more -- a chain
+       widening step by step away from what the user asked,
+       carrying snippet words out each hop. Only the first
+       query's wording (allowed) is the user's. */
+    searchWords((allowed||[]).join(" "))
+      .forEach(function(w){ okWords[stem(w)]=1; });
     var badWords = {};
     searchWords(untrusted.join(" ")).forEach(function(w){
-      badWords[w]=1; });
-    var copied = searchDistinctiveTerms(q).filter(function(w){
+      badWords[stem(w)]=1; });
+    var copied = Object.keys(termsOf(q)).filter(function(w){
       return badWords[w] && !okWords[w]; });
     /* Two topical words reused from a snippet is an ordinary
        verification search; three copied, or two with a number
@@ -5720,8 +5765,7 @@ function extraSearchQueryProblem(raw, prior, untrusted, allowed){
          return /\d/.test(w); }))) return "private";
   }
   if(words.length>=4 && untrusted && untrusted.length){
-    var okText = " "+searchWords((allowed||[]).join(" ")+" "+
-      (prior||[]).join(" ")).join(" ")+" ";
+    var okText = " "+searchWords((allowed||[]).join(" ")).join(" ")+" ";
     var badText = " "+searchWords(untrusted.join(" ")).join(" ")+" ";
     for(var i=0;i+4<=words.length;i++){
       var gram = " "+words.slice(i,i+4).join(" ")+" ";
@@ -8358,7 +8402,14 @@ function isEncryptedSecret(v){
    server. Every field now carries its bind, and the vault drops a
    locked (or cached) secret whose bind no longer matches. */
 function secretBind(kind, address){
-  return kind+"|"+String(address||"").trim().toLowerCase();
+  /* Round 12: only scheme and host are case-insensitive. The
+     whole address used to lower-case, so /Alice and /alice --
+     different tenants on a case-sensitive path -- shared one
+     bind and a locked key resurrected under the other. */
+  var a = String(address||"").trim();
+  var m = /^([a-z][a-z0-9+.-]*:\/\/)([^\/?#]*)([\s\S]*)$/i.exec(a);
+  if(m) a = m[1].toLowerCase()+m[2].toLowerCase()+m[3];
+  return kind+"|"+a;
 }
 function secretFields(db){
   var fields = [];
@@ -10111,7 +10162,7 @@ if(typeof module!=="undefined" && module.exports){
     searchServiceConfigured:searchServiceConfigured,routeSearch:routeSearch,nativeSearch:nativeSearch,
     detectProvider:detectProvider,hostOf:hostOf,connNickname:connNickname,
     connectionAutoName:connectionAutoName,isPlaceholderConnectionName:isPlaceholderConnectionName,
-    buildSearchRequest:buildSearchRequest,searchFreshnessWindow:searchFreshnessWindow,extraSearchQueryProblem:extraSearchQueryProblem,isNearDuplicateSearchQuery:isNearDuplicateSearchQuery,dateAwareSearchQuery:dateAwareSearchQuery,isScheduleSearchQuery:isScheduleSearchQuery,sourceDateClass:sourceDateClass,SEARCH_SCHEDULE_MAX_SOURCES:SEARCH_SCHEDULE_MAX_SOURCES,fixWeekdays:fixWeekdays,weekdayAnchors:weekdayAnchors,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,
+    buildSearchRequest:buildSearchRequest,searchFreshnessWindow:searchFreshnessWindow,extraSearchQueryProblem:extraSearchQueryProblem,isNearDuplicateSearchQuery:isNearDuplicateSearchQuery,dateAwareSearchQuery:dateAwareSearchQuery,isScheduleSearchQuery:isScheduleSearchQuery,sourceDateClass:sourceDateClass,SEARCH_SCHEDULE_MAX_SOURCES:SEARCH_SCHEDULE_MAX_SOURCES,fixWeekdays:fixWeekdays,weekdayAnchors:weekdayAnchors,parseSearchResults:parseSearchResults,buildUsageRequest:buildUsageRequest,parseTavilyUsage:parseTavilyUsage,normalizeTavilyCount:normalizeTavilyCount,noteTavilySearch:noteTavilySearch,syncTavilyCount:syncTavilyCount,displayTavilyUsage:displayTavilyUsage,secretBind:secretBind,
     searchContextText:searchContextText,SEARCH_CONTEXT_TOTAL_MAX:SEARCH_CONTEXT_TOTAL_MAX,providerErrorText:providerErrorText,reasoningDetailsText:reasoningDetailsText,refusalTextOf:refusalTextOf,deltaTextOf:deltaTextOf,validateToolArgs:validateToolArgs,parseSearchTrigger:parseSearchTrigger,normalizeSourceUrl:normalizeSourceUrl,cleanSourceText:cleanSourceText,SEARCH_CONTEXT_MAX:SEARCH_CONTEXT_MAX,
     SEARCH_MAX_SOURCES:SEARCH_MAX_SOURCES,SEARCH_MAX_ROUNDS:SEARCH_MAX_ROUNDS,webSearchTool:webSearchTool,
     filterRelevantSources:filterRelevantSources,cleanSourceDate:cleanSourceDate,cleanSourceUrl:cleanSourceUrl,citedSourceNumbers:citedSourceNumbers,trimSourcesToCited:trimSourcesToCited,stripFakeCitations:stripFakeCitations,searchDistinctiveTerms:searchDistinctiveTerms,
@@ -10287,7 +10338,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.55";
+var VERSION = "0.99.56";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -12675,7 +12726,7 @@ async function generate(c, opts){
         var sqProblem = parsed.ok
           ? extraSearchQueryProblem(parsed.args.query, searchedQueries,
               [searchContext].concat((msg.toolActivity||[])
-                .map(function(t){ return t.contextText||""; })),
+                .map(function(t){ return (t.contextText||"")+" "+(t.resultText||""); })),
               [query])
           : "empty";
         card.argsSummary = sq || "unreadable query";
@@ -13157,6 +13208,22 @@ async function generate(c, opts){
       if(msg.content && !/\n\n$/.test(msg.content)) msg.content += "\n\n";
       setStatus("Thinking…", "thinking");
     }
+    /* Round 12: the empty-reply retry and the verify redo below
+       sit outside the main loop, so a 400 refusing the optional
+       thinking/search fields there was final -- the redo never
+       got its one clean retry, and the unverified answer stood.
+       One retry without the optional fields, as the loop does. */
+    var attemptDroppingOptional = async function(o){
+      var first = await attempt(o);
+      if((first.status===400 || first.status===422) &&
+         o.withOptional && first.hadOptional && !first.roundText &&
+         !first.cancelled && !stopRequested){
+        withOptional = false; droppedOptional = true;
+        o.withOptional = false;
+        return attempt(o);
+      }
+      return first;
+    };
     /* Empty after tools/search (0.99.45, phone evidence): the
        model searched twice, thought through every snippet, then
        sent no reply text at all and the user got a dead-end error
@@ -13178,7 +13245,7 @@ async function generate(c, opts){
         "no more thinking walkthrough, no listing snippets. If "+
         "the results don't cover it, say so plainly in one or "+
         "two sentences.]"}]);
-      var retry = await attempt({withOptional:withOptional,
+      var retry = await attemptDroppingOptional({withOptional:withOptional,
         noImages:noImages, tools:null, extra:retryExtra,
         preserve:true, level:"none", noProviderSearch:true});
       if(stopRequested){ r = retry; r.cancelled = true; }
@@ -13218,6 +13285,9 @@ async function generate(c, opts){
           "your training data is older. Call web_search NOW for \""+query+
           "\" before writing anything else, then answer from the results. "+
           "Do not mention this note or the thrown-away answer.]"}]});
+      if((redo.status===400 || redo.status===422) &&
+         withOptional && redo.hadOptional && !redo.roundText)
+        droppedOptional = true;
       if(redo.cancelled || stopRequested || redo.status<200 ||
          redo.status>=300 || redo.sseError || !msg.content){
         msg.content = unverified.content; msg.reasoning = unverified.reasoning;
@@ -13234,9 +13304,10 @@ async function generate(c, opts){
     if(r && r.status>=200 && r.status<300 && !r.cancelled){
       if(droppedOptional){
         var nativeSearchWasOn = route.kind==="unsloth" || route.kind==="openrouter";
+        var searchRan = (msg.sources && msg.sources.length) || searchContext;
         notes.push("This provider did not accept the thinking"+(nativeSearchWasOn?"/search":"")+
                    " options, so Prizora retried without them."+
-                   (nativeSearchWasOn ? " No web search ran for this reply." : ""));
+                   (nativeSearchWasOn && !searchRan ? " No web search ran for this reply." : ""));
         if(nativeSearchWasOn) route = {kind:"none"};
       }
       if(droppedTools && pluginToolCount)

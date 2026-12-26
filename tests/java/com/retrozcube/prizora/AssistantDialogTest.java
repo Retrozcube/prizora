@@ -1362,6 +1362,17 @@ public class AssistantDialogTest {
                             "snippet says private canary phrase right now"),
                         java.util.Arrays.asList("meaning of life"))),
                 "round5 pill: snippet exfiltration query refused");
+        ok("private".equals(AssistantSearch.extraQueryProblem(
+                        "Bitcoin ETF approval odds",
+                        java.util.Arrays.asList("Rovers next game"),
+                        java.util.Arrays.asList("Zebra United merger"),
+                        java.util.Arrays.asList("Rovers next game")))
+                && "".equals(AssistantSearch.extraQueryProblem(
+                        "Rovers Hawks injury",
+                        java.util.Arrays.asList("Rovers next game"),
+                        java.util.Arrays.asList("Rovers play Hawks"),
+                        java.util.Arrays.asList("Rovers next game"))),
+                "round12 pill: novel topic refused, anchored runs");
         ok(AssistantSearch.verifyInstruction("service-tool")
                         .contains("Do NOT list, number, or review the snippets")
                 && AssistantSearch.verifyInstruction("openrouter")

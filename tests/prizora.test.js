@@ -643,9 +643,10 @@ ok(/conflict/.test(P.webSearchTool().function.description),
       V("Rovers schedule upcoming December 2026",["Rovers schedule"])],
      ["duplicate","duplicate","duplicate"],
      "extra search: reordered/padded repeats are duplicates");
-  eq([V("Rovers injury update",["next Rovers game"]),
-      V("guard calf timeline",["guard calf blood clot return"]),
-      V("GTX 1080 price",["next Rovers game"])],
+  eq([V("Rovers injury update",["next Rovers game"],[],["next Rovers game"]),
+      V("guard calf timeline",["guard calf blood clot return"],[],
+        ["guard calf blood clot return"]),
+      V("GTX 1080 price",["next Rovers game"],[],["next Rovers game"])],
      ["","",""],"extra search: genuinely sharper queries pass");
 }
 /* Tavily usage display (0.11.6) */
@@ -5366,8 +5367,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="114"/.test(manifest) && /versionName="0\.99\.55"/.test(manifest),
-     "0.99.55, versionCode 114");
+  ok(/versionCode="115"/.test(manifest) && /versionName="0\.99\.56"/.test(manifest),
+     "0.99.56, versionCode 115");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -12795,6 +12796,73 @@ console.log("batch18 pure: native shapes, capability, error dialects");
       key:{limit:1000}}).limit, 1000,
        "round11: bad plan limit falls back to key limit");
   }
+
+  /* round 12: dropped-optional, pill reload, count map,
+     untrusted widening, locked-secret identity */
+  {
+    const session12=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/PrizoraAssistantSession.java"),"utf8"),
+          client12=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/AssistantModelClient.java"),"utf8"),
+          store12=fs.readFileSync(path.join(__dirname,"../src/com/retrozcube/prizora/AssistantStore.java"),"utf8");
+    ok((session12.match(/withFreshConfig\(new Runnable/g)||[]).length>=3 &&
+       session12.includes("configGeneration") &&
+       html.includes("attemptDroppingOptional") &&
+       client12.includes("unverifiedContent != null") &&
+       store12.includes("byIdentity"),
+       "round12: per-turn pill reload, dropped-optional redo, count dedupe wired");
+  }
+  /* Widening chain: prior extra query legitimised copied words. */
+  eq(P.extraSearchQueryProblem("Springfield 998877 account",
+      ["next game","Alex Example Springfield"],
+      ["Alex Example lives Springfield account 998877"],
+      ["next game"]), "private",
+     "round12: prior extra query does not legitimise copied words");
+  eq(P.extraSearchQueryProblem("Rovers Hawks injury",
+      ["Rovers next game"],
+      ["Rovers play Hawks, injury report follows"],
+      ["Rovers next game"]), "",
+     "round12: two topical copied words still verify");
+  eq(P.extraSearchQueryProblem("Bitcoin ETF approval odds",
+      ["Rovers next game"],["Zebra United merger talks"],
+      ["Rovers next game"]), "private",
+     "round12: wholly novel extra topic refused");
+  eq(P.extraSearchQueryProblem("Alex.Example Springfields",
+      ["Rovers next game"],
+      ["Alex Example lives in Springfield"],
+      ["Rovers next game"]), "private",
+     "round12: dot-joined plural copied words refused");
+  eq(P.extraSearchQueryProblem("Rovers Hawks injury",
+      ["Rovers next game"],["Rovers play Hawks"],
+      ["Rovers next game"]), "",
+     "round12: anchored verification still runs");
+  /* Duplicate pending entries merge once, largest mirror. */
+  {
+    const settings={searchService:{kind:"tavily",apiKey:"tvly-k2",
+      keys:{tavily:"tvly-k2"}}};
+    P.noteTavilySearch(settings,"tvly-k2");
+    const tag=settings.tavilyCount.keyTag,
+          month=settings.tavilyCount.month;
+    const files=new Map();
+    files.set("assistant/tavily-pending.json",JSON.stringify(
+      {entries:[{keyTag:tag,month:month,count:3},
+                {keyTag:tag,month:month,count:3},
+                {keyTag:"other",month:month,count:7}]}));
+    const be={read:k=>files.get(k)||null,
+      write:(k,v)=>files.set(k,v), del:k=>files.delete(k)};
+    eq(P.mergePendingTavily(be,{settings},()=>true),3,
+       "round12: duplicate pending entries merge once");
+    eq(settings.tavilyCount.local,4,
+       "round12: duplicate mirrors do not double the count");
+    ok(/other/.test(files.get("assistant/tavily-pending.json")||"") &&
+       !files.get("assistant/tavily-pending.json").includes(tag),
+       "round12: all duplicate mirrors cleared, other key kept");
+  }
+  /* Locked-secret bind: path case is identity, host case is not. */
+  ok(P.secretBind("conn","https://EXAMPLE.com/Alice/v1") ===
+     P.secretBind("conn","https://example.com/Alice/v1") &&
+     P.secretBind("conn","https://example.com/Alice/v1") !==
+     P.secretBind("conn","https://example.com/alice/v1"),
+     "round12: secret bind keeps path case, folds host case");
+
 
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);

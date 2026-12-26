@@ -174,6 +174,34 @@ final class AssistantStore {
                     entries.add(legacy);
                 }
             }
+            // Round 12: one entry per key/month, by construction.
+            // Duplicates (a torn or hand-edited file) are mirrors
+            // of one count: keep the largest, drop the rest, and
+            // increment once -- incrementing every duplicate made
+            // the app merge the same searches again later.
+            java.util.Map<String, Map<String, Object>> byIdentity =
+                    new LinkedHashMap<String, Map<String, Object>>();
+            for (Object e : entries) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> entry = (Map<String, Object>) e;
+                String identity =
+                        AssistantJson.string(entry, "keyTag") + "|"
+                        + AssistantJson.string(entry, "month");
+                Map<String, Object> kept = byIdentity.get(identity);
+                if (kept == null) {
+                    byIdentity.put(identity, entry);
+                } else {
+                    Object a = kept.get("count");
+                    Object b = entry.get("count");
+                    int av = a instanceof Number
+                            ? ((Number) a).intValue() : 0;
+                    int bv = b instanceof Number
+                            ? ((Number) b).intValue() : 0;
+                    if (bv > av) byIdentity.put(identity, entry);
+                }
+            }
+            entries = new java.util.ArrayList<Object>(
+                    byIdentity.values());
             boolean found = false;
             for (Object e : entries) {
                 @SuppressWarnings("unchecked")
