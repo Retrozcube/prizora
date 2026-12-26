@@ -1,5 +1,54 @@
 # Prizora changelog
 
+## 0.99.36 (versionCode 95)
+Deep-audit batch 22: data safety and privacy-policy draft
+accuracy, permissions rationale copy, first-run consent,
+telemetry verification, and a full network traffic inventory
+(docs/PRIVACY_AND_DATA_SAFETY.md: draft policy, Play
+data-safety answers, and every endpoint the app can contact,
+what triggers it and what it is sent -- a test now fails if a
+host or manifest permission appears in code but not in the
+inventory). Telemetry, proven as far as static proof goes: no
+third-party libraries (framework and JDK only), no analytics/
+crash/ad SDK, no remote subresources in the bundled page, no
+cookie store, no device or advertising identifiers read.
+Real finds, all fixed: the daily GitHub update check fired
+1.2 seconds after the very first render, before a connection
+was added or the check was ever mentioned -- nothing is
+contacted while the welcome screen is up now, and the welcome
+copy says what starts after setup and where to switch it off;
+"sends nothing about you" overstated the update check, which
+like every request shows GitHub an IP address -- copy corrected
+in the app and README; Android's default HttpURLConnection
+user agent named the phone model, Android version and build
+fingerprint to every model, search and voice server that did
+not set its own -- native requests now default centrally to a
+plain "Prizora-Android", and the sealed code preview sends a
+frozen generic user agent instead of the WebView default;
+rationale copy understated collection in five places and now
+says it plainly -- location warming on switch-on and each
+nearby question (sharing still only on asking, rounded, no
+history), notifications kept as the last 15 for up to 48 hours
+with one-time codes left out and deletion on switch-off,
+plugin add/refresh contacting the server with its token and
+Prizora's name and version to list tools before any tool call
+is approved, phone text-to-speech voices marked "needs
+internet", code previews talking to the public internet, and
+search queries rewritten with conversation context (plus
+Tavily usage checked when its settings page opens); the
+Permissions tab now also covers the in-context permissions
+(microphone, camera, reply notifications, installing updates,
+Circle to Ask capture) instead of only the phone-access
+switches; the SearXNG form warns when queries would travel
+plain http to a public host. Honest limits: the policy and
+data-safety answers are a draft -- not hosted at a public URL,
+no contact address yet, and Play's type list must be
+re-checked at any submission; static proof cannot see what a
+user-configured server or the phone's speech/TTS maker does
+with what it is sent, and the inventory says so. 2993 checks.
+Same signing key, additive data only. Not yet verified on a
+phone.
+
 ## 0.99.35 (versionCode 94)
 Deep-audit batch 21: native Android code (activities and
 services lifecycle, leaks, threading, intents), the manifest

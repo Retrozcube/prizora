@@ -44,6 +44,15 @@ import java.util.Map;
  *
  * No Android imports, on purpose: tests/java drives this exact code
  * against simulated MCP and provider servers.
+ *
+ * Batch 22: a request with no User-Agent of its own gets the plain
+ * "Prizora-Android" here, centrally. Left alone, Android's
+ * HttpURLConnection identifies itself as Dalvik with the Android
+ * version, the phone model and the build fingerprint -- device
+ * detail no provider, search service or voice server needs, sent
+ * on every model/search/voice request that did not set its own
+ * (plugins and the update check already did). A caller's own
+ * User-Agent is kept exactly as given.
  */
 final class HttpRedirects {
 
@@ -90,6 +99,15 @@ final class HttpRedirects {
         Map<String, String> sent = new LinkedHashMap<String, String>();
         if (headers != null) {
             sent.putAll(headers);
+        }
+        boolean hasUserAgent = false;
+        for (String name : sent.keySet()) {
+            if (name != null && name.equalsIgnoreCase("User-Agent")) {
+                hasUserAgent = true;
+            }
+        }
+        if (!hasUserAgent) {
+            sent.put("User-Agent", "Prizora-Android");
         }
         byte[] payload = body;
 

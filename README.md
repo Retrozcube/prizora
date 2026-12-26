@@ -391,14 +391,28 @@ service you set up.
 - A plugin sees only the tool calls you approved, with its own token and
   no other. What it returns goes to the model you are chatting with, so
   a plugin reading private things is only as private as that model.
-- No analytics, no telemetry, no tracking of any kind.
+- No analytics, no telemetry, no tracking of any kind, and no
+  third-party SDKs or libraries at all.
 - The update check asks GitHub one question — "what is the latest
-  release?" — and sends nothing about you or your chats.
+  release?" — once a day on open after first setup (never on the
+  welcome screen, and switchable off in Settings → App updates).
+  It carries no account, device id, version or chat detail;
+  GitHub sees your IP address and the app name, like any website.
 - Voice recognition uses Android's speech recognizer; whether audio is
-  processed on-device depends on your phone's settings.
-- Cloud backup of app data is disabled, so keys are not backed up either.
-  The only backup is a file you export yourself (below), and Prizora
-  never sees it.
+  processed on-device depends on your phone's settings. A phone
+  text-to-speech voice marked "needs internet" may likewise send
+  spoken words to its maker's service.
+- Code previews are sealed from Prizora but not from the internet:
+  public scripts, images and fetch in previewed code can load, so
+  those servers see your IP address and whatever the code sends.
+- Cloud backup of app data is disabled, and so is device-to-device
+  transfer, so keys move only in a backup file you export yourself
+  (below) — and Prizora never sees that file.
+
+The full draft privacy policy, Play data-safety answers, and an
+inventory of every endpoint the app can contact (and what each
+one is sent) are in
+[docs/PRIVACY_AND_DATA_SAFETY.md](docs/PRIVACY_AND_DATA_SAFETY.md).
 
 ## Storage & backup
 
@@ -510,6 +524,8 @@ no third-party libraries — only the Android framework and the JDK:
   it also compiles and runs the Java tests in `tests/java/`)
 - `build.sh` — aapt2 → javac → d8 → zipalign → apksigner
 - `docs/PLAY_READINESS.md` — what a Play Store release would still need
+- `docs/PRIVACY_AND_DATA_SAFETY.md` — privacy-policy draft, data-safety
+  answers, and the network inventory they were written from
 
 You need Node (for the tests), a JDK 17 and the Android SDK
 (platform 34, build-tools 34.0.0) under `toolchain/` (not included

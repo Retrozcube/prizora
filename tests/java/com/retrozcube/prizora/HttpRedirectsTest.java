@@ -286,6 +286,25 @@ public class HttpRedirectsTest {
         ok(threw && first.size() + other.size() == seenBefore,
                 "a cancelled request throws and sends nothing");
 
+        /* Batch 22: no caller User-Agent means the plain app name,
+           never Android's Dalvik default with model and build; a
+           caller's own is kept (secretHeaders carries the MCP one,
+           already seen above). */
+        Map<String, String> bare = new LinkedHashMap<String, String>();
+        bare.put("Accept", "application/json");
+        c = HttpRedirects.execute("GET", BASE_A + "/plain", bare,
+                null, 5000, 5000, null, SIMULATED);
+        landed = first.get(first.size() - 1);
+        ok("Prizora-Android".equals(landed.headers.get("user-agent")),
+                "batch22: default User-Agent is the plain app name, no device detail");
+        Map<String, String> lower = new LinkedHashMap<String, String>();
+        lower.put("user-agent", "Custom/1.0");
+        c = HttpRedirects.execute("GET", BASE_A + "/plain", lower,
+                null, 5000, 5000, null, SIMULATED);
+        landed = first.get(first.size() - 1);
+        ok("Custom/1.0".equals(landed.headers.get("user-agent")),
+                "batch22: a caller's own User-Agent is kept, any spelling");
+
         System.out.println("HttpRedirects: " + checks + " checks");
     }
 }

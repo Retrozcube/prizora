@@ -69,7 +69,11 @@ listing, roughly in the order Play would refuse things.
    data type above needs its row, its purpose, and whether it is
    optional. A public privacy-policy page saying the same in plain
    words has to exist at a stable URL. "No tracking" in the
-   listing must match the form exactly.
+   listing must match the form exactly. Batch 22 wrote the draft
+   policy, the form answers and the full network inventory they
+   rest on (`docs/PRIVACY_AND_DATA_SAFETY.md`); what remains is
+   hosting it at a stable URL with a contact address and effective
+   date, and re-checking Play's current type list at submission.
 6. **AI-generated content policy.** A chat app that shows model
    output needs an in-app way to report offensive generated
    content without leaving the app, and the listing/content-rating

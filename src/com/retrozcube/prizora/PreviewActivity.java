@@ -173,6 +173,14 @@ public class PreviewActivity extends Activity {
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
         s.setTextZoom(100);
+        // Batch 22: a frozen, generic user agent. The WebView
+        // default names the Android version, phone model and build
+        // fingerprint to every public script/image/fetch a preview
+        // loads; a preview needs "a mobile browser", not which
+        // phone this is. Same reduced shape Chrome itself sends.
+        s.setUserAgentString("Mozilla/5.0 (Linux; Android 10; K) "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                + "Chrome/120.0.0.0 Mobile Safari/537.36");
 
         // CookieManager is app-wide; refusing other sites' cookies for this
         // WebView keeps preview subresources out of it.

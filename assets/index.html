@@ -2280,8 +2280,10 @@ function friendlyNetworkError(msg){
 
 /* ---- in-app updates (0.2.7) ------------------------------------------
    Prizora is sideloaded, so it checks its own GitHub releases instead of
-   waiting for a store. The check is one GET to GitHub's public API with
-   nothing about the user in it — no account, no device, no telemetry.
+   waiting for a store. The check is one GET to GitHub's public API
+   carrying no account, device id, version or chat detail -- only
+   the IP address and plain app name any web request shows its
+   server (batch 22: the old wording overstated that).
    These helpers are pure; the download and the install prompt are native
    (see MainActivity), and the native side re-checks the URL for itself
    rather than trusting anything decided here. */
@@ -3676,28 +3678,28 @@ function appActionDetail(a, targetLabel){
 var PHONE_ACCESS = [
   {id:"calendar", group:"Safe", t:"Calendar",
    d:"Upcoming events, when you ask about your schedule.",
-   more:"Next 14 days, at most 20 events, only when you ask about your schedule."},
+   more:"Next 14 days, at most 20 events (title, time and place; no attendees or notes), only when you ask about your schedule."},
   {id:"contacts", group:"Safe", t:"Contacts",
    d:"Find a number by name, like \u201ctext Alex\u201d.",
-   more:"Only contacts matching a name in your question, at most 5."},
+   more:"Only contacts matching a name in your question, at most 5 (name, number and kind of number)."},
   {id:"location", group:"Safe", t:"Location",
    d:"For \u201cnear me\u201d questions.",
-   more:"One location fix, only when you ask something nearby."},
+   more:"Shared only when you ask something nearby: latitude and longitude rounded to about 100 m (about 1 km if you grant approximate location only), with the fix age. Switching this on, and each nearby question, also asks the phone for one fresh fix in the background so the next answer is current; nothing is shared until you ask, and no location history is kept."},
   {id:"photos", group:"Safe", t:"Photos & files",
    d:"Photo and file pickers in chat.",
    more:"No broad permission: Android's picker asks every time, and only what you pick is shared. On already, because it already worked this way; off hides the picker buttons."},
   {id:"notifications", group:"Sensitive", t:"Notifications",
    d:"Recent notifications, when you ask what you missed.",
-   more:"Android grants this on a special access screen. Prizora keeps the last 15 on this phone; they are shared only when you ask."},
+   more:"Android grants this on a special access screen. While this is on, Prizora keeps the last 15 notifications (app, title and text, for up to 48 hours) in its private storage on this phone, so a question can be answered; one-time codes are left out. They are shared with your model only when you ask, and switching this off deletes the kept copies."},
   {id:"usage", group:"Sensitive", t:"App usage",
    d:"Screen time per app, when you ask.",
-   more:"Last 7 days, top 10 apps. Android grants this on a special access screen."},
+   more:"Last 7 days, top 10 apps by foreground time. Android grants this on a special access screen."},
   {id:"sms", group:"Sensitive", t:"Text messages",
    d:"Recent texts. Sensitive: other people's words too.",
-   more:"Your 10 most recent texts, only when you ask about them. Think before switching it on, and remember a cloud model would see them."},
+   more:"Your 10 most recent received texts (sender and message, one-time codes hidden), only when you ask about them. Think before switching it on, and remember a cloud model would see them."},
   {id:"calllog", group:"Sensitive", t:"Call log",
    d:"Recent calls. Sensitive, like texts.",
-   more:"Your 10 most recent calls -- who, when, how long -- only when you ask."},
+   more:"Your 10 most recent calls -- who, number, when, how long -- only when you ask."},
   {id:"accessibility", group:"Powerful", t:"Screen access",
    d:"Read and tap the screen, only with your OK each time.",
    more:"The strongest switch. Prizora can read the words on the current screen when you ask about it, and tap or scroll -- but only one action at a time, from a card you tap to confirm, never silently. Password fields are never read. Android grants this in its accessibility settings. Honest warning: Google Play restricts accessibility to apps that need it for accessibility, so this could block a Play Store release; sideloading is unaffected."}
@@ -9256,7 +9258,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.35";
+var VERSION = "0.99.36";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -12384,6 +12386,7 @@ function renderWelcome(){
       '<div class="point"><span class="dot" style="background:#ffb224"></span><div><b>Your keys stay here</b><span>Keys and chats are stored only on this device. A chat goes directly to the provider you choose for it — never through us.</span></div></div>'+
       '<div class="point"><span class="dot" style="background:#34d399"></span><div><b>Talk to them, too</b><span>Live voice conversations, with camera and photos where the model can see, plus memory and web search when you switch it on.</span></div></div>'+
     "</div>"+
+    '<p class="hint" style="margin:14px 4px 0">No account, no analytics, no tracking. Nothing is contacted until you add a connection or look around: after that, Prizora asks GitHub once a day whether a newer version exists (GitHub sees your IP address, like any website; no account, device or chat detail is sent). You can switch that off in Settings \u2192 App updates.</p>'+
     '<div class="btnstack" style="margin-top:auto">'+
       '<button class="btn primary" data-act="add-conn" data-from="welcome">Add your first connection</button>'+
       '<button class="btn ghost" data-act="skip-setup">Look around first</button>'+
@@ -13554,8 +13557,10 @@ function pickPhotosUi(){
 
 /* ---------------- in-app updates (0.2.7) ----------------
    The check is one GET to GitHub's public "latest release" for this
-   project, with a plain app name as the user agent and nothing else —
-   no account, no device, no version, no telemetry. Downloading and
+   project, with a plain app name as the user agent and no account,
+   device id, version or chat detail -- GitHub still sees the IP
+   address the request came from, as any server does (batch 22).
+   Downloading and
    installing are native, and the native side validates the URL, the
    redirects, the size and the package again for itself. A failed check
    changes nothing on screen except, in Settings, one plain sentence. */
@@ -13621,6 +13626,14 @@ function checkForUpdates(manual){
   });
 }
 function maybeAutoCheckUpdates(){
+  /* First-run consent (batch 22): the daily GitHub check used to
+     fire 1.2s after the very first render, before the user had
+     added a connection, looked around, or been told it happens.
+     While the welcome screen is up, nothing is contacted at all;
+     the welcome copy says what starts after setup and where to
+     switch it off. lastCheck stays untouched, so the first check
+     simply happens on a later open, once setup is past. */
+  if(screen==="welcome") return;
   if(!updatesSupported()) return;
   if(shouldAutoCheckUpdates(DB.settings.updates, Date.now())) checkForUpdates(false);
   else maybeShowUpdateNotice();
@@ -13828,8 +13841,9 @@ function updatesSectionHtml(){
       s.updates.autoCheck!==false, "toggle-auto-update", false,
       "A new version is mentioned once, then it just waits here."))+"</div>"+
     '<p class="hint" style="margin-top:14px">A check asks GitHub for the latest '+
-    "Prizora release and sends nothing about you — no account, no device, no "+
-    "telemetry. Android only installs an update signed with the same key as "+
+    "Prizora release. It carries no account, device id, version or chat "+
+    "detail — GitHub sees your IP address and the app name, like any "+
+    "website you visit. Android only installs an update signed with the same key as "+
     "this app, so a tampered file is rejected by the phone itself. Your chats, "+
     "connections and keys stay put through an update.</p>";
   return html;
@@ -14925,7 +14939,10 @@ function renderSettingsSection(id){
         ? '<label class="fl" for="svc-url">SEARXNG ADDRESS</label>'+
           '<input class="field" id="svc-url" value="'+esc(svc.url||"")+'" placeholder="https://search.example.com" '+
           'autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="url">'+
-          '<p class="hint">No key needed. Your instance must allow JSON results (format=json in its settings).</p>'+searchUsageHtml(svc)
+          '<p class="hint">No key needed. Your instance must allow JSON results (format=json in its settings).</p>'+
+          (cleartextPublicVoice(svc.url||"")
+            ? '<div class="notice err">This address is plain http to a public host, so your search queries would travel unencrypted. Use https, or your own home/Tailscale address.</div>' : "")+
+          searchUsageHtml(svc)
         : '<label class="fl" for="svc-key">'+SEARCH_SERVICE_NAMES[svc.kind].toUpperCase()+' API KEY</label>'+
           '<div class="keyrow"><input class="field" id="svc-key" type="password" value="'+esc(searchKey(svc))+
           '" placeholder="Paste it here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">'+
@@ -15117,6 +15134,11 @@ function renderSettingsSection(id){
         });
       body += "</div>";
     });
+    body += setGroup("Asked in context, not here")+
+      '<div class="card small">'+
+      '<p style="margin:0 0 10px"><b>Microphone</b> is asked only when you tap dictation or live talk, and <b>camera</b> only when you switch it on in a call. Neither is ever on in the background, and there is no wake word.</p>'+
+      '<p style="margin:0 0 10px"><b>Reply notifications</b> are asked only if you switch them on in Settings \u2192 Notifications. <b>Installing updates</b> is asked only when you tap Download &amp; install in Settings \u2192 App updates, and Android still confirms every install.</p>'+
+      '<p style="margin:0"><b>Screen capture</b> for Circle to Ask happens only if you turn that on in Settings \u2192 Default assistant, and Android shows its own capture prompt where the phone will not hand a screenshot over. Alarms, calendar events, texts, calls and directions open your own apps to confirm — Prizora holds no permission to send, call or save those itself.</p></div>';
     body += '<p class="hint">Off stops sharing at once. To take the '+
       'Android permission itself back: Android Settings, Apps, '+
       'Prizora, Permissions.</p>';
@@ -15128,12 +15150,14 @@ function renderSettingsSection(id){
     '<div class="card"><p style="margin:0 0 10px"><b>Your keys and chats are stored on this device.</b></p>'+
     '<p class="small" style="margin:0 0 10px">Prizora has no account and no server of its own. A message goes directly from this phone to the provider you chose, with the key you saved for that provider — and nowhere else. Memory, drafts and photos in chats are stored only here. Deleting the app deletes everything in it, unless you exported a backup in Storage &amp; backup — that file is yours, and Prizora never sees it.</p>'+
     secretsPrivacyHtml()+
-    '<p class="small" style="margin:0 0 10px"><b>Voice:</b> your speech goes to Android\'s speech recognizer. Whether that happens on this phone or through Google depends on your phone\'s speech settings — Prizora doesn\'t choose, and never records or keeps audio. The words it hears go to your chosen model, like a typed message. Replies are spoken by the phone unless you choose your own voice server in Settings → AI voice — then the words being spoken go to that server, sentence by sentence, and the audio is played from memory and never kept. Your own computer keeps that at home; a cloud voice sees your replies, so choose it like a model.</p>'+
+    '<p class="small" style="margin:0 0 10px"><b>Voice:</b> your speech goes to Android\'s speech recognizer. Whether that happens on this phone or through Google depends on your phone\'s speech settings — Prizora doesn\'t choose, and never records or keeps audio. The words it hears go to your chosen model, like a typed message. Replies are spoken by the phone\'s text-to-speech unless you choose your own voice server in Settings → AI voice — then the words being spoken go to that server, sentence by sentence, and the audio is played from memory and never kept. A phone voice marked \u201cneeds internet\u201d in AI voice may send the words to its maker\'s service; voices marked \u201con this phone\u201d do not. Your own computer keeps a voice server at home; a cloud voice sees your replies, so choose it like a model.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Camera:</b> only while you have it switched on in a call, and only one still photo is sent with each thing you say — to your model, not to us. Camera photos are not kept in the chat.</p>'+
-    '<p class="small" style="margin:0 0 10px"><b>Updates:</b> Prizora asks GitHub for its latest release — once a day on open if you leave that on, or when you tap Check. The check sends nothing about you: no account, no device, no telemetry.</p>'+
-    '<p class="small" style="margin:0 0 10px"><b>Plugins:</b> an MCP server you added sees only the tool calls you approved, with its own token and no other. What it returns goes to the model you are chatting with, so a plugin reading private things is only as private as that model. Nothing runs without your yes — and if you soften that to once per tool per chat in Plugins, that one yes is the one that counts.</p>'+
+    '<p class="small" style="margin:0 0 10px"><b>Updates:</b> after first setup, Prizora asks GitHub for its latest release — once a day on open if you leave that on, or when you tap Check. The check carries no account, device id, version or chat detail; GitHub sees your IP address and the app name, like any website. Downloading an update you tapped for comes from GitHub too. There is no analytics or telemetry anywhere in Prizora, and no Prizora server to send it to.</p>'+
+    '<p class="small" style="margin:0 0 10px"><b>Plugins:</b> adding or refreshing an MCP server contacts it — with its own token and no other, and Prizora\'s name and version — to list its tools. After that it sees only the tool calls you approved. What it returns goes to the model you are chatting with, so a plugin reading private things is only as private as that model. No tool runs without your yes — and if you soften that to once per tool per chat in Plugins, that one yes is the one that counts.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Files:</b> a PDF or document you attach or share is turned into text on this phone — nothing is uploaded to read it, and the original is not kept. That text then goes to the model you send it to, with every message in that chat, exactly like words you typed. A private document belongs on a model you trust; your own computer counts.</p>'+
-    '<p class="small" style="margin:0"><b>Web search:</b> your provider\'s own, or a search service you set up. Prizora runs no search server and sees none of it.</p></div>'+
+    '<p class="small" style="margin:0 0 10px"><b>Web search:</b> off until you switch it on. Your provider\'s own search runs on that provider; a search service you set up receives the search query, which for a follow-up is rewritten using the conversation so it stands on its own — treat the query as something that service sees. Opening Settings → Web search also asks Tavily for your usage, with your Tavily key, if that is the service you chose. Prizora runs no search server and sees none of it.</p>'+
+    '<p class="small" style="margin:0 0 10px"><b>Code previews:</b> previewing HTML a model wrote runs it sealed from Prizora — no keys, chats or storage, and your phone, home network and Tailscale are blocked — but not from the internet: public scripts, images and fetch in that code can still load, so the servers they name see your IP address and whatever the code sends them. Only preview code you are happy to let talk to the public internet.</p>'+
+    '<p class="small" style="margin:0"><b>Everywhere:</b> any server you connect to — model, search, plugin or voice — sees your IP address and when you connected, as with any app. Prizora sends a plain app name, never your phone model or a device id. Plain http to a public host is not encrypted; Prizora warns where a key would travel that way, and a voice key is never sent over it.</p></div>'+
     setGroup("About")+
     '<div class="card small">Prizora '+esc(appVersion())+" — one app, every AI model. Bring your own model: "+
     "cloud providers, or your own computer. Token counts and tokens/sec marked ~ are close estimates.</div>");

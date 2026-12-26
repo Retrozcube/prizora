@@ -4968,8 +4968,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="94"/.test(manifest) && /versionName="0\.99\.35"/.test(manifest),
-     "0.99.35, versionCode 94");
+  ok(/versionCode="95"/.test(manifest) && /versionName="0\.99\.36"/.test(manifest),
+     "0.99.36, versionCode 95");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -11156,6 +11156,146 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      /486,224/.test(obf21) && /JavascriptInterface/.test(obf21),
      "batch21: R8 measured and declined, decision on record");
 }
+
+/* Batch 22: data safety / privacy draft accuracy, permissions
+   rationale, first-run consent, telemetry verification (prove
+   none), network traffic inventory. These checks pin the finds:
+   the daily GitHub check fired before first setup was even
+   chosen, "sends nothing about you" hid the IP address every
+   server sees, Android's default user agent named the phone
+   model and build to every provider/search/voice server, and
+   several rationale lines understated what is collected
+   (location warming, notification retention, plugin discovery,
+   network TTS voices, code previews). */
+{
+  const read22 = f => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+  const doc22 = read22("docs/PRIVACY_AND_DATA_SAFETY.md");
+  const manifest22 = read22("AndroidManifest.xml");
+  /* Inventory completeness: every real host named in code is in
+     the inventory, so a new endpoint cannot ship undocumented.
+     Placeholders, examples and XML namespaces are not endpoints. */
+  const code22 = html + fs.readdirSync(path.join(__dirname,
+      "../src/com/retrozcube/prizora"))
+    .filter(f => f.endsWith(".java"))
+    .map(f => read22("src/com/retrozcube/prizora/" + f)).join("\n");
+  const hosts22 = [...new Set(
+    [...code22.matchAll(/https?:\/\/([A-Za-z0-9._-]+)/g)]
+      .map(m => m[1].toLowerCase()))]
+    .filter(h => /[a-z0-9]/.test(h) && h.includes(".") &&
+      !/(example|your-computer|schemas|openxmlformats|w3\.org|purl\.org|localhost|192\.168)/.test(h));
+  ok(hosts22.length >= 18 && hosts22.every(h => doc22.includes(h)),
+     "batch22: every endpoint host in code is in the network inventory (" +
+     hosts22.filter(h => !doc22.includes(h)).join(",") + ")");
+  const perms22 = [...manifest22.matchAll(
+    /uses-permission android:name="([^"]+)"/g)].map(m => m[1]);
+  ok(perms22.length >= 15 && perms22.every(x =>
+       doc22.includes(x.split(".").pop())),
+     "batch22: every manifest permission is in the inventory");
+  /* Telemetry, proven absent as far as static proof goes: no
+     third-party imports (android/java/javax/org.json only), no
+     analytics/crash/ad SDK names in code (the Sentry MCP catalog
+     entry is a user plugin, listed not-supported, never
+     contacted), no remote subresources in the bundled page, no
+     cookie handler, no device identifiers read. */
+  const imports22 = [...code22.matchAll(/^import ([A-Za-z0-9_.]+);/gm)]
+    .map(m => m[1]);
+  ok(imports22.length > 50 && imports22.every(x =>
+       /^(android|java|javax|org\.json)\./.test(x)),
+     "batch22: no third-party libraries -- framework and JDK only");
+  ok(!/firebase|crashlytics|amplitude|mixpanel|posthog|appsflyer|bugsnag|datadog|google-analytics|gtag\(/i
+       .test(code22) &&
+     !/<script[^>]+src=|<link[^>]+href="https?:|@import|url\(https?:/.test(html),
+     "batch22: no analytics/crash SDK, no remote page subresources");
+  ok(!/CookieHandler|ANDROID_ID|getDeviceId|AdvertisingId/.test(code22),
+     "batch22: no cookie store, no device/advertising identifiers");
+  ok(/default-src 'none'/.test(html) &&
+     /img-src data: blob:/.test(html),
+     "batch22: bundled page CSP loads nothing remote");
+  /* User agents: plain app name centrally, frozen preview UA. */
+  const redir22 = read22("src/com/retrozcube/prizora/HttpRedirects.java");
+  ok(/sent\.put\("User-Agent", "Prizora-Android"\)/.test(redir22),
+     "batch22: native requests default to a plain user agent, no model/build");
+  const prev22 = read22("src/com/retrozcube/prizora/PreviewActivity.java");
+  ok(/setUserAgentString\("Mozilla\/5\.0 \(Linux; Android 10; K\)/.test(prev22) &&
+     /setAcceptThirdPartyCookies\(view, false\)/.test(prev22),
+     "batch22: preview sends a frozen generic user agent, no third-party cookies");
+  /* Copy accuracy pins. */
+  ok(!/sends nothing about you/.test(html) &&
+     !/sends nothing about you/.test(read22("README.md")),
+     "batch22: no copy claims the update check sends nothing about you");
+  ok(/GitHub sees your IP address/.test(html) &&
+     /Nothing is contacted until you add a connection/.test(html),
+     "batch22: welcome discloses the update check before setup");
+  ok(/if\(screen==="welcome"\) return;/.test(html),
+     "batch22: no auto update check while the welcome screen is up");
+  ok(/asks the phone for one fresh fix in the background/.test(html) &&
+     /up to 48 hours/.test(html) &&
+     /one-time codes are left out/.test(html),
+     "batch22: location warming and notification retention said plainly");
+  ok(/adding or refreshing an MCP server contacts it/i.test(html) &&
+     /needs internet/.test(html) &&
+     /Code previews:/.test(html) &&
+     /rewritten using the conversation/.test(html),
+     "batch22: plugin discovery, network voices, previews, search rewrite disclosed");
+  ok(/Asked in context, not here/.test(html) &&
+     /Microphone<\/b> is asked only when you tap/.test(html) &&
+     /Installing updates<\/b> is asked only/.test(html),
+     "batch22: Permissions tab covers in-context permissions too");
+  ok(/plain http to a public host, so your search queries/.test(html),
+     "batch22: SearXNG form warns about plain-http queries");
+  ok(/## 1\. Privacy policy draft/.test(doc22) &&
+     /## 2\. Data-safety form answers/.test(doc22) &&
+     /## 3\. Network inventory/.test(doc22) &&
+     /not published/.test(doc22),
+     "batch22: policy draft, data-safety answers and inventory on record");
+
+  /* Driven first run: a truly empty app contacts nothing while
+     the welcome screen is up; after "Look around first" and a
+     fresh open, the daily check runs exactly once. */
+  const store22 = new Map();
+  let gh22 = 0, ctx22 = null;
+  const boot22 = () => {
+    ["app","overlay","toast","updatebar"].forEach(id => {
+      const e = new El("div"); e.id = id; registry.set(id, e); });
+    const native22 = {
+      request(id, method, url) {
+        if (url.includes("api.github.com")) gh22++;
+        const payload = JSON.stringify({tag_name:"v0.99.99", body:"x",
+          assets:[{name:"Prizora.apk", size:1000,
+            browser_download_url:"https://github.com/Retrozcube/prizora/releases/download/v0.99.99/Prizora.apk"}]});
+        setTimeout(() => {
+          ctx22.window.__prizoraEvent(id, "status",
+            b64(JSON.stringify({status:200})));
+          ctx22.window.__prizoraEvent(id, "data", b64(payload));
+          ctx22.window.__prizoraEvent(id, "end", b64("")); }, 5);
+      },
+      cancel(){}, appVersion:() => "0.99.36", copyText:() => true,
+      canInstallUpdates:() => true, downloadUpdate(){},
+      cancelUpdateDownload(){}, installUpdate:() => "ok" };
+    ctx22 = vm.createContext({
+      console, setTimeout, clearTimeout, setInterval, clearInterval,
+      TextDecoder, URL,
+      atob:s => Buffer.from(s, "base64").toString("binary"),
+      module:{exports:{}}, document:documentStub,
+      localStorage:{getItem:k => store22.has(k) ? store22.get(k) : null,
+                    setItem:(k, v) => store22.set(k, String(v))},
+      navigator:{}, Image:class{}, Blob:class{},
+      fetch:async () => { throw new Error("no fetch in tests"); },
+      window:null });
+    ctx22.window = ctx22; ctx22.window.PrizoraNative = native22;
+    ctx22.window.matchMedia = () => ({matches:false});
+    vm.runInContext(script, ctx22, {filename:"index.html"});
+  };
+  boot22(); await sleep(1600);
+  eq(gh22, 0, "batch22: first run on welcome contacts GitHub zero times");
+  ok(registry.get("app").innerHTML.includes("Add your first connection") &&
+     registry.get("app").innerHTML.includes("Nothing is contacted"),
+     "batch22: welcome shows the disclosure with the choice");
+  click({"data-act":"skip-setup"}); await sleep(30);
+  boot22(); await sleep(1600);
+  eq(gh22, 1, "batch22: after setup, a fresh open checks GitHub once");
+}
+
 
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);
