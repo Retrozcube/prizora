@@ -4234,7 +4234,8 @@ console.log("0.6.0 pure: context honesty, overflow, markdown, silence, redaction
   ok(!/sk-live|abcdef1234|zzz123/.test(red) && /key hidden/.test(red),
      "provider errors cannot echo a key into a chat");
   ok(P.redactSecrets("x".repeat(2000)).length<510, "error text is capped");
-  ok(/remembered but not sent/.test(P.thinkingSupportNote("anthropic","claude-x","high")) &&
+  ok(P.thinkingSupportNote("anthropic","claude-x","high")===null &&
+     /remembered but not sent/.test(P.thinkingSupportNote("custom","m","high")) &&
      P.thinkingSupportNote("unsloth","qwen","high")===null &&
      P.thinkingSupportNote("openai","gpt-5","high")===null,
      "a thinking level that is not sent says so");
@@ -4870,8 +4871,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="90"/.test(manifest) && /versionName="0\.99\.31"/.test(manifest),
-     "0.99.31, versionCode 90");
+  ok(/versionCode="91"/.test(manifest) && /versionName="0\.99\.32"/.test(manifest),
+     "0.99.32, versionCode 91");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -10658,6 +10659,246 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
        ["newer-schema",true],
        "batch17: newer storage is refused by name, left untouched");
   }
+}
+
+/* ---------- batch 18: provider protocol variants ---------- */
+console.log("batch18 pure: native shapes, capability, error dialects");
+{
+  /* Addresses: native endpoints and bare known hosts map to the
+     OpenAI-compatible base; a custom path is never rewritten. */
+  eq([
+    P.normalizeBaseUrl("https://api.anthropic.com","anthropic"),
+    P.normalizeBaseUrl("https://api.anthropic.com/v1/messages","custom"),
+    P.normalizeBaseUrl("https://api.openai.com","custom"),
+    P.normalizeBaseUrl("generativelanguage.googleapis.com/v1beta","gemini"),
+    P.normalizeBaseUrl("https://generativelanguage.googleapis.com/v1beta/models/gemini-x:generateContent","custom"),
+    P.normalizeBaseUrl("https://openrouter.ai","custom"),
+    P.normalizeBaseUrl("https://openrouter.ai/api","openrouter"),
+    P.normalizeBaseUrl("http://localhost:11434/api/chat","custom"),
+    P.normalizeBaseUrl("http://localhost:11434/api","ollama"),
+    P.normalizeBaseUrl("http://localhost:8080/completion","llamacpp"),
+    P.normalizeBaseUrl("https://api.deepseek.com","deepseek"),
+    P.normalizeBaseUrl("https://gateway.example/messages","custom"),
+    P.normalizeBaseUrl("https://gateway.example/v1","custom"),
+    P.normalizeBaseUrl("https://x.example/v1/responses","custom")],
+   ["https://api.anthropic.com/v1","https://api.anthropic.com/v1",
+    "https://api.openai.com/v1",
+    "https://generativelanguage.googleapis.com/v1beta/openai",
+    "https://generativelanguage.googleapis.com/v1beta/openai",
+    "https://openrouter.ai/api/v1","https://openrouter.ai/api/v1",
+    "http://localhost:11434/v1","http://localhost:11434/v1",
+    "http://localhost:8080/v1","https://api.deepseek.com",
+    "https://gateway.example/messages","https://gateway.example/v1",
+    "https://x.example/v1"],
+   "batch18: native/bare addresses map to the compatible base, custom paths stay");
+  const mig18 = P.migrateDB({connections:[
+    {id:"a",provider:"anthropic",name:"A",baseUrl:"https://api.anthropic.com/v1/messages",apiKey:"k"},
+    {id:"b",provider:"custom",name:"B",baseUrl:"ftp://x.example/v1",apiKey:""}],
+    chats:[],settings:{modelCapabilities:{
+      "a|claude-x":{vision:true,tools:"yes",evil:1},
+      "bad":{vision:"maybe"}}}});
+  eq([mig18.connections[0].baseUrl, mig18.connections[1].baseUrl,
+      mig18.settings.modelCapabilities],
+     ["https://api.anthropic.com/v1","ftp://x.example/v1",
+      {"a|claude-x":{vision:true}}],
+     "batch18: stored native address migrates, unreadable kept, caps sanitised");
+
+  /* Thinking in each provider's dialect. */
+  eq([P.thinkingFields("gemini","gemini-2.5-flash","none"),
+      P.thinkingFields("gemini","gemini-2.5-pro","none"),
+      P.thinkingFields("gemini","gemini-3-flash","extra"),
+      P.thinkingFields("ollama","qwen3","none"),
+      P.thinkingFields("ollama","qwen3","extra"),
+      P.thinkingFields("anthropic","claude-x","high"),
+      P.thinkingFields("anthropic","claude-x","none"),
+      P.thinkingFields("llamacpp","qwen","none"),
+      P.thinkingFields("llamacpp","qwen","low"),
+      P.thinkingFields("deepseek","d","none"),
+      P.thinkingFields("deepseek","d","medium"),
+      P.thinkingFields("deepseek","d","extra"),
+      P.thinkingFields("custom","m","high")],
+     [{reasoning_effort:"none"},{},{reasoning_effort:"high"},
+      {reasoning_effort:"none"},{reasoning_effort:"high"},
+      {thinking:{type:"enabled",budget_tokens:4096},max_tokens:8192},{},
+      {chat_template_kwargs:{enable_thinking:false}},
+      {chat_template_kwargs:{enable_thinking:true,reasoning_effort:"low"}},
+      {reasoning_effort:"none"},{reasoning_effort:"high"},
+      {reasoning_effort:"max"},{}],
+     "batch18: thinking fields per provider dialect");
+  ok(P.thinkingSupportNote("gemini","gemini-2.5-flash","none")===null &&
+     /cannot switch thinking off/.test(
+       P.thinkingSupportNote("gemini","gemini-3-flash","none")) &&
+     /does not do thinking/.test(
+       P.thinkingSupportNote("ollama","m","high",{thinking:false})),
+     "batch18: thinking note matches what is really sent");
+
+  /* Model list dialects + reported capability. */
+  eq(P.parseModels({models:[
+        {name:"models/gemini-x",supportedGenerationMethods:["generateContent"]},
+        {name:"models/text-embedding-004",supportedGenerationMethods:["embedContent"]},
+        {name:"llama3.2"}]}),
+     ["gemini-x","llama3.2"],
+     "batch18: Gemini native list strips models/ and drops embedders");
+  eq(P.parseModelMeta({models:[{name:"models/gemini-x",
+        supportedGenerationMethods:["generateContent"],
+        inputTokenLimit:1048576}]}),
+     {"gemini-x":1048576},
+     "batch18: Gemini context keyed by the bare id");
+  eq([P.capabilitiesFromModel({architecture:{
+          modality:"text+image->text",input_modalities:["text","image"]},
+        supported_parameters:["tools","reasoning"]}),
+      P.capabilitiesFromModel({architecture:{input_modalities:["text"]}}),
+      P.capabilitiesFromModel({capabilities:["vision","tool_use"]}),
+      P.capabilitiesFromModel({capabilities:{
+          vision:{supported:true},thinking:{supported:false}}}),
+      P.capabilitiesFromModel({id:"plain"})],
+     [{vision:true,tools:true,thinking:true},{vision:false},
+      {vision:true,tools:true},{vision:true,thinking:false},null],
+     "batch18: reported capability in every spelling, absence is unknown");
+  eq(Object.keys(P.parseModelCapabilities({data:[
+        {id:"a",capabilities:["vision"]},{id:"b"}]})),
+     ["a"], "batch18: capability map keeps only stated facts");
+
+  /* Vision name guess: blind family members no longer pass. */
+  eq(["gemma-3-1b-it","gemma-3-4b-it","claude-2.1","claude-sonnet-4",
+      "o1","o1-mini","o3-mini","ministral-8b","pixtral-12b",
+      "grok-2-1212","grok-2-vision-1212","llama-3.2-3b","llama-3.2-11b-vision",
+      "glm-4.5v","kimi-vl-a3b","gpt-4-turbo","deepseek-chat","qwen3-8b"]
+       .map(m=>P.looksVisionCapable(m)),
+     [false,true,false,true,true,false,true,false,true,
+      false,true,false,true,true,true,true,false,false],
+     "batch18: vision guess knows the blind family members");
+  ok(P.modelMaySeePictures("qwen3-8b",{vision:true}) &&
+     !P.modelMaySeePictures("claude-sonnet-4",{vision:false}) &&
+     P.modelMaySeePictures("claude-sonnet-4",null),
+     "batch18: reported vision beats the name guess both ways");
+
+  /* Native stream shapes. */
+  function collect(parser, chunks){
+    const evs=[]; chunks.forEach(c=>evs.push(...parser.push(c)));
+    evs.push(...parser.flush()); return evs;
+  }
+  function joined(evs){
+    return [evs.filter(e=>e.type==="delta").map(e=>e.content).join(""),
+            evs.filter(e=>e.type==="delta").map(e=>e.reasoning).join(""),
+            (evs.filter(e=>e.type==="finish").pop()||{}).reason||""];
+  }
+  eq(joined(collect(P.createSSEParser(),[
+       'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":3,"output_tokens":1}}}\n\n',
+       'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm "}}\n\n',
+       'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}\n\n',
+       'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":9}}\n\n'])),
+     ["Hello","hm ","max_tokens"],
+     "batch18: Anthropic native stream reads as a reply");
+  {
+    const parser=P.createSSEParser();
+    const evs=collect(parser,[
+      'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"web_search","input":{}}}\n\n',
+      'data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"cats\\"}"}}\n\n']);
+    const calls=P.finalizedToolCalls(
+      P.accumulateToolCalls({}, evs.filter(e=>e.calls).flatMap(e=>e.calls)));
+    eq(calls,[{id:"t1",name:"web_search",arguments:'{"query":"cats"}'}],
+       "batch18: Anthropic tool_use blocks reassemble");
+  }
+  eq(joined(collect(P.createSSEParser(),[
+       'data: {"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"Answer"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":5}}\n\n'])),
+     ["Answer","thinking","MAX_TOKENS"],
+     "batch18: Gemini candidate stream, thought parts are reasoning");
+  {
+    const evs=collect(P.createSSEParser(),[
+      'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"web_search","args":{"query":"a"}}}]}}]}\n\n',
+      'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"web_search","args":{"query":"b"}}}]}}]}\n\n']);
+    const calls=P.finalizedToolCalls(
+      P.accumulateToolCalls({}, evs.filter(e=>e.calls).flatMap(e=>e.calls)));
+    eq(calls.map(c=>c.arguments),['{"query":"a"}','{"query":"b"}'],
+       "batch18: whole Gemini function calls never merge into one");
+    const blocked=collect(P.createSSEParser(),[
+      'data: {"promptFeedback":{"blockReason":"SAFETY"}}\n\n']);
+    ok(blocked.some(e=>e.type==="error" && /blocked/.test(e.message)) &&
+       !blocked.some(e=>e.type==="delta"),
+       "batch18: a blocked Gemini prompt says so, not empty success");
+  }
+  eq(joined(collect(P.createSSEParser(),[
+       '{"message":{"content":"yo","thinking":"hm"},"done":true,"done_reason":"length","eval_count":10,"eval_duration":1000000000}\n'])),
+     ["yo","hm","length"],
+     "batch18: Ollama native frames read as a reply");
+  eq(joined(collect(P.createSSEParser(),[
+       'data: {"content":"native ","stop":false}\n\n',
+       'data: {"content":"llama","stop":true,"truncated":true,"timings":{"predicted_per_second":42}}\n\n'])),
+     ["native llama","","length"],
+     "batch18: llama.cpp native completion frames, truncation kept");
+  eq(joined(collect(P.createSSEParser(),[
+       'data: {"type":"response.reasoning_summary_text.delta","delta":"hm"}\n\n',
+       'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n',
+       'data: {"choices":[{"text":" plus","finish_reason":"stop"}]}\n\n'])),
+     ["Hi plus","hm","stop"],
+     "batch18: Responses deltas and completions-style choices read");
+  {
+    const evs=collect(P.createSSEParser(),[
+      'data: {"choices":[{"delta":{"content":[{"type":"thinking","thinking":"secret plan"},{"type":"text","text":"Shown"}]}}]}\n\n']);
+    eq(joined(evs),["Shown","secret plan",""],
+       "batch18: a thinking block in content is reasoning, not reply text");
+  }
+
+  /* Whole replies in every dialect, usage normalised. */
+  eq([P.wholeReply({content:[{type:"thinking",thinking:"hm"},
+          {type:"text",text:"Hi"}],stop_reason:"end_turn",
+          usage:{input_tokens:3,output_tokens:5}}),
+      P.wholeReply({message:{content:"yo",tool_calls:[
+          {function:{name:"web_search",arguments:{query:"x"}}}]},
+          done:true,done_reason:"stop",prompt_eval_count:2,eval_count:4}),
+      P.wholeReply({output_text:"resp",status:"completed",
+          usage:{input_tokens:1,output_tokens:2}}),
+      P.wholeReply({error:{message:"boom"}}).error],
+     [{content:"Hi",reasoning:"hm",toolCalls:[],finishReason:"end_turn",
+       usage:{prompt_tokens:3,completion_tokens:5,total_tokens:8},
+       timings:null,error:"",refusal:false,sourceUrls:[]},
+      {content:"yo",reasoning:"",
+       toolCalls:[{index:0,id:"",function:{name:"web_search",
+         arguments:'{"query":"x"}'}}],
+       finishReason:"stop",
+       usage:{prompt_tokens:2,completion_tokens:4,total_tokens:6},
+       timings:null,error:"",refusal:false,sourceUrls:[]},
+      {content:"resp",reasoning:"",toolCalls:[],finishReason:"stop",
+       usage:{prompt_tokens:1,completion_tokens:2,total_tokens:3},
+       timings:null,error:"",refusal:false,sourceUrls:[]},
+      "boom"],
+     "batch18: whole replies and usage in every dialect");
+  ok(P.isTruncatedFinish("MAX_TOKENS") && P.isTruncatedFinish("max_output_tokens") &&
+     P.isFilteredFinish("SAFETY") && P.isFilteredFinish("refusal") &&
+     !P.isFilteredFinish("stop") && !P.isTruncatedFinish("tool_use"),
+     "batch18: finish reasons in every dialect");
+
+  /* Error dialects give the right advice. */
+  ok(/not accepted/.test(P.friendlyHttpError(400,
+       '{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}',"chat")) &&
+     /overloaded/.test(P.friendlyHttpError(529,"","chat")) &&
+     /out of credit/.test(P.friendlyHttpError(429,
+       '{"error":{"code":"insufficient_quota","message":"quota"}}',"chat")) &&
+     /Pull or download/.test(P.friendlyHttpError(404,
+       '{"error":"model \'x\' not found, try pulling it first"}',"chat")) &&
+     /still loading/.test(P.friendlyHttpError(503,
+       '{"error":{"message":"Loading model"}}',"chat")) &&
+     /cannot see pictures/.test(P.friendlyHttpError(400,
+       '{"error":{"message":"image input is not supported - hint: mmproj"}}',"chat")) &&
+     /does not support plugin tools/.test(P.friendlyHttpError(400,
+       '{"error":"registry.ollama.ai/library/x does not support tools"}',"chat")) &&
+     /would not allow/.test(P.friendlyHttpError(403,
+       '{"type":"error","error":{"type":"permission_error","message":"no"}}',"chat")) &&
+     /too large/.test(P.friendlyHttpError(413,"","chat")) &&
+     /does not support something/.test(P.friendlyHttpError(501,"","chat")),
+     "batch18: error mapping per provider dialect");
+
+  /* Wiring: capabilities persist and are read back where the
+     warnings and picker live; whole replies go through one reader. */
+  const src18 = fs.readFileSync(
+    path.join(__dirname,"../assets/index.html"),"utf8");
+  ok(/parseModelCapabilities\(j\)/.test(src18) &&
+     /modelCapabilities\[conn\.id\+"\|"\+id\]=caps\[id\]/.test(src18) &&
+     /modelMaySeePictures\(c\.model, caps\)/.test(src18) &&
+     /sees pictures/.test(src18) &&
+     (src18.match(/wholeReply\(/g)||[]).length>=5,
+     "batch18: capability and whole-reply wiring present");
 }
 
 clearInterval(watchdog);

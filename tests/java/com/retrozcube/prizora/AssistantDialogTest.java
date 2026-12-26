@@ -338,7 +338,8 @@ public class AssistantDialogTest {
                 "known hosts detected, a local port proves nothing");
         ok(AssistantCore.thinkingFields("openai", "gpt-4o", "high").isEmpty()
                 && !AssistantCore.thinkingFields("openai", "gpt-5", "high").isEmpty()
-                && AssistantCore.thinkingFields("deepseek", "d", "medium").isEmpty(),
+                && "high".equals(AssistantCore.thinkingFields(
+                        "deepseek", "d", "medium").get("reasoning_effort")),
                 "thinking only where the app knows it is taken");
     }
 
@@ -470,6 +471,98 @@ public class AssistantDialogTest {
         ok(AssistantCore.waitingHint(30000, true).contains("loading the model")
                 && AssistantCore.waitingHint(2000, true).isEmpty(),
                 "a slow local switch is explained, not silent");
+
+        // Batch 18: provider protocol variants, as the app.
+        ok("https://api.anthropic.com/v1".equals(
+                        AssistantCore.normalizeBaseUrl(
+                                "https://api.anthropic.com/v1/messages", "custom"))
+                && "https://generativelanguage.googleapis.com/v1beta/openai"
+                        .equals(AssistantCore.normalizeBaseUrl(
+                                "generativelanguage.googleapis.com/v1beta", "gemini"))
+                && "https://openrouter.ai/api/v1".equals(
+                        AssistantCore.normalizeBaseUrl(
+                                "https://openrouter.ai", "custom"))
+                && "http://localhost:11434/v1".equals(
+                        AssistantCore.normalizeBaseUrl(
+                                "http://localhost:11434/api/chat", "custom"))
+                && "https://api.deepseek.com".equals(
+                        AssistantCore.normalizeBaseUrl(
+                                "https://api.deepseek.com", "deepseek")),
+                "batch18: native/bare addresses map to the compatible base");
+        ok("none".equals(AssistantCore.thinkingFields(
+                        "gemini", "gemini-2.5-flash", "none")
+                        .get("reasoning_effort"))
+                && AssistantCore.thinkingFields(
+                        "gemini", "gemini-2.5-pro", "none").isEmpty()
+                && "high".equals(AssistantCore.thinkingFields(
+                        "ollama", "qwen3", "extra").get("reasoning_effort"))
+                && AssistantCore.thinkingFields(
+                        "anthropic", "claude-x", "high").containsKey("thinking")
+                && !AssistantCore.thinkingFields(
+                        "anthropic", "claude-x", "high")
+                        .containsKey("reasoning_effort")
+                && AssistantCore.thinkingFields(
+                        "llamacpp", "qwen", "none")
+                        .containsKey("chat_template_kwargs")
+                && "max".equals(AssistantCore.thinkingFields(
+                        "deepseek", "d", "extra").get("reasoning_effort")),
+                "batch18: thinking in each provider's own dialect");
+        AssistantCore.SseParser anth = new AssistantCore.SseParser();
+        List<AssistantCore.Event> anthEvents = anth.push(
+                "event: content_block_start\n"
+                + "data: {\"type\":\"content_block_start\",\"index\":1,"
+                + "\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\","
+                + "\"name\":\"web_search\",\"input\":{}}}\n\n"
+                + "data: {\"type\":\"content_block_delta\",\"index\":1,"
+                + "\"delta\":{\"type\":\"input_json_delta\","
+                + "\"partial_json\":\"{\\\"query\\\":\\\"cats\\\"}\"}}\n\n"
+                + "data: {\"type\":\"content_block_delta\",\"index\":0,"
+                + "\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hm\"}}\n\n"
+                + "data: {\"type\":\"content_block_delta\",\"index\":0,"
+                + "\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n"
+                + "data: {\"type\":\"message_delta\","
+                + "\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n");
+        StringBuilder anthText = new StringBuilder();
+        String anthThink = "", anthFinish = "";
+        for (AssistantCore.Event e : anthEvents) {
+            anthText.append(e.content);
+            anthThink += e.reasoning;
+            if (e.reason != null) anthFinish = e.reason;
+        }
+        ok("Hi".equals(anthText.toString()) && "hm".equals(anthThink)
+                && "tool_use".equals(anthFinish)
+                && anth.toolCalls().size() == 1
+                && "web_search".equals(anth.toolCalls().get(0).name)
+                && anth.toolCalls().get(0).arguments.contains("cats"),
+                "batch18: Anthropic native events read as a reply");
+        String[] gem = AssistantCore.nonStreamReply(
+                "{\"candidates\":[{\"content\":{\"parts\":["
+                + "{\"text\":\"thinking\",\"thought\":true},"
+                + "{\"text\":\"Answer\"}]},"
+                + "\"finishReason\":\"MAX_TOKENS\"}]}");
+        ok("Answer".equals(gem[0]) && "thinking".equals(gem[1])
+                && AssistantCore.isTruncatedFinish(gem[2])
+                && AssistantCore.isFilteredFinish("SAFETY"),
+                "batch18: Gemini candidates, thought parts, finish dialects");
+        AssistantCore.SseParser oll = new AssistantCore.SseParser();
+        List<AssistantCore.Event> ollEvents = oll.push(
+                "{\"message\":{\"content\":\"yo\",\"thinking\":\"hm\"},"
+                + "\"done\":true,\"done_reason\":\"length\"}\n");
+        ok(ollEvents.size() == 2 && "yo".equals(ollEvents.get(0).content)
+                && "length".equals(ollEvents.get(1).reason),
+                "batch18: Ollama native frames read as a reply");
+        ok(AssistantCore.friendlyHttpError(400,
+                        "{\"error\":{\"message\":\"API key not valid\","
+                        + "\"status\":\"INVALID_ARGUMENT\"}}")
+                        .contains("not accepted")
+                && AssistantCore.friendlyHttpError(529, "").contains("overloaded")
+                && AssistantCore.friendlyHttpError(404,
+                        "{\"error\":\"model 'x' not found, try pulling it first\"}")
+                        .contains("Pull or download")
+                && AssistantCore.friendlyHttpError(503,
+                        "{\"error\":{\"message\":\"Loading model\"}}")
+                        .contains("still loading"),
+                "batch18: error dialects give the right advice");
     }
 
     private static void textTests() {

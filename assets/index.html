@@ -997,33 +997,156 @@ function normalizeBaseUrl(raw, provider){
     return "";
   u = withGuessedScheme(u);
   u = u.replace(/\/+$/,"");
-  u = u.replace(/\/(chat\/completions|completions|models)$/i,"").replace(/\/+$/,"");
+  u = u.replace(/\/(chat\/completions|completions|responses|embeddings|models)$/i,"")
+       .replace(/\/+$/,"");
   var m = u.match(/^(https?:\/\/[^\/]+)(\/.*)?$/i);
-  if(m && !m[2] && ["unsloth","llamacpp","ollama"].indexOf(provider)>=0) u = m[1] + "/v1";
-  return u;
+  if(!m) return u;
+  var origin = m[1], path = m[2] || "", host = hostPortOf(origin.split("://")[1]).host;
+  /* A native endpoint pasted where the OpenAI-compatible base
+     belongs (batch 18): Anthropic's /v1/messages, Gemini's
+     /v1beta/models/<model>:generateContent, Ollama's /api/chat,
+     llama.cpp's /completion. Each has exactly one compatible
+     sibling address, so map to it instead of POSTing to
+     .../messages/chat/completions and 404ing for ever. Only the
+     provider/host combinations that really mean that are mapped;
+     a custom gateway path that merely ends in /messages is the
+     user's own and stays. */
+  if((provider==="anthropic" || host==="api.anthropic.com") &&
+     /\/messages$/i.test(path))
+    path = path.replace(/\/messages$/i,"") || "/v1";
+  if(host==="generativelanguage.googleapis.com" || provider==="gemini"){
+    if(/^\/v1beta\/models\/[^/]+(?::[a-z]+)?$/i.test(path) ||
+       /^\/v1\/models\/[^/]+(?::[a-z]+)?$/i.test(path))
+      path = "/v1beta/openai";
+    else if(path==="" || path==="/v1beta" || path==="/v1")
+      path = "/v1beta/openai";
+  }
+  if(/\/api\/(chat|generate)$/i.test(path))
+    path = path.replace(/\/api\/(chat|generate)$/i,"/v1");
+  else if(provider==="ollama" && /\/api(\/(tags|show|pull))?$/i.test(path))
+    path = path.replace(/\/api(\/(tags|show|pull))?$/i,"/v1");
+  if(provider==="llamacpp" && /\/(completion|props|health|slots)$/i.test(path))
+    path = path.replace(/\/(completion|props|health|slots)$/i,"/v1");
+  /* Bare known addresses (batch 18): the address a provider's own
+     docs lead with is often the host alone, and only the local
+     three used to gain their /v1. DeepSeek's bare host really is
+     its base, so it is left exactly as its preset ships it. */
+  if(!path){
+    if(["unsloth","llamacpp","ollama","openai","anthropic"].indexOf(provider)>=0 ||
+       host==="api.openai.com" || host==="api.anthropic.com") path = "/v1";
+    else if(provider==="openrouter" || host==="openrouter.ai" ||
+            host==="www.openrouter.ai") path = "/api/v1";
+  } else if(path==="/api" &&
+            (provider==="openrouter" || host==="openrouter.ai" ||
+             host==="www.openrouter.ai")) path = "/api/v1";
+  return origin + path;
 }
 
+/* One /models entry's id, in the id the chat endpoint wants
+   (batch 18). Gemini's native list names models "models/<id>"
+   and mixes in embedding-only models; the compatible endpoint
+   wants the bare id and cannot chat with an embedder, so an
+   entry carrying supportedGenerationMethods is read that way.
+   Every other shape keeps its id exactly as listed. */
+function modelIdOf(m){
+  if(typeof m === "string") return m.trim();
+  if(!m || typeof m!=="object") return "";
+  var id = m.id || m.name || m.model;
+  if(typeof id!=="string") return "";
+  id = id.trim();
+  if(Array.isArray(m.supportedGenerationMethods)){
+    if(m.supportedGenerationMethods.indexOf("generateContent")<0) return "";
+    id = id.replace(/^models\//,"");
+  }
+  return id;
+}
+function modelListOf(json){
+  if(Array.isArray(json)) return json;
+  if(json && Array.isArray(json.data)) return json.data;
+  if(json && Array.isArray(json.models)) return json.models;
+  return [];
+}
 /* Parse an OpenAI-style GET /models body. Tolerates {data:[...]},
    a bare array, {models:[...]}, and string entries. */
 function parseModels(json){
-  var arr = [];
-  if(Array.isArray(json)) arr = json;
-  else if(json && Array.isArray(json.data)) arr = json.data;
-  else if(json && Array.isArray(json.models)) arr = json.models;
+  var arr = modelListOf(json);
   /* Null-prototype seen (batch 6): a model literally called
      "constructor" or "toString" was dropped as a duplicate of
      Object.prototype, and a hostile /models list was unbounded. */
   var seen = Object.create(null), out = [];
   arr.forEach(function(m){
     if(out.length>=2000) return;
-    var id = typeof m === "string" ? m : (m && (m.id || m.name || m.model));
-    if(typeof id!=="string") return;
-    id = id.trim();
+    var id = modelIdOf(m);
     if(id && id.length<=500 && !/[\u0000-\u001f\u007f]/.test(id) && !seen[id]){
       seen[id]=1; out.push(id);
     }
   });
   return out.sort(function(a,b){return a.toLowerCase().localeCompare(b.toLowerCase());});
+}
+/* What a /models entry itself says the model can do (batch 18),
+   or null when it says nothing Prizora can rely on. Providers
+   spell it every way: OpenRouter's architecture.input_modalities
+   and supported_parameters, LM Studio's capabilities list,
+   Anthropic's capabilities object of {supported} flags, a plain
+   input_modalities list. Only a stated fact is kept -- an absent
+   field is unknown, never "no", except a modalities list that
+   names its inputs and does not name image. */
+function capabilitiesFromModel(m){
+  if(!m || typeof m!=="object") return null;
+  var out = {};
+  function modalList(list){
+    if(!Array.isArray(list)) return;
+    var names = list.map(function(x){ return String(x||"").toLowerCase(); });
+    if(names.length) out.vision = names.indexOf("image")>=0;
+  }
+  modalList(m.input_modalities);
+  if(m.architecture) modalList(m.architecture.input_modalities);
+  if(m.modalities) modalList(m.modalities.input);
+  if(m.architecture && typeof m.architecture.modality==="string" &&
+     out.vision===undefined)
+    out.vision = /image/.test(m.architecture.modality.split("->")[0]);
+  function capWord(w){
+    w = String(w||"").toLowerCase().replace(/[^a-z]/g,"");
+    if(w==="vision" || w==="image" || w==="multimodal") out.vision = true;
+    else if(w==="tools" || w==="tooluse" || w==="functioncalling" ||
+            w==="toolcalling") out.tools = true;
+    else if(w==="thinking" || w==="reasoning") out.thinking = true;
+  }
+  if(Array.isArray(m.capabilities)) m.capabilities.forEach(capWord);
+  else if(m.capabilities && typeof m.capabilities==="object"){
+    Object.keys(m.capabilities).forEach(function(k){
+      var v = m.capabilities[k];
+      var yes = v===true || (v && typeof v==="object" && v.supported===true);
+      var no = v===false || (v && typeof v==="object" && v.supported===false);
+      if(!yes && !no) return;
+      var key = String(k).toLowerCase().replace(/[^a-z]/g,"");
+      if(key==="vision" || key==="image") out.vision = yes;
+      else if(key==="tools" || key==="tooluse" || key==="functioncalling")
+        out.tools = yes;
+      else if(key==="thinking" || key==="reasoning" ||
+              key==="extendedthinking") out.thinking = yes;
+    });
+  }
+  if(Array.isArray(m.supported_parameters)){
+    m.supported_parameters.forEach(function(x){
+      var w = String(x||"").toLowerCase();
+      if(w==="tools" || w==="tool_choice") out.tools = true;
+      if(w==="reasoning" || w==="reasoning_effort" ||
+         w==="include_reasoning") out.thinking = true;
+    });
+  }
+  return Object.keys(out).length ? out : null;
+}
+function parseModelCapabilities(json){
+  var out = {}, kept = 0;
+  modelListOf(json).forEach(function(m){
+    if(!m || typeof m!=="object" || kept>=2000) return;
+    var id = modelIdOf(m), caps = capabilitiesFromModel(m);
+    if(id && id.length<=500 && caps && out[id]===undefined){
+      out[id] = caps; kept++;
+    }
+  });
+  return out;
 }
 
 /* Brand detection from a model id (case-insensitive). Order matters:
@@ -1244,12 +1367,21 @@ function refusalTextOf(d){
 }
 function deltaTextOf(d){
   if(!d || typeof d!=="object") return {content:"",reasoning:""};
-  var content="";
+  var content="", partReasoning="";
   if(typeof d.content==="string") content=d.content;
   else if(Array.isArray(d.content)) content=d.content.map(function(part){
     if(!part) return "";
     if(/refusal/i.test(String(part.type||"")))
       return providerErrorText(part.refusal||part.text||part.content);
+    /* A thinking block inside the content array (Anthropic's
+       shape leaking through a gateway, batch 18) is reasoning:
+       it used to be dropped, or worse, printed as the reply. */
+    if(/thinking|reasoning/i.test(String(part.type||""))){
+      partReasoning += (typeof part.thinking==="string" ? part.thinking
+        : typeof part.text==="string" ? part.text
+        : typeof part.content==="string" ? part.content : "");
+      return "";
+    }
     return (typeof part.text==="string"?part.text:
             typeof part.content==="string"?part.content:"");
   }).join("");
@@ -1257,14 +1389,273 @@ function deltaTextOf(d){
   if(refusal && content.indexOf(refusal)<0) content+=refusal;
   var reasoning=d.reasoning_content||d.reasoning||d.thinking||"";
   if(typeof reasoning!=="string") reasoning=reasoningDetailsText(reasoning);
+  if(partReasoning && reasoning.indexOf(partReasoning)<0)
+    reasoning += partReasoning;
   var details=reasoningDetailsText(d.reasoning_details);
   if(details && reasoning.indexOf(details)<0 && details.indexOf(reasoning)<0)
     reasoning+=details;
   else if(details && !reasoning) reasoning=details;
   return {content:content, reasoning:reasoning};
 }
+/* Usage, however the provider counts it (batch 18): OpenAI's
+   prompt/completion_tokens, Anthropic's input/output_tokens,
+   Gemini's usageMetadata, Ollama's eval counts. One shape out,
+   or null when nothing countable arrived. */
+function normalizeUsage(j){
+  if(!j || typeof j!=="object") return null;
+  var u = (j.usage && typeof j.usage==="object") ? j.usage : null;
+  var meta = (j.usageMetadata && typeof j.usageMetadata==="object")
+    ? j.usageMetadata : null;
+  var prompt = u ? (u.prompt_tokens!=null ? u.prompt_tokens : u.input_tokens)
+                 : meta ? meta.promptTokenCount : j.prompt_eval_count;
+  var done = u ? (u.completion_tokens!=null ? u.completion_tokens
+                  : u.output_tokens)
+               : meta ? (meta.candidatesTokenCount!=null
+                   ? meta.candidatesTokenCount : meta.totalTokenCount)
+               : j.eval_count;
+  prompt = +prompt; done = +done;
+  var out = {};
+  if(isFinite(prompt) && prompt>=0) out.prompt_tokens = Math.round(prompt);
+  if(isFinite(done) && done>=0) out.completion_tokens = Math.round(done);
+  if(out.prompt_tokens!==undefined || out.completion_tokens!==undefined){
+    out.total_tokens = (out.prompt_tokens||0)+(out.completion_tokens||0);
+    return out;
+  }
+  return null;
+}
+/* A native provider shape that arrived where an OpenAI-compatible
+   one was asked for (batch 18): Anthropic Messages events and
+   whole messages, Gemini candidates, Ollama's /api/chat frames,
+   llama.cpp's /completion object, and Responses-API events from
+   a gateway that answers in that dialect. Gateways and compat
+   layers leak these in practice, and every one used to read as
+   an empty reply. Returns null for anything else, so the plain
+   OpenAI path is untouched. toolBase offsets whole tool calls
+   (Gemini/Ollama send each call complete, with no index, so a
+   second call in a later frame must not merge into the first). */
+function nativeReplyParts(j, toolBase){
+  if(!j || typeof j!=="object" || Array.isArray(j)) return null;
+  var base = toolBase>0 ? Math.floor(toolBase) : 0;
+  var out = {content:"", reasoning:"", toolCalls:[], wholeTools:0,
+             finishReason:"", usage:normalizeUsage(j), timings:null,
+             error:"", refusal:false};
+  function toolCall(index, id, name, args){
+    out.toolCalls.push({index:index, id:id||"",
+      function:{name:String(name||""),
+        arguments:typeof args==="string" ? args
+          : args && typeof args==="object" ? JSON.stringify(args) : ""}});
+  }
+  var type = String(j.type||"");
+  /* Anthropic Messages, streaming events. */
+  if(type==="content_block_start" && j.content_block){
+    var blk = j.content_block, at = typeof j.index==="number" ? j.index : base;
+    if(blk.type==="tool_use") toolCall(at, blk.id, blk.name,
+      blk.input && Object.keys(blk.input).length ? blk.input : "");
+    else if(blk.type==="text" && typeof blk.text==="string")
+      out.content = blk.text;
+    else if(blk.type==="thinking" && typeof blk.thinking==="string")
+      out.reasoning = blk.thinking;
+    return out;
+  }
+  if(type==="content_block_delta" && j.delta){
+    var d = j.delta, idx = typeof j.index==="number" ? j.index : base;
+    if(typeof d.text==="string") out.content = d.text;
+    if(typeof d.thinking==="string") out.reasoning = d.thinking;
+    if(typeof d.partial_json==="string")
+      toolCall(idx, "", "", d.partial_json);
+    return out;
+  }
+  if(type==="message_start" && j.message){
+    out.usage = normalizeUsage(j.message) || out.usage;
+    return out;
+  }
+  if(type==="message_delta" && j.delta){
+    out.finishReason = String(j.delta.stop_reason||"");
+    out.usage = normalizeUsage(j) || out.usage;
+    return out;
+  }
+  if(type==="message_stop" || type==="content_block_stop" || type==="ping")
+    return out;
+  /* Anthropic Messages, whole: content blocks at the top level. */
+  if(Array.isArray(j.content) && (j.stop_reason!==undefined ||
+     j.role==="assistant" || type==="message")){
+    j.content.forEach(function(part){
+      if(!part || typeof part!=="object") return;
+      if(part.type==="text" && typeof part.text==="string")
+        out.content += part.text;
+      else if(part.type==="thinking" && typeof part.thinking==="string")
+        out.reasoning += part.thinking;
+      else if(part.type==="tool_use"){
+        toolCall(base+out.wholeTools, part.id, part.name, part.input);
+        out.wholeTools++;
+      } else if(part.type==="refusal"){
+        out.refusal = true;
+        out.content += providerErrorText(part.refusal||part.text);
+      }
+    });
+    out.finishReason = String(j.stop_reason||"");
+    if(out.finishReason==="refusal") out.refusal = true;
+    return out;
+  }
+  /* Gemini native: candidates with parts; thought parts are
+     reasoning, functionCall parts are whole tool calls, and a
+     blocked prompt arrives with no candidate at all. */
+  if(Array.isArray(j.candidates) || j.promptFeedback){
+    var cand = Array.isArray(j.candidates) ? j.candidates[0] : null;
+    if(cand){
+      var parts = cand.content && Array.isArray(cand.content.parts)
+        ? cand.content.parts : [];
+      parts.forEach(function(part){
+        if(!part || typeof part!=="object") return;
+        if(typeof part.text==="string"){
+          if(part.thought) out.reasoning += part.text;
+          else out.content += part.text;
+        }
+        if(part.functionCall && typeof part.functionCall==="object"){
+          toolCall(base+out.wholeTools, part.functionCall.id,
+                   part.functionCall.name, part.functionCall.args);
+          out.wholeTools++;
+        }
+      });
+      out.finishReason = String(cand.finishReason||cand.finish_reason||"");
+    }
+    if(!out.content && !out.toolCalls.length && j.promptFeedback &&
+       j.promptFeedback.blockReason){
+      out.finishReason = String(j.promptFeedback.blockReason);
+      out.error = "The provider blocked that request ("+
+        String(j.promptFeedback.blockReason).toLowerCase().replace(/_/g," ")+
+        "). Try rewording it, or another model.";
+    }
+    return out;
+  }
+  /* Ollama native /api/chat: message frames, done_reason, and
+     nanosecond durations beside the token counts. */
+  if(j.message && typeof j.message==="object" &&
+     (j.done!==undefined || j.done_reason!==undefined ||
+      j.eval_count!==undefined || j.message.thinking!==undefined ||
+      Array.isArray(j.message.tool_calls))){
+    var msg = j.message;
+    if(typeof msg.content==="string") out.content = msg.content;
+    if(typeof msg.thinking==="string") out.reasoning = msg.thinking;
+    (Array.isArray(msg.tool_calls)?msg.tool_calls:[]).forEach(function(c){
+      var f = (c && c.function) || {};
+      toolCall(base+out.wholeTools, c && c.id, f.name, f.arguments);
+      out.wholeTools++;
+    });
+    out.finishReason = String(j.done_reason||"");
+    if(+j.eval_count>0 && +j.eval_duration>0)
+      out.timings = {predicted_per_second:
+        Math.round(+j.eval_count/(+j.eval_duration/1e9)*10)/10,
+        predicted_n:Math.round(+j.eval_count)};
+    return out;
+  }
+  /* Responses-API events and whole responses, from a gateway
+     that speaks that dialect on a chat address. */
+  if(type.indexOf("response.")===0 || Array.isArray(j.output) ||
+     typeof j.output_text==="string"){
+    if(typeof j.delta==="string"){
+      if(/reasoning/.test(type)) out.reasoning = j.delta;
+      else if(/function_call_arguments/.test(type))
+        toolCall(base, "", "", j.delta);
+      else out.content = j.delta;
+      return out;
+    }
+    var resp = (j.response && typeof j.response==="object") ? j.response : j;
+    if(typeof resp.output_text==="string") out.content = resp.output_text;
+    (Array.isArray(resp.output)?resp.output:[]).forEach(function(item){
+      if(!item || typeof item!=="object") return;
+      if(item.type==="function_call"){
+        toolCall(base+out.wholeTools, item.call_id||item.id,
+                 item.name, item.arguments);
+        out.wholeTools++;
+      } else if(Array.isArray(item.content)){
+        item.content.forEach(function(part){
+          if(part && typeof part.text==="string"){
+            if(/reasoning|summary/.test(String(item.type||"")) ||
+               /reasoning|summary/.test(String(part.type||"")))
+              out.reasoning += part.text;
+            else out.content += part.text;
+          }
+          if(part && /refusal/i.test(String(part.type||""))){
+            out.refusal = true;
+            out.content += providerErrorText(part.refusal||part.text);
+          }
+        });
+      } else if(Array.isArray(item.summary)){
+        item.summary.forEach(function(part){
+          if(part && typeof part.text==="string") out.reasoning += part.text;
+        });
+      }
+    });
+    out.usage = normalizeUsage(resp) || out.usage;
+    if(resp.incomplete_details && resp.incomplete_details.reason)
+      out.finishReason = String(resp.incomplete_details.reason);
+    else if(resp.status==="completed") out.finishReason = "stop";
+    return out;
+  }
+  /* llama.cpp native /completion: bare content plus its stop
+     flags and timings. The flags are the signature -- a plain
+     {content} error object is not a reply. */
+  if(typeof j.content==="string" &&
+     (j.stop!==undefined || j.timings || j.generation_settings ||
+      j.truncated!==undefined)){
+    out.content = j.content;
+    if(typeof j.reasoning_content==="string") out.reasoning = j.reasoning_content;
+    out.finishReason = j.truncated ? "length"
+      : j.stop ? "stop" : "";
+    if(j.timings && typeof j.timings==="object") out.timings = j.timings;
+    return out;
+  }
+  return null;
+}
+/* One whole JSON reply, whichever dialect it arrived in: the
+   OpenAI shape, a native shape above, or an error wearing a 200.
+   Stream, condense, rewrite and the late-parse fallback all read
+   replies through here so they can never disagree. */
+function wholeReply(j){
+  var out = {content:"", reasoning:"", toolCalls:[], finishReason:"",
+             usage:null, timings:null, error:"", refusal:false,
+             sourceUrls:[]};
+  if(!j || typeof j!=="object") return out;
+  out.error = providerErrorText(j.error);
+  var choice = Array.isArray(j.choices) ? j.choices[0] : null;
+  if(choice){
+    var d = choice.message || choice.delta || null;
+    if(d){
+      var dt = deltaTextOf(d);
+      out.content = dt.content; out.reasoning = dt.reasoning;
+      out.refusal = !!refusalTextOf(d);
+      if(Array.isArray(d.tool_calls)) out.toolCalls = d.tool_calls;
+      if(Array.isArray(d.annotations))
+        out.sourceUrls = extractUrls(JSON.stringify(d.annotations));
+    } else if(typeof choice.text==="string") out.content = choice.text;
+    out.finishReason = String(choice.finish_reason ||
+                              choice.finishReason || "");
+  }
+  if(!choice){
+    var native = nativeReplyParts(j, 0);
+    if(native){
+      out.content = native.content; out.reasoning = native.reasoning;
+      out.toolCalls = native.toolCalls;
+      out.finishReason = native.finishReason;
+      out.usage = native.usage; out.timings = native.timings;
+      out.refusal = native.refusal;
+      if(native.error && !out.error) out.error = native.error;
+    } else if(!out.error){
+      out.error = providerErrorText(
+        j.detail!==undefined ? j.detail : j.message);
+    }
+  }
+  if(!out.finishReason)
+    out.finishReason = String(j.stop_reason || j.finish_reason || "");
+  if(!out.usage) out.usage = normalizeUsage(j);
+  if(!out.timings && j.timings && typeof j.timings==="object")
+    out.timings = j.timings;
+  if(/refusal/i.test(out.finishReason)) out.refusal = true;
+  return out;
+}
 function createSSEParser(){
-  var buf = "", dataLines = [];
+  var buf = "", dataLines = [], nativeToolBase = 0;
   var MAX_LINE = 1000000;
   function handleData(data, events){
     if(!data) return;
@@ -1272,11 +1663,36 @@ function createSSEParser(){
     var j; try{ j=JSON.parse(data); }catch(e){ return; }
     if(!j || typeof j!=="object") return;
     var errText=providerErrorText(j.error);
-    if(!errText && !(j.choices && j.choices.length))
-      errText=providerErrorText(j.detail!==undefined?j.detail:j.message);
     if(errText){
       events.push({type:"error", message:errText});
       return;
+    }
+    /* A native dialect frame (batch 18) is a reply, not an error
+       with a message field: read it before the generic
+       detail/message error guess below. */
+    if(!(j.choices && j.choices.length)){
+      var native = nativeReplyParts(j, nativeToolBase);
+      if(native){
+        nativeToolBase += native.wholeTools;
+        if(native.error) events.push({type:"error", message:native.error});
+        if(native.content || native.reasoning)
+          events.push({type:"delta", content:native.content,
+                       reasoning:native.reasoning});
+        if(native.toolCalls.length)
+          events.push({type:"tool", urls:[], raw:native.toolCalls,
+                       calls:native.toolCalls});
+        if(native.finishReason)
+          events.push({type:"finish", reason:native.finishReason});
+        if(native.usage || native.timings)
+          events.push({type:"usage", usage:native.usage,
+                       timings:native.timings});
+        return;
+      }
+      errText=providerErrorText(j.detail!==undefined?j.detail:j.message);
+      if(errText){
+        events.push({type:"error", message:errText});
+        return;
+      }
     }
     var choice = j.choices && j.choices[0];
     var d = choice && (choice.delta || choice.message);
@@ -1287,6 +1703,11 @@ function createSSEParser(){
       if(d.tool_calls && d.tool_calls.length){
         events.push({type:"tool", urls:[], raw:d.tool_calls, calls:d.tool_calls}); emitted=true;
       }
+    } else if(choice && typeof choice.text==="string" && choice.text){
+      /* A completions-style choice (llama.cpp /v1/completions
+         shape from a gateway): the text is the delta. */
+      events.push({type:"delta", content:choice.text, reasoning:""});
+      emitted = true;
     }
     if(d && Array.isArray(d.annotations) && d.annotations.length){
       var aurls=[], atitles={};
@@ -1296,9 +1717,11 @@ function createSSEParser(){
       });
       if(aurls.length){ events.push({type:"tool", urls:aurls, titles:atitles, raw:d.annotations}); emitted=true; }
     }
-    var finishReason = (choice && choice.finish_reason) || j.stop_reason || j.finish_reason;
+    var finishReason = (choice && (choice.finish_reason || choice.finishReason)) ||
+      j.stop_reason || j.finish_reason;
     if(finishReason) events.push({type:"finish", reason:String(finishReason)});
-    if(j.usage || j.timings) events.push({type:"usage", usage:j.usage||null, timings:j.timings||null});
+    var usage = normalizeUsage(j);
+    if(usage || j.timings) events.push({type:"usage", usage:usage, timings:j.timings||null});
     var tag = String(j.type||j.event||j.tool||j.name||"").toLowerCase();
     if(!emitted && /tool|search|web|browse|source|citation/.test(tag)){
       events.push({type:"tool", urls:extractUrls(JSON.stringify(j)), raw:j});
@@ -1498,27 +1921,45 @@ function renderMarkdown(src, opts){
 
 /* ---- thinking-effort mapping (defensive; unknown fields get 400s) ----
    Levels: none | low | medium | high | extra.  Fast answer = none.
-   - Unsloth: enable_thinking + reasoning_effort
-       none->(false,"none") low/medium/high as-is, extra->"high"
-       (xhigh is not sent; not every build accepts it).
-     Tools explicitly off unless web search is on, so a server-side
-     default can never surprise the user.
-   - OpenRouter: reasoning_effort for low/medium/high, extra->high,
-     none->"none" (OpenRouter normalises across models).
-   - DeepSeek: reasoning_effort only for low/high/extra (its API
-     accepts it on reasoning models; medium/none are omitted).
+   Each provider takes the level in its own dialect (batch 18 --
+   Gemini, Ollama and llama.cpp used to get nothing at all, so the
+   choice silently did nothing there, and DeepSeek's none/medium
+   were dropped even though its API maps both):
+   - Unsloth: enable_thinking + reasoning_effort, tools explicitly
+     off unless web search is on, so a server-side default can
+     never surprise the user.
+   - OpenRouter: reasoning_effort (it normalises across models).
+   - DeepSeek: reasoning_effort none/low/high, medium sent as
+     high (its own mapping), extra as max (its top level).
+   - Gemini (OpenAI-compat): reasoning_effort low/medium/high.
+     "none" only where thinking can really be switched off --
+     Gemini 2.5 Flash/Flash-Lite; Pro and 3+ cannot, so none is
+     omitted there rather than 400ing every reply.
+   - Anthropic (OpenAI-compat): reasoning_effort is documented
+     as ignored; the thinking object with a token budget is the
+     real switch, and the budget must sit under max_tokens, so
+     both are sent together. None omits both (thinking is off by
+     default on the models that take a budget).
+   - Ollama: reasoning_effort, which its compat layer maps to
+     think (none = off). Extra stays high: older builds know
+     low/medium/high and a level they do not know is a 400.
+   - llama.cpp: chat_template_kwargs.enable_thinking, the switch
+     Qwen/Gemma-style templates actually read, plus the effort
+     for templates that read that too. A template that reads
+     neither ignores both.
    - OpenAI: only when the model looks like o-series / GPT-5, and
-     only low/medium/high (extra->high); plain GPT-4o etc. reject it.
-   - Anthropic / Gemini / Ollama / llama.cpp / custom: omit entirely;
-     their OpenAI-compat layers vary too much. The choice is still
-     remembered, it just is not forced on those providers.
+     only low/medium/high (extra->high); plain GPT-4o etc. reject
+     it, and none is not sent (only the newest models take it).
+   - Custom: omit entirely; an unknown gateway's dialect is a
+     guess, and the choice is still remembered.
    Any 400 with optional fields present triggers one clean retry
-   without them (see sendChat). */
+   without them (see sendChat), so a model that refuses its own
+   provider's dialect still answers. */
 function thinkingFields(provider, model, level, searchOn){
   /* An imported chat could carry any string here (batch 6); a bogus
      level went to the provider verbatim and 400ed every reply. */
   if(["none","low","medium","high","extra"].indexOf(level)<0) level="medium";
-  var f = {};
+  var f = {}, m = String(model||"").toLowerCase();
   if(provider==="unsloth"){
     f.enable_thinking = level!=="none";
     f.reasoning_effort = level==="extra" ? "high" : level;
@@ -1527,10 +1968,28 @@ function thinkingFields(provider, model, level, searchOn){
     return f;
   }
   var eff = level==="extra" ? "high" : level;
-  if(provider==="openrouter") f.reasoning_effort = eff;
-  else if(provider==="deepseek" && (level==="low"||level==="high"||level==="extra")) f.reasoning_effort = eff;
+  if(provider==="openrouter" || provider==="ollama")
+    f.reasoning_effort = eff;
+  else if(provider==="deepseek")
+    f.reasoning_effort = level==="extra" ? "max"
+      : level==="medium" ? "high" : level;
+  else if(provider==="gemini"){
+    if(level!=="none") f.reasoning_effort = eff;
+    else if(/gemini-2\.5/.test(m) && !/pro/.test(m))
+      f.reasoning_effort = "none";
+  }
+  else if(provider==="anthropic" && level!=="none"){
+    var budget = {low:1024, medium:2048, high:4096, extra:6144}[level];
+    f.thinking = {type:"enabled", budget_tokens:budget};
+    f.max_tokens = 8192;
+  }
+  else if(provider==="llamacpp"){
+    f.chat_template_kwargs = {enable_thinking: level!=="none"};
+    if(level!=="none") f.chat_template_kwargs.reasoning_effort = eff;
+  }
   else if(provider==="openai" && level!=="none" &&
-          /(^|[\/\-_:])(o[134]|gpt-5)/i.test(String(model||""))) f.reasoning_effort = eff;
+          /(^|[\/\-_:])(o[134]|gpt-5)/i.test(String(model||"")))
+    f.reasoning_effort = eff;
   return f;
 }
 /* Provider error text is shown to the user and kept in chats, so it is
@@ -1565,15 +2024,27 @@ function redactSecrets(text, max){
 /* A thinking level some providers never receive should say so where it
    is chosen, not silently do nothing (0.6.0). Null when the level
    really is sent. */
-function thinkingSupportNote(provider, model, level){
-  level = level || "medium";
+function thinkingSupportNote(provider, model, level, caps){
+  level = ["none","low","medium","high","extra"].indexOf(level)>=0
+    ? level : "medium";
+  /* The server itself said this model does not think (batch 18):
+     that beats every provider-level guess below. */
+  if(caps && caps.thinking===false && level!=="none")
+    return "This model told Prizora it does not do thinking, so the choice above is remembered but the model will answer its own way.";
   var fields = thinkingFields(provider, model, level, false);
-  if(fields.reasoning_effort!==undefined || fields.enable_thinking!==undefined)
+  if(fields.reasoning_effort!==undefined ||
+     fields.enable_thinking!==undefined ||
+     fields.thinking!==undefined ||
+     fields.chat_template_kwargs!==undefined)
     return null;
+  if(provider==="anthropic")
+    return "No thinking is sent to Claude at this level, so it answers straight away on models where thinking is off by default. Low and above send a thinking budget.";
+  if(provider==="gemini")
+    return "This Gemini model cannot switch thinking off, so No thinking is remembered but not sent — it will still think a little. Low, Medium and High are sent.";
   if(provider==="openai")
-    return "This OpenAI model does not take a thinking level from Prizora, so the choice above is remembered but not sent. o-series and GPT-5 models do take one.";
-  if(provider==="deepseek")
-    return "DeepSeek only takes Low, High or Extra from Prizora — this level is remembered but not sent.";
+    return level==="none"
+      ? "No thinking is not sent to OpenAI from Prizora — only the newest models take it — so this model may still think a little. Low, Medium and High are sent to o-series and GPT-5 models."
+      : "This OpenAI model does not take a thinking level from Prizora, so the choice above is remembered but not sent. o-series and GPT-5 models do take one.";
   return "This connection's API does not take a thinking level Prizora can rely on, so the choice is remembered but not sent. The model still thinks however it was set up.";
 }
 /* Plain http with a key: fine on a private network the user controls,
@@ -1674,6 +2145,43 @@ function friendlyHttpError(status, bodyText, ctx){
   if(/<\/?[a-z][\s\S]*>/i.test(detail) ||
      /^[a-z0-9]+(?:[_.-][a-z0-9]+)+$/i.test(detail.trim()))
     detail = "";
+  /* Provider dialects (batch 18): the same failure arrives with
+     a different status per provider, and the status alone gave
+     the wrong advice -- Gemini answers a bad key with 400
+     API_KEY_INVALID (not 401), Anthropic overloads with 529,
+     OpenAI's 429 can mean out of credit rather than slow down,
+     Ollama's 404 means pull the model, llama.cpp's 503 means it
+     is still loading. The provider's own words decide first. */
+  var said = String(bodyText||"")+" "+detail;
+  var dialect = null;
+  if(ctx!=="search"){
+    if(/api[_ ]?key[_ ]?(not valid|invalid)|invalid[_ ]?api[_ ]?key|api_key_invalid|authentication_error|invalid x-api-key/i.test(said))
+      dialect = "That API key was not accepted. Check the key for this connection and try again.";
+    else if(/insufficient[_ ]?quota|out of credit|insufficient (credits|balance|funds)|billing/i.test(said))
+      dialect = "That account is out of credit with the provider. Check your plan with them, or pick another connection.";
+    else if(/overloaded|resource_exhausted|rate[_ ]?limit|too many requests/i.test(said) &&
+            (status===429 || status===529 || status===503))
+      dialect = "The provider is overloaded or rate-limiting right now. Wait a little, then try again.";
+    else if(/try pulling|pull (it|the model) first|model .* not found.*pull/i.test(said))
+      dialect = "That model is not on this server yet. Pull or download it there first, or pick a model it already has.";
+    else if(/loading model|model is loading|still loading/i.test(said))
+      dialect = "The server is still loading that model. Give it a moment, then try again.";
+    else if(/mmproj|image input is not supported|does not support (images|vision)|vision.*not supported/i.test(said))
+      dialect = "This model or server cannot see pictures as set up. Pick a vision model, or check the server has its vision projector loaded.";
+    else if(/does not support (tools|tool calling|function calling)|tools? (are )?not supported/i.test(said))
+      dialect = "This model does not support plugin tools. Pick a model that does tool calling, or turn plugins off in this chat.";
+    else if(/does not support thinking|thinking.*not supported/i.test(said))
+      dialect = "This model does not support thinking. Turn thinking down, or pick a thinking model.";
+    else if(/permission_error|permission denied|not allowed to (use|access)|unsupported_country|region.*not supported/i.test(said))
+      dialect = "The provider would not allow that request with this account. Check the account's access to that model, or pick another connection.";
+    else if(/model_not_found|model .* (does not exist|not found)|no such model|unknown model/i.test(said) &&
+            status!==401 && status!==403)
+      dialect = "That model was not found on this connection. Pick another model, or check the model name.";
+  }
+  if(dialect)
+    return detail && dialect.indexOf(detail)<0 &&
+      !/^[a-z0-9_]+$/i.test(detail.trim())
+      ? dialect+" Provider said: "+detail : dialect;
   var lead;
   if(ctx==="search"){
     if([301,302,303,307,308].indexOf(status)>=0) lead="The search address redirected to a different server, so Prizora sent nothing there. Check the search service address.";
@@ -1699,6 +2207,10 @@ function friendlyHttpError(status, bodyText, ctx){
   else if(status===409) lead="The provider says that request clashed with one already running. Wait a moment, then try again.";
   else if(status===422) lead="The provider could not accept that request as sent. A shorter message, or another model, may work.";
   else if(status===451) lead="The provider will not answer that request. Try rewording it, or another model.";
+  else if(status===529) lead="The provider is overloaded right now. Wait a little, then try again.";
+  else if(status===501) lead="That server does not support something this request asked for. Another model, or turning plugins or photos off, may work.";
+  else if(status===413) lead="That request was too large for the provider. A shorter message, or fewer or smaller photos, may work.";
+  else if(status===503) lead="The provider is busy or unavailable right now (error 503). Wait a little, then try again.";
   else if(!(status>0)) lead="Could not reach the server. Check your internet connection, the address, and that the server is running.";
   else if(status===400) lead="The provider rejected the request.";
   else if(status>=500) lead="The server had a problem on its side (error "+status+"). Try again in a moment.";
@@ -1998,7 +2510,8 @@ function defaultSettings(){
     updates:{autoCheck:true, lastCheck:0, dismissedVersion:"",
              noticedVersion:"", release:null},
     contextLimits:{},                        /* manual: "connId|model" -> tokens */
-    modelContexts:{}};                       /* reported by /models, same key */
+    modelContexts:{},                        /* reported by /models, same key */
+    modelCapabilities:{}};                   /* reported vision/tools/thinking, same key */
 }
 function migrateDB(d){
   if(!d || typeof d!=="object" || Array.isArray(d))
@@ -2034,6 +2547,25 @@ function migrateDB(d){
      Array.isArray(d.settings.contextLimits)) d.settings.contextLimits={};
   if(!d.settings.modelContexts || typeof d.settings.modelContexts!=="object" ||
      Array.isArray(d.settings.modelContexts)) d.settings.modelContexts={};
+  if(!d.settings.modelCapabilities ||
+     typeof d.settings.modelCapabilities!=="object" ||
+     Array.isArray(d.settings.modelCapabilities))
+    d.settings.modelCapabilities={};
+  (function(){
+    var keptCaps=0;
+    Object.keys(d.settings.modelCapabilities).forEach(function(key){
+      var v=d.settings.modelCapabilities[key], out={};
+      if(v && typeof v==="object" && !Array.isArray(v) &&
+         key.length<=600 && keptCaps<2000){
+        ["vision","tools","thinking"].forEach(function(k){
+          if(typeof v[k]==="boolean") out[k]=v[k];
+        });
+      }
+      if(Object.keys(out).length){
+        d.settings.modelCapabilities[key]=out; keptCaps++;
+      } else delete d.settings.modelCapabilities[key];
+    });
+  })();
   d.settings.autoCompactPct = Math.min(90, Math.max(50, +d.settings.autoCompactPct || 75));
   if(["small","normal","large","extra"].indexOf(d.settings.textSize)<0)
     d.settings.textSize="normal";
@@ -2139,8 +2671,15 @@ function migrateDB(d){
         .filter(function(m){ return typeof m==="string" && m; }).slice(0,600);
     else if(c.knownModels!==undefined) delete c.knownModels;
     if(c.apiKey!==undefined && typeof c.apiKey!=="string") c.apiKey="";
-    if(typeof c.baseUrl==="string")
-      c.baseUrl = stripUrlCredentials(c.baseUrl).slice(0,2000);
+    if(typeof c.baseUrl==="string"){
+      /* A native endpoint or bare known host saved by an older
+         version (batch 18) is mapped to the compatible address
+         it always meant; an address Prizora cannot read at all
+         is kept as-is for the user to fix, never blanked. */
+      var canon = /[?#]/.test(c.baseUrl) ? ""
+        : normalizeBaseUrl(c.baseUrl, c.provider);
+      c.baseUrl = (canon || stripUrlCredentials(c.baseUrl)).slice(0,2000);
+    }
     if(typeof c.name==="string") c.name = c.name.slice(0,200);
     if(typeof c.model==="string") c.model = c.model.slice(0,500);
     if(c.provider!==undefined && typeof c.provider!=="string") c.provider="custom";
@@ -2622,16 +3161,13 @@ function contextLimitFromModel(m){
   return general.length ? Math.min.apply(null, general) : null;
 }
 function parseModelMeta(json){
-  var arr=[];
-  if(Array.isArray(json)) arr=json;
-  else if(json && Array.isArray(json.data)) arr=json.data;
-  else if(json && Array.isArray(json.models)) arr=json.models;
+  var arr = modelListOf(json);
   var out={}, keptMeta=0;
   arr.forEach(function(m){
     if(!m || typeof m!=="object" || keptMeta>=2000) return;
-    var id = m.id || m.name || m.model, lim = contextLimitFromModel(m);
-    if(typeof id==="string" && id.trim() && id.length<=500 && lim){
-      var key = id.trim();
+    var id = modelIdOf(m), lim = contextLimitFromModel(m);
+    if(id && id.length<=500 && lim){
+      var key = id;
       /* A duplicated id keeps the smaller limit, like parseModels
          keeps the first listing (batch 9). */
       if(out[key]===undefined){ out[key] = lim; keptMeta++; }
@@ -3392,8 +3928,15 @@ function searchPluginPlan(o){
    so a reply cut at the token limit just looked like the model
    trailing off mid-sentence. */
 function isTruncatedFinish(reason){
-  return /^(length|max[_ ]?tokens?|max[_ ]?output|token[_ ]?limit)$/i
+  return /^(length|max[_ ]?tokens?|max[_ ]?output(_tokens?)?|token[_ ]?limit)$/i
     .test(String(reason||"").trim()) || /max.*tokens?/i.test(String(reason||""));
+}
+/* A provider safety stop, in every dialect (batch 18): OpenAI's
+   content_filter, Anthropic's refusal, Gemini's SAFETY /
+   RECITATION / BLOCKLIST, Ollama's unload is not one. */
+function isFilteredFinish(reason){
+  return /content[_ ]?filter|refusal|safety|recitation|blocklist|prohibited|blocked/i
+    .test(String(reason||""));
 }
 /* Join a continuation onto the cut-off reply without the repeat
    models love to add: the whole reply again, its last sentence, or
@@ -5153,10 +5696,25 @@ function computeTokPerSec(o){
   /* Even with reported tokens the clock is ours (network included). */
   return {rate:Math.round(tokens/secs*10)/10, exact:false, tokens:tokens, seconds:Math.round(secs*10)/10};
 }
+/* Can this model probably see pictures, from its name alone
+   (batch 18)? A warning heuristic, never a gate: a reported
+   capability from /models beats it (modelMaySeePictures), and
+   sending anyway stays possible. Text-only members of vision
+   families are named first, because they were the false
+   positives that let a photo go to a blind model with no
+   warning: Gemma 3 1B, Claude 2/Instant, o1-mini, Ministral,
+   Grok 2 text, Llama 3.2 small. */
 function looksVisionCapable(model){
   var s=String(model||"").toLowerCase();
   if(!s) return false;
-  return /gemma-?[34]|gemini|gpt-4o|gpt-4\.1|gpt-5|claude|qwen[^/]*vl|qwen2\.5-vl|qwen3-vl|vision|llava|pixtral|multimodal|moondream|smolvlm|internvl|minicpm-v|phi-4-multi|(^|[\/\-_:])o[34]([\-\d._]|$)|llama-?4|grok-?[24]|mistral-medium|mistral-large|ministral|e4b|e2b/.test(s);
+  if(/gemma-?3[^/]*[-_]1b\b|claude-(2|instant)|(^|[\/\-_:])o1-mini|ministral|magistral|grok-?2(?!-vision)|llama-?3\.2-(1|3)b|nova-micro|deepseek-(chat|coder|r1\b|v[23])/.test(s) &&
+     !/vision|\bvl\b|-vl\b/.test(s)) return false;
+  return /gemma-?[34]|gemma3n|gemini|gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4-vision|gpt-5|claude-(3|4|5|sonnet|opus|haiku)|qwen[^/]*vl|qvq|vision|llava|pixtral|multimodal|moondream|smolvlm|internvl|minicpm-v|phi-(3|4)[^/]*vision|phi-4-multi|(^|[\/\-_:])o[134]([-\d._]|$)|llama-?4|llama-?3\.2-(11|90)b|grok-?[34]|grok-?2-vision|mistral-(small|medium|large)|kimi-vl|glm-[\d.]+v\b|cogvlm|janus|deepseek-vl|nova-(lite|pro|premier)|command-a-vision|(^|[\/\-_:])e[24]b([-\d._:]|$)/.test(s);
+}
+/* Reported capability first, name guess second (batch 18). */
+function modelMaySeePictures(model, caps){
+  if(caps && typeof caps.vision==="boolean") return caps.vision;
+  return looksVisionCapable(model);
 }
 /* ---- code preview (0.3.0) -------------------------------------------
    Why Preview used to be invisible: the button appeared ONLY when the
@@ -8374,6 +8932,11 @@ if(typeof module!=="undefined" && module.exports){
     migrateDB:migrateDB,defaultSettings:defaultSettings,estimateTokens:estimateTokens,
     messageTokens:messageTokens,chatTokens:chatTokens,fmtTokens:fmtTokens,
     contextLimitFromModel:contextLimitFromModel,parseModelMeta:parseModelMeta,
+    modelIdOf:modelIdOf,capabilitiesFromModel:capabilitiesFromModel,
+    parseModelCapabilities:parseModelCapabilities,
+    normalizeUsage:normalizeUsage,nativeReplyParts:nativeReplyParts,
+    wholeReply:wholeReply,modelMaySeePictures:modelMaySeePictures,
+    isFilteredFinish:isFilteredFinish,
     shouldAutoCompact:shouldAutoCompact,memoryBlock:memoryBlock,buildSystemPrompt:buildSystemPrompt,
     PDF_INSTRUCTION:PDF_INSTRUCTION,FILE_INSTRUCTION:FILE_INSTRUCTION,wantsPdf:wantsPdf,wantsExport:wantsExport,
     ACTION_INSTRUCTION:ACTION_INSTRUCTION,parseAppActions:parseAppActions,stripAppActions:stripAppActions,
@@ -8555,7 +9118,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.31";
+var VERSION = "0.99.32";
 var THINKING = [
   {id:"none",   label:"No thinking", d:"Answers straight away"},
   {id:"low",    label:"Low",         d:"A little thought first"},
@@ -9765,6 +10328,9 @@ function fetchModels(conn, timeoutMs){
        (saved.apiKey||"")===snapshot.apiKey && saved.provider===snapshot.provider){
       var meta = parseModelMeta(j);
       Object.keys(meta).forEach(id=>{ DB.settings.modelContexts[conn.id+"|"+id]=meta[id]; });
+      var caps = parseModelCapabilities(j);
+      Object.keys(caps).forEach(id=>{
+        DB.settings.modelCapabilities[conn.id+"|"+id]=caps[id]; });
       saved.knownModels=models.slice(0,600); save();
     }
     return models;
@@ -10252,8 +10818,7 @@ async function rewriteSearchQuery(conn, model, prior, latest, fallback, setReq, 
     var r = await req.promise;
     if(r.cancelled || r.timedOut || r.status<200 || r.status>=300) return fallback;
     var j = JSON.parse(r.text);
-    var d = j.choices && j.choices[0] && j.choices[0].message;
-    return cleanSearchRewrite(d ? deltaTextOf(d).content : "", fallback);
+    return cleanSearchRewrite(wholeReply(j).content, fallback);
   }catch(e){ return fallback; }
 }
 
@@ -10622,29 +11187,29 @@ async function generate(c, opts){
           /* A server that answered one JSON object instead of a
              stream: its text, thinking and tool calls all count. */
           try{
-            var j=JSON.parse(r.text), ch0=j.choices && j.choices[0], d=ch0 && ch0.message;
-            var wholeErr=providerErrorText(j.error) ||
-              (!ch0 ? providerErrorText(j.detail!==undefined?j.detail:j.message) : "");
-            if(wholeErr && !sseError) sseError=redactSecrets(wholeErr,500);
-            if(ch0 && ch0.finish_reason) finishReason=String(ch0.finish_reason);
-            if(d && Array.isArray(d.annotations) && d.annotations.length){
+            var whole = wholeReply(JSON.parse(r.text));
+            if(whole.error && !sseError)
+              sseError=redactSecrets(whole.error,500);
+            if(whole.finishReason) finishReason=whole.finishReason;
+            if(whole.sourceUrls.length){
               sawSearch=true;
-              extractUrls(JSON.stringify(d.annotations)).forEach(u=>{
+              whole.sourceUrls.forEach(u=>{
                 if(!msg.sources) msg.sources=[];
                 if(!msg.sources.some(x=>sourceUrl(x)===u) && msg.sources.length<SEARCH_MAX_SOURCES*SEARCH_MAX_ROUNDS)
                   msg.sources.push(u); });
             }
-            if(d){
-              var dt=deltaTextOf(d), txt=dt.content;
-              if(txt && msg.content.length===contentAtStart){
-                msg.content += txt.slice(0, Math.max(0, CONTENT_MAX-msg.content.length));
-                if(txt.length>CONTENT_MAX) streamCapped=true;
-              }
-              if(dt.reasoning && (msg.reasoning||"").length===reasoningAtStart)
-                msg.reasoning = ((msg.reasoning||"")+dt.reasoning).slice(0, REASONING_MAX);
-              if(d.tool_calls && o.tools) accumulateToolCalls(callState, d.tool_calls);
-              if(j.usage) usage=j.usage;
+            if(whole.content && msg.content.length===contentAtStart){
+              msg.content += whole.content.slice(0,
+                Math.max(0, CONTENT_MAX-msg.content.length));
+              if(whole.content.length>CONTENT_MAX) streamCapped=true;
             }
+            if(whole.reasoning && (msg.reasoning||"").length===reasoningAtStart)
+              msg.reasoning = ((msg.reasoning||"")+whole.reasoning)
+                .slice(0, REASONING_MAX);
+            if(whole.toolCalls.length && o.tools)
+              accumulateToolCalls(callState, whole.toolCalls);
+            if(whole.usage) usage=whole.usage;
+            if(whole.timings) timings=whole.timings;
           }catch(e){}
         }
       }
@@ -11270,7 +11835,7 @@ async function generate(c, opts){
       notes.push("This reply was cut off at the model's token limit, so it may stop mid-sentence or mid-code."+
         (opts.voice ? " It is in the chat, with a Continue button."
                     : " Tap Continue and Prizora will ask for the rest, joined on without a repeat."));
-    } else if(/content[_ ]?filter|refusal/i.test(String(r.finishReason||"")) && msg.content){
+    } else if(isFilteredFinish(r.finishReason) && msg.content){
       notes.push("The provider stopped this reply early with its content filter.");
     }
   }
@@ -11289,11 +11854,12 @@ async function generate(c, opts){
     else if(r.sseError) msg.error = "The provider stopped the reply: " + r.sseError;
     else if(!msg.content){
       if(!r.sawDelta) try{
-        var j=JSON.parse(r.text), d=j.choices && j.choices[0] && j.choices[0].message;
-        if(d){ var lateDt=deltaTextOf(d);
-               msg.content = lateDt.content;
-               msg.reasoning = lateDt.reasoning || msg.reasoning || "";
-               if(j.usage) r.usage=j.usage; }
+        var late = wholeReply(JSON.parse(r.text));
+        msg.content = late.content;
+        msg.reasoning = late.reasoning || msg.reasoning || "";
+        if(late.usage) r.usage=late.usage;
+        if(late.finishReason && !r.finishReason)
+          r.finishReason = late.finishReason;
       }catch(e){}
       if(!msg.content)
         msg.error = (msg.toolActivity && msg.toolActivity.length)
@@ -11431,15 +11997,12 @@ async function condenseChat(c, o){
     if(r.status<200 || r.status>=300) throw new Error(friendlyHttpError(r.status, r.text, "chat"));
     var j; try{ j=JSON.parse(r.text); }
     catch(e){ throw new Error("the server answered with something Prizora couldn't read"); }
-    var choice = j.choices && j.choices[0];
-    var d = choice && choice.message;
-    var summary = !d ? "" : typeof d.content==="string" ? d.content.trim()
-      : Array.isArray(d.content) ? d.content.map(function(x){
-          return (x && (x.text||x.content))||""; }).join("").trim() : "";
+    var whole = wholeReply(j);
+    var summary = whole.content.trim();
     var verdict = validateCondenseSummary(summary, {
       originalChars:transcript.length,
-      finishReason:(choice && (choice.finish_reason||choice.finishReason)) || j.stop_reason,
-      refusal:!!(d && d.refusal)});
+      finishReason:whole.finishReason,
+      refusal:whole.refusal});
     if(!verdict.ok) throw new Error(verdict.reason);
     summary = verdict.summary;
     if(c.messages!==snapMessages || c.messages.length!==snapLength)
@@ -15830,9 +16393,11 @@ function renderOverlay(){
        assistant picker to that same menu, assistants themselves
        to the drawer. Two small cards, no scrolling. */
     var c=ensureChat(), conn=connById(c.connId), level=c.thinking||DB.settings.thinking||"medium";
-    var visionWarn = !!(c.model && !looksVisionCapable(c.model));
+    var caps = conn && c.model
+      ? DB.settings.modelCapabilities[conn.id+"|"+c.model] : null;
+    var visionWarn = !!(c.model && !modelMaySeePictures(c.model, caps));
     var tn = conn && !c.fast
-      ? thinkingSupportNote(detectProvider(conn,c.model), c.model, level) : null;
+      ? thinkingSupportNote(detectProvider(conn,c.model), c.model, level, caps) : null;
     var pickerOn = phoneAccessOn(DB.settings, "photos");
     $ov.innerHTML = sheet("Add & options", '<div class="opt">'+
       (pickerOn ? "" : '<p class="hint" style="margin:0 4px 10px">Photos &amp; files are off in Settings \u2192 Permissions.</p>')+
@@ -15925,7 +16490,9 @@ function renderOverlay(){
             '<p class="hint" style="margin:0 4px 4px">'+esc(
               (af.pages>pageCount ? "Three photos is what a message carries, so pages "+
                 (pageCount+1)+" to "+af.pages+" are not included. " : "")+
-              (ac.model && !looksVisionCapable(ac.model)
+              (ac.model && !modelMaySeePictures(ac.model,
+                 DB.settings.modelCapabilities[
+                   (ac.connId||"")+"|"+ac.model])
                 ? modelDisplayName(connById(ac.connId), ac.model)+
                   " may not be able to see pictures — pick a vision model before sending."
                 : "A vision model can read them like any photo."))+"</p>"
@@ -16321,11 +16888,15 @@ function renderModels(){
       return list.slice(0,200).map(m=>{
         var on = c.connId===conn.id && c.model===m;
         var lim = DB.settings.modelContexts[conn.id+"|"+m];
+        var mcaps = DB.settings.modelCapabilities[conn.id+"|"+m]||{};
         var name = modelDisplayName(conn,m);
         /* Only the raw model id may break anywhere; "131k context" must
            never split mid-word ("cont / ext") the way break-all did. */
         var notes = [name!==m?'<span style="word-break:break-all">'+esc(m)+"</span>":null,
           lim?'<span style="white-space:nowrap">'+esc(fmtTokens(lim)+" context")+"</span>":null,
+          mcaps.vision===true?esc("sees pictures"):null,
+          mcaps.tools===true?esc("tools"):null,
+          mcaps.thinking===true?esc("thinking"):null,
           (conn.modelsCurated && on && !savedModelOf(conn,m)) ? esc("current model — not in your list") : null,
           (conn.modelsCurated && st.state==="ok" && (st.models||[]).indexOf(m)<0)
             ? esc("not listed by the server right now") : null].filter(Boolean);
@@ -17201,7 +17772,8 @@ async function startCamera(){
     L.cameraNote = (L.facing!==wanted)
       ? (wasOn ? "That camera wouldn't open, so you're back on the other one."
                : "That camera wouldn't open, so this is the other one.")
-      : looksVisionCapable(c.model) ? ""
+      : modelMaySeePictures(c.model,
+          DB.settings.modelCapabilities[(c.connId||"")+"|"+c.model]) ? ""
       : modelDisplayName(connById(c.connId),c.model)+" may not be able to see pictures — a vision model is needed. Trying anyway.";
     updateLive();                       /* on, and controls right, at once */
     await waitForCameraFrame(v);
@@ -17661,7 +18233,8 @@ document.addEventListener("click", function(e){
       renderOverlay(); break; }
     case "storage-clear-models":
       DB.connections.forEach(function(x){ x.knownModels=[]; });
-      DB.settings.modelContexts={}; modelCache={};
+      DB.settings.modelContexts={}; DB.settings.modelCapabilities={};
+      modelCache={};
       if(save()){ backupUi.done="Remembered model lists forgotten. Your curated models, names and context limits you set yourself are untouched."; backupUi.error=""; }
       renderSettings(); break;
     case "storage-export-old": {

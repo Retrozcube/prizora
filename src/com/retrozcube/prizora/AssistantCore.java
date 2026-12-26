@@ -200,8 +200,10 @@ final class AssistantCore {
                 // never part of it (batch 12, as in the app): the
                 // pill reads core.json directly, so it strips them
                 // itself rather than trusting the file.
-                c.baseUrl = stripUrlCredentials(
-                        c.baseUrl.trim().replaceAll("/+$", ""));
+                String canon = normalizeBaseUrl(c.baseUrl, c.provider);
+                c.baseUrl = canon.length() > 0 ? canon
+                        : stripUrlCredentials(
+                                c.baseUrl.trim().replaceAll("/+$", ""));
                 List<Object> known = AssistantJson.array(m.get("knownModels"));
                 if (known != null) {
                     for (Object k : known) {
@@ -486,6 +488,106 @@ final class AssistantCore {
     // ------------------------------------------------------------------
     // Which provider this really is, and what may be sent to it
 
+
+    /** The app's address canonicalisation (batch 18), in small:
+     *  a native endpoint or bare known host stored by an older
+     *  version maps to the OpenAI-compatible address it meant,
+     *  so the dialog agrees with the app before the app next
+     *  opens and migrates. "" when unreadable -- caller keeps
+     *  the stored address for the user to fix. */
+    static String normalizeBaseUrl(String raw, String provider) {
+        String u = orEmpty(raw).trim().replaceAll("\\s+", "");
+        // A query string is the caller's to keep (an api-version
+        // parameter, say): canonicalising would strip it, so the
+        // stored address stands as the app left it.
+        if (u.indexOf('?') >= 0 || u.indexOf('#') >= 0) return "";
+        int cut = u.length();
+        int q = u.indexOf('?');
+        int h = u.indexOf('#');
+        if (q >= 0) cut = Math.min(cut, q);
+        if (h >= 0) cut = Math.min(cut, h);
+        u = u.substring(0, cut);
+        if (u.length() == 0) return "";
+        u = u.replaceFirst("(?i)^(https?://)[^/@]+@", "$1");
+        if (u.matches("(?i)^[a-z][a-z0-9+.-]*:(//|[^0-9/]).*")
+                && !u.toLowerCase(Locale.US).startsWith("http://")
+                && !u.toLowerCase(Locale.US).startsWith("https://")) {
+            return "";
+        }
+        if (!u.toLowerCase(Locale.US).startsWith("http://")
+                && !u.toLowerCase(Locale.US).startsWith("https://")) {
+            String hostPort = u.split("/", 2)[0];
+            String host = hostPort.split(":", 2)[0].toLowerCase(Locale.US);
+            boolean local = "localhost".equals(host)
+                    || host.startsWith("127.") || host.startsWith("192.168.")
+                    || host.startsWith("10.") || host.endsWith(".local")
+                    || host.indexOf('.') < 0;
+            u = (local ? "http://" : "https://") + u;
+        }
+        String host0 = hostOf(u);
+        if (u.toLowerCase(Locale.US).startsWith("http://")
+                && ("api.openai.com".equals(host0)
+                        || "api.anthropic.com".equals(host0)
+                        || "generativelanguage.googleapis.com".equals(host0)
+                        || "openrouter.ai".equals(host0)
+                        || "api.deepseek.com".equals(host0))) {
+            u = "https://" + u.substring(7);
+        }
+        u = u.replaceAll("/+$", "");
+        u = u.replaceFirst(
+                "(?i)/(chat/completions|completions|responses|embeddings|models)$",
+                "").replaceAll("/+$", "");
+        Matcher m = Pattern.compile("^(https?://[^/]+)(/.*)?$",
+                Pattern.CASE_INSENSITIVE).matcher(u);
+        if (!m.matches()) return u;
+        String origin = m.group(1);
+        String path = m.group(2) == null ? "" : m.group(2);
+        String host = hostOf(u);
+        String prov = orEmpty(provider);
+        if (("anthropic".equals(prov) || "api.anthropic.com".equals(host))
+                && path.toLowerCase(Locale.US).endsWith("/messages")) {
+            path = path.substring(0, path.length() - "/messages".length());
+            if (path.length() == 0) path = "/v1";
+        }
+        if ("generativelanguage.googleapis.com".equals(host)
+                || "gemini".equals(prov)) {
+            if (path.matches("(?i)^/v1(beta)?/models/[^/]+(:[a-z]+)?$")
+                    || path.length() == 0 || "/v1beta".equals(path)
+                    || "/v1".equals(path)) {
+                path = "/v1beta/openai";
+            }
+        }
+        if (path.matches("(?i).*/api/(chat|generate)$")) {
+            path = path.replaceFirst("(?i)/api/(chat|generate)$", "/v1");
+        } else if ("ollama".equals(prov)
+                && path.matches("(?i).*/api(/(tags|show|pull))?$")) {
+            path = path.replaceFirst("(?i)/api(/(tags|show|pull))?$", "/v1");
+        }
+        if ("llamacpp".equals(prov)
+                && path.matches("(?i).*/(completion|props|health|slots)$")) {
+            path = path.replaceFirst(
+                    "(?i)/(completion|props|health|slots)$", "/v1");
+        }
+        if (path.length() == 0) {
+            if ("unsloth".equals(prov) || "llamacpp".equals(prov)
+                    || "ollama".equals(prov) || "openai".equals(prov)
+                    || "anthropic".equals(prov)
+                    || "api.openai.com".equals(host)
+                    || "api.anthropic.com".equals(host)) {
+                path = "/v1";
+            } else if ("openrouter".equals(prov)
+                    || "openrouter.ai".equals(host)
+                    || "www.openrouter.ai".equals(host)) {
+                path = "/api/v1";
+            }
+        } else if ("/api".equals(path) && ("openrouter".equals(prov)
+                || "openrouter.ai".equals(host)
+                || "www.openrouter.ai".equals(host))) {
+            path = "/api/v1";
+        }
+        return origin + path;
+    }
+
     static String hostOf(String url) {
         Matcher m = Pattern.compile(
                 "^[a-z][a-z0-9+.-]*://([^/@:?#]+@)?([^/:?#]+)",
@@ -577,12 +679,42 @@ final class AssistantCore {
             }
             return f;
         }
+        // Each provider's own dialect (batch 18, as the app):
+        // Gemini/Ollama reasoning_effort, DeepSeek none/medium/max,
+        // Anthropic's thinking budget (reasoning_effort is ignored
+        // there), llama.cpp chat-template kwargs.
         String effort = "extra".equals(level) ? "high" : level;
-        if ("openrouter".equals(provider)) {
+        String m = orEmpty(model).toLowerCase(Locale.US);
+        if ("openrouter".equals(provider) || "ollama".equals(provider)) {
             f.put("reasoning_effort", effort);
-        } else if ("deepseek".equals(provider) && ("low".equals(level)
-                || "high".equals(level) || "extra".equals(level))) {
-            f.put("reasoning_effort", effort);
+        } else if ("deepseek".equals(provider)) {
+            f.put("reasoning_effort", "extra".equals(level) ? "max"
+                    : "medium".equals(level) ? "high" : level);
+        } else if ("gemini".equals(provider)) {
+            if (!"none".equals(level)) {
+                f.put("reasoning_effort", effort);
+            } else if (m.contains("gemini-2.5") && !m.contains("pro")) {
+                f.put("reasoning_effort", "none");
+            }
+        } else if ("anthropic".equals(provider) && !"none".equals(level)) {
+            Map<String, Object> thinking =
+                    new LinkedHashMap<String, Object>();
+            thinking.put("type", "enabled");
+            thinking.put("budget_tokens", Long.valueOf(
+                    "low".equals(level) ? 1024
+                    : "medium".equals(level) ? 2048
+                    : "high".equals(level) ? 4096 : 6144));
+            f.put("thinking", thinking);
+            f.put("max_tokens", Long.valueOf(8192));
+        } else if ("llamacpp".equals(provider)) {
+            Map<String, Object> kwargs =
+                    new LinkedHashMap<String, Object>();
+            kwargs.put("enable_thinking",
+                    Boolean.valueOf(!"none".equals(level)));
+            if (!"none".equals(level)) {
+                kwargs.put("reasoning_effort", effort);
+            }
+            f.put("chat_template_kwargs", kwargs);
         } else if ("openai".equals(provider) && !"none".equals(level)
                 && OPENAI_THINKING_MODEL.matcher(orEmpty(model)).find()) {
             f.put("reasoning_effort", effort);
@@ -1048,6 +1180,20 @@ final class AssistantCore {
     static String[] deltaTextOf(Map<String, Object> d) {
         if (d == null) return new String[]{"", ""};
         String content = contentText(d.get("content"));
+        String partReasoning = "";
+        List<Object> parts = AssistantJson.array(d.get("content"));
+        if (parts != null) {
+            for (Object part : parts) {
+                Map<String, Object> pm = AssistantJson.object(part);
+                if (pm == null) continue;
+                String pt = orEmpty(AssistantJson.string(pm, "type"))
+                        .toLowerCase(Locale.US);
+                if (pt.contains("thinking") || pt.contains("reasoning")) {
+                    String t = firstString(pm, "thinking", "text", "content");
+                    partReasoning += t;
+                }
+            }
+        }
         String refusal = refusalTextOf(d);
         if (refusal.length() > 0 && !content.contains(refusal)) {
             content += refusal;
@@ -1060,6 +1206,9 @@ final class AssistantCore {
                 if (reasoning.length() > 0) break;
             }
         }
+        if (partReasoning.length() > 0 && !reasoning.contains(partReasoning)) {
+            reasoning += partReasoning;
+        }
         String details = reasoningDetailsText(d.get("reasoning_details"));
         if (details.length() > 0 && !reasoning.contains(details)
                 && !details.contains(reasoning)) {
@@ -1068,6 +1217,280 @@ final class AssistantCore {
             reasoning = details;
         }
         return new String[]{content, reasoning};
+    }
+
+
+    /** A native provider shape where an OpenAI-compatible one was
+     *  asked for (batch 18, as the app's nativeReplyParts):
+     *  Anthropic Messages events and whole messages, Gemini
+     *  candidates, Ollama /api/chat frames, llama.cpp /completion,
+     *  Responses-API events. Null for anything else. */
+    static final class NativeParts {
+        String content = "";
+        String reasoning = "";
+        String finishReason = "";
+        String error = "";
+        int wholeTools = 0;
+        final List<Object> toolRows = new ArrayList<Object>();
+    }
+
+    private static void nativeTool(NativeParts out, int index, String id,
+                                   String name, Object args) {
+        Map<String, Object> fn = new LinkedHashMap<String, Object>();
+        fn.put("name", orEmpty(name));
+        fn.put("arguments", args instanceof String ? args
+                : args != null ? AssistantJson.write(args) : "");
+        Map<String, Object> row = new LinkedHashMap<String, Object>();
+        row.put("index", Long.valueOf(index));
+        if (id != null && id.length() > 0) row.put("id", id);
+        row.put("function", fn);
+        out.toolRows.add(row);
+    }
+
+    static NativeParts nativeParts(Map<String, Object> j, int toolBase) {
+        if (j == null) return null;
+        int base = Math.max(0, toolBase);
+        NativeParts out = new NativeParts();
+        String type = orEmpty(AssistantJson.string(j, "type"));
+        if ("content_block_start".equals(type)) {
+            Map<String, Object> blk = AssistantJson.object(
+                    j.get("content_block"));
+            if (blk == null) return null;
+            Object idx = j.get("index");
+            int at = idx instanceof Number ? ((Number) idx).intValue() : base;
+            String bt = orEmpty(AssistantJson.string(blk, "type"));
+            if ("tool_use".equals(bt)) {
+                Map<String, Object> input = AssistantJson.object(
+                        blk.get("input"));
+                nativeTool(out, at, AssistantJson.string(blk, "id"),
+                        AssistantJson.string(blk, "name"),
+                        input != null && !input.isEmpty() ? input : "");
+            } else if ("text".equals(bt)) {
+                out.content = orEmpty(AssistantJson.string(blk, "text"));
+            } else if ("thinking".equals(bt)) {
+                out.reasoning = orEmpty(AssistantJson.string(blk, "thinking"));
+            }
+            return out;
+        }
+        if ("content_block_delta".equals(type)) {
+            Map<String, Object> d = AssistantJson.object(j.get("delta"));
+            if (d == null) return null;
+            Object idx = j.get("index");
+            int at = idx instanceof Number ? ((Number) idx).intValue() : base;
+            out.content = orEmpty(AssistantJson.string(d, "text"));
+            out.reasoning = orEmpty(AssistantJson.string(d, "thinking"));
+            String partial = AssistantJson.string(d, "partial_json");
+            if (partial != null) nativeTool(out, at, "", "", partial);
+            return out;
+        }
+        if ("message_start".equals(type) || "message_stop".equals(type)
+                || "content_block_stop".equals(type)
+                || "ping".equals(type)) {
+            return out;
+        }
+        if ("message_delta".equals(type)) {
+            Map<String, Object> d = AssistantJson.object(j.get("delta"));
+            if (d != null) {
+                out.finishReason = orEmpty(
+                        AssistantJson.string(d, "stop_reason"));
+            }
+            return out;
+        }
+        List<Object> blocks = AssistantJson.array(j.get("content"));
+        if (blocks != null && (j.containsKey("stop_reason")
+                || "assistant".equals(AssistantJson.string(j, "role"))
+                || "message".equals(type))) {
+            for (Object item : blocks) {
+                Map<String, Object> part = AssistantJson.object(item);
+                if (part == null) continue;
+                String pt = orEmpty(AssistantJson.string(part, "type"));
+                if ("text".equals(pt)) {
+                    out.content += orEmpty(AssistantJson.string(part, "text"));
+                } else if ("thinking".equals(pt)) {
+                    out.reasoning += orEmpty(
+                            AssistantJson.string(part, "thinking"));
+                } else if ("tool_use".equals(pt)) {
+                    nativeTool(out, base + out.wholeTools,
+                            AssistantJson.string(part, "id"),
+                            AssistantJson.string(part, "name"),
+                            part.get("input"));
+                    out.wholeTools++;
+                } else if ("refusal".equals(pt)) {
+                    out.content += providerErrorText(part.get("refusal") != null
+                            ? part.get("refusal") : part.get("text"));
+                }
+            }
+            out.finishReason = orEmpty(AssistantJson.string(j, "stop_reason"));
+            return out;
+        }
+        List<Object> candidates = AssistantJson.array(j.get("candidates"));
+        Map<String, Object> feedback = AssistantJson.object(
+                j.get("promptFeedback"));
+        if (candidates != null || feedback != null) {
+            Map<String, Object> cand = candidates != null
+                    && !candidates.isEmpty()
+                    ? AssistantJson.object(candidates.get(0)) : null;
+            if (cand != null) {
+                Map<String, Object> content = AssistantJson.object(
+                        cand.get("content"));
+                List<Object> parts = content == null ? null
+                        : AssistantJson.array(content.get("parts"));
+                if (parts != null) {
+                    for (Object item : parts) {
+                        Map<String, Object> part = AssistantJson.object(item);
+                        if (part == null) continue;
+                        String text = AssistantJson.string(part, "text");
+                        if (text != null) {
+                            if (Boolean.TRUE.equals(part.get("thought"))) {
+                                out.reasoning += text;
+                            } else {
+                                out.content += text;
+                            }
+                        }
+                        Map<String, Object> call = AssistantJson.object(
+                                part.get("functionCall"));
+                        if (call != null) {
+                            nativeTool(out, base + out.wholeTools,
+                                    AssistantJson.string(call, "id"),
+                                    AssistantJson.string(call, "name"),
+                                    call.get("args"));
+                            out.wholeTools++;
+                        }
+                    }
+                }
+                out.finishReason = orEmpty(firstString(cand,
+                        "finishReason", "finish_reason"));
+            }
+            if (out.content.length() == 0 && out.toolRows.isEmpty()
+                    && feedback != null) {
+                String block = AssistantJson.string(feedback, "blockReason");
+                if (block != null && block.length() > 0) {
+                    out.finishReason = block;
+                    out.error = "The provider blocked that request ("
+                            + block.toLowerCase(Locale.US).replace('_', ' ')
+                            + "). Try rewording it, or another model.";
+                }
+            }
+            return out;
+        }
+        Map<String, Object> msg = AssistantJson.object(j.get("message"));
+        if (msg != null && (j.containsKey("done")
+                || j.containsKey("done_reason")
+                || j.containsKey("eval_count")
+                || msg.containsKey("thinking")
+                || AssistantJson.array(msg.get("tool_calls")) != null)) {
+            out.content = orEmpty(AssistantJson.string(msg, "content"));
+            out.reasoning = orEmpty(AssistantJson.string(msg, "thinking"));
+            List<Object> calls = AssistantJson.array(msg.get("tool_calls"));
+            if (calls != null) {
+                for (Object item : calls) {
+                    Map<String, Object> c = AssistantJson.object(item);
+                    Map<String, Object> f = c == null ? null
+                            : AssistantJson.object(c.get("function"));
+                    if (f == null) continue;
+                    nativeTool(out, base + out.wholeTools,
+                            AssistantJson.string(c, "id"),
+                            AssistantJson.string(f, "name"),
+                            f.get("arguments"));
+                    out.wholeTools++;
+                }
+            }
+            out.finishReason = orEmpty(AssistantJson.string(j, "done_reason"));
+            return out;
+        }
+        if (type.startsWith("response.")
+                || AssistantJson.array(j.get("output")) != null
+                || AssistantJson.string(j, "output_text") != null) {
+            String delta = AssistantJson.string(j, "delta");
+            if (delta != null) {
+                if (type.contains("reasoning")) {
+                    out.reasoning = delta;
+                } else if (type.contains("function_call_arguments")) {
+                    nativeTool(out, base, "", "", delta);
+                } else {
+                    out.content = delta;
+                }
+                return out;
+            }
+            Map<String, Object> resp = AssistantJson.object(j.get("response"));
+            if (resp == null) resp = j;
+            out.content = orEmpty(AssistantJson.string(resp, "output_text"));
+            List<Object> output = AssistantJson.array(resp.get("output"));
+            if (output != null) {
+                for (Object item : output) {
+                    Map<String, Object> it = AssistantJson.object(item);
+                    if (it == null) continue;
+                    String itType = orEmpty(AssistantJson.string(it, "type"));
+                    if ("function_call".equals(itType)) {
+                        String id = AssistantJson.string(it, "call_id");
+                        if (id == null) id = AssistantJson.string(it, "id");
+                        nativeTool(out, base + out.wholeTools, id,
+                                AssistantJson.string(it, "name"),
+                                it.get("arguments"));
+                        out.wholeTools++;
+                        continue;
+                    }
+                    List<Object> parts = AssistantJson.array(it.get("content"));
+                    if (parts != null) {
+                        for (Object pItem : parts) {
+                            Map<String, Object> part =
+                                    AssistantJson.object(pItem);
+                            if (part == null) continue;
+                            String text = AssistantJson.string(part, "text");
+                            if (text == null) continue;
+                            String pt = orEmpty(
+                                    AssistantJson.string(part, "type"));
+                            if (itType.contains("reasoning")
+                                    || pt.contains("reasoning")
+                                    || pt.contains("summary")) {
+                                out.reasoning += text;
+                            } else if (pt.contains("refusal")) {
+                                out.content += providerErrorText(
+                                        part.get("refusal") != null
+                                                ? part.get("refusal")
+                                                : part.get("text"));
+                            } else {
+                                out.content += text;
+                            }
+                        }
+                    }
+                    List<Object> summary = AssistantJson.array(it.get("summary"));
+                    if (summary != null) {
+                        for (Object pItem : summary) {
+                            Map<String, Object> part =
+                                    AssistantJson.object(pItem);
+                            if (part != null) {
+                                out.reasoning += orEmpty(
+                                        AssistantJson.string(part, "text"));
+                            }
+                        }
+                    }
+                }
+            }
+            Map<String, Object> incomplete = AssistantJson.object(
+                    resp.get("incomplete_details"));
+            if (incomplete != null) {
+                out.finishReason = orEmpty(
+                        AssistantJson.string(incomplete, "reason"));
+            } else if ("completed".equals(
+                    AssistantJson.string(resp, "status"))) {
+                out.finishReason = "stop";
+            }
+            return out;
+        }
+        String bare = AssistantJson.string(j, "content");
+        if (bare != null && (j.containsKey("stop") || j.containsKey("timings")
+                || j.containsKey("generation_settings")
+                || j.containsKey("truncated"))) {
+            out.content = bare;
+            out.reasoning = orEmpty(
+                    AssistantJson.string(j, "reasoning_content"));
+            out.finishReason = Boolean.TRUE.equals(j.get("truncated"))
+                    ? "length"
+                    : Boolean.TRUE.equals(j.get("stop")) ? "stop" : "";
+            return out;
+        }
+        return null;
     }
 
     static final class SseParser {
@@ -1079,6 +1502,7 @@ final class AssistantCore {
                 new java.util.HashMap<String, Integer>();
         private int lastKey = -1;
         private int argChars = 0;
+        private int nativeToolBase = 0;
         private static final int MAX_LINE = 1000000;
 
         List<ToolCall> toolCalls() {
@@ -1254,16 +1678,56 @@ final class AssistantCore {
                 return;
             }
             String errText = providerErrorText(j.get("error"));
-            if (errText.length() == 0 && firstChoice(j) == null) {
-                errText = providerErrorText(j.containsKey("detail")
-                        ? j.get("detail") : j.get("message"));
-            }
             if (errText.length() > 0) {
                 Event e = new Event();
                 e.type = "error";
                 e.message = redactSecrets(errText, 500);
                 events.add(e);
                 return;
+            }
+            // A native dialect frame (batch 18) is a reply, not an
+            // error with a message field.
+            if (firstChoice(j) == null) {
+                NativeParts nat = nativeParts(j, nativeToolBase);
+                if (nat != null) {
+                    nativeToolBase += nat.wholeTools;
+                    if (nat.error.length() > 0) {
+                        Event e = new Event();
+                        e.type = "error";
+                        e.message = redactSecrets(nat.error, 500);
+                        events.add(e);
+                    }
+                    if (nat.content.length() > 0
+                            || nat.reasoning.length() > 0) {
+                        Event e = new Event();
+                        e.type = "delta";
+                        e.content = nat.content;
+                        e.reasoning = nat.reasoning;
+                        events.add(e);
+                    }
+                    if (!nat.toolRows.isEmpty()) {
+                        accumulate(nat.toolRows);
+                        Event e = new Event();
+                        e.type = "tool";
+                        events.add(e);
+                    }
+                    if (nat.finishReason.length() > 0) {
+                        Event e = new Event();
+                        e.type = "finish";
+                        e.reason = nat.finishReason;
+                        events.add(e);
+                    }
+                    return;
+                }
+                errText = providerErrorText(j.containsKey("detail")
+                        ? j.get("detail") : j.get("message"));
+                if (errText.length() > 0) {
+                    Event e = new Event();
+                    e.type = "error";
+                    e.message = redactSecrets(errText, 500);
+                    events.add(e);
+                    return;
+                }
             }
             Map<String, Object> choice = firstChoice(j);
             if (choice != null) {
@@ -1280,6 +1744,14 @@ final class AssistantCore {
                         e.type = "delta";
                         e.content = content;
                         e.reasoning = reasoning;
+                        events.add(e);
+                    }
+                } else {
+                    String text = AssistantJson.string(choice, "text");
+                    if (text != null && text.length() > 0) {
+                        Event e = new Event();
+                        e.type = "delta";
+                        e.content = text;
                         events.add(e);
                     }
                 }
@@ -1331,7 +1803,8 @@ final class AssistantCore {
                 events.add(e);
             }
             String finish = choice == null ? null
-                    : AssistantJson.string(choice, "finish_reason");
+                    : firstString(choice, "finish_reason", "finishReason");
+            if (finish != null && finish.length() == 0) finish = null;
             if (finish == null) {
                 finish = AssistantJson.string(j, "stop_reason");
             }
@@ -1382,6 +1855,13 @@ final class AssistantCore {
                     out.append(providerErrorText(v));
                     continue;
                 }
+                // A thinking block is reasoning, never reply text
+                // (batch 18, as the app).
+                String pt = orEmpty(AssistantJson.string(m, "type"))
+                        .toLowerCase(Locale.US);
+                if (pt.contains("thinking") || pt.contains("reasoning")) {
+                    continue;
+                }
                 String text = AssistantJson.string(m, "text");
                 if (text == null) {
                     text = AssistantJson.string(m, "content");
@@ -1409,6 +1889,10 @@ final class AssistantCore {
                     : AssistantJson.object(choice.get("message"));
             List<Object> rows = d == null ? null
                     : AssistantJson.array(d.get("tool_calls"));
+            if (rows == null && j != null && choice == null) {
+                NativeParts nat = nativeParts(j, 0);
+                if (nat != null) rows = nat.toolRows;
+            }
             if (rows != null) {
                 SseParser parser = new SseParser();
                 parser.accumulate(rows);
@@ -1428,12 +1912,25 @@ final class AssistantCore {
             Map<String, Object> choice = firstChoice(j);
             Map<String, Object> d = choice == null ? null
                     : AssistantJson.object(choice.get("message"));
+            if (d == null && choice != null) {
+                String choiceText = AssistantJson.string(choice, "text");
+                if (choiceText != null) {
+                    return new String[]{choiceText, "", orEmpty(firstString(
+                            choice, "finish_reason", "finishReason"))};
+                }
+            }
             if (d == null) {
+                NativeParts nat = nativeParts(j, 0);
+                if (nat != null) {
+                    return new String[]{nat.content, nat.reasoning,
+                            nat.finishReason};
+                }
                 return new String[]{"", "", ""};
             }
             String[] dt = deltaTextOf(d);
             return new String[]{dt[0], dt[1],
-                    orEmpty(AssistantJson.string(choice, "finish_reason"))};
+                    orEmpty(firstString(choice,
+                            "finish_reason", "finishReason"))};
         } catch (Exception e) {
             return new String[]{"", "", ""};
         }
@@ -1548,9 +2045,21 @@ final class AssistantCore {
 
     static boolean isTruncatedFinish(String reason) {
         String r = orEmpty(reason).trim();
-        return r.matches("(?i)^(length|max[_ ]?tokens?|max[_ ]?output|token[_ ]?limit)$")
+        return r.matches("(?i)^(length|max[_ ]?tokens?|max[_ ]?output(_tokens?)?|token[_ ]?limit)$")
                 || Pattern.compile("max.*tokens?", Pattern.CASE_INSENSITIVE)
                         .matcher(r).find();
+    }
+
+    /** A provider safety stop in every dialect (batch 18). */
+    static boolean isFilteredFinish(String reason) {
+        return Pattern.compile(
+                "content[_ ]?filter|refusal|safety|recitation|blocklist|prohibited|blocked",
+                Pattern.CASE_INSENSITIVE).matcher(orEmpty(reason)).find();
+    }
+
+    private static boolean matches(String text, String regex) {
+        return Pattern.compile(regex, Pattern.CASE_INSENSITIVE)
+                .matcher(orEmpty(text)).find();
     }
 
     static String friendlyHttpError(int status, String bodyText) {
@@ -1570,6 +2079,57 @@ final class AssistantCore {
             detail = (raw.length() > 300 ? raw.substring(0, 300) : raw).trim();
         }
         detail = redactSecrets(detail, 500);
+        // Provider dialects first (batch 18, as the app): Gemini's
+        // bad key is a 400, Anthropic overloads at 529, Ollama's
+        // 404 means pull it, llama.cpp's 503 means still loading.
+        String said = orEmpty(bodyText) + " " + detail;
+        String dialect = null;
+        if (matches(said, "api[_ ]?key[_ ]?(not valid|invalid)"
+                + "|invalid[_ ]?api[_ ]?key|api_key_invalid"
+                + "|authentication_error|invalid x-api-key")) {
+            dialect = "That API key was not accepted. Check the key for this "
+                    + "connection and try again.";
+        } else if (matches(said, "insufficient[_ ]?quota|out of credit"
+                + "|insufficient (credits|balance|funds)|billing")) {
+            dialect = "That account is out of credit with the provider. "
+                    + "Check your plan with them, or pick another connection.";
+        } else if ((status == 429 || status == 529 || status == 503)
+                && matches(said, "overloaded|resource_exhausted"
+                        + "|rate[_ ]?limit|too many requests")) {
+            dialect = "The provider is overloaded or rate-limiting right "
+                    + "now. Wait a little, then try again.";
+        } else if (matches(said, "try pulling|pull (it|the model) first")) {
+            dialect = "That model is not on this server yet. Pull or "
+                    + "download it there first, or pick a model it already has.";
+        } else if (matches(said, "loading model|model is loading|still loading")) {
+            dialect = "The server is still loading that model. Give it a "
+                    + "moment, then try again.";
+        } else if (matches(said, "mmproj|image input is not supported"
+                + "|does not support (images|vision)")) {
+            dialect = "This model or server cannot see pictures as set up. "
+                    + "Pick a vision model, or check the server has its "
+                    + "vision projector loaded.";
+        } else if (matches(said, "does not support (tools|tool calling"
+                + "|function calling)|tools? (are )?not supported")) {
+            dialect = "This model does not support plugin tools. Pick a "
+                    + "model that does tool calling, or turn plugins off.";
+        } else if (matches(said, "permission_error|permission denied"
+                + "|unsupported_country|region.*not supported")) {
+            dialect = "The provider would not allow that request with this "
+                    + "account. Check the account's access to that model, "
+                    + "or pick another connection.";
+        } else if (status != 401 && status != 403
+                && matches(said, "model_not_found"
+                        + "|model .* (does not exist|not found)"
+                        + "|no such model|unknown model")) {
+            dialect = "That model was not found on this connection. Pick "
+                    + "another model, or check the model name.";
+        }
+        if (dialect != null) {
+            return detail.length() > 0 && !dialect.contains(detail)
+                    && !detail.trim().matches("[a-z0-9_]+")
+                    ? dialect + " Provider said: " + detail : dialect;
+        }
         String lead;
         if (status == 301 || status == 302 || status == 303
                 || status == 307 || status == 308) {
@@ -1587,6 +2147,18 @@ final class AssistantCore {
                     + "Wait a little, or check your plan with them.";
         } else if (status == 400 || status == 422) {
             lead = "The provider rejected the request.";
+        } else if (status == 529) {
+            lead = "The provider is overloaded right now. Wait a little, "
+                    + "then try again.";
+        } else if (status == 501) {
+            lead = "That server does not support something this request "
+                    + "asked for. Another model may work.";
+        } else if (status == 413) {
+            lead = "That request was too large for the provider. A shorter "
+                    + "message may work.";
+        } else if (status == 503) {
+            lead = "The provider is busy or unavailable right now (error "
+                    + "503). Wait a little, then try again.";
         } else if (status >= 500) {
             lead = "The server had a problem on its side (error " + status
                     + "). Try again in a moment.";

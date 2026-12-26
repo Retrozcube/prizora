@@ -1,5 +1,52 @@
 # Prizora changelog
 
+## 0.99.32 (versionCode 91)
+Deep-audit batch 18: real provider protocol variants --
+Anthropic/Gemini native shapes leaking through OpenAI-compat
+gateways, Ollama/llama.cpp/Unsloth quirks, model capability
+detection (vision/tools/thinking), and error mapping per
+provider. Real finds, all fixed: a native endpoint or bare known
+host pasted as the base address (Anthropic /v1/messages, Gemini
+/v1beta or a :generateContent address, Ollama /api/chat,
+llama.cpp /completion, a bare OpenAI/Anthropic/OpenRouter host)
+404ed for ever -- it now maps to the one compatible address it
+meant, in the form, in migration, and in the assistant dialog,
+while a custom gateway path is never rewritten and a stored
+query string is never stripped; Anthropic Messages events,
+Gemini candidates (thought parts, whole function calls that
+used to merge into one, a blocked prompt reading as empty
+success), Ollama /api/chat frames, llama.cpp /completion
+objects, Responses-API deltas and completions-style choices
+all read as replies now, streamed and whole, in the app and
+the dialog, with usage counted however the provider counts it
+(input/output tokens, usageMetadata, eval counts); a thinking
+block inside a content array is reasoning, not reply text;
+the thinking choice now reaches Gemini and Ollama as
+reasoning_effort (none only where Gemini can really switch
+off), Anthropic as its thinking budget (reasoning_effort is
+documented as ignored there), llama.cpp as chat-template
+kwargs, and DeepSeek none/medium/max instead of dropping
+them, with the note under the choice matching what is sent;
+Gemini's native model list no longer offers embedding-only
+models or ids with a models/ prefix the chat endpoint refuses;
+capability a /models entry itself reports (OpenRouter
+modalities/supported_parameters, LM Studio capabilities,
+Anthropic capability flags) is kept, shown in the picker, and
+beats the name guess for the photo warning both ways, and the
+name guess itself no longer passes blind family members
+(Gemma 3 1B, Claude 2, o1-mini, Ministral, Grok 2 text, small
+Llama 3.2); error advice follows the provider's dialect, not
+just the status -- Gemini's bad-key 400, Anthropic's 529
+overload, out-of-credit 429, Ollama's pull-it 404, llama.cpp's
+still-loading 503 and missing-mmproj, tools/thinking/vision
+unsupported, permission vs key, 413 and 501. Honest limits:
+Azure-style addresses that need an api-version query are still
+not supported (the query is preserved in storage, not sent),
+Anthropic thinking budgets are capped under an 8192-token
+reply so a long Claude answer can still cut off and offer
+Continue, and a capability no server reports is still a name
+guess. 2926 checks.
+
 ## 0.99.31 (versionCode 90)
 Deep-audit batch 17: property-based storage round-trips, backup
 export/import fidelity for every data type, chat export/import,
