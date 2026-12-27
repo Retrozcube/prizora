@@ -5432,8 +5432,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="126"/.test(manifest) && /versionName="0\.99\.67"/.test(manifest),
-     "0.99.67, versionCode 126");
+  ok(/versionCode="127"/.test(manifest) && /versionName="0\.99\.68"/.test(manifest),
+     "0.99.68, versionCode 127");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -7398,8 +7398,8 @@ console.log("phone access (0.11.14)");
     "../src/com/retrozcube/prizora/PhoneAccessCore.java"),"utf8");
   ok(/flagRetrieveInteractiveWindows/.test(a11yCfg)
      && /getWindows\(\)/.test(a11ySvc)
-     && /foregroundRoot\(\)/.test(a11ySvc)
-     && /TYPE_APPLICATION/.test(a11ySvc),
+     && /foregroundRoot/.test(a11ySvc)
+     && /screenWindowTier/.test(a11ySvc),
      "0.99.67: interactive windows walked, app underneath the pill");
   ok(/You CAN read that provided screen/.test(phoneCore)
      && /do not say/.test(phoneCore)
@@ -8320,6 +8320,19 @@ console.log("batch 3 pill/permissions/voice (0.99.16)");
      && /Prizora itself is in front/.test(access)
      && /expectedPkg/.test(access),
      "H2: screen actions bound, named, own window excluded");
+  // 0.99.68: stale cached accessibility config, pill snapshot.
+  ok(/ensureInteractiveWindows/.test(access)
+     && /FLAG_RETRIEVE_INTERACTIVE_WINDOWS/.test(access)
+     && /setServiceInfo\(info\)/.test(access)
+     && /captureSnapshot/.test(access)
+     && /clearSnapshot/.test(access)
+     && /no list of the other windows/.test(access),
+     "0.99.68 runtime flag, snapshot, honest window failure");
+  ok(/captureScreenSnapshot/.test(session)
+     && /clearScreenSnapshot/.test(session)
+     && /contextItems\(getContext\(\),[\s\S]{0,160}true\)/.test(session)
+     && /allowScreenSnapshot/.test(phone),
+     "0.99.68 pill captures snapshot, main app does not use it");
   eq(P.appActionDetail({type:"screen_tap",text:"Send"},"Messages"),
      "Taps \u201cSend\u201d in Messages",
      "H2: web card names the target app");

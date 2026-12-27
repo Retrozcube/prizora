@@ -80,6 +80,20 @@ public class PhoneAccessTest {
                 && PhoneAccessCore.screenWindowScore(false, true, true, 99)
                 < 0,
                 "0.99.67 window choice: app only, focused > active > layer");
+        ok(PhoneAccessCore.screenWindowTier(1) == 2
+                && PhoneAccessCore.screenWindowTier(2) == 0
+                && PhoneAccessCore.screenWindowTier(3) == 0
+                && PhoneAccessCore.screenWindowTier(4) == 0
+                && PhoneAccessCore.screenWindowTier(5) == 0
+                && PhoneAccessCore.screenWindowTier(6) == 0
+                && PhoneAccessCore.screenWindowTier(99) == 1,
+                "0.99.68 window tiers: app, then unknown, never "
+                        + "keyboard/system/overlay");
+        ok(PhoneAccessCore.screenSnapshotFresh(0)
+                && PhoneAccessCore.screenSnapshotFresh(600000)
+                && !PhoneAccessCore.screenSnapshotFresh(600001)
+                && !PhoneAccessCore.screenSnapshotFresh(-1),
+                "0.99.68 pill-open snapshot fresh for ten minutes");
 
         Map<String, Object> settings = AssistantJson.object(
                 AssistantJson.parse("{\"phoneAccess\":"

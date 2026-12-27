@@ -1419,6 +1419,25 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
         // is the lock-screen bug all over again. Stale ones go in
         // onShow, by age.
         updateShowContext();
+        /* Screen snapshot (0.99.68): note the words under the
+           pill now, before its window takes focus and the
+           active window becomes Prizora itself. Only with
+           Screen access on and granted, never over the lock
+           screen, kept in memory only, dropped on hide, and
+           shared only if a screen question is asked. This is
+           the fallback for phones that will not list the
+           windows under the pill. */
+        try {
+            KeyguardManager kg = (KeyguardManager) getContext()
+                    .getSystemService(Context.KEYGUARD_SERVICE);
+            if (kg == null || !kg.isKeyguardLocked()) {
+                PhoneAccess.captureScreenSnapshot(getContext());
+            } else {
+                PhoneAccess.clearScreenSnapshot();
+            }
+        } catch (Exception ignored) {
+            PhoneAccess.clearScreenSnapshot();
+        }
         try {
             setKeepAwake(true);
         } catch (Exception ignored) { }
@@ -1686,6 +1705,7 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
     @Override
     public void onHide() {
         shown = false;
+        PhoneAccess.clearScreenSnapshot();
         try {
             setKeepAwake(false);
         } catch (Exception ignored) { }
@@ -2360,7 +2380,8 @@ public class PrizoraAssistantSession extends VoiceInteractionSession {
                     AssistantCore.Message last = t.chat.lastUser();
                     java.util.List<String[]> items =
                             PhoneAccess.contextItems(getContext(),
-                                    last == null ? "" : last.content);
+                                    last == null ? "" : last.content,
+                                    true);
                     phoneContext = PhoneAccessCore.contextText(items);
                     if (!items.isEmpty()) {
                         StringBuilder shared = new StringBuilder(

@@ -1,5 +1,32 @@
 # Prizora changelog
 
+## 0.99.68 (versionCode 127)
+Screen access over another app, second attempt. 0.99.67
+walked the interactive windows, but on the phone the pill
+over another app still answered "Prizora itself is in
+front": a service enabled before that update can keep the
+configuration Android cached when it was switched on, and
+without the interactive-windows flag Android returns no
+window list at all. The flag is now also applied at
+runtime when the service connects and before every window
+walk, so no off/on toggle is needed. The walk itself is
+hardened: application windows first, then window types
+this build does not know (never the keyboard, system bars
+or overlays), the app that was in front before the pill
+opened preferred, and a big application window with no
+package name can still be read (never tapped). As a second
+path that does not depend on the window list at all, the
+pill notes the words under it as it opens -- only with
+Screen access on and granted, never over the lock screen,
+kept in memory only, dropped when the pill closes, shared
+only if a screen question is asked; the Permissions copy
+says so. When no other app's screen can be read, the note
+now says which fault it was (no window list at all, with
+the toggle fix, or only Prizora's pill among the windows
+seen) and names the app that was in front. Also fixed a
+date check that used the real clock instead of the date it
+was handed, which the calendar caught. 3,510 checks.
+
 ## 0.99.67 (versionCode 126)
 Screen access actually answers "can u see my screen". That
 plain ask matched no relevance pattern, so no screen text was

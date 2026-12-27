@@ -4126,7 +4126,7 @@ var PHONE_ACCESS = [
    more:"Your 10 most recent calls -- who, number, when, how long -- only when you ask."},
   {id:"accessibility", group:"Powerful", t:"Screen access",
    d:"Read and tap the screen, only with your OK each time.",
-   more:"The strongest switch. Prizora can read the words on the current screen when you ask about it, and tap or scroll -- but only one action at a time, from a card you tap to confirm, never silently. Password fields are never read. Android grants this in its accessibility settings. Honest warning: Google Play restricts accessibility to apps that need it for accessibility, so this could block a Play Store release; sideloading is unaffected."}
+   more:"The strongest switch. Prizora can read the words on the current screen when you ask about it, and tap or scroll -- but only one action at a time, from a card you tap to confirm, never silently. When the assistant pill opens over another app, Prizora also notes that screen's words on this phone in case you ask about it; the note is dropped when the pill closes and is shared only if you ask. Password fields are never read. Android grants this in its accessibility settings. Honest warning: Google Play restricts accessibility to apps that need it for accessibility, so this could block a Play Store release; sideloading is unaffected."}
 ];
 function phoneAccessOn(settings, kind){
   return !!(settings && settings.phoneAccess &&
@@ -4708,7 +4708,8 @@ var SOURCE_MONTHS = {jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,
    asked about in December). Relative words count as future. */
 function sourceMentionedDates(r, now){
   var text = String((r&&r.title)||"")+" "+String((r&&r.snippet)||"");
-  var d = now instanceof Date ? now : new Date();
+  var d = now==null ? new Date() : new Date(now);
+  if(isNaN(d.getTime())) d = new Date();
   var today = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   var out = [];
   function push(y,m,day){
@@ -4746,7 +4747,8 @@ function sourceMentionedDates(r, now){
 function sourceDateClass(r, now){
   var dates = sourceMentionedDates(r, now);
   if(!dates.length) return 1;
-  var d = now instanceof Date ? now : new Date();
+  var d = now==null ? new Date() : new Date(now);
+  if(isNaN(d.getTime())) d = new Date();
   var today = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   return dates.some(function(dt){ return dt>=today; }) ? 0 : 2;
 }
@@ -11248,7 +11250,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.67";
+var VERSION = "0.99.68";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */

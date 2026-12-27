@@ -322,6 +322,18 @@ final class PhoneAccess {
     }
 
     static List<String[]> contextItems(Context context, String question) {
+        return contextItems(context, question, false);
+    }
+
+    /**
+     * allowScreenSnapshot is true only from the assistant
+     * pill (0.99.68): the words noted as the pill opened may
+     * answer a screen question when Android will not list
+     * the windows under the pill. The main app never uses
+     * that snapshot -- its screen is Prizora itself.
+     */
+    static List<String[]> contextItems(Context context, String question,
+                                       boolean allowScreenSnapshot) {
         List<String[]> items = new ArrayList<String[]>();
         List<String> enabled = enabledKinds(context);
         for (String kind : PhoneAccessCore.kindsFor(question)) {
@@ -330,7 +342,8 @@ final class PhoneAccess {
             }
             String text = null;
             try {
-                text = read(context, kind, question);
+                text = read(context, kind, question,
+                        allowScreenSnapshot);
             } catch (Exception ignored) { }
             if (text != null && text.trim().length() > 0) {
                 items.add(new String[]{kind, cap(text, 4000)});
@@ -368,8 +381,33 @@ final class PhoneAccess {
         return f.format(new Date(ms));
     }
 
+    /**
+     * Note the screen under the pill as it opens, only when
+     * Screen access is switched on and granted in Android.
+     * The words stay in memory in the accessibility service,
+     * are dropped when the pill closes, and are shared only
+     * if a screen question is asked (0.99.68).
+     */
+    static void captureScreenSnapshot(Context context) {
+        try {
+            if (enabled(context, "accessibility")
+                    && granted(context, "accessibility")) {
+                PrizoraAccessibilityService.captureSnapshot();
+            } else {
+                PrizoraAccessibilityService.clearSnapshot();
+            }
+        } catch (Exception ignored) {
+            PrizoraAccessibilityService.clearSnapshot();
+        }
+    }
+
+    static void clearScreenSnapshot() {
+        PrizoraAccessibilityService.clearSnapshot();
+    }
+
     private static String read(Context context, String kind,
-                               String question) {
+                               String question,
+                               boolean allowScreenSnapshot) {
         if ("calendar".equals(kind)) return calendar(context);
         if ("contacts".equals(kind)) return contacts(context, question);
         if ("location".equals(kind)) return location(context);
@@ -380,7 +418,8 @@ final class PhoneAccess {
         if ("calllog".equals(kind)) return callLog(context, question);
         if ("usage".equals(kind)) return usage(context);
         if ("accessibility".equals(kind)) {
-            return PrizoraAccessibilityService.screenSummary();
+            return PrizoraAccessibilityService.screenSummary(
+                    allowScreenSnapshot);
         }
         return null;
     }

@@ -578,6 +578,40 @@ final class PhoneAccessCore {
                 + Math.max(0, Math.min(layer, 9999));
     }
 
+    /**
+     * Window-type tiers for the walk (0.99.68). Application
+     * windows (1) are the screen. A type this build does not
+     * know (a vendor pop-up view, a future Android type) is a
+     * second-pass candidate only when no application window
+     * outside Prizora exists -- Samsung still said "Prizora
+     * itself is in front" over another app in 0.99.67, so the
+     * walk must not give up at the first unfamiliar shape.
+     * The keyboard (2), system bars/dialogs (3), accessibility
+     * and magnification overlays (4, 6) and the split-screen
+     * divider (5) are never the screen being asked about.
+     * 2 = first pass, 1 = second pass, 0 = never.
+     */
+    static int screenWindowTier(int type) {
+        if (type == 1) return 2;
+        if (type == 2 || type == 3 || type == 4 || type == 5
+                || type == 6) {
+            return 0;
+        }
+        return 1;
+    }
+
+    /**
+     * The pill-open snapshot (0.99.68) is a fallback for when
+     * Android will not list the windows under the pill at all:
+     * read as the pill opens, kept only in memory, dropped
+     * when the pill closes, shared only if a screen question
+     * is asked. Ten minutes is the outer bound; past that the
+     * words are more likely a different screen than this one.
+     */
+    static boolean screenSnapshotFresh(long ageMs) {
+        return ageMs >= 0 && ageMs <= 10L * 60 * 1000;
+    }
+
     static String label(String kind) {
         if ("calendar".equals(kind)) return "Calendar";
         if ("contacts".equals(kind)) return "Contacts";
