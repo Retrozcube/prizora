@@ -5802,8 +5802,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="132"/.test(manifest) && /versionName="0\.99\.73"/.test(manifest),
-     "0.99.73, versionCode 132");
+  ok(/versionCode="133"/.test(manifest) && /versionName="0\.99\.74"/.test(manifest),
+     "0.99.74, versionCode 133");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -10686,6 +10686,43 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   ok(/Omega tail marker/.test(R.app()) &&
      R.last().content===longReply,
      "0.99.73 driven: finished smooth reply lands exact and whole");
+  ok(!/class="cursor"/.test(R.app()) && /Regenerate/.test(R.app()),
+     "0.99.74 driven: cursor gone and actions back after smooth finish");
+
+  /* 0.99.74 phone report: some replies were left with a lone
+     pulsing purple bar under the finished text. Backgrounding
+     during the reveal tail cancelled it without a repaint, and
+     returning only repainted a live stream -- so the cursor
+     (and the held-back actions) stuck forever. Screenshot
+     shape: link + numbered list, ending with no punctuation. */
+  const storeB=new Map([["prizora.v1",JSON.stringify(seed14({},
+    {replyReveal:"smooth",webSearch:false}))]]);
+  const optsB={};
+  const barReply="Here is the direct link to the main hub:\n\n"+
+    "**Example Mods:**\nhttps://example.com/games/example/mods\n\n"+
+    "How to find the mod:\n\n"+
+    "1. Click the link above.\n"+
+    "2. Use the search bar to find the texture pack in the list of files.\n"+
+    "3. This mod will be hosted there by community members.\n\n"+
+    "Note: you may need to ensure you have the correct mod manager";
+  const B=make14(storeB,req=>({status:200,hold:true,
+    chunks:[sse(barReply),"data: [DONE]\n"]}),optsB);
+  await sleep(60);
+  await B.send("Where is the texture mod");
+  await sleep(400);
+  optsB.release(); await sleep(300);   /* model done, tail revealing */
+  ok(/class="cursor"/.test(B.app()),
+     "0.99.74 driven: cursor shows while the tail is revealing");
+  documentStub.hidden=true; visHandler();
+  await sleep(250);                    /* tail tick sees hidden, cancels */
+  documentStub.hidden=false; visHandler();
+  await sleep(120);
+  ok(!/class="cursor"/.test(B.app()) &&
+     /correct mod manager/.test(B.app()) &&
+     /Regenerate/.test(B.app()) && /Copy/.test(B.app()),
+     "0.99.74 driven: backgrounding mid-tail leaves no pulsing bar, actions back");
+  ok(B.last().content===barReply,
+     "0.99.74 driven: stored reply exact after background cancel");
 
   /* Chat ops: continue, regenerate, edit, copy/share/export,
      condense + archive undo, offline honesty. */

@@ -11800,7 +11800,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.73";
+var VERSION = "0.99.74";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
@@ -15776,9 +15776,23 @@ function smoothRevealOn(){
   }catch(e){}
   return true;
 }
+/* Ending a reveal tail must repaint the reply (0.99.74): the
+   cursor, and the sources/stats/actions the tail was holding
+   back, live only in the DOM. Cancelling without a repaint --
+   backgrounding mid-tail, a new send, switching style -- left
+   a lone pulsing purple bar under a finished reply forever,
+   because returning only repainted a live stream. */
 function cancelRevealTail(){
-  if(revealTail && revealTail.timer) clearTimeout(revealTail.timer);
+  var tail = revealTail; if(!tail) return;
+  if(tail.timer) clearTimeout(tail.timer);
   revealTail = null;
+  var c = chatById(tail.chatId);
+  if(!c || screen!=="chat" || activeChat()!==c) return;
+  var idx = c.messages.indexOf(tail.msg);
+  if(idx<0) return;
+  if(patchMessageInPlace(c, idx)){
+    setActionsBusy(!!stream || !!busyTask); updateChatChrome(c);
+  } else renderChat(true);
 }
 function scheduleRevealTail(){
   if(!revealTail || revealTail.timer) return;
@@ -15787,6 +15801,13 @@ function scheduleRevealTail(){
 function revealTailTick(){
   var tail = revealTail; if(!tail) return;
   tail.timer = null;
+  try{ revealTailStep(tail); }
+  catch(e){ /* a paint fault ends the reveal, never strands the cursor */
+    revealTail = null;
+    try{ if(screen==="chat") renderChat(true); }catch(e2){}
+  }
+}
+function revealTailStep(tail){
   var c = activeChat();
   /* Switching away, backgrounding or a new stream ends the
      reveal: the stored reply is whole and simply shows. */
@@ -15861,7 +15882,8 @@ function messageHtml(c, m, idx){
       ? renderMarkdown(stripAppActions(shownText)) : cachedMarkdown(m);
     if(revealing && smoothRevealOn()) bodyHtml = fadeLastWords(bodyHtml);
     h += '<div class="body">'+bodyHtml+
-      (revealing?'<span class="cursor"></span>':"")+"</div>";
+      ((live || (tail && revealTail.shown < m.content.length))
+        ? '<span class="cursor"></span>' : "")+"</div>";
   }
   else if(!live && !m.error && !m.interrupted)
     h += '<div class="body faint">(No reply text came back.)</div>';
@@ -21715,7 +21737,12 @@ document.addEventListener("visibilitychange", ()=>{
   if(document.hidden) dictationPending=null;
   if(document.hidden) flushDraft(true); /* drafts, always, whole save */
   else {
-    refreshLive();   /* paints were skipped while hidden (batch 26) */
+    /* A reveal tail cancelled while hidden already repainted
+       (0.99.74); this is the belt to that brace -- a live-msg
+       node with no stream and no tail is a stale cursor. */
+    if(!stream && !revealTail && screen==="chat" && el("live-msg"))
+      renderChat(true);
+    else refreshLive();   /* paints were skipped while hidden (batch 26) */
     if(secretStatus==="unavailable") initSecrets();
     mergePendingTavily(storageBackend, DB, save);
     syncAssistantChats();   /* chats the dialog had while we were away */

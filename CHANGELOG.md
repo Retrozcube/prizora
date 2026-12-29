@@ -1,5 +1,17 @@
 # Prizora changelog
 
+## 0.99.74 (versionCode 133)
+No more lone pulsing bar. Phone report: some smooth-reveal
+replies were left with the blinking cursor under the finished
+text. Backgrounding the app during the reveal tail cancelled
+it without repainting, and returning only repainted a live
+stream -- so the cursor, and the sources, stats and actions
+the tail was holding back, stuck in that state. Ending a
+reveal now always repaints the finished reply, returning to
+the app clears any stale cursor node, a paint fault ends the
+reveal cleanly instead of stranding it, and the cursor only
+shows while words are still behind. 3,612 checks.
+
 ## 0.99.73 (versionCode 132)
 Smooth reveal, metered. Phone report: 0.99.72 still looked
 like fast streaming, because its pace chased the backlog and
