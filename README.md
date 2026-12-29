@@ -112,6 +112,15 @@ provider you chose for it, and there is no Prizora server in between.
   Downloads or share in one tap. Every reply with text has one Export button
   with all three formats, so any answer can become a file. No
   server, no key.
+- **Ask for an app, install the app.** An HTML app or game in a
+  reply carries a **Make APK** button: Prizora packages the page
+  into a real installable .apk on the phone -- its own name under
+  the icon, internet off unless you switch it on, signed with a
+  key made on your phone -- saves it to Downloads, and offers
+  Install and Share. Making it again with the same name updates
+  it in place and keeps its data; a different name is a second
+  app. The made app runs in its own sandbox with no access to
+  Prizora, your chats or your keys. No server, nothing uploaded.
 - **Ask it to use your apps, tap to confirm.** Calendar events,
   Maps directions, alarms, timers, text drafts, the dialer, opening
   an app by name, sharing: the model proposes a card under its

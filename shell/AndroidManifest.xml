@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The blank app Prizora fills in when it makes an .apk on the
+     phone (0.99.76). The package and label below are placeholders:
+     ApkMaker rewrites exactly those two strings in the compiled
+     manifest for each made app, so two made apps sit side by side
+     and re-making one with the same name updates it in place.
+     The INTERNET permission is likewise rewritten away when the
+     user leaves internet off. Nothing else is ever patched. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.prizora.made.shell"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-sdk
+        android:minSdkVersion="26"
+        android:targetSdkVersion="34" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="Made app"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/MadeTheme"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false">
+        <activity
+            android:name="app.prizora.made.shell.ShellActivity"
+            android:label="Made app"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

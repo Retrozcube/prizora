@@ -1,15 +1,15 @@
 # Known limits and remaining risks
 
 Updated in search audit round 17 (2026-12-26), against Prizora
-0.99.75. This is the one list of everything the deep-audit
-batches (0.99.14–0.99.75) left open, each either fixed, written
+0.99.76. This is the one list of everything the deep-audit
+batches (0.99.14–0.99.76) left open, each either fixed, written
 down here and where a user would meet it, or waiting on a
 decision or a real phone. The per-batch detail is in
 `CHANGELOG.md`; this file is the summary that stays current.
 
 ## Waiting on a real phone (not code)
 
-- **The audit builds are not phone-verified.** 0.99.4–0.99.75
+- **The audit builds are not phone-verified.** 0.99.4–0.99.76
   were verified by the test suite, driven UI tests in a
   headless browser, and code review — not on a physical phone.
   Lifecycle behaviour, safe-area insets, the real keyboard,
@@ -21,6 +21,17 @@ decision or a real phone. The per-batch detail is in
   client are tested against fakes; a real server on a real
   home network, and the phone-voice fallback mid-call, still
   need one live run.
+- **Made apps (.apk) not yet installed on a real phone.**
+  0.99.76 packages and v2-signs on the phone; the produced
+  .apks pass the toolchain's apksigner, aapt2 and zipalign in
+  the suite, but Android's installer, the install-permission
+  flow, and a made app actually running (touch, localStorage,
+  back navigation) still need one live run. Every made app
+  wears the same prism icon for now; per-app icons are a later
+  step. The made-app signing key lives in Prizora's private
+  storage: uninstalling Prizora loses it, and made apps then
+  cannot be updated in place (they keep working; re-making
+  needs an uninstall of the old copy first).
 - **Extreme text sizes.** At the largest combined font and
   display scale the composer is cramped but usable (headless
   measurement, batch 20).

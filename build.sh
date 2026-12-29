@@ -39,12 +39,21 @@ echo "== clean =="
 rm -rf "$WORK"
 mkdir -p "$WORK/gen" "$WORK/classes" "$WORK/dex" "$ROOT/build"
 
+echo "== made-app shell =="
+# The blank app Make APK fills in on the phone (0.99.76), built
+# from shell/ every time and packed in as one asset. Never a
+# checked-in .apk: the repo refuses those, and a stale binary
+# would drift from its source.
+mkdir -p "$WORK/assets"
+cp -R "$ROOT/assets/." "$WORK/assets/"
+"$ROOT/tools/build-shell.sh" "$WORK/assets/shell.bin"
+
 echo "== aapt2 compile + link =="
 "$BT/aapt2" compile --dir "$ROOT/res" -o "$WORK/res.zip"
 "$BT/aapt2" link \
   -I "$ANDROID_JAR" \
   --manifest "$ROOT/AndroidManifest.xml" \
-  -A "$ROOT/assets" \
+  -A "$WORK/assets" \
   --java "$WORK/gen" \
   -o "$WORK/unsigned.apk" \
   "$WORK/res.zip"

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#14141F</color>
+    <style name="MadeTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#14141F</item>
+        <item name="android:statusBarColor">#14141F</item>
+        <item name="android:navigationBarColor">#14141F</item>
+    </style>
+</resources>

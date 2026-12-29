@@ -149,6 +149,14 @@ import javax.net.ssl.SSLException;
  *            the Word doc through the PDF viewer. One export at a
  *            time, held until its terminal "file" result, which
  *            echoes exportId (0.99.12)
+ *   makeApk(name, html, internet, apkId) (0.99.76) one HTML page
+ *            packaged into a real installable .apk on this phone
+ *            (ApkMaker + the blank shell asset), saved to
+ *            Downloads; installMadeApk() / shareMadeApk() act on
+ *            the last one made. Answers on the "apk" channel:
+ *            "progress" {"stage"} then "done" {"name","fileName",
+ *            "packageName","size","savedToDownloads"} or "error"
+ *            {"message"}, echoing apkId
  *   storageRead/Write/Delete/List/Size/ReadBase64/WriteBase64/Info
  *            (0.5.0) app-private files under prizora-data/, atomic
  *            writes with a .bak of the previous copy; paths validated
@@ -303,6 +311,13 @@ public class MainActivity extends Activity {
     private boolean exportInFlight;
     private String exportFlightId;
     private boolean pendingSaveIsExport;
+
+    // Make APK (0.99.76): one packaging at a time, and the last
+    // made app's share token so Install/Share act on that file.
+    private boolean apkInFlight;
+    private String apkFlightId;
+    private String lastMadeApkToken;
+    private String lastMadeApkName;
 
     // UI thread only (notifyNative is posted there).
     private int lastNotificationId;
@@ -2185,10 +2200,21 @@ public class MainActivity extends Activity {
 
     private void saveExportToDownloads(String kind, String filename,
                                        byte[] bytes) throws Exception {
+        String shown = saveBytesToDownloads(filename,
+                exportMime(kind), bytes);
+        finishExport("saved", put(put(new JSONObject(),
+                "name", shown), "kind", kind));
+    }
+
+    /** Bytes into Downloads through MediaStore (Android 10+);
+     *  returns the name it landed under, which may differ when
+     *  a file of that name was already there. */
+    private String saveBytesToDownloads(String filename, String mime,
+                                        byte[] bytes) throws Exception {
         sweepPendingDownloads();
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
-        values.put(MediaStore.MediaColumns.MIME_TYPE, exportMime(kind));
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
         values.put(MediaStore.MediaColumns.RELATIVE_PATH,
                 Environment.DIRECTORY_DOWNLOADS);
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
@@ -2214,8 +2240,7 @@ public class MainActivity extends Activity {
             catch (Exception ignored) { }
             throw e;
         }
-        finishExport("saved", put(put(new JSONObject(),
-                "name", displayName(uri, filename)), "kind", kind));
+        return displayName(uri, filename);
     }
 
     /** Android 8/9: no permission-free Downloads, so the user picks. */
@@ -2329,6 +2354,299 @@ public class MainActivity extends Activity {
                 }
             }
         }, "prizora-export").start();
+    }
+
+    /* ---------------- Make APK (0.99.76) ----------------
+       An HTML app from a reply, packaged into a real .apk on
+       this phone: ApkMaker fills the blank shell packed in as
+       an asset, signs it with the made-app key kept below, and
+       the result lands in Downloads with Install/Share beside
+       it. Nothing leaves the phone and no server is involved.
+       Answers on the "apk" channel: progress, then one terminal
+       done/error echoing the id JS sent. */
+
+    private synchronized boolean beginApk(String apkId) {
+        if (apkInFlight) {
+            return false;
+        }
+        apkInFlight = true;
+        apkFlightId = apkId;
+        return true;
+    }
+
+    private void finishApk(String type, JSONObject payload) {
+        String apkId;
+        synchronized (this) {
+            if (!apkInFlight) {
+                return;
+            }
+            apkId = apkFlightId;
+            apkInFlight = false;
+            apkFlightId = null;
+        }
+        if (apkId != null) {
+            put(payload, "apkId", apkId);
+        }
+        emitNative("apk", type, payload);
+    }
+
+    private void apkProgress(String stage) {
+        JSONObject payload = put(new JSONObject(), "stage", stage);
+        synchronized (this) {
+            if (apkFlightId != null) {
+                put(payload, "apkId", apkFlightId);
+            }
+        }
+        emitNative("apk", "progress", payload);
+    }
+
+    /** UI thread. Entry point for the makeApk bridge call. */
+    private void startMakeApk(final String name, final String html,
+                              final boolean internet,
+                              final String apkId) {
+        if (!beginApk(apkId)) {
+            JSONObject refused = put(new JSONObject(), "message",
+                    "Still making the last app -- one at a time.");
+            if (apkId != null) {
+                put(refused, "apkId", apkId);
+            }
+            emitNative("apk", "error", refused);
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    apkProgress("Packaging the app...");
+                    byte[] shell = readAssetBytes("shell.bin");
+                    Object[] keyAndCert = madeAppKey();
+                    java.security.PrivateKey key =
+                            (java.security.PrivateKey) keyAndCert[0];
+                    byte[] cert = (byte[]) keyAndCert[1];
+                    ApkMaker.Result made = ApkMaker.make(shell, name,
+                            html, internet, key, cert);
+                    apkProgress("Saving to Downloads...");
+                    // The install/share copy first, tokenised like
+                    // every share, so Install works even where
+                    // Downloads cannot be written directly.
+                    String token = UpdateProvider.newShareToken();
+                    UpdateProvider.pruneShareDir(MainActivity.this, token);
+                    File file = UpdateProvider.exportFile(
+                            MainActivity.this, "apk", token);
+                    File dir = file.getParentFile();
+                    if (dir != null && !dir.isDirectory()
+                            && !dir.mkdirs()) {
+                        throw new IllegalStateException("no share folder");
+                    }
+                    SaveFiles.writeFile(file, made.apk);
+                    SaveFiles.writeFile(UpdateProvider.exportNameFile(
+                                    MainActivity.this, "apk", token),
+                            made.fileName.getBytes(
+                                    Charset.forName("UTF-8")));
+                    synchronized (MainActivity.this) {
+                        lastMadeApkToken = token;
+                        lastMadeApkName = made.fileName;
+                    }
+                    String savedName = null;
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        try {
+                            savedName = saveBytesToDownloads(
+                                    made.fileName, UpdateProvider.MIME,
+                                    made.apk);
+                        } catch (Exception ignored) {
+                            // The .apk exists and Install/Share work;
+                            // Downloads failing is a note, not a loss.
+                        }
+                    }
+                    JSONObject done = new JSONObject();
+                    put(done, "name", ApkMaker.cleanName(name));
+                    put(done, "fileName", made.fileName);
+                    put(done, "packageName", made.packageName);
+                    put(done, "size", made.apk.length);
+                    put(done, "savedToDownloads", savedName != null);
+                    if (savedName != null) {
+                        put(done, "savedName", savedName);
+                    }
+                    finishApk("done", done);
+                } catch (ApkMaker.Refused r) {
+                    finishApk("error", put(new JSONObject(),
+                            "message", r.getMessage()));
+                } catch (Throwable e) {
+                    finishApk("error", put(new JSONObject(), "message",
+                            "That app could not be made. "
+                                    + "Nothing was saved."));
+                }
+            }
+        }, "prizora-make-apk").start();
+    }
+
+    private byte[] readAssetBytes(String path) throws Exception {
+        InputStream in = getAssets().open(path);
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int read;
+            while ((read = in.read(buf)) > 0) {
+                out.write(buf, 0, read);
+            }
+            return out.toByteArray();
+        } finally {
+            in.close();
+        }
+    }
+
+    /**
+     * The made-app signing key: generated once on this phone,
+     * kept in app-private storage with the private half locked
+     * by the same keystore box as saved secrets where that
+     * works. The same key signs every made app forever, which
+     * is what lets a re-made app install over its old copy.
+     * A key file that exists but will not open is an error,
+     * never a silent new key -- a new key would strand every
+     * made app behind an uninstall.
+     * Returns {PrivateKey, certDer}.
+     */
+    private Object[] madeAppKey() throws Exception {
+        File file = new File(new File(getFilesDir(), "made-apps"),
+                "signing-key.txt");
+        Charset utf8 = Charset.forName("UTF-8");
+        if (file.isFile()) {
+            String text = new String(readFileBytes(file), utf8);
+            String[] lines = text.split("\n");
+            if (lines.length < 3 || !"v1".equals(lines[0].trim())) {
+                throw new IllegalStateException("key file shape");
+            }
+            String stored = lines[1].trim();
+            String plain;
+            if (SecretBox.isEncrypted(stored)) {
+                plain = SecretKeyStore.decrypt(stored);
+                if (plain == null) {
+                    throw new IllegalStateException("key will not open");
+                }
+            } else if (stored.startsWith("plain:")) {
+                plain = stored.substring("plain:".length());
+            } else {
+                throw new IllegalStateException("key file shape");
+            }
+            byte[] pkcs8 = android.util.Base64.decode(plain,
+                    android.util.Base64.NO_WRAP);
+            byte[] cert = android.util.Base64.decode(lines[2].trim(),
+                    android.util.Base64.NO_WRAP);
+            java.security.PrivateKey key = java.security.KeyFactory
+                    .getInstance("RSA").generatePrivate(
+                            new java.security.spec.PKCS8EncodedKeySpec(
+                                    pkcs8));
+            return new Object[]{key, cert};
+        }
+        java.security.KeyPair pair = ApkMaker.generateKeyPair();
+        byte[] cert = ApkMaker.selfSignedCert(pair);
+        String plain = android.util.Base64.encodeToString(
+                pair.getPrivate().getEncoded(),
+                android.util.Base64.NO_WRAP);
+        String locked = SecretKeyStore.encrypt(plain);
+        String stored = locked != null ? locked : "plain:" + plain;
+        String text = "v1\n" + stored + "\n"
+                + android.util.Base64.encodeToString(cert,
+                        android.util.Base64.NO_WRAP) + "\n";
+        File dir = file.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
+            throw new IllegalStateException("no key folder");
+        }
+        SaveFiles.writeFile(file, text.getBytes(utf8));
+        return new Object[]{pair.getPrivate(), cert};
+    }
+
+    private byte[] readFileBytes(File file) throws Exception {
+        InputStream in = new java.io.FileInputStream(file);
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int read;
+            while ((read = in.read(buf)) > 0) {
+                out.write(buf, 0, read);
+            }
+            return out.toByteArray();
+        } finally {
+            in.close();
+        }
+    }
+
+    /** Android's own install prompt for the last made app.
+     *  "permission" means Prizora may not install apps yet --
+     *  JS offers the system setting, plainly. */
+    private String installMadeApkNative() {
+        String token;
+        synchronized (this) {
+            token = lastMadeApkToken;
+        }
+        if (token == null || !UpdateProvider.exportFile(
+                this, "apk", token).isFile()) {
+            return "missing";
+        }
+        if (!canInstallUpdatesNative()) {
+            return "permission";
+        }
+        if (isFinishing() || isDestroyed()) {
+            return "error";
+        }
+        final Uri uri = UpdateProvider.exportUri("apk", token);
+        final String name;
+        synchronized (this) {
+            name = lastMadeApkName;
+        }
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(uri, UpdateProvider.MIME);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        intent.setClipData(ClipData.newUri(
+                                getContentResolver(),
+                                name != null ? name : "Made app", uri));
+                    } catch (Exception ignored) { }
+                    startActivity(intent);
+                } catch (Exception e) {
+                    // The file is in Downloads; JS says so on error.
+                }
+            }
+        });
+        return "ok";
+    }
+
+    private boolean shareMadeApkNative() {
+        String token;
+        String name;
+        synchronized (this) {
+            token = lastMadeApkToken;
+            name = lastMadeApkName;
+        }
+        if (token == null || !UpdateProvider.exportFile(
+                this, "apk", token).isFile()) {
+            return false;
+        }
+        final Uri uri = UpdateProvider.exportUri("apk", token);
+        final String shown = name != null ? name : "Made app.apk";
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                Intent intent = new Intent(Intent.ACTION_SEND);
+                intent.setType(UpdateProvider.MIME);
+                intent.putExtra(Intent.EXTRA_SUBJECT, shown);
+                intent.putExtra(Intent.EXTRA_STREAM, uri);
+                intent.setClipData(ClipData.newRawUri(shown, uri));
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent chooser = Intent.createChooser(intent,
+                        "Share " + shown);
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try {
+                    startActivity(chooser);
+                } catch (Exception ignored) { }
+            }
+        });
+        return true;
     }
 
     /**
@@ -4590,6 +4908,32 @@ public class MainActivity extends Activity {
                 }
             });
             return true;
+        }
+
+        /** Make APK (0.99.76): package one HTML page into a real
+         *  .apk on this phone, save it to Downloads, answer on
+         *  the "apk" channel. installMadeApk/shareMadeApk act on
+         *  the last app made. */
+        @JavascriptInterface
+        public boolean makeApk(final String name, final String html,
+                               final boolean internet,
+                               final String apkId) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    startMakeApk(name, html, internet, apkId);
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public String installMadeApk() {
+            return installMadeApkNative();
+        }
+
+        @JavascriptInterface
+        public boolean shareMadeApk() {
+            return shareMadeApkNative();
         }
 
         @JavascriptInterface

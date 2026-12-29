@@ -43,6 +43,9 @@ public class UpdateProvider extends ContentProvider {
     static final String PDF_NAME = "document.pdf";
     static final String DOCX_NAME = "document.docx";
     static final String XLSX_NAME = "spreadsheet.xlsx";
+    // A made app (0.99.76) rides the same tokenised share path;
+    // its real name is in the sidecar, like an export's title.
+    static final String APK_NAME = "app.apk";
     static final String BACKUP_NAME = "prizora-backup.json";
 
     /* Every share gets its own unguessable token in the URI and
@@ -94,7 +97,8 @@ public class UpdateProvider extends ContentProvider {
 
     private static String exportName(String kind) {
         return "docx".equals(kind) ? DOCX_NAME
-                : "xlsx".equals(kind) ? XLSX_NAME : PDF_NAME;
+                : "xlsx".equals(kind) ? XLSX_NAME
+                : "apk".equals(kind) ? APK_NAME : PDF_NAME;
     }
 
     static File exportFile(Context context, String kind, String token) {
@@ -141,6 +145,7 @@ public class UpdateProvider extends ContentProvider {
         if (PDF_NAME.equals(name)) return "pdf";
         if (DOCX_NAME.equals(name)) return "docx";
         if (XLSX_NAME.equals(name)) return "xlsx";
+        if (APK_NAME.equals(name)) return "apk";
         return null;
     }
 
@@ -181,7 +186,7 @@ public class UpdateProvider extends ContentProvider {
     @Override
     public String getType(Uri uri) {
         String kind = exportKind(uri);
-        return isUpdateUri(uri) ? MIME
+        return isUpdateUri(uri) || "apk".equals(kind) ? MIME
                 : isBackupUri(uri) ? "application/json"
                 : "pdf".equals(kind) ? "application/pdf"
                 : "docx".equals(kind) ? OfficeExportCore.DOCX_MIME
@@ -234,6 +239,7 @@ public class UpdateProvider extends ContentProvider {
             }
             return "xlsx".equals(kind)
                     ? "Prizora spreadsheet.xlsx"
+                    : "apk".equals(kind) ? "Made app.apk"
                     : "Prizora document" + ext;
         }
         return file.getName();

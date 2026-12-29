@@ -1,5 +1,28 @@
 # Prizora changelog
 
+## 0.99.76 (versionCode 135)
+Make APK: an HTML app or game in a reply can become a real
+installable .apk, packaged entirely on the phone. A Make APK
+button sits on HTML code blocks (HTML+CSS+JS in one reply
+combine; the + sheet explains the ask), opening a sheet with
+the app name prefilled from the page title and an internet
+switch that starts off. Prizora fills a blank shell app packed
+inside it (shell/ in the repo, built every build), rewrites
+the package, label and -- when internet is off -- the INTERNET
+permission in the compiled manifest, and signs with APK
+Signature Scheme v2 using a key generated on the phone and
+kept in private storage. The .apk lands in Downloads with
+Install and Share beside it; install permission is asked
+plainly with the Android setting offered. Same name again
+updates the installed app in place and keeps its data, a
+different name is a second app, and the made app runs in its
+own sandbox with no bridge and no access to Prizora, chats or
+keys. Every made app wears the same prism icon for now, said
+on the sheet. The model is told to write apps as one
+self-contained HTML file. Also fixed: a CSS block naming the
+page's own ids/classes never absorbed into the combined page
+(greedy quote regex ate the id). 3,686 checks.
+
 ## 0.99.75 (versionCode 134)
 Photos on the no-key route, reliably. Phone report: photos
 worked only rarely -- a follow-up like "paste a photo in the

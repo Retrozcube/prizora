@@ -219,6 +219,8 @@ label.fl{display:block;font-size:12px;font-weight:720;color:var(--faint);margin:
   background:var(--surface);font-size:12px;color:var(--faint);font-weight:650;letter-spacing:.4px}
 .copycode{padding:8px 12px;border-radius:9px;color:var(--muted);font-size:12.5px;font-weight:680;min-height:44px}
 .copycode:active{background:var(--surface3);color:var(--text)}
+.copycode.apkbtn{color:#fff;background:var(--violet);border-radius:9px}
+.copycode.apkbtn:active{background:var(--violet);opacity:.85;color:#fff}
 .codewrap pre{margin:0;padding:14px;overflow-x:auto}
 .codewrap pre code{background:none;border:0;padding:0;font-size:13px;line-height:1.6;color:#e6e3ff;white-space:pre}
 .tablewrap{overflow-x:auto;margin:0 0 14px;border:1px solid var(--line);border-radius:14px}
@@ -2137,7 +2139,9 @@ function renderMarkdown(src, opts){
      yet) simply has no Preview tab until it is complete. */
   var blocks = scanFences(lines), blockAt = {};
   var docs = opts.plain ? [] : previewDocsForBlocks(blocks);
-  blocks.forEach(function(b,k){ b._doc = docs[k]||null; blockAt[b.start]=b; });
+  var apkDocs = opts.plain ? [] : apkDocsForBlocks(blocks);
+  blocks.forEach(function(b,k){ b._doc = docs[k]||null;
+    b._apkDoc = apkDocs[k]||null; blockAt[b.start]=b; });
   var html="", i=0, para=[];
   function flushPara(){
     if(para.length){ html += "<p>"+para.map(renderInline).join("<br>")+"</p>"; para=[]; }
@@ -2147,7 +2151,8 @@ function renderMarkdown(src, opts){
     if(blockAt[i]){
       flushPara(); var blk = blockAt[i];
       html += codeWrapHtml(blk.lang, blk.code,
-        opts.plain ? {plain:true} : {previewDoc:blk._doc});
+        opts.plain ? {plain:true}
+                   : {previewDoc:blk._doc, apkDoc:blk._apkDoc});
       i = blk.end; /* first line after the fence (or EOF while streaming) */
       continue;
     }
@@ -3954,6 +3959,16 @@ var PDF_INSTRUCTION =
   "the real file to preview, save and share: never say you can't create "+
   "files, and never tell the user to copy text into another app to make one.";
 var FILE_INSTRUCTION = PDF_INSTRUCTION;
+/* Apps a reply can become (0.99.76): Prizora packages one HTML
+   page into a real installable .apk on the phone, so an app or
+   game ask should land as exactly that page. */
+var APK_INSTRUCTION =
+  "You CAN make apps in Prizora: for an app, game or .apk ask, write "+
+  "ONE self-contained HTML file in a single html code block (inline "+
+  "CSS/JS, no external libraries, fonts or images unless internet is "+
+  "asked for, <title> name, viewport, touch controls; localStorage "+
+  "ok). A Make APK button under the block installs it as a real app: "+
+  "tell the user to tap it, never say you can't make apps.";
 /* Which file did the user ask for? Drives the card under the reply:
    "pdf", "docx", "xlsx", or null. An action near the word -- "make
    a spreadsheet of...", "turn this into a Word doc" -- not merely
@@ -4423,7 +4438,8 @@ function buildSystemPrompt(o){
   var parts=[];
   if(o.voice) parts.push(VOICE_INSTRUCTION + (o.fastVoice
     ? " Keep it brief — a few sentences unless asked for more." : ""));
-  else { parts.push(PDF_INSTRUCTION); parts.push(ACTION_INSTRUCTION); }
+  else { parts.push(PDF_INSTRUCTION); parts.push(APK_INSTRUCTION);
+         parts.push(ACTION_INSTRUCTION); }
   parts.push("Now: "+(o.nowText || nowText(o.now))+".");
   if(!o.nowText || o.now) parts.push(weekdayAnchors(o.now));
   if(o.liveCamera) parts.push(LIVE_CAMERA_INSTRUCTION);
@@ -8395,11 +8411,14 @@ function detectPreviewKind(lang, code){
    Bounded, oldest out first; a key that fell out is rebuilt by the
    next render of its message. */
 var codeBlobs = {}, codeBlobOrder = [], codeBlobChars = 0;
-function codeBlobId(code, doc, lang){
-  var id = hashText(String(code)+"\u0000"+String(doc||"")).slice(0,24);
+function codeBlobId(code, doc, lang, apkDoc){
+  var id = hashText(String(code)+"\u0000"+String(doc||"")
+    +"\u0000"+String(apkDoc||"")).slice(0,24);
   if(!codeBlobs[id]){
-    var entry = {code:String(code), doc:doc||null, lang:lang||"code"};
-    entry._chars = entry.code.length + (entry.doc?entry.doc.length:0);
+    var entry = {code:String(code), doc:doc||null, lang:lang||"code",
+                 apk:apkDoc||null};
+    entry._chars = entry.code.length + (entry.doc?entry.doc.length:0)
+      + (entry.apk?entry.apk.length:0);
     codeBlobs[id] = entry;
     codeBlobOrder.push(id); codeBlobChars += entry._chars;
     /* Byte budget, not just count (0.99.64): 240 entries of huge
@@ -8431,7 +8450,9 @@ function codeWrapHtml(lang, code, opts){
       '<pre><code>'+escapeHtml(shown)+"</code></pre></div>";
   var doc = ("previewDoc" in opts) ? opts.previewDoc
     : (detectPreviewKind(l, code) ? previewDocument(l, code) : null);
-  var ref = codeBlobId(code, doc, l);
+  var apkDoc = ("apkDoc" in opts) ? opts.apkDoc
+    : apkDocsForBlocks([{lang:l, code:code, closed:true}])[0];
+  var ref = codeBlobId(code, doc, l, apkDoc);
   var left = doc
     ? '<span class="codetabs"><button class="codetab on" aria-current="true">Code</button>'+
       '<button class="codetab previewtab" data-code-preview="'+ref+
@@ -8440,6 +8461,8 @@ function codeWrapHtml(lang, code, opts){
     : '<span class="clang">'+escapeHtml(l)+'</span>';
   return '<div class="codewrap"><div class="codebar">'+left+
     '<span class="cacts" style="margin-left:auto">'+
+    (apkDoc ? '<button class="copycode apkbtn" data-code-apk="'+ref+
+      '">Make APK</button>' : "")+
     '<button class="copycode" data-code-save="'+ref+'" data-lang="'+escapeHtml(l)+'">Save</button>'+
     '<button class="copycode" data-copy="'+ref+'">Copy</button></span></div>'+
     '<pre><code>'+escapeHtml(shown)+"</code></pre></div>";
@@ -8599,7 +8622,7 @@ function previewDocument(lang, code){
    into the page previews that same combined page. CSS+JS with no HTML
    combine over demo markup. Several HTML blocks stay separate pages.
    Unclosed (still streaming) blocks get nothing yet. */
-function previewDocsForBlocks(blocks){
+function previewDocsForBlocks(blocks, forApk){
   var kinds=(blocks||[]).map(function(b){
     return (b && b.closed!==false) ? detectPreviewKind(b.lang, b.code) : null; });
   var docs=kinds.map(function(){ return null; });
@@ -8615,10 +8638,13 @@ function previewDocsForBlocks(blocks){
        works on a document. Anything left out keeps its own tab. */
     var page=String(blocks[htmls[0]].code||"");
     var ids={}, classes={};
+    /* Non-greedy to the FIRST quote (0.99.76): the greedy form
+       ate the whole match, so no id or class was ever recorded
+       and a CSS block naming the page's own ids never absorbed. */
     (page.match(/\bid\s*=\s*['"][^'"]+['"]/gi)||[]).forEach(function(m){
-      ids[m.replace(/^.*['"]|['"]$/g,"")]=1; });
+      ids[m.replace(/^[^'"]*['"]|['"]$/g,"")]=1; });
     (page.match(/\bclass\s*=\s*['"][^'"]+['"]/gi)||[]).forEach(function(m){
-      m.replace(/^.*['"]|['"]$/g,"").split(/\s+/).forEach(function(c){ if(c) classes[c]=1; }); });
+      m.replace(/^[^'"]*['"]|['"]$/g,"").split(/\s+/).forEach(function(c){ if(c) classes[c]=1; }); });
     var wantsCss=/<link\b[^>]*\bhref=['"](?!https?:\/\/|\/\/|data:)[^'"]*\.css[^'"]*['"]/i.test(page);
     var wantsJs=/<script\b[^>]*\bsrc=['"](?!https?:\/\/|\/\/|data:)[^'"]*['"]/i.test(page);
     var hasStyle=/<style[\s>]/i.test(page);
@@ -8644,12 +8670,13 @@ function previewDocsForBlocks(blocks){
     var inCss=css.filter(function(i){ return cssBelongs(blocks[i].code); });
     var inJs=js.filter(function(i){ return jsBelongs(blocks[i].code); });
     if(inCss.length || inJs.length){
-      var combined=withPreviewHook(injectIntoHtml(htmlDocument(page),
+      var page2=injectIntoHtml(htmlDocument(page),
         inCss.map(function(i){ return blocks[i].code; }),
-        inJs.map(function(i){ return blocks[i].code; })));
+        inJs.map(function(i){ return blocks[i].code; }));
+      var combined=forApk ? page2 : withPreviewHook(page2);
       htmls.concat(inCss, inJs).forEach(function(i){ docs[i]=combined; });
     }
-  } else if(!htmls.length && css.length && js.length){
+  } else if(!forApk && !htmls.length && css.length && js.length){
     var demo=withPreviewHook(previewShell(
       css.map(function(i){ return styleTag(blocks[i].code); }).join("\n"),
       PREVIEW_DEMO+consolePaneHtml()+
@@ -8657,9 +8684,34 @@ function previewDocsForBlocks(blocks){
     css.concat(js).forEach(function(i){ docs[i]=demo; });
   }
   kinds.forEach(function(k,i){
-    if(k && !docs[i]) docs[i]=previewDocument(blocks[i].lang, blocks[i].code);
+    if(!k || docs[i]) return;
+    /* Make APK (0.99.76): only a real HTML page becomes an app,
+       and it goes in raw -- no preview seal, because inside its
+       own .apk the page is the app, in its own sandbox. CSS or
+       JS alone is not an app and gets no button. */
+    if(forApk){
+      if(k==="html") docs[i]=htmlDocument(blocks[i].code);
+    } else docs[i]=previewDocument(blocks[i].lang, blocks[i].code);
   });
   return docs;
+}
+function apkDocsForBlocks(blocks){
+  return previewDocsForBlocks(blocks, true);
+}
+/* The name a made app starts with: its <title>, else its first
+   heading, else plain. Entities decoded, tags stripped, capped
+   to what fits under a home-screen icon. */
+function apkTitleFromHtml(doc){
+  var s=String(doc||"");
+  var m=s.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+     || s.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  var title=m ? m[1].replace(/<[^>]*>/g," ") : "";
+  title=title.replace(/&amp;/g,"&").replace(/&lt;/g,"<")
+    .replace(/&gt;/g,">").replace(/&quot;/g,'"')
+    .replace(/&#39;|&apos;/g,"'").replace(/&nbsp;/g," ")
+    .replace(/\s+/g," ").trim();
+  if(title.length>40) title=title.slice(0,40).trim();
+  return title || "My app";
 }
 /* What "Ask model to fix" puts in the composer — for the user to read
    and send themselves, never sent for them. */
@@ -11853,6 +11905,8 @@ if(typeof module!=="undefined" && module.exports){
     duplicateAssistant:duplicateAssistant,
     scanFences:scanFences,detectPreviewKind:detectPreviewKind,
     previewDocsForBlocks:previewDocsForBlocks,previewFixText:previewFixText,
+    apkDocsForBlocks:apkDocsForBlocks,apkTitleFromHtml:apkTitleFromHtml,
+    APK_INSTRUCTION:APK_INSTRUCTION,
     PLUGIN_CATEGORIES:PLUGIN_CATEGORIES, PLUGIN_CATALOG:PLUGIN_CATALOG,
     pluginCatalogEntry:pluginCatalogEntry, normalizePluginUrl:normalizePluginUrl,
     normalizePlugin:normalizePlugin, normalizePlugins:normalizePlugins,
@@ -11981,7 +12035,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.75";
+var VERSION = "0.99.76";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
@@ -12878,6 +12932,27 @@ window.__prizoraNativeEvent = function(channel, type, payloadBase64){
     if(fileWaiter){ var w=fileWaiter; fileWaiter=null; w(type, p); }
     else if(type==="saved") toast("Saved");
     else if(type==="error") toast(p.message || "That file could not be saved.");
+  } else if(channel==="apk"){
+    /* Make APK (0.99.76): progress and the terminal answer land
+       in the sheet that asked, matched by id so a stale result
+       cannot repaint a newer sheet. */
+    if(overlay && overlay.kind==="makeApk"
+        && (!p.apkId || p.apkId===overlay.apkId)){
+      if(type==="progress"){
+        overlay.stage=p.stage||overlay.stage;
+        if(overlay.state==="busy") renderOverlay();
+      } else if(type==="done"){
+        overlay.state="done"; overlay.result=p; renderOverlay();
+      } else if(type==="error"){
+        overlay.state="error";
+        overlay.message=p.message||"That app could not be made.";
+        renderOverlay();
+      }
+    } else if(type==="done"){
+      toast("Your app is ready -- saved to Downloads");
+    } else if(type==="error"){
+      toast(p.message || "That app could not be made.");
+    }
   }
 };
 function ensurePermission(name){
@@ -20560,6 +20635,12 @@ function renderOverlay(){
         '</span><span class="val">'+
         (pendingFiles.length ? pendingFiles.length+" added"
           : nativeHas("pickFiles") ? "PDF · Word · code" : "")+"</span></button>"+
+      '<button class="setitem" data-act="make-app-ask" '+
+        'aria-label="Make an app — ask for an app or game, then tap Make APK under the code to install it">'+
+        '<span class="brand">'+ICON.blocks+'</span><span class="grow">'+
+        '<div class="t">Make an app (.apk)</div>'+
+        '<div class="d wrap">Ask for an app or game, then tap Make APK under the code</div>'+
+        '</span></button>'+
       "</div>"+
       '<div class="setlist" style="margin-top:12px">'+
       '<div class="setitem static"><span class="brand">'+ICON.globe+'</span><span class="grow">'+
@@ -20597,6 +20678,78 @@ function renderOverlay(){
       exportRow("xlsx","Spreadsheet","Excel file, numbers stay numbers")+
       '<p class="hint" style="margin:10px 4px 2px">Made on this phone and '+
       'saved to Downloads. Previewing saves nothing.</p>');
+    return;
+  }
+  if(k==="makeApk"){
+    /* Make APK (0.99.76): name, internet switch, one big button.
+       The honest limits are on the sheet, not buried: AI-written
+       code, its own sandbox, same name updates in place, one
+       shared icon for now. */
+    var ap=overlay;
+    if(ap.state==="busy"){
+      $ov.innerHTML = sheet("Make APK",
+        '<p class="sub" style="margin:2px 4px 14px">'+
+        esc(ap.stage||"Packaging the app...")+'</p>'+
+        '<button class="btn primary" disabled>Making...</button>');
+      return;
+    }
+    if(ap.state==="done"){
+      var r=ap.result||{};
+      $ov.innerHTML = sheet("Your app is ready",
+        '<p class="sub" style="margin:2px 4px 6px"><b>'+
+        esc(r.fileName||"Made app.apk")+'</b>'+
+        (r.size ? " ("+esc(fmtBytes(r.size))+")" : "")+'</p>'+
+        '<p class="hint" style="margin:0 4px 14px">'+
+        (r.savedToDownloads
+          ? "Saved to Downloads as "+esc(r.savedName||r.fileName||"")+
+            ". Install it now, or share the .apk with someone."
+          : "Install it now, or share the .apk with someone.")+
+        " Making it again with the same name updates it in place "+
+        "and keeps its saved data.</p>"+
+        (ap.installNote
+          ? '<div class="notice info" style="margin:0 0 12px">'+
+            esc(ap.installNote)+'</div>'+
+            '<button class="btn" data-act="apk-install-settings">'+
+            "Open Android setting</button>"
+          : "")+
+        '<button class="btn primary" data-act="apk-install">Install</button>'+
+        '<div class="btnrow" style="margin-top:11px">'+
+        '<button class="btn ghost" data-act="apk-share">Share .apk</button>'+
+        '<button class="btn ghost" data-act="close-overlay">Done</button></div>');
+      return;
+    }
+    if(ap.state==="error"){
+      $ov.innerHTML = sheet("Make APK",
+        '<div class="notice err" style="margin:0 0 12px">'+
+        esc(ap.message||"That app could not be made.")+'</div>'+
+        '<button class="btn primary" data-act="apk-retry">Try again</button>'+
+        '<button class="btn ghost" data-act="close-overlay">Close</button>');
+      return;
+    }
+    $ov.innerHTML = sheet("Make APK",
+      '<p class="small" style="margin:2px 4px 10px">Turn this code into '+
+      'a real app you can install, made on this phone. Nothing is '+
+      'uploaded.</p>'+
+      '<label class="fl" for="apk-name">APP NAME</label>'+
+      '<input class="field" id="apk-name" value="'+esc(ap.name||"My app")+
+      '" maxlength="40" autocomplete="off">'+
+      '<div class="setlist" style="margin-top:12px">'+
+      '<div class="setitem static"><span class="brand">'+ICON.globe+
+      '</span><span class="grow"><div class="t">Internet access</div>'+
+      '<div class="d">'+(ap.internet
+        ? "On -- the app can reach the web"
+        : "Off -- the app cannot reach the web")+'</div></span>'+
+      '<button class="switch'+(ap.internet?" on":"")+
+      '" role="switch" aria-checked="'+(ap.internet?"true":"false")+
+      '" data-act="apk-internet" aria-label="Internet access for this app">'+
+      '</button></div></div>'+
+      '<p class="hint" style="margin:10px 4px 14px">This runs code the '+
+      'AI wrote, in its own sandbox -- it cannot see Prizora, your chats '+
+      'or your keys. Same name again updates the installed app and '+
+      'keeps its data; a different name makes a second app. Every made '+
+      'app wears the same prism icon for now.</p>'+
+      '<button class="btn primary" data-act="apk-make">Make APK</button>'+
+      '<button class="btn ghost" data-act="close-overlay">Cancel</button>');
     return;
   }
   if(k==="attachmentErrors"){
@@ -22119,6 +22272,21 @@ document.addEventListener("click", function(e){
     overlay={kind:"preview", doc:pdoc};
     return renderOverlay();
   }
+  var apkBtn=closest("[data-code-apk]");
+  if(apkBtn){
+    var ablob=codeBlob(apkBtn.getAttribute("data-code-apk"));
+    var adoc=ablob ? (ablob.apk||"") : "";
+    if(!adoc){
+      /* Evicted blob: rebuild this chat, which re-registers it. */
+      bodyCache = createLruCache(160, 4000000);
+      if(screen==="chat") renderChat(true);
+      toast("That code block was rebuilt — tap Make APK again");
+      return;
+    }
+    overlay={kind:"makeApk", doc:adoc, name:apkTitleFromHtml(adoc),
+             internet:false, state:"form"};
+    return renderOverlay();
+  }
   var t=closest("[data-act]");
   if(!t) return;
   var act=t.getAttribute("data-act"), id=t.getAttribute("data-id"), c=ensureChat(), s=DB.settings;
@@ -22905,6 +23073,71 @@ document.addEventListener("click", function(e){
     case "export-menu":
       overlay={kind:"exportReply", i:+t.getAttribute("data-i")};
       renderOverlay(); break;
+    case "apk-internet": {
+      if(overlay && overlay.kind==="makeApk"){
+        var nameField=el("apk-name");
+        if(nameField) overlay.name=nameField.value;
+        overlay.internet=!overlay.internet;
+        renderOverlay();
+      }
+      break; }
+    case "apk-make": {
+      if(!overlay || overlay.kind!=="makeApk") break;
+      var apkNameField=el("apk-name");
+      if(apkNameField) overlay.name=apkNameField.value;
+      if(!nativeHas("makeApk")){
+        overlay.state="error";
+        overlay.message="Making an .apk needs the Prizora Android app, "+
+          "updated to this version.";
+        renderOverlay(); break;
+      }
+      overlay.state="busy";
+      overlay.stage="Packaging the app...";
+      overlay.apkId=uid();
+      overlay.installNote=null;
+      renderOverlay();
+      if(nativeCall("makeApk", overlay.name||"My app", overlay.doc||"",
+                    !!overlay.internet, overlay.apkId)!==true){
+        overlay.state="error";
+        overlay.message="That app could not be made. Nothing was saved.";
+        renderOverlay();
+      }
+      break; }
+    case "apk-retry":
+      if(overlay && overlay.kind==="makeApk"){
+        overlay.state="form"; overlay.message=null; renderOverlay();
+      }
+      break;
+    case "apk-install": {
+      var installResult=nativeCall("installMadeApk");
+      if(installResult==="permission" && overlay
+          && overlay.kind==="makeApk"){
+        overlay.installNote="Android needs your OK first: allow "+
+          "Prizora to install apps, then tap Install again. The "+
+          ".apk is already saved.";
+        renderOverlay();
+      } else if(installResult!=="ok"){
+        toast("That .apk could not be opened for install -- "+
+              "it is in Downloads.");
+      }
+      break; }
+    case "apk-install-settings":
+      if(!nativeCall("openInstallSettings"))
+        toast("That Android setting could not be opened.");
+      break;
+    case "apk-share":
+      if(!nativeCall("shareMadeApk"))
+        toast("That .apk could not be shared -- it is in Downloads.");
+      break;
+    case "make-app-ask": {
+      overlay=null; renderOverlay();
+      c.draft="Make me an app: ";
+      save(); renderChat(true);
+      setTimeout(()=>{ var ta=el("composer");
+        if(ta){ ta.focus();
+          ta.setSelectionRange(ta.value.length,ta.value.length); } },40);
+      toast("Describe the app or game -- then tap Make APK under the code");
+      break; }
     case "export-file": {
       var em=c.messages[+t.getAttribute("data-i")];
       overlay=null; renderOverlay();

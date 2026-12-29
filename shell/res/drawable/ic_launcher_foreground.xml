@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A plain prism mark: every made app wears it for now, under
+     its own name. Per-app icons are a later step, said plainly
+     in the Make APK sheet rather than faked. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#7C5CFF"
+        android:pathData="M54,22 L82,84 L26,84 Z" />
+    <path
+        android:fillColor="#B9AAFF"
+        android:pathData="M54,22 L82,84 L54,84 Z" />
+    <path
+        android:strokeColor="#FFD27A"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M10,46 L40,42" />
+    <path
+        android:strokeColor="#34D399"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M68,50 L98,40" />
+    <path
+        android:strokeColor="#4DA3FF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M70,62 L98,62" />
+</vector>
