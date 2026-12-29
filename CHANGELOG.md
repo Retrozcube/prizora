@@ -1,5 +1,22 @@
 # Prizora changelog
 
+## 0.99.72 (versionCode 131)
+Web-search default and reply style, both the user's choice.
+Settings -> Web search now says plainly what its switch always
+did: "On by default" or "Off by default" for new chats (the
+assistant pill starts from the same default), while each chat
+keeps its own on/off in the + sheet and 3-dots menu, existing
+chats are never flipped, and a custom assistant's own switch
+still governs its chats. The shipped default stays off; a
+phone that already had the switch on keeps on. New Settings ->
+Reply style (Chat group): Streaming, exactly as before, or
+Smooth reveal -- the reply is buffered and revealed slowly at
+a steady word-by-word pace like ChatGPT, speeding up when the
+model gets far ahead so it never lags far behind, and the
+finished reply (sources, photo cards, code) lands exact and
+whole. Thinking text is unchanged; reduced-motion phones
+always get plain streaming. 3,604 checks.
+
 ## 0.99.71 (versionCode 130)
 Relevant photos, with or without a search-service key. Phone
 report: the photo on the Unsloth route was coming from the

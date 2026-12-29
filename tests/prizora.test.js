@@ -5799,8 +5799,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="130"/.test(manifest) && /versionName="0\.99\.71"/.test(manifest),
-     "0.99.71, versionCode 130");
+  ok(/versionCode="131"/.test(manifest) && /versionName="0\.99\.72"/.test(manifest),
+     "0.99.72, versionCode 131");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -5866,9 +5866,10 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
        /config != null && config\.webSearch/.test(session) &&
        /searchOffByDefaultMigrated/.test(read("AssistantCore.java")),
        "clean pill; the assistant follows Settings, off until switched on");
-    ok(/toggle-websearch/.test(script) &&
+    ok(/search-default/.test(script) && /On by default/.test(script) &&
+       /Off by default/.test(script) &&
        /data-act="toggle-search"/.test(script),
-       "Settings switch and per-chat switch both exist");
+       "0.99.72: Settings default choice and per-chat switch both exist");
     /* Quick toggle: the + sheet carries this chat's web-search
        switch, and ON shows a pill above the composer. */
     ok(/Web search<\/div><div class="d">/.test(script) &&
@@ -10330,6 +10331,14 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
         const r=(responder&&responder(req))||
           {status:200,chunks:[sse("Answer."),"data: [DONE]\n"]};
         if(r.hang) return;
+        if(r.hold){
+          setTimeout(()=>{ ctx.window.__prizoraEvent(id,"status",
+              b64(JSON.stringify({status:r.status,headers:r.headers||{}})));
+            (r.chunks||[]).forEach(c=>ctx.window.__prizoraEvent(id,"data",b64(c)));
+            opts.release=()=>ctx.window.__prizoraEvent(id,"end",b64(""));
+          }, r.delay||5);
+          return;
+        }
         setTimeout(()=>{ ctx.window.__prizoraEvent(id,"status",
             b64(JSON.stringify({status:r.status,headers:r.headers||{}})));
           (r.chunks||[]).forEach(c=>ctx.window.__prizoraEvent(id,"data",b64(c)));
@@ -10491,7 +10500,14 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   registry.get("memory-field").value="Prefers very short answers";
   click({"data-act":"memory-save","data-id":mem14.id});
   open14("search"); await sleep(40);
-  click({"data-act":"toggle-websearch"});
+  ok(/On by default/.test(S.app()) && /Off by default/.test(S.app()),
+     "0.99.72: Web search settings offer on/off by default for new chats");
+  click({"data-act":"search-default","data-v":"on"});
+  open14("reveal");
+  ok(/Streaming/.test(S.app()) && /Smooth reveal/.test(S.app()),
+     "0.99.72: Reply style offers streaming and smooth reveal");
+  click({"data-act":"set-reveal","data-v":"smooth"});
+  open14("search"); await sleep(40);
   click({"data-act":"search-mode","data-v":"service"});
   click({"data-act":"search-kind","data-v":"brave"});
   registry.get("svc-key").value="brave-key";
@@ -10559,7 +10575,8 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   ok(beforeS.thinking==="high" && beforeS.textSize==="extra" &&
      beforeS.autoCompact===true && beforeS.autoCompactPct===60 &&
      beforeS.contextLimits["c1|m-example"]===32768 &&
-     beforeS.webSearch===true && beforeS.searchMode==="service" &&
+     beforeS.webSearch===true && beforeS.replyReveal==="smooth" &&
+     beforeS.searchMode==="service" &&
      beforeS.searchService.keys.brave==="brave-key" &&
      beforeS.searchService.keys.tavily==="tv-key" &&
      beforeS.searchService.url==="https://search.example.com" &&
@@ -10614,6 +10631,51 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
   ok(optsS.circle===true && optsS.circleOpen===true &&
      /Circle to Ask[\s\S]{0,500}switch on/.test(S2.app()),
      "batch14: Circle toggles persist in the shell across restart");
+
+  /* 0.99.72: search default governs new chats only; per-chat
+     override does not move the default; old chats keep theirs. */
+  open14("search"); await sleep(40);
+  ok(/On by default[\s\S]{0,260}&#10003;/.test(S2.app()),
+     "0.99.72 driven: restarted Search shows On by default checked");
+  click({"data-act":"back-chat"}); await sleep(40);
+  click({"data-act":"new-chat"}); await sleep(40);
+  const defChat=S2.chat();
+  ok(defChat.search===true &&
+     S2.db().chats.find(c=>c.id==="chat1").search===false,
+     "0.99.72 driven: new chat starts searching, existing chat unchanged");
+  click({"data-act":"toggle-search","data-id":defChat.id}); await sleep(40);
+  ok(S2.chat().search===false && S2.db().settings.webSearch===true,
+     "0.99.72 driven: per-chat off leaves the default on");
+  open14("reveal");
+  ok(/Smooth reveal[\s\S]{0,320}&#10003;/.test(S2.app()),
+     "0.99.72 driven: restarted Reply style shows Smooth reveal checked");
+  click({"data-act":"set-reveal","data-v":"stream"});
+  click({"data-act":"set-reveal","data-v":"smooth"});
+  ok(S2.db().settings.replyReveal==="smooth",
+     "0.99.72 driven: reply style choice saves");
+
+  /* 0.99.72 smooth reveal journey: one burst chunk held open --
+     the screen shows the start, not the tail; on finish the
+     exact full reply lands. */
+  const storeR=new Map([["prizora.v1",JSON.stringify(seed14({},
+    {replyReveal:"smooth",webSearch:false}))]]);
+  const optsR={};
+  const longReply="Alpha opening words here. "+
+    "Middle detail follows in a steady stream of plain words. ".repeat(8)+
+    "Omega tail marker at the very end.";
+  const R=make14(storeR,req=>({status:200,hold:true,
+    chunks:[sse(longReply),"data: [DONE]\n"]}),optsR);
+  await sleep(60);
+  await R.send("Tell me the long story");
+  await sleep(700);
+  click({"data-act":"settings"}); click({"data-act":"back-chat"});
+  const liveHtml=R.app();
+  ok(/Alpha opening/.test(liveHtml) && !/Omega tail marker/.test(liveHtml),
+     "0.99.72 driven: smooth reveal buffers a burst, tail not yet shown");
+  optsR.release(); await sleep(160);
+  ok(/Omega tail marker/.test(R.app()) &&
+     R.last().content===longReply,
+     "0.99.72 driven: finished smooth reply is exact and whole");
 
   /* Chat ops: continue, regenerate, edit, copy/share/export,
      condense + archive undo, offline honesty. */
@@ -12960,6 +13022,22 @@ console.log("batch18 pure: native shapes, capability, error dialects");
       P.streamPaintDelayMs(-5)],
      [120, 120, 220, 330, 600, 120, 120],
      "batch26: paint cadence grows with the live reply, capped");
+  ok(P.revealAdvance(0,1000,100) > 0 &&
+     P.revealAdvance(0,1000,100) < 200 &&
+     P.revealAdvance(900,1000,100) > 910 &&
+     P.revealAdvance(999,1000,100) === 1000 &&
+     P.revealAdvance(1000,1000,100) === 1000 &&
+     P.revealAdvance(0,0,100) === 0,
+     "0.99.72: smooth reveal advances steadily, faster with backlog, never past the end");
+  eq(P.revealSlice("hello brave new world", 8), "hello ",
+     "0.99.72: smooth reveal shows whole words, not half a word");
+  eq(P.revealSlice("look [[img:abc123]] here", 12), "look ",
+     "0.99.72: smooth reveal never paints half a photo placeholder");
+  eq(P.revealSlice("short reply", 999), "short reply",
+     "0.99.72: smooth reveal slice clamps to the exact reply");
+  eq(P.migrateDB({connections:[],chats:[],settings:{replyReveal:"wild"}})
+       .settings.replyReveal, "stream",
+     "0.99.72: unknown reply style falls back to streaming");
   eq([P.streamSaveDelayMs(0), P.streamSaveDelayMs(200000),
       P.streamSaveDelayMs(1000000), P.streamSaveDelayMs(10000000),
       P.streamSaveDelayMs(null)],

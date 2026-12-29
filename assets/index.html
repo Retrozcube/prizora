@@ -2895,6 +2895,7 @@ function defaultSettings(){
       photos:true, notifications:false, sms:false, calllog:false,
       usage:false, accessibility:false},
     textSize:"normal",   /* 0.6.0: small|normal|large|extra */
+    replyReveal:"stream", /* 0.99.72: stream|smooth -- how a reply appears */
     /* 0.4.0 additive: "ask" = before every plugin tool call (the
        default, always), "chat" = once per tool per chat. There is
        deliberately no silent always-allow. */
@@ -2964,6 +2965,8 @@ function migrateDB(d){
   d.settings.autoCompactPct = Math.min(90, Math.max(50, +d.settings.autoCompactPct || 75));
   if(["small","normal","large","extra"].indexOf(d.settings.textSize)<0)
     d.settings.textSize="normal";
+  if(["stream","smooth"].indexOf(d.settings.replyReveal)<0)
+    d.settings.replyReveal="stream";
   d.settings.voice.rate = Math.min(2, Math.max(0.5, +d.settings.voice.rate || 1));
   var vce = d.settings.voice;
   if(vce.source!=="server") vce.source="phone";
@@ -3459,6 +3462,42 @@ function streamSaveDelayMs(chars){
   var n = Math.max(0, Math.floor(+chars||0));
   if(n<=200000) return 1500;
   return Math.min(10000, 1500 + Math.floor((n-200000)/200));
+}
+/* Smooth reveal (0.99.72): the reply is buffered and shown at a
+   steady readable pace instead of in network bursts. The pace
+   grows with the backlog, so a fast model is never more than
+   about a second ahead of what is on screen, and a slow model
+   simply reveals as it arrives. Pure, so tests can pin the
+   arithmetic: shown only moves forward, never past the end. */
+function revealAdvance(shown, total, elapsedMs){
+  shown = Math.max(0, Math.floor(+shown||0));
+  total = Math.max(0, Math.floor(+total||0));
+  if(shown>=total) return total;
+  var elapsed = Math.min(1000, Math.max(0, +elapsedMs||0));
+  var backlog = total-shown;
+  var rate = Math.min(900, 75 + backlog*0.9);  /* chars per second */
+  var step = Math.max(1, Math.floor(rate*elapsed/1000));
+  return Math.min(total, shown+step);
+}
+/* What of the reply is on screen at a reveal count: whole words
+   where possible (a half-word flashing is the burst feel this
+   mode exists to remove), and never half a photo placeholder.
+   The stored reply is untouched; this only slices the paint. */
+function revealSlice(content, shown){
+  content = String(content||"");
+  shown = Math.max(0, Math.min(content.length, Math.floor(+shown||0)));
+  if(shown>=content.length) return content;
+  var cut = shown;
+  var open = content.lastIndexOf("[[img:", cut);
+  if(open>=0 && content.indexOf("]]", open)>=cut) cut = open;
+  if(cut>0 && cut<content.length &&
+     !/\s/.test(content[cut-1]) && !/\s/.test(content[cut])){
+    var back = content.lastIndexOf(" ", cut-1);
+    var nl = content.lastIndexOf("\n", cut-1);
+    back = Math.max(back, nl);
+    if(back>=0 && cut-back<=24) cut = back+1;
+  }
+  return content.slice(0, cut);
 }
 /* Bounded LRU (batch 11): the rendered-markdown cache was a WeakMap
    keyed by messages that live in the database for the whole
@@ -11578,6 +11617,7 @@ if(typeof module!=="undefined" && module.exports){
     CHAT_WINDOW:CHAT_WINDOW,chatWindowStart:chatWindowStart,listWindow:listWindow,LIST_PAGE:LIST_PAGE,LIST_PAGE_SMALL:LIST_PAGE_SMALL,
     chatWindowEarlier:chatWindowEarlier,createLruCache:createLruCache,
     streamPaintDelayMs:streamPaintDelayMs,streamSaveDelayMs:streamSaveDelayMs,
+    revealAdvance:revealAdvance,revealSlice:revealSlice,
     normalizeSavedModels:normalizeSavedModels,savedModelOf:savedModelOf,
     modelDisplayName:modelDisplayName,addSavedModel:addSavedModel,
     removeSavedModel:removeSavedModel,renameSavedModel:renameSavedModel,
@@ -11728,7 +11768,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.71";
+var VERSION = "0.99.72";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
@@ -13846,6 +13886,8 @@ async function generate(c, opts){
     notes.push("Only some plugin tools were offered — Prizora caps how much tool definition one reply carries, so switch off tools you do not need in Settings → Plugins.");
   var currentReq = null, stopRequested = false;
   var myStream = stream = {chatId:c.id, voice:!!opts.voice,
+            _revealShown: continuing ? (msg.content||"").length : 0,
+            _revealAt: monoNow(),
             statusText: ["service","unsloth","openrouter"].indexOf(route.kind)>=0
               ? "Searching the web…" : "Thinking…",
             cancel:()=>{
@@ -15670,6 +15712,19 @@ function photosHtml(m){
       esc(pic.sourceTitle||hostOf(src))+'</div></div></a>';
   }).join("");
 }
+/* Smooth reveal is a paint choice, never a data choice: the
+   stored reply is whole, only the live paint is sliced.
+   Reduced-motion phones get plain streaming whatever the
+   setting says. */
+function smoothRevealOn(){
+  if(!DB || !DB.settings || DB.settings.replyReveal!=="smooth") return false;
+  try{
+    if(typeof window!=="undefined" && window.matchMedia &&
+       window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      return false;
+  }catch(e){}
+  return true;
+}
 function messageHtml(c, m, idx){
   if(m.role==="note"){
     var arch = m.condenseId ? archiveById(c, m.condenseId) : null;
@@ -15711,8 +15766,11 @@ function messageHtml(c, m, idx){
   h += toolCardsHtml(m);
   if(live && stream.statusText && (!m.content || /^Still waiting/.test(stream.statusText)))
     h += '<div class="statusline"><span class="dots"><i></i><i></i><i></i><i></i></span>'+esc(stream.statusText)+"</div>";
-  if(m.content)
-    h += '<div class="body">'+(live?renderMarkdown(stripAppActions(m.content)):cachedMarkdown(m))+(live?'<span class="cursor"></span>':"")+"</div>";
+  if(m.content){
+    var shownText = (live && smoothRevealOn() && stream._revealShown!=null)
+      ? revealSlice(m.content, stream._revealShown) : m.content;
+    h += '<div class="body">'+(live?renderMarkdown(stripAppActions(shownText)):cachedMarkdown(m))+(live?'<span class="cursor"></span>':"")+"</div>";
+  }
   else if(!live && !m.error && !m.interrupted)
     h += '<div class="body faint">(No reply text came back.)</div>';
   if(m.error) h += '<div class="notice err" style="margin:4px 0 0">'+esc(m.error)+"</div>";
@@ -16134,6 +16192,10 @@ function renderChat(keepScroll){
     if(!restoreChatAnchor(c, st)) sc.scrollTop = st.top||0;
   } else { st.pinned = true; sc.scrollTop = sc.scrollHeight; }
   syncJumpButton(c);
+  /* Back on the streaming chat: resume the smooth reveal tick
+     chain, which stops while another chat is on screen. */
+  if(stream && stream.chatId===c.id && smoothRevealOn())
+    setTimeout(refreshLive, 50);
   if(hadFocus){ ta.focus();
     try{ ta.setSelectionRange(ta.value.length, ta.value.length); }catch(e){} }
 }
@@ -16216,8 +16278,26 @@ function refreshLive(){
     var c2=activeChat(); if(!c2 || screen!=="chat" || stream.chatId!==c2.id) return;
     var node=el("live-msg"), sc=el("scroll");
     if(!node){ renderChat(true); return; }
+    /* Smooth reveal (0.99.72): advance the paint slice by the
+       time since the last paint, then keep ticking while the
+       model is ahead of the screen -- bursts land as a steady
+       reveal, and the chain stops the moment it catches up.
+       A reply reset for a retry starts its reveal over. */
+    var revealBehind = false;
+    if(smoothRevealOn() && stream._revealShown!=null){
+      var liveContent = (c2.messages[c2.messages.length-1]||{}).content||"";
+      if(liveContent.length < stream._revealShown) stream._revealShown = 0;
+      var nowMs = monoNow();
+      stream._revealShown = revealAdvance(stream._revealShown,
+        liveContent.length, nowMs-(stream._revealAt||nowMs));
+      stream._revealAt = nowMs;
+      revealBehind = stream._revealShown < liveContent.length;
+    }
     var html = messageHtml(c2, c2.messages[c2.messages.length-1], c2.messages.length-1);
-    if(stream._painted===html) return;   /* nothing new: no repaint at all */
+    if(stream._painted===html){
+      if(revealBehind) setTimeout(refreshLive, 50);
+      return;   /* nothing new: no repaint at all */
+    }
     stream._painted=html;
     var tmp=document.createElement("div");
     tmp.innerHTML = html;
@@ -16225,6 +16305,7 @@ function refreshLive(){
     var st = scrollStateFor(c2.id);
     if(st.pinned && !st.touching) scrollToBottom();   /* instant, never trails */
     else syncJumpButton(c2);                          /* reader: offer, don't yank */
+    if(revealBehind) setTimeout(refreshLive, 50);
   }, streamPaintDelayMs(liveChars));
 }
 async function sendCurrent(){
@@ -18006,8 +18087,8 @@ function settingsSections(){
      v:s.autoCompact ? "On at "+s.autoCompactPct+"%" : "Off", k:"condense summary summarize context"},
     {id:"search", t:"Web search", icon:ICON.globe,
      d:"Auto, provider's own, or your search service",
-     v:(s.webSearch===true ? "On" : "Off")+" · "+{auto:"Auto",provider:"Provider's own",service:"My service"}[s.searchMode]+" · "+svc,
-     k:"tavily brave serper searxng internet web"},
+     v:(s.webSearch===true ? "On by default" : "Off by default")+" · "+{auto:"Auto",provider:"Provider's own",service:"My service"}[s.searchMode]+" · "+svc,
+     k:"tavily brave serper searxng internet web default"},
     {id:"voice", t:"AI voice", icon:ICON.wave.replace("<svg",'<svg width="20" height="20"'),
      d:"The voice live talk speaks with",
      v:(s.voice.source==="server" ? "My voice server"
@@ -18017,6 +18098,10 @@ function settingsSections(){
      d:"Bigger words, without zooming the whole app",
      v:{small:"Small",normal:"Normal",large:"Large",extra:"Extra large"}[s.textSize||"normal"],
      k:"text size font bigger large readability accessibility zoom"},
+    {id:"reveal", t:"Reply style", icon:setIcon("#7dd3fc",'<path d="M4 6h16M4 12h10M4 18h13"/>'),
+     d:"How a reply appears while it is written",
+     v:s.replyReveal==="smooth" ? "Smooth reveal" : "Streaming",
+     k:"streaming smooth reveal typewriter slow chatgpt reply style appearance"},
     {id:"notifications", t:"Notifications", icon:ICON.bell,
      d:"A ping when a reply finishes in the background",
      v:notificationsOn()?"On":"Off", k:"notify alert ping"},
@@ -18051,7 +18136,7 @@ function settingsSections(){
    descriptions and keywords exactly as before. */
 var SETTINGS_GROUPS = [
   {t:"Models & connections", ids:["connections","assistants","plugins","search"]},
-  {t:"Chat", ids:["memory","context","thinking","compact","textsize"]},
+  {t:"Chat", ids:["memory","context","thinking","compact","textsize","reveal"]},
   {t:"Voice & assistant", ids:["assistant","voice","sharing","notifications"]},
   {t:"Data & app", ids:["permissions","storage","updates","privacy"]}
 ];
@@ -18338,9 +18423,17 @@ function renderSettingsSection(id){
       {id:"service",t:"My search service",d:"Your Tavily, Brave, Serper or SearXNG whenever search runs; kept sources are handed to the model."}];
     sectionPage("Web search",
       setIntro("Your provider's search, or a service you bring. Prizora runs no search server.")+
-      switchCard(switchRow("Web search","Off by default, so nothing spends your search credits.",
-        s.webSearch===true, "toggle-websearch", false,
-        "On: new chats start searching (a custom assistant's own switch decides its chats). One chat at a time can be changed in the + sheet or its 3-dots menu; chats you already have keep their own choice. A searched reply names the search that ran; a failed search is noted plainly. With your own service, one search runs first — up to 20 sources kept, fewer for schedule questions — and in typed chat the model may add more when sources conflict, five searches in total; provider search is run by the provider. More searches can use more credits (Prizora counts each answered Tavily search, test searches included, as one credit). The sources line under a finished reply shows the sources the answer cited, or the ones kept when it cited none; provider lists stay whole. Some follow-ups are rewritten with the conversation first, so 'is he coming back?' can search with the name filled in, and clearly off-topic results can be dropped instead of padding the list."))+
+      setGroup("New chats")+
+      '<div class="stack">'+
+      [{id:"on",t:"On by default",d:"New chats start with web search on. Switch it off in any chat with the + sheet or its 3-dots menu."},
+       {id:"off",t:"Off by default",d:"New chats start with web search off, so nothing spends your search credits. Switch it on in any chat when you want it."}]
+      .map(function(o){
+        var on = (s.webSearch===true) === (o.id==="on");
+        return '<button class="row" data-act="search-default" data-v="'+o.id+'"><span class="grow">'+
+        '<div class="t">'+o.t+'</div><div class="d" style="white-space:normal">'+o.d+"</div></span>"+
+        (on?'<span class="check">&#10003;</span>':"")+"</button>"; }).join("")+"</div>"+
+      '<p class="hint">Chats you already have keep their own choice either way, and a custom assistant\'s own switch decides its chats. The assistant pill starts from this default too, with its own switch in the + row.</p>'+
+      setDetails("A searched reply names the search that ran; a failed search is noted plainly. With your own service, one search runs first — up to 20 sources kept, fewer for schedule questions — and in typed chat the model may add more when sources conflict, five searches in total; provider search is run by the provider. More searches can use more credits (Prizora counts each answered Tavily search, test searches included, as one credit). The sources line under a finished reply shows the sources the answer cited, or the ones kept when it cited none; provider lists stay whole. Some follow-ups are rewritten with the conversation first, so 'is he coming back?' can search with the name filled in, and clearly off-topic results can be dropped instead of padding the list.")+
       setGroup("How it searches")+
       '<div class="stack">'+modes.map(m=>
         '<button class="row" data-act="search-mode" data-v="'+m.id+'"><span class="grow">'+
@@ -18448,6 +18541,17 @@ function renderSettingsSection(id){
         '<div class="t">'+o[1]+'</div><div class="d">'+o[2]+"</div></span>"+
         ((s.textSize||"normal")===o[0]?'<span class="check">&#10003;</span>':"")+"</button>"; }).join("")+"</div>"+
       '<div class="card" style="margin-top:16px"><div class="body"><p>The quick brown fox jumps over the lazy dog. This is chat text at the size you chose.</p></div></div>');
+  }
+  if(id==="reveal"){
+    var styles=[["stream","Streaming","Words appear as the model sends them, bursts and all. How Prizora has always worked."],
+      ["smooth","Smooth reveal","The reply is revealed slowly at a steady pace, word by word, like ChatGPT. It speeds up when the model gets far ahead, so it never lags far behind."]];
+    return sectionPage("Reply style",
+      setIntro("How a reply appears while it is being written.")+
+      '<div class="stack">'+styles.map(function(o){
+        return '<button class="row" data-act="set-reveal" data-v="'+o[0]+'"><span class="grow">'+
+        '<div class="t">'+o[1]+'</div><div class="d" style="white-space:normal">'+o[2]+"</div></span>"+
+        ((s.replyReveal||"stream")===o[0]?'<span class="check">&#10003;</span>':"")+"</button>"; }).join("")+"</div>"+
+      '<p class="hint">Either way the finished reply is exactly what the model sent — sources, photo cards and code arrive whole at the end. Thinking text is unchanged. A phone set to reduce motion always gets plain streaming.</p>');
   }
   if(id==="notifications"){
     return sectionPage("Notifications",
@@ -18582,7 +18686,7 @@ function renderSettingsSection(id){
     '<p class="small" style="margin:0 0 10px"><b>Updates:</b> after first setup, Prizora asks GitHub for its latest release — once a day on open if you leave that on, or when you tap Check. The check carries no account, device id, version or chat detail; GitHub sees your IP address and the app name, like any website. Downloading an update you tapped for comes from GitHub too. There is no analytics or telemetry anywhere in Prizora, and no Prizora server to send it to.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Plugins:</b> adding or refreshing an MCP server contacts it — with its own token and no other, and Prizora\'s name and version — to list its tools. After that it sees only the tool calls you approved. What it returns goes to the model you are chatting with, so a plugin reading private things is only as private as that model. No tool runs without your yes — and if you soften that to once per tool per chat in Plugins, that one yes is the one that counts.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Files:</b> a PDF or document you attach or share is turned into text on this phone — nothing is uploaded to read it, and the original is not kept. That text then goes to the model you send it to, with every message in that chat, exactly like words you typed. A private document belongs on a model you trust; your own computer counts.</p>'+
-    '<p class="small" style="margin:0 0 10px"><b>Web search:</b> off by default; it runs when switched on, or once in live talk when you explicitly ask to search the web. Your provider\'s own search runs on that provider; a search service you set up receives the search query, and some follow-ups are rewritten using the conversation so the query stands on its own — treat the query as something that service sees. Opening Settings → Web search also asks Tavily for your usage, with your Tavily key, if that is the service you chose and a key is saved, at most once a minute. Prizora runs no search server and sees none of it.</p>'+
+    '<p class="small" style="margin:0 0 10px"><b>Web search:</b> on or off by default, as chosen in Settings \u2192 Web search (off until you choose on); each chat can switch it the other way, and live talk can search once when you explicitly ask to search the web. Your provider\'s own search runs on that provider; a search service you set up receives the search query, and some follow-ups are rewritten using the conversation so the query stands on its own — treat the query as something that service sees. Opening Settings → Web search also asks Tavily for your usage, with your Tavily key, if that is the service you chose and a key is saved, at most once a minute. Prizora runs no search server and sees none of it.</p>'+
     '<p class="small" style="margin:0 0 10px"><b>Code previews:</b> previewing HTML a model wrote runs it sealed from Prizora — no keys, chats or storage, and addresses naming your phone, home network or Tailscale are blocked (a public name is not DNS-checked, so one that secretly points at a private address is a known gap) — but not from the internet: public scripts, images and fetch in that code can still load, so the servers they name see your IP address and whatever the code sends them. Only preview code you are happy to let talk to the public internet.</p>'+
     '<p class="small" style="margin:0"><b>Everywhere:</b> any server you connect to — model, search, plugin or voice — sees your IP address and when you connected, as with any app. Prizora sends a plain app name, never your phone model or a device id. Plain http to a public host is not encrypted; Prizora warns where a key would travel that way, and a voice key is never sent over it.</p></div>'+
     setGroup("About")+
@@ -22038,6 +22142,11 @@ document.addEventListener("click", function(e){
       if(pr){ s.updates.dismissedVersion = pr.version; save(); }
       hideUpdateNotice(); break; }
     case "toggle-websearch": readSearchFields(); s.webSearch = s.webSearch!==true; save(); renderSettings(); break;
+    case "search-default": readSearchFields();
+      s.webSearch = t.getAttribute("data-v")==="on"; save(); renderSettings(); break;
+    case "set-reveal":
+      s.replyReveal = t.getAttribute("data-v")==="smooth" ? "smooth" : "stream";
+      save(); renderSettings(); break;
     case "toggle-phone": {
       if(!s.phoneAccess) s.phoneAccess={};
       if(s.phoneAccess[id]===true || phonePending[id]){

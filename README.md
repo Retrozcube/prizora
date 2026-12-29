@@ -53,8 +53,10 @@ provider you chose for it, and there is no Prizora server in between.
   vision model can see what you're holding, double-tap the preview to
   flip front/back, pinch to zoom the camera, or ask it to search the web.
 - **Get answers with sources.** Web search is **off by default** —
-  it can spend your search-service credits, so it runs when switched
-  on in Settings, per chat, in the pill, or by a custom assistant —
+  it can spend your search-service credits — but Settings → Web
+  search can make it **on by default** for new chats (the pill
+  follows the same default); every chat still switches it on or
+  off on its own, as can a custom assistant —
   or once in live talk when you explicitly say "search the web
   for…". Auto chooses Unsloth/OpenRouter search when that is the
   connection, otherwise your own search key or SearXNG instance;
@@ -519,10 +521,11 @@ Android's either way, and fast voice replies skip thinking so answers
 start quickly.
 
 **How does web search work without a Prizora server?**
-It is off by default (Settings → Web search, the + sheet in a
-chat, the + row in the assistant pill, a custom assistant's own
-switch, or an explicit spoken "search the web for…" in live
-talk). Auto mode chooses Unsloth/OpenRouter native search when
+It ships off by default; Settings → Web search chooses on or off
+by default for new chats and the pill, the + sheet in a chat and
+the + row in the assistant pill switch that one chat, a custom
+assistant has its own switch, and an explicit spoken "search the
+web for…" searches once in live talk. Auto mode chooses Unsloth/OpenRouter native search when
 that is the connection, otherwise your own Tavily / Brave /
 Serper key (free allowances exist; Brave's needs a card on file)
 or a no-key SearXNG instance; it does not fall back mid-reply. Bring your own model, bring your own search — nobody gets
