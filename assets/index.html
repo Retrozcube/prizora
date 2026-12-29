@@ -2123,7 +2123,7 @@ function splitTableRow(line){
 }
 function renderMarkdown(src, opts){
   opts = opts||{};
-  var lines = String(src||"").replace(/\r\n?/g,"\n").split("\n");
+  var lines = stripImagePlaceholders(String(src||"")).replace(/\r\n?/g,"\n").split("\n");
   /* All fences first, so HTML+CSS+JS in one reply can share one
      combined preview, and a fence still streaming (no closing line
      yet) simply has no Preview tab until it is complete. */
@@ -4830,6 +4830,125 @@ function parseImageResults(kind, json, query){
   }
   return out;
 }
+/* Provider-side search photos (0.99.70): Unsloth/OpenRouter run
+   web_search on the server, so find_image never exists on that
+   route -- yet the server hands the model image results and the
+   model answers with a placeholder like [[img:1cb9a7f40c34]]
+   (phone screenshot, 0.99.69). Capture whatever image shape the
+   provider event carries -- images arrays, thumbnail/og fields,
+   id+url pairs, bare image URLs in result text -- into the same
+   photo-card shape find_image produces, resolve the placeholder
+   to the card, and never show the raw placeholder. */
+function isImageUrl(url){
+  return /^https:\/\/[^\s"'<>]+\.(?:jpe?g|png|webp|gif|avif)(?:[?#][^\s"'<>]*)?$/i
+    .test(String(url||"").trim());
+}
+function extractProviderImages(raw, query){
+  var out=[], seen=Object.create(null), budget=4000;
+  function add(imageUrl, title, sourceUrl, sourceTitle, id){
+    if(out.length>=6) return;
+    var img = safePhotoUrl(imageUrl);
+    if(!img || seen[img]) return;
+    seen[img]=1;
+    var src = safePhotoUrl(sourceUrl) || img;
+    var pic = {imageUrl:img,
+      title:cleanSourceText(title||query||"Photo",160)||"Photo",
+      sourceUrl:src,
+      sourceTitle:cleanSourceText(sourceTitle||hostOf(src),120)||hostOf(src)};
+    if(id && /^[A-Za-z0-9_-]{3,80}$/.test(String(id))) pic.id=String(id);
+    out.push(pic);
+  }
+  function str(v){ return typeof v==="string" ? v : ""; }
+  function walk(node, depth){
+    if(!node || depth>8 || budget--<=0 || out.length>=6) return;
+    if(typeof node==="string"){
+      /* Bare image URLs inside result text, and id=... url pairs
+         the server wrote for the model to cite back. */
+      var urls = node.match(/https:\/\/[^\s"'<>\\)\]]+/g) || [];
+      urls.forEach(function(u){
+        u = u.replace(/[.,;:]+$/,"");
+        if(isImageUrl(u)) add(u, query, u, "", "");
+      });
+      return;
+    }
+    if(Array.isArray(node)){ node.forEach(function(x){ walk(x, depth+1); }); return; }
+    if(typeof node!=="object") return;
+    var id = str(node.image_id) || str(node.img_id) || str(node.imageId) ||
+             str(node.ref) || str(node.id);
+    var title = str(node.title) || str(node.description) ||
+                str(node.caption) || str(node.alt) || str(node.name);
+    var page = str(node.source_url) || str(node.page_url) ||
+               str(node.link) || str(node.href);
+    if(!page && str(node.url) && !isImageUrl(node.url)) page = str(node.url);
+    var srcTitle = str(node.source_title) || str(node.source) ||
+                   str(node.site) || str(node.domain);
+    Object.keys(node).forEach(function(k){
+      var v = node[k];
+      if(/^(images?|image_url|imageurl|thumbnail|thumbnail_src|thumbnail_url|img|img_src|og_image|og:image|preview|preview_url|photo|picture|media_url|content_url)$/i.test(k)){
+        if(typeof v==="string" && /^https:\/\//i.test(v))
+          add(v, title, page, srcTitle, id);
+        else if(v && typeof v==="object" && !Array.isArray(v)){
+          var u = str(v.url) || str(v.src) || str(v.href);
+          if(u) add(u, str(v.title)||str(v.description)||title,
+                    page, srcTitle, str(v.id)||id);
+        }
+      }
+    });
+    /* A result row whose own url IS the image, with an id the
+       model can cite: [[img:<id>]] beside this row. */
+    if(isImageUrl(node.url)) add(node.url, title, page, srcTitle, id);
+    Object.keys(node).forEach(function(k){ walk(node[k], depth+1); });
+  }
+  walk(raw, 0);
+  return out;
+}
+/* Every placeholder spelling a model copies out of a provider
+   search result. Stripped always -- matched, unmatched, search
+   on or off -- because the raw token is never meant for eyes. */
+var IMAGE_PLACEHOLDER_RE =
+  /!\[[^\]\n]{0,200}\]\(\s*(?:img|image):([A-Za-z0-9_-]{3,80})\s*\)|\[\[\s*(?:img|image):([A-Za-z0-9_-]{3,80})\s*\]\]|(?<![A-Za-z0-9_\/.:-])(?:img|image):([A-Za-z0-9_-]{6,80})(?![A-Za-z0-9_-])/g;
+function stripImagePlaceholders(text){
+  return String(text==null?"":text)
+    .replace(IMAGE_PLACEHOLDER_RE, "")
+    .replace(/[ \t]+\n/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+}
+function resolveImagePlaceholders(text, photos){
+  var ids=[], had=false;
+  var clean = String(text==null?"":text).replace(IMAGE_PLACEHOLDER_RE,
+    function(_, a, b, c){ had=true; ids.push(a||b||c); return ""; });
+  clean = clean.replace(/[ \t]+\n/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+  var pool = (photos||[]).filter(function(pic){
+    return pic && safePhotoUrl(pic.imageUrl); });
+  var chosen=[], used=Object.create(null);
+  ids.forEach(function(id){
+    var hit = pool.filter(function(pic){ return pic.id===id; })[0];
+    if(hit && !used[hit.imageUrl] && chosen.length<PHOTO_MAX_PER_REPLY){
+      used[hit.imageUrl]=1; chosen.push(hit);
+    }
+  });
+  /* Unmatched id (or the model never cited one): the captured
+     photos are still what the reply promised, so show them. */
+  if(had && !chosen.length)
+    pool.slice(0, PHOTO_MAX_PER_REPLY).forEach(function(pic){
+      if(!used[pic.imageUrl]){ used[pic.imageUrl]=1; chosen.push(pic); } });
+  return {text:clean, photos:chosen, hadPlaceholder:had, ids:ids};
+}
+function wantsPicture(text){
+  return /\b(picture|photo|image|cover art|box art|poster|screenshot)\b/i
+      .test(String(text||"")) ||
+    /\b(show|see|look like|looks like)\b[^.?!]{0,60}\b(cover|art|photo|picture|image|poster)\b/i
+      .test(String(text||"")) ||
+    /\bwhat does\b[^.?!]{0,80}\blook like\b/i.test(String(text||""));
+}
+function pictureQueryFrom(text){
+  var q = searchQueryFrom(text)
+    .replace(/^(can|could|would) (u|you) (please )?(provide|show|give|send|find)( me)?( a| the)? (picture|photo|image) of /i,"")
+    .replace(/^(show|give|send|find)( me)?( a| the)? (picture|photo|image) of /i,"")
+    .replace(/^what does /i,"")
+    .replace(/ look(s)? like\??$/i,"")
+    .replace(/\?+$/,"").trim();
+  return q || searchQueryFrom(text);
+}
 /* Result hygiene (0.99.2 audit): providers return the same page
    under http/https, www, trailing slashes and tracking parameters,
    and one site can fill most of the 20 slots with near-copies.
@@ -6366,7 +6485,11 @@ function webVerifyInstruction(kind){
       " searches for one reply. Stop as soon as the answer is verified; "+
       "every extra search can spend the user's search credits. Only "+
       "greetings, creative writing, writing or fixing code, maths, and "+
-      "things about this conversation itself skip the search."+tail;
+      "things about this conversation itself skip the search. "+
+      "If the user wants to see a picture and your search results "+
+      "include an image placeholder like [[img:<id>]], include that "+
+      "exact placeholder once in your reply where the photo belongs; "+
+      "Prizora renders it as a photo card. Never invent an image id."+tail;
   if(kind==="service-tool")
     return head+"You have a web_search tool, and results from a first search "+
       "are attached to the user's latest message when it found any, "+
@@ -11300,7 +11423,7 @@ if(typeof module!=="undefined" && module.exports){
     contextLimitFromProps:contextLimitFromProps,propsModelMatches:propsModelMatches,
     contextLimitFromOllamaShow:contextLimitFromOllamaShow,serverRootUrl:serverRootUrl,
     buildImageSearchRequest:buildImageSearchRequest,parseImageResults:parseImageResults,
-    safePhotoUrl:safePhotoUrl,findImageTool:findImageTool,PHOTO_MAX_PER_REPLY:PHOTO_MAX_PER_REPLY,
+    safePhotoUrl:safePhotoUrl,findImageTool:findImageTool,extractProviderImages:extractProviderImages,isImageUrl:isImageUrl,stripImagePlaceholders:stripImagePlaceholders,resolveImagePlaceholders:resolveImagePlaceholders,wantsPicture:wantsPicture,pictureQueryFrom:pictureQueryFrom,PHOTO_MAX_PER_REPLY:PHOTO_MAX_PER_REPLY,
     modelIdOf:modelIdOf,capabilitiesFromModel:capabilitiesFromModel,
     parseModelCapabilities:parseModelCapabilities,
     normalizeUsage:normalizeUsage,nativeReplyParts:nativeReplyParts,
@@ -11491,7 +11614,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.69";
+var VERSION = "0.99.70";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
@@ -13543,7 +13666,8 @@ async function generate(c, opts){
     /\b(web|online|internet|for|up)\b/i.test(lastUser && lastUser.content || "") &&
     !/\b(don'?t|do not|without|no)\s+(search|searching|look)/i.test(lastUser && lastUser.content || "");
   var verifyWeb = searchOn && route.kind!=="none" &&
-    needsWebVerification(lastUser && lastUser.content) &&
+    (needsWebVerification(lastUser && lastUser.content) ||
+     wantsPicture(lastUser && lastUser.content)) &&
     (explicitSearch ||
      (!(lastUser && lastUser.images && lastUser.images.length) &&
       !opts.transientImage && !(lastUser && filesOf(lastUser).length)));
@@ -13567,6 +13691,7 @@ async function generate(c, opts){
       route = {kind:"none"};
   }
   var notes = [], searchContext = "", serviceSources = [], searchRounds = 0;
+  var providerPhotos = []; /* images provider-side search handed back (0.99.70) */
   var searchContextUsed = 0; /* reply-wide budget (batch 4) */
   var searchSnap = route.kind==="service"
     ? searchConfigSnapshot(DB.settings.searchService) : null;
@@ -13903,9 +14028,24 @@ async function generate(c, opts){
           if(stream && !msg.content)
             setStatus(ev.calls && o.tools ? "Reaching for a plugin…" : "Searching the web…",
                       ev.calls && o.tools ? undefined : "searching");
+          if(providerSearch){
+            extractProviderImages(ev.raw, query).forEach(function(pic){
+              if(providerPhotos.length<6 &&
+                 !providerPhotos.some(function(have){
+                   return have.imageUrl===pic.imageUrl; }))
+                providerPhotos.push(pic);
+            });
+          }
           if(providerSearch) (ev.urls||[]).forEach(u=>{
             u = cleanSourceUrl(u);
             if(!/^https?:\/\//i.test(u) || u.indexOf(conn.baseUrl)===0) return;
+            if(isImageUrl(u)){
+              if(safePhotoUrl(u) && providerPhotos.length<6 &&
+                 !providerPhotos.some(function(have){ return have.imageUrl===u; }))
+                providerPhotos.push({imageUrl:u, title:query||"Photo",
+                  sourceUrl:u, sourceTitle:hostOf(u)});
+              return;
+            }
             if(!msg.sources.some(s=>normalizeSourceUrl(sourceUrl(s))===normalizeSourceUrl(u)) && msg.sources.length<SEARCH_MAX_SOURCES)
               msg.sources.push(ev.titles && ev.titles[u]
                 ? {title:cleanSourceText(ev.titles[u],200)||u, url:u} : u);
@@ -13940,6 +14080,13 @@ async function generate(c, opts){
               whole.sourceUrls.forEach(u=>{
                 u = cleanSourceUrl(u);
                 if(!/^https?:\/\//i.test(u)) return;
+                if(isImageUrl(u)){
+                  if(safePhotoUrl(u) && providerPhotos.length<6 &&
+                     !providerPhotos.some(function(have){ return have.imageUrl===u; }))
+                    providerPhotos.push({imageUrl:u, title:query||"Photo",
+                      sourceUrl:u, sourceTitle:hostOf(u)});
+                  return;
+                }
                 if(!msg.sources) msg.sources=[];
                 if(!msg.sources.some(x=>normalizeSourceUrl(sourceUrl(x))===normalizeSourceUrl(u)) && msg.sources.length<SEARCH_MAX_SOURCES)
                   msg.sources.push(u); });
@@ -14510,6 +14657,26 @@ async function generate(c, opts){
         : "The server took too long to answer, so Prizora stopped waiting.");
     }
     if(msg.content && !msg.error) msg.content = fixWeekdays(msg.content);
+    /* Provider photo placeholders (0.99.70): [[img:<id>]] becomes
+       the captured photo card; the raw token never survives, even
+       unmatched or with search off. A picture the user asked for
+       that provider search returned images for is shown even when
+       the model forgot to cite one. */
+    if(msg.content){
+      var resolvedImgs = resolveImagePlaceholders(msg.content, providerPhotos);
+      if(resolvedImgs.hadPlaceholder) msg.content = resolvedImgs.text;
+      var showPics = resolvedImgs.photos;
+      if(!showPics.length && providerPhotos.length && searchOn &&
+         !continuing && wantsPicture(lastUser && lastUser.content))
+        showPics = providerPhotos.slice(0, PHOTO_MAX_PER_REPLY);
+      showPics.forEach(function(pic){
+        if(!msg.photos) msg.photos=[];
+        if(msg.photos.length<PHOTO_MAX_PER_REPLY &&
+           !msg.photos.some(function(have){ return have.imageUrl===pic.imageUrl; }))
+          msg.photos.push(pic);
+      });
+      if(msg.photos && !msg.photos.length) delete msg.photos;
+    }
     if(notes.length) msg.note = notes.join(" ");
     else if(continuing && !msg.truncated) delete msg.note;   /* the cut-off note did its job */
     /* Reveal only what the answer used (0.99.43): own-service
@@ -14865,6 +15032,49 @@ async function generate(c, opts){
           : isTruncatedFinish(r.finishReason)
         ? "The model hit its token limit before any reply text came out — thinking can use the whole allowance. Try again, or turn thinking down."
         : "The server answered but sent no reply text. The model may still be loading — try again.";
+    }
+  }
+  /* Photo fallback (0.99.70): provider-side search ran (or the
+     model promised a picture with a placeholder) but no image
+     came back with it. The user's own search service -- same
+     switch, same cap -- finds the photo instead, so "show me the
+     cover" works on the Unsloth route too. Search off, no
+     service, cap spent, or no picture asked for: no network. */
+  if(!r.cancelled && !stopRequested && r.status>=200 && r.status<300 &&
+     !r.sseError && msg.content && !continuing && !opts.voice &&
+     searchOn && route.kind!=="none" &&
+     !(msg.photos && msg.photos.length) && !providerPhotos.length &&
+     (wantsPicture(lastUser && lastUser.content) ||
+      resolveImagePlaceholders(msg.content, []).hadPlaceholder) &&
+     searchRounds<SEARCH_MAX_ROUNDS && !searchDead &&
+     searchServiceConfigured(DB.settings.searchService)){
+    var photoSnap = searchSnap ||
+      searchConfigSnapshot(DB.settings.searchService);
+    var photoQuery = pictureQueryFrom((lastUser && lastUser.content) || query);
+    if(photoQuery){
+      searchRounds++; msg.searches = searchRounds;
+      searchedQueries.push(photoQuery);
+      setStatus("Finding a photo\u2026", "searching");
+      try{
+        var fallbackPics = await runImageSearchService(photoQuery,
+          function(req){ currentReq=req; }, photoSnap);
+        currentReq = null;
+        if(!stopRequested && fallbackPics.length){
+          msg.photos = [fallbackPics[0]];
+          if(!msg.toolActivity) msg.toolActivity = [];
+          msg.toolActivity.push({plugin:"Photo search",
+            tool:SEARCH_SERVICE_NAMES[photoSnap.kind]||"service",
+            argsSummary:photoQuery, argsText:photoQuery, state:"done",
+            resultText:"Photo added: "+fallbackPics[0].title+
+              " ("+fallbackPics[0].sourceTitle+")"});
+        }
+      }catch(e){
+        currentReq = null;
+        if(!stopRequested)
+          notes.push("Photo search failed ("+(e.message||e)+
+            "), so no photo was added.");
+      }
+      if(stopRequested) r.cancelled = true;
     }
   }
   return finish(r);

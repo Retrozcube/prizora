@@ -1,5 +1,24 @@
 # Prizora changelog
 
+## 0.99.70 (versionCode 129)
+Photo cards on provider-side search. 0.99.69's find_image
+only existed on the user's-own-search-service route; on
+Unsloth/OpenRouter the server searches itself, hands the
+model image results, and the model answered with a raw
+[[img:<id>]] placeholder (phone screenshot). Prizora now
+captures images from provider search events (images arrays,
+thumbnail/og fields, id+url pairs, bare image URLs), resolves
+the placeholder -- and its image-colon and bare
+img-colon spellings -- to the photo card, and strips the raw token
+always, matched or not, search on or off; old replies render
+clean too. When provider results carry no image but the user
+asked for a picture, the user's own search service finds one
+instead, counted against the same per-reply search cap;
+search off means no network call. Only https images on
+public hosts are kept, secret parameters stripped. The
+auto-context meter from 0.99.69 is unchanged (confirmed on
+the phone: ~2.8k / 131k). 3,572 checks.
+
 ## 0.99.69 (versionCode 128)
 Auto context limit and AI photo cards. The meter no longer
 sits at "context limit unknown" on local servers whose

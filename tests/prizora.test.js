@@ -946,6 +946,47 @@ ok(P.buildImageSearchRequest({kind:"searxng",url:"https://s.example/"},"x").url.
   ok(!plain.includes("<img"),"http markdown image never auto-loads");
 }
 
+
+/* 0.99.70 provider-side search photos + placeholders */
+{
+  const pics=P.extractProviderImages({type:"tool_search",results:[
+    {id:"1cb9a7f40c34",title:"Jade Empire cover",
+     url:"https://example.com/jade",
+     image_url:"https://cdn.example.com/jade.jpg"},
+    {title:"LAN shot",thumbnail:"https://192.168.1.5/x.jpg"},
+    {title:"Plain",images:["https://imgs.example.com/p.png"]}]},
+    "jade empire cover");
+  eq(pics.length,2,"provider images captured, LAN dropped");
+  eq(pics[0].id,"1cb9a7f40c34","provider image id kept for the placeholder");
+  eq(pics[0].sourceUrl,"https://example.com/jade","provider photo taps to its page");
+  const bare=P.extractProviderImages(
+    {content:"result [[img:abc12345]] https://cdn.example.com/bare.webp"},
+    "cover");
+  eq(bare.length,1,"bare image URL in provider result text captured");
+  const hit=P.resolveImagePlaceholders(
+    "Here is the cover:\n\n[[img:1cb9a7f40c34]]", pics);
+  eq(hit.text,"Here is the cover:","matched placeholder stripped from the text");
+  eq(hit.photos.length,1,"matched placeholder resolves to its card");
+  eq(hit.photos[0].imageUrl,"https://cdn.example.com/jade.jpg","the cited photo, not another");
+  const unknown=P.resolveImagePlaceholders("Look [[img:deadbeef99]]", pics);
+  ok(!unknown.text.includes("[[img:"),"unknown placeholder never shown raw");
+  eq(unknown.photos.length,2,"unknown id still shows captured photos");
+  const none=P.resolveImagePlaceholders("Look [[image:abc12345]]", []);
+  eq([none.text,none.photos.length],["Look",0],
+     "no captured image: placeholder removed, clean text");
+  eq(P.stripImagePlaceholders("a ![cover](img:abc12345) b"),"a  b",
+     "markdown img: placeholder stripped");
+  eq(P.stripImagePlaceholders("a img:abc12345 b"),"a  b",
+     "bare img: placeholder stripped");
+  ok(!P.renderMarkdown("Here:\n\n[[img:1cb9a7f40c34]]").includes("[[img:"),
+     "old replies render without the raw placeholder");
+  ok(P.wantsPicture("Can u provide me a picture of what jade empire cover looks like"),
+     "the phone-test ask wants a picture");
+  ok(!P.wantsPicture("what is the capital of France"),"plain question wants no photo");
+  eq(P.pictureQueryFrom("Can u provide me a picture of what jade empire cover looks like"),
+     "what jade empire cover","fallback query names the thing");
+}
+
 ok(P.estimateTokens("hello world this is a test of tokens") > 5,"token heuristic alive");
 eq(P.chatTokens([{role:"note",content:"x".repeat(4000)}],""),0,"notes never sent or counted");
 
@@ -4634,6 +4675,102 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
        "photo card caption kept for rendering");
   }
 
+
+  /* 0.99.70 driven: the exact phone journey. Unsloth
+     provider-side search, Gemma-style reply ending in a raw
+     [[img:<id>]] placeholder -- the card must render, the token
+     must not. Then the same ask with no image in the provider
+     results falls back to the user's search service, and with
+     search off nothing is fetched and the token still vanishes. */
+  {
+    const unslothSeed=(searchOn)=>seed({plugins:false,search:searchOn},{
+      connections:[{id:"c1",provider:"unsloth",name:"Ai server",
+        baseUrl:"https://example.ts.net/v1",apiKey:"k",
+        knownModels:["gemma-example"]}],
+      settings:{thinking:"medium",defaultConnId:"c1",
+        defaultModel:"gemma-example",updates:{autoCheck:false},
+        searchService:{kind:"tavily",apiKey:"",url:"",
+          keys:{tavily:"tv-key",brave:"",serper:""}},
+        searchOnByDefaultMigrated:true,
+        searchOffByDefaultMigrated:true}});
+    const ask="Can u provide me a picture of what jade empire cover looks like";
+    /* A: provider event carries the image + id. */
+    let tavilyA=0;
+    const A=makeCtx(unslothSeed(true),req=>{
+      if(req.url.includes("api.tavily.com")){ tavilyA++;
+        return {status:200,chunks:[JSON.stringify({results:[],images:[]})]}; }
+      if(req.url.includes("/props"))
+        return {status:200,chunks:[JSON.stringify(
+          {default_generation_settings:{n_ctx:131072}})]};
+      return {status:200,chunks:[
+        "data: "+JSON.stringify({type:"tool_search",results:[
+          {id:"1cb9a7f40c34",title:"Jade Empire cover",
+           url:"https://example.com/jade",
+           image_url:"https://cdn.example.com/jade.jpg"},
+          {title:"Jade Empire review",url:"https://example.com/review"}]})+"\n",
+        sse("Here is a picture of what the Jade Empire game cover looks like:\n\n[[img:1cb9a7f40c34]]"),
+        "data: [DONE]\n"]};
+    });
+    await A.send(ask);
+    await A.waitFor(()=>/cover looks like/.test(A.last().content||"") &&
+      !A.last().pending,"provider photo reply");
+    ok(!A.last().content.includes("[[img:"),
+       "raw placeholder stripped on the Unsloth route");
+    eq(A.last().photos && A.last().photos.length,1,
+       "provider image became a photo card");
+    eq(A.last().photos[0].imageUrl,"https://cdn.example.com/jade.jpg",
+       "the cited cover is the card");
+    ok(A.app().includes("photocard") &&
+       A.app().includes("cdn.example.com/jade.jpg"),
+       "photo card renders in the chat");
+    eq(tavilyA,0,"captured provider photo spends no search credit");
+    eq(A.last().searchLabel,"Searched with Unsloth",
+       "provider search label kept");
+    /* B: provider sources carry no image -> Tavily fallback. */
+    let tavilyB=0;
+    const B=makeCtx(unslothSeed(true),req=>{
+      if(req.url.includes("api.tavily.com")){ tavilyB++;
+        return {status:200,chunks:[JSON.stringify({results:[],
+          images:[{url:"https://cdn.example.com/fallback.jpg",
+                   description:"Jade Empire cover art"}]})]}; }
+      if(req.url.includes("/props"))
+        return {status:200,chunks:[JSON.stringify(
+          {default_generation_settings:{n_ctx:131072}})]};
+      return {status:200,chunks:[
+        "data: "+JSON.stringify({type:"tool_search",results:[
+          {title:"Jade Empire review",url:"https://example.com/review"}]})+"\n",
+        sse("Here is the cover:\n\n[[img:deadbeef99]]"),
+        "data: [DONE]\n"]};
+    });
+    await B.send(ask);
+    await B.waitFor(()=>/Here is the cover/.test(B.last().content||"") &&
+      !B.last().pending,"fallback photo reply");
+    eq(tavilyB,1,"no provider image: one fallback photo search");
+    eq(B.last().photos && B.last().photos[0].imageUrl,
+       "https://cdn.example.com/fallback.jpg","fallback photo card stored");
+    ok(!B.last().content.includes("[[img:"),
+       "unmatched placeholder stripped with fallback");
+    eq(B.last().searches,1,"fallback counts against the search cap");
+    /* C: search off -> no network, token still stripped. */
+    let tavilyC=0;
+    const C=makeCtx(unslothSeed(false),req=>{
+      if(req.url.includes("api.tavily.com")){ tavilyC++;
+        return {status:200,chunks:[JSON.stringify({results:[],images:[]})]}; }
+      if(req.url.includes("/props"))
+        return {status:200,chunks:[JSON.stringify(
+          {default_generation_settings:{n_ctx:131072}})]};
+      return answer("Here is the cover: [[img:1cb9a7f40c34]]");
+    });
+    await C.send(ask);
+    await C.waitFor(()=>/Here is the cover/.test(C.last().content||"") &&
+      !C.last().pending,"search-off reply");
+    eq(tavilyC,0,"search off spends nothing");
+    ok(!C.last().content.includes("[[img:"),
+       "search off still strips the placeholder");
+    ok(!C.last().photos || !C.last().photos.length,
+       "search off adds no photo");
+  }
+
   /* 0.99.3 driven: the reported follow-up. Raw words searched
      literally and returned anything "coming back in 2027"; now the
      model rewrites with the conversation first, garbage sources
@@ -5550,8 +5687,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="128"/.test(manifest) && /versionName="0\.99\.69"/.test(manifest),
-     "0.99.69, versionCode 128");
+  ok(/versionCode="129"/.test(manifest) && /versionName="0\.99\.70"/.test(manifest),
+     "0.99.70, versionCode 129");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
