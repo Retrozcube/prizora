@@ -1034,7 +1034,7 @@ var KNOWN_CHAT_FIELDS = {id:1,title:1,connId:1,model:1,messages:1,
   compactNotBefore:1,compactFailures:1,lastCompactAttemptTokens:1,
   lastCompactResultTokens:1,searchUnavailableNoted:1};
 var KNOWN_MSG_FIELDS = {id:1,role:1,content:1,reasoning:1,model:1,
-  sources:1,note:1,error:1,interrupted:1,images:1,files:1,stats:1,
+  sources:1,note:1,error:1,interrupted:1,images:1,files:1,stats:1,usage:1,
   searches:1,searchLabel:1,toolActivity:1,actionsUsed:1,
   phoneShared:1,condenseId:1,pending:1,created:1,updated:1};
 var KNOWN_ATTACH_FIELDS = {name:1,kind:1,bytes:1,pages:1,chars:1,
@@ -1676,28 +1676,65 @@ function deltaTextOf(d){
 /* Usage, however the provider counts it (batch 18): OpenAI's
    prompt/completion_tokens, Anthropic's input/output_tokens,
    Gemini's usageMetadata, Ollama's eval counts. One shape out,
-   or null when nothing countable arrived. */
+   or null when nothing countable arrived.
+   Cached/reasoning detail fields are SUBSETS of prompt/completion
+   in the OpenAI shape (0.99.77): adding them on top double-counts.
+   Anthropic is the opposite -- input_tokens excludes cache reads
+   and writes, so those are added once to get the real prompt.
+   Gemini thoughts sit beside candidates, not inside them. */
 function normalizeUsage(j){
   if(!j || typeof j!=="object") return null;
   var u = (j.usage && typeof j.usage==="object") ? j.usage : null;
   var meta = (j.usageMetadata && typeof j.usageMetadata==="object")
     ? j.usageMetadata : null;
-  var prompt = u ? (u.prompt_tokens!=null ? u.prompt_tokens : u.input_tokens)
-                 : meta ? meta.promptTokenCount : j.prompt_eval_count;
-  var done = u ? (u.completion_tokens!=null ? u.completion_tokens
-                  : u.output_tokens)
-               : meta ? (meta.candidatesTokenCount!=null
-                   ? meta.candidatesTokenCount : meta.totalTokenCount)
-               : j.eval_count;
-  prompt = +prompt; done = +done;
+  function num(v){ v=+v; return (isFinite(v) && v>=0) ? Math.round(v) : null; }
+  var prompt, done;
+  if(u){
+    prompt = num(u.prompt_tokens!=null ? u.prompt_tokens : u.input_tokens);
+    if(u.prompt_tokens==null && prompt!==null)
+      prompt += (num(u.cache_read_input_tokens)||0) +
+                (num(u.cache_creation_input_tokens)||0);
+    done = num(u.completion_tokens!=null ? u.completion_tokens
+                 : u.output_tokens);
+  } else if(meta){
+    prompt = num(meta.promptTokenCount);
+    done = num(meta.candidatesTokenCount);
+    if(done!==null) done += num(meta.thoughtsTokenCount)||0;
+    else if(prompt!==null && num(meta.totalTokenCount)!==null)
+      done = Math.max(0, num(meta.totalTokenCount)-prompt);
+  } else {
+    prompt = num(j.prompt_eval_count);
+    done = num(j.eval_count);
+  }
   var out = {};
-  if(isFinite(prompt) && prompt>=0) out.prompt_tokens = Math.round(prompt);
-  if(isFinite(done) && done>=0) out.completion_tokens = Math.round(done);
+  if(prompt!==null) out.prompt_tokens = prompt;
+  if(done!==null) out.completion_tokens = done;
   if(out.prompt_tokens!==undefined || out.completion_tokens!==undefined){
     out.total_tokens = (out.prompt_tokens||0)+(out.completion_tokens||0);
     return out;
   }
   return null;
+}
+/* Meter calibration (0.99.77): the provider's own prompt count for
+   the last reply, beside what Prizora estimated that same prompt
+   at, gives a ratio that anchors the estimate to ground truth.
+   A phone report had the meter reading about double: the estimate
+   carried a 1,500-token allowance for search results that had not
+   happened yet, on top of everything else, which roughly doubles
+   a small search-on chat. The allowance is headroom for
+   auto-compact now, never part of the displayed count, and this
+   ratio keeps any remaining estimator bias honest. Clamped hard:
+   a provider counting search results or tool definitions Prizora
+   cannot see must not inflate the meter without bound, and a
+   nonsense usage figure must not shrink it to nothing. */
+function calibratedContextTokens(estimate, usage){
+  estimate = Math.max(0, Math.round(+estimate||0));
+  if(!usage || typeof usage!=="object") return estimate;
+  var prompt = +usage.prompt, estimated = +usage.estimated;
+  if(!(prompt>0) || !(estimated>0) ||
+     !isFinite(prompt) || !isFinite(estimated)) return estimate;
+  var ratio = Math.min(1.5, Math.max(0.35, prompt/estimated));
+  return Math.round(estimate*ratio);
 }
 /* A native provider shape that arrived where an OpenAI-compatible
    one was asked for (batch 18): Anthropic Messages events and
@@ -3158,6 +3195,20 @@ function migrateDB(d){
           ? m.stats.tokens : null;
         m.stats.exact = !!m.stats.exact;
       } else if(m.stats!==undefined) delete m.stats;
+      /* Provider usage anchor (0.99.77): three plain bounded
+         counts or it is not kept -- an imported backup must not
+         plant a ratio that shrinks or inflates the meter. */
+      if(m.usage && typeof m.usage==="object" &&
+         !Array.isArray(m.usage)){
+        var up=+m.usage.prompt, ue=+m.usage.estimated,
+            uc=+m.usage.completion;
+        if(isFinite(up) && up>0 && up<=10000000 &&
+           isFinite(ue) && ue>0 && ue<=10000000)
+          m.usage = {prompt:Math.round(up), estimated:Math.round(ue),
+            completion:(isFinite(uc) && uc>=0 && uc<=10000000)
+              ? Math.round(uc) : 0};
+        else delete m.usage;
+      } else if(m.usage!==undefined) delete m.usage;
       if(Array.isArray(m.sources)){
         m.sources = m.sources.filter(function(src){
           if(typeof src==="string") return /^https?:\/\//i.test(src);
@@ -3608,13 +3659,15 @@ function messageTokens(m, countImages){
 /* What the NEXT request really carries, not just the transcript
    (0.6.0). The meter used to count messages and the system prompt
    while a plugin chat also sent every tool definition on every round
-   and a search chat got pages of snippets folded in -- confidently
-   wrong in exactly the chats most likely to overflow. Tool
-   definitions are counted as sent; search results cannot be known
-   before the search runs, so a search that will run reserves a
-   realistic allowance (six capped snippets, titles and links, or a
-   provider's own results). Past searches are not re-sent and are not
-   counted. It is still an estimate, and the UI says so. */
+   -- confidently wrong in exactly the chats most likely to overflow.
+   Tool definitions are counted as sent. Search results cannot be
+   known before the search runs; until 0.99.77 a 1,500-token
+   allowance for them was added to the DISPLAYED count, which
+   roughly doubled a small search-on chat (phone report: "giving
+   like double the amount"). The allowance is auto-compact headroom
+   only now (chatContext exposes it separately); the meter shows
+   what the chat actually holds. Past searches are not re-sent and
+   are not counted. It is still an estimate, and the UI says so. */
 var SEARCH_RESERVE_TOKENS = 1500;
 function toolDefinitionTokens(plugins){
   /* Count what buildToolset would actually send (batch 6): the old
@@ -3630,7 +3683,6 @@ function chatTokens(messages, systemText, extra){
   extra = extra||{};
   var t = estimateTokens(systemText||"") +
           (extra.tools ? toolDefinitionTokens(extra.tools) : 0) +
-          (extra.search ? SEARCH_RESERVE_TOKENS : 0) +
           (+extra.tokens||0), list=messages||[], latestUser=-1;
   list.forEach(function(m,i){ if(m && m.role==="user") latestUser=i; });
   list.forEach(function(m,i){
@@ -11844,7 +11896,7 @@ if(typeof module!=="undefined" && module.exports){
     safePhotoUrl:safePhotoUrl,findImageTool:findImageTool,extractProviderImages:extractProviderImages,isImageUrl:isImageUrl,stripImagePlaceholders:stripImagePlaceholders,resolveImagePlaceholders:resolveImagePlaceholders,wantsPicture:wantsPicture,pictureQueryFrom:pictureQueryFrom,photoTerms:photoTerms,photoRelevance:photoRelevance,rankPhotos:rankPhotos,parsePreviewImage:parsePreviewImage,parsePreviewImages:parsePreviewImages,pictureTopicFrom:pictureTopicFrom,wikiApiImageUrl:wikiApiImageUrl,parseWikiApiImage:parseWikiApiImage,PHOTO_MAX_PER_REPLY:PHOTO_MAX_PER_REPLY,
     modelIdOf:modelIdOf,capabilitiesFromModel:capabilitiesFromModel,
     parseModelCapabilities:parseModelCapabilities,
-    normalizeUsage:normalizeUsage,nativeReplyParts:nativeReplyParts,
+    normalizeUsage:normalizeUsage,calibratedContextTokens:calibratedContextTokens,nativeReplyParts:nativeReplyParts,
     wholeReply:wholeReply,modelMaySeePictures:modelMaySeePictures,
     isFilteredFinish:isFilteredFinish,
     shouldAutoCompact:shouldAutoCompact,memoryBlock:memoryBlock,buildSystemPrompt:buildSystemPrompt,nowText:nowText,defangPrizoraMarker:defangPrizoraMarker,
@@ -12035,7 +12087,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.76";
+var VERSION = "0.99.77";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
@@ -12649,12 +12701,40 @@ function contextLimitFor(c){
 function chatContext(c){
   var lim = contextLimitFor(c);
   var tools = c.plugins===true ? pluginsForChat(c) : [];
-  return {tokens: chatTokens(c.messages,
-            buildSystemPrompt({memories:DB.memories, assistant:chatAssistant(c),
-                               extra:tools.length ? PLUGIN_SYSTEM_NOTE : ""}),
-            {tools:tools, search:!!c.search}),
+  /* Count the system prompt the next request really carries
+     (0.99.77): the search orders ride in it when search is on,
+     and a service route also sends the built-in search/photo
+     tool definitions. The old meter skipped both and added a
+     flat future-search allowance instead -- too high by about
+     double on a small chat, too low in other shapes. */
+  var conn = connById(c.connId);
+  var route = c.search && conn ? routeSearch({
+        mode:DB.settings.searchMode,
+        provider:detectProvider(conn,c.model),
+        service:DB.settings.searchService}) : {kind:"none"};
+  var searchKind = route.kind==="service" ? "service-tool" : route.kind;
+  var builtinTools = route.kind==="service"
+    ? estimateTokens(JSON.stringify([webSearchTool(), findImageTool()]))
+    : 0;
+  var estimate = chatTokens(c.messages,
+        buildSystemPrompt({memories:DB.memories, assistant:chatAssistant(c),
+                           extra:[webVerifyInstruction(searchKind),
+                                  tools.length ? PLUGIN_SYSTEM_NOTE : ""]
+                                 .filter(Boolean).join("\n\n")}),
+        {tools:tools, tokens:builtinTools});
+  /* Anchor to the provider's own count when the last reply
+     reported one for this model (0.99.77). */
+  var usage = null;
+  for(var i=c.messages.length-1;i>=0;i--){
+    var m = c.messages[i];
+    if(m && m.role==="assistant" && m.usage &&
+       (!m.model || !c.model || m.model===c.model)){ usage = m.usage; break; }
+  }
+  return {tokens: calibratedContextTokens(estimate, usage),
+          estimate: estimate,
+          calibrated: !!(usage && +usage.prompt>0 && +usage.estimated>0),
           limit: lim.limit, source: lim.source,
-          toolTokens:toolDefinitionTokens(tools),
+          toolTokens:toolDefinitionTokens(tools)+builtinTools,
           searchReserve:c.search ? SEARCH_RESERVE_TOKENS : 0};
 }
 
@@ -14092,7 +14172,7 @@ async function generate(c, opts){
     {role:"assistant", content:"", reasoning:"", model:c.model, sources:[], pending:true};
   if(continuing){
     msg.pending = true; delete msg.error; delete msg.interrupted;
-    delete msg.truncated; delete msg.stats;
+    delete msg.truncated; delete msg.stats; delete msg.usage;
   } else c.messages.push(msg);
   save();   /* guarded: a replacement still writes the old chat */
   /* Continuing just finishes the text: no fresh search, no plugins. */
@@ -14424,6 +14504,26 @@ async function generate(c, opts){
     }
     Object.assign(body, optional);
     if(o.tools){ body.tools=o.tools.tools; body.tool_choice="auto"; }
+    /* What Prizora estimates this exact prompt at (0.99.77), kept
+       beside the provider's reported prompt count so the context
+       meter can anchor to ground truth instead of drifting.
+       Text parts only; a photo part counts the usual allowance. */
+    var estimatedPrompt = 0;
+    body.messages.forEach(function(m){
+      estimatedPrompt += 4;
+      if(typeof m.content==="string")
+        estimatedPrompt += estimateTokens(m.content);
+      else if(Array.isArray(m.content)) m.content.forEach(function(p){
+        estimatedPrompt += p && p.type==="image_url" ? 1000
+          : estimateTokens((p && p.text)||"");
+      });
+      if(m.tool_calls) estimatedPrompt +=
+        estimateTokens(JSON.stringify(m.tool_calls));
+      if(m.reasoning_content) estimatedPrompt +=
+        estimateTokens(m.reasoning_content);
+    });
+    if(body.tools) estimatedPrompt +=
+      estimateTokens(JSON.stringify(body.tools));
     var headers = authHeaders(conn,
       (withOptional && route.kind==="unsloth" && !o.noProviderSearch && !o.level)
         ? {"X-Unsloth-Events":"1"} : null);
@@ -14558,6 +14658,7 @@ async function generate(c, opts){
                 (!!r.cancelled||stopRequested),
               sawDelta:sawDelta, sawTool:sawTool, sawSearch:sawSearch,
               finishReason:finishReason, sseError:sseError, firstAt:firstAt, usage:usage,
+              estimatedPrompt:estimatedPrompt,
               timings:timings, hadOptional:Object.keys(optional).some(k=>["enable_tools","enabled_tools","permission_mode","plugins"].indexOf(k)<0),
               hadKeep:hadKeep,
               toolCalls:o.tools ? finalizedToolCalls(callState) : [],
@@ -15151,6 +15252,14 @@ async function generate(c, opts){
         firstAt:r.firstAt, endAt:monoNow(), usage:r.usage, timings:r.timings});
       if(stats) msg.stats = stats;
     }
+    /* Provider-reported prompt size beside our estimate of that
+       same prompt (0.99.77): the meter's ground-truth anchor.
+       Only a successful reply's final round counts. */
+    if(r.usage && +r.usage.prompt_tokens>0 && +r.estimatedPrompt>0 &&
+       !r.cancelled && !msg.error)
+      msg.usage = {prompt:Math.round(+r.usage.prompt_tokens),
+                   completion:Math.round(+r.usage.completion_tokens||0),
+                   estimated:Math.round(+r.estimatedPrompt)};
     save();
     /* The reply proves this model is the loaded one now, so a
        /props answer can be trusted for it (0.99.69). */
@@ -15879,13 +15988,21 @@ async function maybeAutoCompact(c, o){
   if(!plan) return false;
   var real = realMessages(c);
   var ctx = chatContext(c);
+  /* The search allowance is headroom here only (0.99.77): the
+     meter shows the chat's real size, auto-compact still leaves
+     room for results a search is about to fold in. Guards are
+     stored in displayed tokens, so they get the same allowance
+     added before comparing. */
   if(!shouldAutoCompact({enabled:DB.settings.autoCompact, limit:ctx.limit,
-        pct:DB.settings.autoCompactPct, tokens:ctx.tokens,
+        pct:DB.settings.autoCompactPct,
+        tokens:ctx.tokens+ctx.searchReserve,
         messageCount:real.length, olderCount:plan.olderCount,
         olderTokens:chatTokens(plan.older, "", {images:false}),
         cutOff:isCutOffReply(real[real.length-1]),
-        lastAttemptTokens:c.lastCompactAttemptTokens,
-        lastResultTokens:c.lastCompactResultTokens,
+        lastAttemptTokens:c.lastCompactAttemptTokens==null ? null
+          : c.lastCompactAttemptTokens+ctx.searchReserve,
+        lastResultTokens:c.lastCompactResultTokens==null ? null
+          : c.lastCompactResultTokens+ctx.searchReserve,
         notBefore:c.compactNotBefore, now:Date.now()})) return false;
   return condenseChat(c, {auto:true, beforeSend:!!o.beforeSend});
 }
@@ -18789,11 +18906,12 @@ function renderSettingsSection(id){
         esc(s.contextLimits[key]||"")+'">'+
       '<p class="hint">For a local model, use the context size your server was started with.</p>'+
       setDetails("That is often smaller than the model's maximum — Prizora prefers the server's actual figure over the model's headline one when both are reported. "+
-      "The count is an estimate, not the model's own tokenizer: messages, system prompt, memory and assistant instructions, plugin tool definitions"+
+      "The count is an estimate, not the model's own tokenizer: messages, system prompt, memory and assistant instructions, and tool definitions"+
       (ctx.toolTokens ? " (about "+fmtTokens(ctx.toolTokens)+" tokens here)" : "")+
-      ", and an allowance for search results when search is on"+
-      (ctx.searchReserve ? " (about "+fmtTokens(ctx.searchReserve)+" tokens)" : "")+
-      ". A reply also needs room to be written, which no meter can know in advance.")+
+      (ctx.calibrated
+        ? ", anchored to the prompt size your provider reported for the last reply"
+        : "")+
+      ". Search results and the reply itself need room on top, which no meter can know in advance; auto-compact leaves headroom for them without inflating this count.")+
       '<div class="btnrow" style="margin-top:16px">'+
       '<button class="btn" data-act="ctx-clear">Use provider\'s</button>'+
       '<button class="btn primary" data-act="ctx-save">Save limit</button></div>');

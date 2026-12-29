@@ -1,5 +1,22 @@
 # Prizora changelog
 
+## 0.99.77 (versionCode 136)
+Context meter honesty. Phone report: the meter read about
+double. It was adding a 1,500-token allowance for search
+results that had not happened yet on top of the real count,
+which roughly doubles a small search-on chat, while skipping
+the search orders and built-in search/photo tool definitions
+the next request really carries. The allowance is auto-compact
+headroom only now; the meter shows what the chat holds, search
+orders and tool definitions included. Each reply also stores
+the provider's reported prompt size beside Prizora's estimate
+of that same prompt, and the meter anchors to that ratio
+(clamped, so unseen provider extras cannot inflate it and a
+nonsense figure cannot shrink it). Cached and reasoning detail
+counts are no longer added on top of totals that already
+include them; cache reads/writes are added once where the
+provider excludes them. 3,701 checks.
+
 ## 0.99.76 (versionCode 135)
 Make APK: an HTML app or game in a reply can become a real
 installable .apk, packaged entirely on the phone. A Make APK

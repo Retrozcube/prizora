@@ -5287,8 +5287,8 @@ console.log("0.6.0 pure: context honesty, overflow, markdown, silence, redaction
   ok(P.toolDefinitionTokens(plugs)>50 && P.toolDefinitionTokens(plugs)<500,
      "enabled tool definitions counted, disabled ones not");
   eq(P.chatTokens([{role:"user",content:"hello"}],"system",{tools:plugs,search:true}),
-     base+P.toolDefinitionTokens(plugs)+P.SEARCH_RESERVE_TOKENS,
-     "the meter counts tools and reserves room for search results");
+     base+P.toolDefinitionTokens(plugs),
+     "0.99.77 meter counts tools, not a future search allowance");
   for(const [st,tx,who] of [
     [400,'{"error":{"code":"context_length_exceeded"}}',"OpenAI"],
     [400,"prompt is too long: 210000 tokens > 200000 maximum","Anthropic"],
@@ -5958,8 +5958,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="135"/.test(manifest) && /versionName="0\.99\.76"/.test(manifest),
-     "0.99.76, versionCode 135");
+  ok(/versionCode="136"/.test(manifest) && /versionName="0\.99\.77"/.test(manifest),
+     "0.99.77, versionCode 136");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -14437,6 +14437,129 @@ console.log("make apk (0.99.76)");
      && /setAllowUniversalAccessFromFileURLs\(internet\)/.test(shell76),
      "0.99.76 made app has no bridge and internet gates file access");
 }
+  /* Context meter double-count (0.99.77): a search-on chat read
+     about double because a 1,500-token future-search allowance
+     sat on top of the real count. The allowance is auto-compact
+     headroom only now, the real search orders are counted, and
+     the provider's reported prompt size anchors the estimate. */
+  console.log("0.99.77 context meter honesty");
+  {
+    const msgs77=[{role:"user",content:"What is the cover art like?"},
+      {role:"assistant",content:"It shows the hero in front of a palace."}];
+    const sys77=P.buildSystemPrompt({memories:[],assistant:null,extra:""});
+    const plain77=P.chatTokens(msgs77,sys77,{});
+    eq(P.chatTokens(msgs77,sys77,{search:true}),plain77,
+       "0.99.77 search-on adds no future-search allowance to the count");
+    ok(plain77<1200,"0.99.77 small chat estimate stays small ("+plain77+")");
+    eq(P.calibratedContextTokens(2800,{prompt:1400,estimated:2800}),1400,
+       "0.99.77 provider prompt half the estimate halves the meter");
+    eq(P.calibratedContextTokens(1000,{prompt:1000,estimated:1000}),1000,
+       "0.99.77 matching provider count leaves the meter alone");
+    eq(P.calibratedContextTokens(1000,{prompt:9000,estimated:1000}),1500,
+       "0.99.77 provider counting unseen extras cannot inflate past 1.5x");
+    eq(P.calibratedContextTokens(1000,{prompt:10,estimated:1000}),350,
+       "0.99.77 nonsense usage cannot shrink the meter to nothing");
+    eq(P.calibratedContextTokens(1000,null),1000,
+       "0.99.77 no usage reported keeps the plain estimate");
+    eq(P.normalizeUsage({usage:{prompt_tokens:1000,completion_tokens:50,
+        prompt_tokens_details:{cached_tokens:800},
+        completion_tokens_details:{reasoning_tokens:30}}}),
+       {prompt_tokens:1000,completion_tokens:50,total_tokens:1050},
+       "0.99.77 cached/reasoning subsets are not added twice");
+    eq(P.normalizeUsage({usage:{input_tokens:200,
+        cache_read_input_tokens:800,cache_creation_input_tokens:100,
+        output_tokens:50}}),
+       {prompt_tokens:1100,completion_tokens:50,total_tokens:1150},
+       "0.99.77 cache reads/writes added once to the real prompt");
+    eq(P.normalizeUsage({usageMetadata:{promptTokenCount:1000,
+        candidatesTokenCount:40,thoughtsTokenCount:60,
+        cachedContentTokenCount:500,totalTokenCount:1100}}),
+       {prompt_tokens:1000,completion_tokens:100,total_tokens:1100},
+       "0.99.77 thoughts count once, cached prompt not re-added");
+    eq(P.normalizeUsage({prompt_eval_count:900,eval_count:40}),
+       {prompt_tokens:900,completion_tokens:40,total_tokens:940},
+       "0.99.77 Ollama eval counts still normalize");
+    const mig77=P.migrateDB({connections:[{id:"c1",provider:"custom",
+        name:"S",baseUrl:"https://example.ts.net/v1",apiKey:"k"}],
+      chats:[{id:"chat1",title:"T",connId:"c1",model:"m",
+        messages:[{role:"assistant",content:"hi",
+          usage:{prompt:700,estimated:1400,completion:20}},
+          {role:"assistant",content:"bad",
+           usage:{prompt:-5,estimated:"x"}}],
+        created:1,updated:2}],
+      activeChatId:"chat1",skippedSetup:true,settings:{}});
+    eq(mig77.chats[0].messages[0].usage,
+       {prompt:700,estimated:1400,completion:20},
+       "0.99.77 usage anchor survives migration");
+    eq(mig77.chats[0].messages[1].usage,undefined,
+       "0.99.77 planted nonsense usage is dropped");
+  }
+  {
+    /* Driven: search-on chat, provider said the last prompt was
+       700 where the estimate said 1400 -- the meter must read
+       about half the old figure, nowhere near the old ~2.8k. */
+    ["app","overlay","toast","updatebar","undobar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const seed77={
+      connections:[{id:"c1",provider:"unsloth",name:"My server",
+        baseUrl:"https://example.ts.net/v1",apiKey:"k1",
+        knownModels:["m-example"]}],
+      chats:[{id:"chat1",title:"Chat",connId:"c1",model:"m-example",
+        messages:[{role:"user",content:"What is the cover art like?"},
+          {role:"assistant",model:"m-example",
+           content:"It shows the hero in front of a palace.",
+           usage:{prompt:700,estimated:1400,completion:20}}],
+        thinking:null,search:true,created:1,updated:2}],
+      memories:[],assistants:[],plugins:[],activeChatId:"chat1",
+      skippedSetup:true,
+      settings:{thinking:"medium",defaultConnId:"c1",
+        defaultModel:"m-example",webSearch:true,
+        searchOnByDefaultMigrated:true,searchOffByDefaultMigrated:true,
+        modelContexts:{"c1|m-example":131072},
+        updates:{autoCheck:false}}};
+    const store77=new Map([["prizora.v1",JSON.stringify(seed77)]]);
+    let ctx77=null;
+    const native77={
+      request(id,method,url,headersJson,body,stream){
+        setTimeout(()=>{ ctx77.window.__prizoraEvent(id,"status",
+            b64(JSON.stringify({status:200,headers:{}})));
+          ctx77.window.__prizoraEvent(id,"data",
+            b64(JSON.stringify({default_generation_settings:
+              {n_ctx:131072}})));
+          ctx77.window.__prizoraEvent(id,"end",b64("")); },5);
+      },
+      cancel(){}, appVersion:()=>"0.99.77", copyText:()=>true,
+      hasPermission:()=>true, keepAwake:()=>{}, notify:()=>{},
+      setSecureWindow:()=>true,
+      phoneStatus:()=>JSON.stringify({calendar:false,contacts:false,
+        location:false,photos:false,notifications:false,sms:false,
+        calllog:false,usage:false,accessibility:false})
+    };
+    ctx77=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,
+      TextDecoder,TextEncoder,URL,crypto:globalThis.crypto,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store77.has(k)?store77.get(k):null,
+        setItem:(k,v)=>store77.set(k,String(v)),
+        removeItem:k=>store77.delete(k)},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx77.window=ctx77; ctx77.window.PrizoraNative=native77;
+    ctx77.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx77,{filename:"index.html"});
+    await sleep(60);
+    const meter77=((registry.get("meterwrap")||{innerHTML:""}).innerHTML
+      || (registry.get("app")||{innerHTML:""}).innerHTML);
+    const shown77=meter77.match(/~([\d.]+)k? \/ 131k/);
+    ok(!!shown77,"0.99.77 driven meter renders ("+meter77.slice(0,120)+")");
+    if(shown77){
+      const val77=parseFloat(shown77[1])*(meter77.includes("k /")?1000:1);
+      ok(val77>=400 && val77<=1100,
+         "0.99.77 driven search-on meter reads about half, not double ("+val77+")");
+    }
+  }
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);
 })().catch(e=>{ console.error("\nFAILED:", e); process.exit(1); });
