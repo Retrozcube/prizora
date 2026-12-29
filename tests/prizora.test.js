@@ -2196,8 +2196,8 @@ console.log("code preview tabs");
   ok(docs[0].includes("https://cdn.example.com/lib.js"),"public CDNs are left alone");
   eq(docs[3],null,"python in the same reply gets no tab");
   const rendered=P.renderMarkdown(reply);
-  eq((rendered.match(/Preview<\/button>/g)||[]).length,3,
-     "three obvious Preview tabs, none for python");
+  eq((rendered.match(/Preview<\/button>/g)||[]).length,6,
+     "three obvious Preview tabs top and bottom (0.99.78), none for python");
   ok(rendered.includes('class="codetabs"') && rendered.includes(">Code</button>"),
      "Code | Preview tabs, not a small text button");
   ok(rendered.includes("data-copy=") && rendered.includes("data-code-save="),
@@ -5958,8 +5958,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="136"/.test(manifest) && /versionName="0\.99\.77"/.test(manifest),
-     "0.99.77, versionCode 136");
+  ok(/versionCode="137"/.test(manifest) && /versionName="0\.99\.78"/.test(manifest),
+     "0.99.78, versionCode 137");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -14559,6 +14559,121 @@ console.log("make apk (0.99.76)");
       ok(val77>=400 && val77<=1100,
          "0.99.77 driven search-on meter reads about half, not double ("+val77+")");
     }
+  }
+  /* Preview at the bottom too (0.99.78): a long generation ends
+     far from its top bar; scrolling all the way back up just to
+     preview was the complaint. Bottom bar mirrors Preview (and
+     Make APK for HTML apps) with the same handlers. */
+  console.log("0.99.78 preview at the bottom");
+  {
+    const long78="<!DOCTYPE html><html><head><title>Long Game</title></head><body>"+
+      Array.from({length:120},(_,i)=>"<p>line "+i+"</p>").join("\n")+
+      "</body></html>";
+    const wrap78=P.codeWrapHtml("html",long78);
+    eq((wrap78.match(/data-code-preview=/g)||[]).length,2,
+       "0.99.78 html block has top and bottom Preview");
+    eq((wrap78.match(/data-code-apk=/g)||[]).length,2,
+       "0.99.78 html block has top and bottom Make APK");
+    ok(wrap78.indexOf("previewbottom")>wrap78.indexOf("</pre>")
+       && wrap78.indexOf("apkbottom")>wrap78.indexOf("</pre>")
+       && wrap78.indexOf("codebar-bottom")>wrap78.indexOf("line 119"),
+       "0.99.78 bottom bar sits after the code, at the end");
+    const refs78=[...wrap78.matchAll(/data-code-preview="(pz:[^"]+)"/g)]
+      .map(m=>m[1]);
+    ok(refs78.length===2 && refs78[0]===refs78[1],
+       "0.99.78 both Preview buttons carry the same ref");
+    for(const [lang,code] of [["css","body{color:red}"],
+        ["js","console.log(1)"],["svg","<svg><circle r='4'/></svg>"],
+        ["md","# Hi"]]){
+      const w=P.codeWrapHtml(lang,code);
+      ok((w.match(/data-code-preview=/g)||[]).length===2
+         && /previewbottom/.test(w) && !/data-code-apk=/.test(w),
+         "0.99.78 "+lang+" gets bottom Preview, no Make APK");
+    }
+    ok(!/codebar-bottom|data-code-preview=/.test(
+         P.codeWrapHtml("python","print(1)")),
+       "0.99.78 non-previewable code gets no bottom bar");
+    ok(!/codebar-bottom/.test(P.codeWrapHtml("html",long78,{plain:true})),
+       "0.99.78 plain rendering gets no bottom bar");
+    const streaming78=P.renderMarkdown("```html\n"+long78);
+    ok(!/data-code-preview=|data-code-apk=/.test(streaming78),
+       "0.99.78 still-streaming fence gets no Preview or Make APK yet");
+    const done78=P.renderMarkdown("```html\n"+long78+"\n```");
+    eq((done78.match(/data-code-preview=/g)||[]).length,2,
+       "0.99.78 closed long fence gains both Preview buttons");
+
+    /* Driven, reopened chat: long code reply already in the chat,
+       tap the BOTTOM Preview first, then the top one; both open
+       the same preview through the native screen. */
+    ["app","overlay","toast","updatebar","undobar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const seed78={
+      connections:[{id:"c1",provider:"custom",name:"My server",
+        baseUrl:"https://example.ts.net/v1",apiKey:"k1",
+        knownModels:["m-example"]}],
+      chats:[{id:"chat1",title:"Game",connId:"c1",model:"m-example",
+        messages:[{role:"user",content:"Make me a long game"},
+          {role:"assistant",model:"m-example",
+           content:"Here it is:\n\n```html\n"+long78+"\n```"}],
+        thinking:null,search:false,created:1,updated:2}],
+      memories:[],assistants:[],plugins:[],activeChatId:"chat1",
+      skippedSetup:true,
+      settings:{thinking:"medium",defaultConnId:"c1",
+        defaultModel:"m-example",searchOnByDefaultMigrated:true,
+        searchOffByDefaultMigrated:true,updates:{autoCheck:false}}};
+    const store78=new Map([["prizora.v1",JSON.stringify(seed78)]]);
+    const previewed78=[];
+    let ctx78=null;
+    const native78={
+      request(id){ setTimeout(()=>{
+        ctx78.window.__prizoraEvent(id,"status",
+          b64(JSON.stringify({status:200,headers:{}})));
+        ctx78.window.__prizoraEvent(id,"end",b64("")); },5); },
+      cancel(){}, appVersion:()=>"0.99.78", copyText:()=>true,
+      hasPermission:()=>true, keepAwake:()=>{}, notify:()=>{},
+      setSecureWindow:()=>true,
+      previewHtml:(doc,source)=>{ previewed78.push({doc,source});
+        return true; }
+    };
+    ctx78=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,
+      TextDecoder,TextEncoder,URL,crypto:globalThis.crypto,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store78.has(k)?store78.get(k):null,
+        setItem:(k,v)=>store78.set(k,String(v)),
+        removeItem:k=>store78.delete(k)},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx78.window=ctx78; ctx78.window.PrizoraNative=native78;
+    ctx78.window.matchMedia=()=>({matches:false});
+    vm.runInContext(script,ctx78,{filename:"index.html"});
+    await sleep(30);
+    const app78=registry.get("app").innerHTML;
+    const bottomRef78=(app78.match(
+      /previewbottom" data-code-preview="(pz:[^"]+)"/)||[])[1];
+    const topRef78=(app78.match(
+      /previewtab" data-code-preview="(pz:[^"]+)"/)||[])[1];
+    ok(!!bottomRef78 && bottomRef78===topRef78,
+       "0.99.78 driven reopened chat: top and bottom Preview present");
+    ok(app78.indexOf("previewbottom")>app78.indexOf("line 119"),
+       "0.99.78 driven: bottom Preview is after the long code");
+    const tapPreview78=ref=>{
+      const e=new El("button");
+      e.attrs={"data-code-preview":ref,"data-code-source":ref};
+      clickHandler({target:{closest:sel=>
+        sel==="[data-code-preview]" ? e : null},stopPropagation(){}});
+    };
+    tapPreview78(bottomRef78);
+    ok(previewed78.length===1
+       && previewed78[0].doc.includes("Long Game")
+       && previewed78[0].source.includes("line 119"),
+       "0.99.78 driven: bottom Preview opens the preview");
+    tapPreview78(topRef78);
+    ok(previewed78.length===2
+       && previewed78[1].doc===previewed78[0].doc,
+       "0.99.78 driven: top Preview still opens the same preview");
   }
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);

@@ -1,5 +1,14 @@
 # Prizora changelog
 
+## 0.99.78 (versionCode 137)
+Preview at the bottom too. A long code generation ends far
+from the Preview tab at its top, so previewable code blocks
+now carry the same Preview button in a bar at the bottom of
+the block as well -- and Make APK beside it for HTML apps,
+same scroll pain, same fix. Identical handlers and behaviour;
+plain code and still-streaming blocks get neither. 3,717
+checks.
+
 ## 0.99.77 (versionCode 136)
 Context meter honesty. Phone report: the meter read about
 double. It was adding a 1,500-token allowance for search

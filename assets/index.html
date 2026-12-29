@@ -724,6 +724,7 @@ input[type=range]{width:100%;accent-color:var(--violet);height:44px}
 .codetab.previewtab{color:#d8cfff;background:rgba(124,92,255,.16)}
 .codetab.previewtab:active{background:#6d4cf5;color:#fff}
 .codebar{gap:8px;flex-wrap:wrap}
+.codebar-bottom{border-top:1px solid var(--line);justify-content:flex-start}
 .codebar .clang{color:var(--faint)}
 .codebar .copycode{min-height:44px;font-size:13px}
 select.field{appearance:none;-webkit-appearance:none}
@@ -8511,13 +8512,27 @@ function codeWrapHtml(lang, code, opts){
       '" data-code-source="'+ref+'">&#9654; Preview</button></span>'+
       '<span class="clang">'+escapeHtml(l)+'</span>'
     : '<span class="clang">'+escapeHtml(l)+'</span>';
+  /* Bottom bar too (0.99.78): a long generation ends far from its
+     top bar, and scrolling all the way back up just to preview was
+     the complaint. Same buttons, same delegated handlers, same ref
+     -- only where a top Preview/Make APK exists, so plain code and
+     still-streaming (unclosed) blocks get neither bar's buttons. */
+  var bottom = (doc || apkDoc)
+    ? '<div class="codebar codebar-bottom">'+
+      (doc ? '<span class="codetabs"><button class="codetab previewtab previewbottom"'+
+        ' data-code-preview="'+ref+'" data-code-source="'+ref+
+        '">&#9654; Preview</button></span>' : "")+
+      (apkDoc ? '<button class="copycode apkbtn apkbottom" data-code-apk="'+ref+
+        '" style="margin-left:auto">Make APK</button>' : "")+
+      "</div>"
+    : "";
   return '<div class="codewrap"><div class="codebar">'+left+
     '<span class="cacts" style="margin-left:auto">'+
     (apkDoc ? '<button class="copycode apkbtn" data-code-apk="'+ref+
       '">Make APK</button>' : "")+
     '<button class="copycode" data-code-save="'+ref+'" data-lang="'+escapeHtml(l)+'">Save</button>'+
     '<button class="copycode" data-copy="'+ref+'">Copy</button></span></div>'+
-    '<pre><code>'+escapeHtml(shown)+"</code></pre></div>";
+    '<pre><code>'+escapeHtml(shown)+"</code></pre>"+bottom+"</div>";
 }
 /* Errors report themselves through console.error, which the sealed
    native screen hears in onConsoleMessage. No bridge is involved in
@@ -12087,7 +12102,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.77";
+var VERSION = "0.99.78";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
