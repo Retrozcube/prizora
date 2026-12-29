@@ -1,5 +1,21 @@
 # Prizora changelog
 
+## 0.99.73 (versionCode 132)
+Smooth reveal, metered. Phone report: 0.99.72 still looked
+like fast streaming, because its pace chased the backlog and
+a local model sends far faster than anyone reads. Now the
+buffered reply is revealed word by word at a steady readable
+pace (about 18 words a second, a small chunk every tick with
+a short fade on the new words and a blinking cursor), however
+fast the model sends it, with smooth autoscroll that pauses
+when you scroll up. Only gentle catch-up -- a backlog past
+about 600 words, or a reply finished several seconds ago --
+so nobody waits minutes, and the reveal keeps its pace after
+the model finishes instead of dumping the tail, then sources,
+photo cards and code land exact and whole. Streaming is
+unchanged; reduced-motion phones still get plain streaming.
+3,608 checks.
+
 ## 0.99.72 (versionCode 131)
 Web-search default and reply style, both the user's choice.
 Settings -> Web search now says plainly what its switch always
@@ -11,7 +27,7 @@ still governs its chats. The shipped default stays off; a
 phone that already had the switch on keeps on. New Settings ->
 Reply style (Chat group): Streaming, exactly as before, or
 Smooth reveal -- the reply is buffered and revealed slowly at
-a steady word-by-word pace like ChatGPT, speeding up when the
+a steady word-by-word pace, speeding up when the
 model gets far ahead so it never lags far behind, and the
 finished reply (sources, photo cards, code) lands exact and
 whole. Thinking text is unchanged; reduced-motion phones

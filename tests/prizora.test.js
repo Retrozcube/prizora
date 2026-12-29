@@ -1637,7 +1637,10 @@ console.log("0.2.5 scrolling: pinned state, in-place send/finish, no smooth flig
   ok(html.includes("showSentMessage(c);                     /* one in-place update"), "send appends in place, not two rebuilds");
   ok(html.includes("appendMessageInPlace(c, c.messages.length-1)"), "pending reply appended in place");
   ok(html.includes("patchMessageInPlace(c, c.messages.indexOf(msg))"), "finished reply patched in place, no snap");
-  ok(html.includes("if(st.pinned && !st.touching) scrollToBottom()"), "stream follows only while pinned and untouched");
+  ok(html.includes("if(st.pinned && !st.touching){") &&
+     html.includes("smoothScrollToBottom()") &&
+     html.includes("else scrollToBottom()"),
+     "stream follows only while pinned and untouched, smooth reveal eases");
   ok(!html.includes("scrollHeight-sc.scrollTop-sc.clientHeight < 220"), "no mid-animation near-bottom measurement left");
   ok(!html.includes("stream||busyTask ? \"\" : '<div class=\"actions\""), "action rows never stripped while streaming");
   ok(html.includes("setActionsBusy(true)"), "busy disables unsafe actions without height change");
@@ -5799,8 +5802,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="131"/.test(manifest) && /versionName="0\.99\.72"/.test(manifest),
-     "0.99.72, versionCode 131");
+  ok(/versionCode="132"/.test(manifest) && /versionName="0\.99\.73"/.test(manifest),
+     "0.99.73, versionCode 132");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -10667,15 +10670,22 @@ console.log("batch 14 settings/chat/composer/drawer, restart-simulated");
     chunks:[sse(longReply),"data: [DONE]\n"]}),optsR);
   await sleep(60);
   await R.send("Tell me the long story");
-  await sleep(700);
+  await sleep(500);
   click({"data-act":"settings"}); click({"data-act":"back-chat"});
   const liveHtml=R.app();
-  ok(/Alpha opening/.test(liveHtml) && !/Omega tail marker/.test(liveHtml),
-     "0.99.72 driven: smooth reveal buffers a burst, tail not yet shown");
-  optsR.release(); await sleep(160);
+  ok(/Alpha opening/.test(liveHtml) && !/Omega tail marker/.test(liveHtml) &&
+     !/Middle detail follows in a steady stream of plain words\. Middle/.test(liveHtml),
+     "0.99.73 driven: fast burst reveals only a fraction after 500ms");
+  ok(/revealfresh/.test(liveHtml) && /class="cursor"/.test(liveHtml),
+     "0.99.73 driven: fresh words fade with a blinking cursor");
+  optsR.release(); await sleep(500);
+  ok(!/Omega tail marker/.test(R.app()),
+     "0.99.73 driven: model finishing does not dump the buffered tail");
+  for(let i=0;i<80 && !/Omega tail marker/.test(R.app());i++)
+    await sleep(100);
   ok(/Omega tail marker/.test(R.app()) &&
      R.last().content===longReply,
-     "0.99.72 driven: finished smooth reply is exact and whole");
+     "0.99.73 driven: finished smooth reply lands exact and whole");
 
   /* Chat ops: continue, regenerate, edit, copy/share/export,
      condense + archive undo, offline honesty. */
@@ -13023,12 +13033,24 @@ console.log("batch18 pure: native shapes, capability, error dialects");
      [120, 120, 220, 330, 600, 120, 120],
      "batch26: paint cadence grows with the live reply, capped");
   ok(P.revealAdvance(0,1000,100) > 0 &&
-     P.revealAdvance(0,1000,100) < 200 &&
-     P.revealAdvance(900,1000,100) > 910 &&
+     P.revealAdvance(900,1000,100) > 900 &&
      P.revealAdvance(999,1000,100) === 1000 &&
      P.revealAdvance(1000,1000,100) === 1000 &&
      P.revealAdvance(0,0,100) === 0,
-     "0.99.72: smooth reveal advances steadily, faster with backlog, never past the end");
+     "0.99.72: smooth reveal advances steadily, never past the end");
+  /* 0.99.73 metered pace: a fast burst does not speed the
+     reveal up -- half a second shows about nine words however
+     much is buffered -- and catch-up stays gentle and bounded. */
+  eq([P.revealAdvance(0,1000,500), P.revealAdvance(0,100000,500),
+      P.revealAdvance(0,100000,1000),
+      P.revealAdvance(0,1000,1000,{finishedForMs:1000}),
+      P.revealAdvance(0,1000,1000,{finishedForMs:20000})],
+     [55, 130, 260, 110, 500],
+     "0.99.73: smooth reveal pace is capped regardless of burst, catch-up bounded");
+  ok(/revealfresh/.test(P.fadeLastWords("<p>one two three four</p>")) &&
+     P.fadeLastWords("<p>one two three four</p>").indexOf("one")>=0 &&
+     !/revealfresh/.test(P.fadeLastWords("<pre><code>one two</code></pre>")),
+     "0.99.73: newly revealed words fade, code never wrapped");
   eq(P.revealSlice("hello brave new world", 8), "hello ",
      "0.99.72: smooth reveal shows whole words, not half a word");
   eq(P.revealSlice("look [[img:abc123]] here", 12), "look ",
