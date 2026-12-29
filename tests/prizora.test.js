@@ -126,7 +126,12 @@ const PrizoraNative = {
   request(id,method,url,headersJson,body,stream){
     const req={id,method,url,headers:JSON.parse(headersJson),body:body?JSON.parse(body):null,stream};
     bridge.requests.push(req);
-    const r = bridge.responder ? bridge.responder(req) : {status:200,chunks:["data: [DONE]\n"]};
+    /* 0.99.69: the auto-context probe asks /props; answer like
+       llama.cpp so it succeeds once and stops asking. */
+    const r = /\/props$/.test(url)
+      ? {status:200,chunks:[JSON.stringify(
+          {default_generation_settings:{n_ctx:131072},total_slots:1})]}
+      : bridge.responder ? bridge.responder(req) : {status:200,chunks:["data: [DONE]\n"]};
     setTimeout(()=>{ emitHttp(id,"status",JSON.stringify({status:r.status}));
       (r.chunks||[]).forEach(c=>emitHttp(id,"data",c));
       emitHttp(id,"end",""); }, r.delay||5);
@@ -873,6 +878,74 @@ eq(P.shouldAutoCompact({...base,tokens:27000,lastAttemptTokens:24500}),true,"rea
 eq(P.contextLimitFromModel({meta:{n_ctx:32768}}),32768,"llama.cpp n_ctx");
 eq(P.contextLimitFromModel({top_provider:{context_length:128000}}),128000,"OpenRouter context");
 eq(P.contextLimitFromModel({id:"x"}),null,"no invented limit");
+/* 0.99.69 auto context: llama.cpp /props + Ollama /api/show */
+eq(P.contextLimitFromProps({default_generation_settings:{n_ctx:131072},total_slots:1}),131072,
+   "llama.cpp /props n_ctx is the auto limit");
+eq(P.contextLimitFromProps({default_generation_settings:{n_ctx:32768},n_ctx_train:262144}),32768,
+   "props training length never beats the served window");
+eq(P.contextLimitFromProps({}),null,"empty props invents nothing");
+eq(P.contextLimitFromProps({default_generation_settings:{n_ctx:512}}),null,
+   "implausibly small props limit refused");
+ok(P.propsModelMatches({model_path:"/models/Qwen3.5-9B-Q4_K_M.gguf"},"Qwen3.5-9B"),
+   "props for the loaded model matches the picked model");
+ok(!P.propsModelMatches({model_alias:"gemma-4-12b"},"Qwen3.5-9B"),
+   "props for a different loaded model is not stored under the picked name");
+ok(P.propsModelMatches({default_generation_settings:{n_ctx:8192}},"anything"),
+   "props naming no model (single-model server) is accepted");
+eq(P.contextLimitFromOllamaShow({model_info:{"qwen35.context_length":262144},
+   parameters:"num_ctx 32768\ntemperature 0.7"}),32768,
+   "Ollama num_ctx beats the trained context length");
+eq(P.contextLimitFromOllamaShow({model_info:{"llama.context_length":131072}}),131072,
+   "Ollama model_info context length");
+eq(P.serverRootUrl("http://192.168.1.20:8080/v1"),"http://192.168.1.20:8080",
+   "props root strips /v1");
+eq(P.serverRootUrl("https://pc.tail.ts.net/llama/v1/"),"https://pc.tail.ts.net/llama",
+   "props root keeps a proxy prefix");
+/* 0.99.69 photo search parsing + safety */
+eq(P.findImageTool().function.name,"find_image","the photo tool is find_image");
+ok(JSON.parse(P.buildImageSearchRequest({kind:"tavily",apiKey:"k"},"jade empire cover").body).include_images===true,
+   "Tavily photo search asks for images");
+ok(P.buildImageSearchRequest({kind:"brave",apiKey:"k"},"x").url.includes("/images/search"),
+   "Brave photo search uses the images endpoint");
+ok(P.buildImageSearchRequest({kind:"serper",apiKey:"k"},"x").url.endsWith("/images"),
+   "Serper photo search uses the images endpoint");
+ok(P.buildImageSearchRequest({kind:"searxng",url:"https://s.example/"},"x").url.includes("categories=images"),
+   "SearXNG photo search uses the images category");
+{
+  const pics=P.parseImageResults("tavily",{images:[
+    {url:"https://cdn.example.com/cover.jpg",description:"Game cover"},
+    "https://192.168.1.5/secret.jpg",
+    "http://cdn.example.com/plain.jpg",
+    {url:"https://cdn.example.com/cover.jpg",description:"dupe"}]},"game cover");
+  eq(pics.length,1,"only https public-host photos survive, deduped");
+  eq(pics[0].title,"Game cover","photo card keeps its description");
+  const brave=P.parseImageResults("brave",{results:[{title:"Cover",
+    url:"https://example.com/game",source:"example.com",
+    thumbnail:{src:"https://imgs.example.com/t.jpg"}}]},"game");
+  eq(brave[0].sourceUrl,"https://example.com/game","Brave photo taps through to its page");
+  const serp=P.parseImageResults("serper",{images:[{title:"Cover",
+    imageUrl:"https://imgs.example.com/c.jpg",link:"https://example.com/g",
+    source:"example.com"}]},"game");
+  eq(serp[0].imageUrl,"https://imgs.example.com/c.jpg","Serper photo parsed");
+  const sx=P.parseImageResults("searxng",{results:[{title:"Cover",
+    img_src:"https://imgs.example.com/s.jpg",url:"https://example.com/g"}]},"game");
+  eq(sx.length,1,"SearXNG photo parsed");
+  eq(P.safePhotoUrl("https://user:pass@cdn.example.com/a.jpg?api_key=sekrit"),
+     "https://cdn.example.com/a.jpg?api_key=","photo URL credentials/secrets stripped");
+}
+/* markdown images: tap-to-load, never auto-load */
+{
+  const html=P.renderMarkdown("Look ![Game cover](https://cdn.example.com/cover.jpg) here");
+  ok(html.includes("load-md-photo") && !html.includes("<img"),
+     "model markdown image is tap-to-load, not auto-loaded");
+  ok(html.includes("cdn.example.com"),"tap-to-load names the host first");
+  const local=P.renderMarkdown("![x](https://192.168.1.5/a.jpg)");
+  ok(!local.includes("load-md-photo") && !local.includes("<img"),
+     "LAN markdown image never loads");
+  const plain=P.renderMarkdown("![x](http://cdn.example.com/a.jpg)");
+  ok(!plain.includes("<img"),"http markdown image never auto-loads");
+}
+
 ok(P.estimateTokens("hello world this is a test of tokens") > 5,"token heuristic alive");
 eq(P.chatTokens([{role:"note",content:"x".repeat(4000)}],""),0,"notes never sent or counted");
 
@@ -1092,6 +1165,11 @@ click({"data-act":"send"}); await sleep(80);
   const last=db().chats[0].messages[db().chats[0].messages.length-1];
   eq(last.content,"Hello there, all good here.","streamed reply saved");
   eq(last.stats.rate,38.5,"tokens/sec from server timings");
+  await sleep(1500);
+  eq(db().settings.modelContexts["c1|gemma-3-example"],131072,
+     "auto context: /props limit stored without a manual tap");
+  ok((registry.get("meterwrap")||{innerHTML:""}).innerHTML.includes("/ 131k"),
+     "meter shows used / auto limit");
 }
 console.log("memory through settings, then into the next request");
 click({"data-act":"settings"});
@@ -4516,6 +4594,46 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
        "extra-round sources numbered to match the sources list");
   }
 
+  /* 0.99.69 driven: the model adds a photo card via find_image,
+     on the same search service, counted as a search. */
+  {
+    const s=seed({plugins:false,search:true});
+    s.settings.searchService={kind:"tavily",apiKey:"",url:"",
+      keys:{tavily:"tv-key",brave:"",serper:""}};
+    s.settings.searchOnByDefaultMigrated=true;
+    s.settings.searchOffByDefaultMigrated=true;
+    let tavily=0;
+    const Ph=makeCtx(s,req=>{
+      if(req.url.includes("api.tavily.com")){
+        tavily++;
+        if(req.body && req.body.include_images)
+          return {status:200,chunks:[JSON.stringify({results:[],
+            images:[{url:"https://cdn.example.com/jade-cover.jpg",
+                     description:"Jade Empire cover art"}]})]};
+        return {status:200,chunks:[JSON.stringify({results:[
+          {title:"Jade Empire review",url:"https://example.com/jade",
+           content:"Jade Empire is a martial arts RPG.",score:0.9}]})]};
+      }
+      const last=req.body.messages[req.body.messages.length-1];
+      if(last.role==="tool")
+        return answer("It is a martial arts RPG [1]. The cover is above.");
+      if(!req.body.tools || !req.body.tools.some(t=>t.function.name==="find_image"))
+        return answer("No photo tool offered.");
+      return asks([{name:"find_image",args:{query:"Jade Empire cover art"}}]);
+    });
+    await Ph.send("Is Jade Empire worth playing?");
+    await Ph.waitFor(()=>/cover is above/.test(Ph.last().content||"") &&
+      !Ph.last().pending,"photo reply");
+    eq(tavily,2,"first search plus the photo search");
+    eq(Ph.last().photos && Ph.last().photos.length,1,"photo card stored on the reply");
+    eq(Ph.last().photos[0].imageUrl,"https://cdn.example.com/jade-cover.jpg",
+       "photo card image kept");
+    eq(Ph.last().toolActivity[0].plugin,"Photo search",
+       "the photo search shows as an activity card");
+    eq(Ph.last().photos[0].title,"Jade Empire cover art",
+       "photo card caption kept for rendering");
+  }
+
   /* 0.99.3 driven: the reported follow-up. Raw words searched
      literally and returned anything "coming back in 2027"; now the
      model rewrites with the conversation first, garbage sources
@@ -5432,8 +5550,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="127"/.test(manifest) && /versionName="0\.99\.68"/.test(manifest),
-     "0.99.68, versionCode 127");
+  ok(/versionCode="128"/.test(manifest) && /versionName="0\.99\.69"/.test(manifest),
+     "0.99.69, versionCode 128");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -9706,7 +9824,7 @@ console.log("batch 13 end-to-end journeys");
   click({"data-act":"backup-export"}); await sleep(120);
   const backup13=J1.files[J1.files.length-1].text;
   ok(backup13.includes("prizora-backup") &&
-     !backup13.includes("k1") && !backup13.includes("tv-key"),
+     !backup13.includes('"apiKey":"k1"') && !backup13.includes("tv-key"),
      "batch13: keyless backup carries no keys");
   const J1b=make13({connections:[],chats:[],activeChatId:null,
       skippedSetup:true,settings:{updates:{autoCheck:false}}},

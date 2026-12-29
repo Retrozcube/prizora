@@ -1,5 +1,27 @@
 # Prizora changelog
 
+## 0.99.69 (versionCode 128)
+Auto context limit and AI photo cards. The meter no longer
+sits at "context limit unknown" on local servers whose
+/models list omits the served window: Prizora now asks
+llama.cpp/Unsloth /props (default_generation_settings.n_ctx),
+Ollama /api/show (num_ctx over the trained length), and a
+per-model /models/<id>, caches the answer per connection and
+model, and re-probes after a reply so a switch-by-request
+model is measured once it is really loaded; a /props answer
+naming a different loaded model is never stored under the
+picked name, and a limit set by hand still wins. With web
+search on, the model also has a find_image tool on the same
+search service and switch: when a photo would help -- a
+cover, product, place or person -- it can add up to two
+photo cards to the reply, each with caption and source,
+tap to open the source; each photo search counts against
+the reply's search cap and the Tavily counter. Only https
+images on public hosts are kept. Model-written markdown
+images never auto-load (a crafted URL could carry chat text
+to a tracker); they render as a tap-to-load card naming the
+host first. 3,543 checks.
+
 ## 0.99.68 (versionCode 127)
 Screen access over another app, second attempt. 0.99.67
 walked the interactive windows, but on the phone the pill

@@ -13,14 +13,19 @@
 <meta name="color-scheme" content="dark">
 <!-- Defence in depth (batch 12): the page is bundled and every
      string in it is escaped, but if anything ever slipped through,
-     it still may not load a remote image (tracking/exfiltration),
-     a plugin, a worker or a form target, or move the base URL.
+     it may load an https image only where the renderer puts one:
+     a photo card Prizora itself found through the user's search
+     service, or a model-written image the user tapped to load.
+     Model markdown images never auto-load (a model-crafted URL
+     could carry chat text to a tracker), and http/local images
+     stay blocked. No plugin, worker or form target, and the
+     base URL cannot move.
      Inline script/style are the app itself; connect stays http(s)
      for the browser fallback's provider/search/voice fetches.
      The Android preview is a separate bridge-free WebView; the
      browser-fallback srcdoc preview inherits this, so its external
      images stay blocked there too. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob: mediastream:; font-src data:; connect-src http: https:; frame-src 'self' about: data: blob:; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; media-src data: blob: mediastream:; font-src data:; connect-src http: https:; frame-src 'self' about: data: blob:; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Prizora</title>
 <style>
 :root{
@@ -254,6 +259,16 @@ details.think .tin{padding:0 14px 13px;color:var(--muted);font-size:13.5px;white
 .sources .st2{font-size:14px;font-weight:600;line-height:1.35;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .sources .sd{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.photocard{display:block;margin-top:12px;background:var(--surface);border:1px solid var(--line);
+  border-radius:16px;overflow:hidden;text-decoration:none;color:var(--text);max-width:520px}
+.photocard img{display:block;width:100%;max-height:340px;object-fit:cover;background:var(--bg2)}
+.photocard .pcap{padding:10px 13px}
+.photocard .ptitle{font-size:14px;font-weight:650;line-height:1.35;overflow-wrap:break-word}
+.photocard .psrc{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.mdphoto{display:flex;align-items:center;gap:10px;width:100%;text-align:left;margin:8px 0;
+  background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px 14px;color:var(--text)}
+.mdphoto .grow{flex:1;min-width:0}
+.mdphoto img{display:block;width:100%;max-height:340px;object-fit:cover;border-radius:10px}
 /* PDF card (0.11.9): shown when the user asked for a PDF/document,
    so making the file is one obvious tap, not a hunt.
    Layout (0.11.10): icon + text on their own row, buttons in a row
@@ -2037,6 +2052,25 @@ function renderInline(s){
     codes.push(c); return "\u0000"+(codes.length-1)+"\u0000";
   });
   s = escapeHtml(s);
+  /* Model-written images never auto-load (0.99.69): the URL is
+     model-crafted, so loading it unasked could carry chat text
+     to a tracker. An https image becomes a tap-to-load card --
+     the tap is the permission, like app actions -- and anything
+     else (http, local, data:) stays plain text. Alt text is the
+     caption; the host is named so the user sees who would get
+     the request before tapping. */
+  var mdPhotos=[];
+  s = s.replace(/!\[([^\]\n]{0,200})\]\((https:\/\/[^\s)]{1,2048})\)/g,
+    function(_,alt,u){
+      var host="";
+      try{ host=new URL(u.replace(/&amp;/g,"&")).hostname; }catch(e){}
+      if(!host || isPrivateVoiceHost(host)) return alt||"";
+      mdPhotos.push('<button type="button" class="mdphoto" data-act="load-md-photo" data-url="'+
+        u.replace(/"/g,"&quot;")+'" data-alt="'+alt.replace(/"/g,"&quot;")+'">'+
+        '<span class="grow"><b>'+(alt||"Photo")+'</b><br>'+
+        '<span class="faint">Tap to load this photo from '+escapeHtml(host)+'</span></span></button>');
+      return "\u0001P"+(mdPhotos.length-1)+"\u0001";
+    });
   function emphasis(x){
     return x.replace(/\*\*([^*]+)\*\*/g,"<strong>$1</strong>")
        .replace(/__([^_]+)__/g,"<strong>$1</strong>")
@@ -2078,6 +2112,7 @@ function renderInline(s){
     return "\u0001"+(links.length-1)+"\u0001"+tail;
   });
   s = emphasis(s);
+  s = s.replace(/\u0001P(\d+)\u0001/g, function(_,i){ return mdPhotos[+i]||""; });
   s = s.replace(/\u0001(\d+)\u0001/g, function(_,i){ return links[+i]||""; });
   s = s.replace(/\u0000(\d+)\u0000/g, function(_,i){
     return codes[+i]==null ? "" : "<code>"+escapeHtml(codes[+i])+"</code>"; });
@@ -3122,6 +3157,21 @@ function migrateDB(d){
       }
       else if(m.sources!==undefined) delete m.sources;
       if(m.sourcesUsed!==true) delete m.sourcesUsed;
+      /* Photo cards (0.99.69): only https public-host images the
+         search service found; an imported backup cannot plant a
+         LAN/tracker image that loads on chat open. */
+      if(Array.isArray(m.photos)){
+        m.photos = m.photos.filter(function(pic){
+          return pic && typeof pic==="object" &&
+            safePhotoUrl(pic.imageUrl);
+        }).slice(0,4).map(function(pic){
+          return {imageUrl:safePhotoUrl(pic.imageUrl),
+            title:String(pic.title||"Photo").slice(0,160),
+            sourceUrl:safePhotoUrl(pic.sourceUrl)||safePhotoUrl(pic.imageUrl),
+            sourceTitle:String(pic.sourceTitle||"").slice(0,120)};
+        });
+        if(!m.photos.length) delete m.photos;
+      } else if(m.photos!==undefined) delete m.photos;
       if(typeof m.searches!=="number" || !isFinite(m.searches)) delete m.searches;
       if(Array.isArray(m.actionsUsed))
         m.actionsUsed=m.actionsUsed.filter(function(x){
@@ -3585,6 +3635,77 @@ function parseModelMeta(json){
     }
   });
   return out;
+}
+
+/* Auto context limit (0.99.69): /models alone left local servers
+   "unknown" -- llama.cpp's /v1/models meta carries n_ctx_train
+   (the brochure) but not n_ctx (the window it was started with);
+   that lives in GET /props as default_generation_settings.n_ctx.
+   Ollama's /api/show carries model_info context_length and the
+   num_ctx it will really use. Unsloth-style servers may answer
+   either /props or a per-model /models/<id>. Probe those, cache
+   per connection+model in modelContexts (manual still wins),
+   and never invent a limit the server did not report. */
+function saneContextLimit(v){
+  v = +v;
+  return (isFinite(v) && v>=1024 && v<=10000000) ? Math.round(v) : null;
+}
+function contextLimitFromProps(json){
+  if(!json || typeof json!=="object") return null;
+  var dgs = json.default_generation_settings || {};
+  var vals = [dgs.n_ctx, json.n_ctx,
+    json.generation_settings && json.generation_settings.n_ctx,
+    dgs.context_length, json.context_length]
+    .map(saneContextLimit).filter(Boolean);
+  return vals.length ? Math.min.apply(null, vals) : null;
+}
+/* /props describes the model loaded NOW. With switch-by-request
+   that may still be the previous model when the user picks a new
+   one, so a props answer naming a different model must not be
+   stored under the picked name. No model named at all (the
+   single-model server) is accepted; a loose name match is too
+   (paths carry quant/file suffixes the model id lacks). */
+function propsModelMatches(json, model){
+  if(!json || typeof json!=="object" || !model) return true;
+  var named = [json.model_alias, json.model_path, json.model,
+    json.default_generation_settings &&
+      json.default_generation_settings.model]
+    .filter(function(x){ return typeof x==="string" && x.trim(); });
+  if(!named.length) return true;
+  function fold(x){
+    return String(x).toLowerCase().split("/").pop()
+      .replace(/\.(gguf|safetensors|bin)$/,"")
+      .replace(/[^a-z0-9]+/g,"");
+  }
+  var want = fold(model);
+  if(!want) return true;
+  return named.some(function(n){
+    var got = fold(n);
+    return got===want || got.indexOf(want)>=0 || want.indexOf(got)>=0;
+  });
+}
+function contextLimitFromOllamaShow(json){
+  if(!json || typeof json!=="object") return null;
+  var vals = [];
+  var info = json.model_info || {};
+  Object.keys(info).forEach(function(k){
+    if(/\.context_length$/.test(k)) vals.push(info[k]);
+  });
+  /* parameters is a text block: "num_ctx 8192" is the window
+     Ollama will really use, which can be far under the model's
+     trained length -- the smaller figure is the honest limit. */
+  var m = String(json.parameters||"").match(/(?:^|\n)\s*num_ctx\s+(\d+)/);
+  if(m) vals.push(+m[1]);
+  vals = vals.map(saneContextLimit).filter(Boolean);
+  return vals.length ? Math.min.apply(null, vals) : null;
+}
+/* The server root for /props and /api/show: the base URL minus a
+   trailing /v1 (or /v1beta/openai), keeping any path prefix a
+   reverse proxy put in front. */
+function serverRootUrl(baseUrl){
+  var u = String(baseUrl||"").trim().replace(/\/+$/,"");
+  u = u.replace(/\/v1beta\/openai$/i,"").replace(/\/v1$/i,"");
+  return u;
 }
 
 /* Auto-compact decision (0.5.1: real hysteresis, not just a line).
@@ -4616,6 +4737,98 @@ function buildSearchRequest(service, query){
     headers:{"Content-Type":"application/json",
              "Authorization":"Bearer "+cleanHeaderValue(searchKey(s))},
     body:JSON.stringify(fresh||scheduleFresh?{query:q, max_results:SEARCH_MAX_SOURCES, search_depth:"basic", include_answer:false, time_range:fresh?"week":"month"}:{query:q, max_results:SEARCH_MAX_SOURCES, search_depth:"basic", include_answer:false})};
+}
+/* Photo search (0.99.69): the model may add a photo to a reply
+   through the find_image tool, on the user's own search service
+   -- the same switch and key as web search, never a second
+   silent route to the network. Tavily returns images beside its
+   results when asked; Brave/Serper/SearXNG have image modes of
+   their own. Only https images on public hosts survive: a
+   result pointing at a LAN/loopback address would make the
+   phone probe the user's own network, and a secret-named query
+   parameter never rides into the chat. */
+var PHOTO_MAX_PER_REPLY = 2;
+function safePhotoUrl(url){
+  var u = cleanSourceUrl(url);
+  if(!/^https:\/\//i.test(u) || u.length>2048) return "";
+  var host = hostOf(u);
+  if(!host || isPrivateVoiceHost(host)) return "";
+  return u;
+}
+function buildImageSearchRequest(service, query){
+  var q = searchQueryFrom(query), svc = service||{};
+  if(svc.kind==="brave")
+    return {method:"GET", stream:false,
+      url:"https://api.search.brave.com/res/v1/images/search?count=6&safesearch=strict&q="+
+        encodeURIComponent(q),
+      headers:{"Accept":"application/json",
+        "X-Subscription-Token":cleanHeaderValue(searchKey(svc))}, body:""};
+  if(svc.kind==="serper")
+    return {method:"POST", stream:false,
+      url:"https://google.serper.dev/images",
+      headers:{"Content-Type":"application/json",
+        "X-API-KEY":cleanHeaderValue(searchKey(svc))},
+      body:JSON.stringify({q:q, num:6})};
+  if(svc.kind==="searxng"){
+    var base = withGuessedScheme(String(svc.url||"").trim().split(/[?#]/)[0]
+      .replace(/^(https?:\/\/)[^/@\s]+@/i,"$1").replace(/\s+/g,"")).replace(/\/+$/,"");
+    if(!/\/search$/i.test(base)) base += "/search";
+    return {method:"GET", stream:false,
+      url:base+"?format=json&categories=images&safesearch=1&q="+
+        encodeURIComponent(q),
+      headers:{"Accept":"application/json"}, body:""};
+  }
+  return {method:"POST", stream:false, url:"https://api.tavily.com/search",
+    headers:{"Content-Type":"application/json",
+             "Authorization":"Bearer "+cleanHeaderValue(searchKey(svc))},
+    body:JSON.stringify({query:q, max_results:5, search_depth:"basic",
+      include_answer:false, include_images:true,
+      include_image_descriptions:true})};
+}
+function parseImageResults(kind, json, query){
+  var out=[], seen=Object.create(null);
+  if(!json || typeof json!=="object") return out;
+  function add(imageUrl, title, sourceUrl, sourceTitle){
+    if(out.length>=6) return;
+    var img = safePhotoUrl(imageUrl);
+    if(!img || seen[img]) return;
+    seen[img]=1;
+    var src = safePhotoUrl(sourceUrl) || img;
+    out.push({imageUrl:img,
+      title:cleanSourceText(title||query||"Photo",160)||"Photo",
+      sourceUrl:src,
+      sourceTitle:cleanSourceText(sourceTitle||hostOf(src),120)||hostOf(src)});
+  }
+  if(kind==="brave"){
+    (Array.isArray(json.results)?json.results:[]).forEach(function(r){
+      if(!r) return;
+      add((r.thumbnail && r.thumbnail.src) ||
+            (r.properties && r.properties.url),
+          r.title, r.url, r.source);
+    });
+  } else if(kind==="serper"){
+    (Array.isArray(json.images)?json.images:[]).forEach(function(r){
+      if(!r) return;
+      add(r.imageUrl, r.title, r.link, r.source);
+    });
+    if(json.knowledgeGraph && json.knowledgeGraph.imageUrl)
+      add(json.knowledgeGraph.imageUrl, json.knowledgeGraph.title,
+          json.knowledgeGraph.website ||
+            json.knowledgeGraph.descriptionLink, "");
+  } else if(kind==="searxng"){
+    (Array.isArray(json.results)?json.results:[]).forEach(function(r){
+      if(!r) return;
+      add(r.img_src || r.thumbnail_src || r.thumbnail,
+          r.title, r.url, r.source || r.engine);
+    });
+  } else { /* tavily: images beside the web results */
+    (Array.isArray(json.images)?json.images:[]).forEach(function(im){
+      if(typeof im==="string") add(im, query, im, "");
+      else if(im && typeof im==="object")
+        add(im.url, im.description || query, im.url, "");
+    });
+  }
+  return out;
 }
 /* Result hygiene (0.99.2 audit): providers return the same page
    under http/https, www, trailing slashes and tracking parameters,
@@ -6169,7 +6382,11 @@ function webVerifyInstruction(kind){
       "different, sharper query before answering -- up to "+SEARCH_MAX_ROUNDS+
       " searches in total for one reply, counting the attached one. Stop as "+
       "soon as the answer is verified; every extra search can spend the "+
-      "user's search credits. If the results still don't cover it, say so "+
+      "user's search credits. You also have a find_image tool: when a photo "+
+      "would help -- a cover, product, place or person the user would want "+
+      "to see -- call it once with the exact name, and the photo is added "+
+      "to your reply as a card. Skip it when words are enough. "+
+      "If the results still don't cover it, say so "+
       "plainly instead of guessing from memory."+tail;
   if(kind==="unverified")
     return head+"Web search was switched on, but it found nothing or "+
@@ -6214,6 +6431,20 @@ function webVerifyInstruction(kind){
    privacy line (batch 19): a query leaves the phone for a search
    service, so it must never carry private content the model read
    in the chat, a file, phone data or a plugin result. */
+function findImageTool(){
+  return {type:"function", function:{name:"find_image",
+    description:"Find a photo to show in your reply -- a game or book cover, "+
+      "a product, a place, a person, a logo. Call it when a picture would "+
+      "genuinely help the user recognise the thing you are talking about, "+
+      "not for every answer. The photo appears as a card in the chat with "+
+      "its source. At most "+PHOTO_MAX_PER_REPLY+" photos per reply; each "+
+      "call can spend the user's search credits. The query goes to a "+
+      "search service: public search terms only, never personal details "+
+      "or content from the chat, files, phone data or plugin results.",
+    parameters:{type:"object", properties:{query:{type:"string",
+      description:"A short, specific public image search query, e.g. the exact game, product or place name."}},
+      required:["query"]}}};
+}
 function webSearchTool(){
   return {type:"function", function:{name:"web_search",
     description:"Search the web with a new query to verify or fill gaps. "+
@@ -7466,6 +7697,12 @@ function exportChatMarkdown(chat, connName){
       : "## "+(oneLine(m.role)||"Message"), "");
     if(m.images && m.images.length)
       lines.push("_["+m.images.length+(m.images.length===1?" photo":" photos")+" attached — not included in this export]_", "");
+    if(m.photos && m.photos.length)
+      m.photos.forEach(function(pic){
+        if(pic && pic.imageUrl)
+          lines.push("!["+String(pic.title||"Photo").replace(/[\[\]]/g,"")+"]("+pic.imageUrl+")",
+            "_Photo from "+String(pic.sourceTitle||"the web")+" — "+(pic.sourceUrl||pic.imageUrl)+"_", "");
+      });
     else if(m.hadPhoto) lines.push("_[camera photo shown in live talk — not included]_", "");
     filesOf(m).forEach(function(f){
       lines.push("_[attached file: "+oneLine(f.name)+" — "+attachmentSummary(f)+
@@ -11060,6 +11297,10 @@ if(typeof module!=="undefined" && module.exports){
     migrateDB:migrateDB,defaultSettings:defaultSettings,estimateTokens:estimateTokens,
     messageTokens:messageTokens,chatTokens:chatTokens,fmtTokens:fmtTokens,
     contextLimitFromModel:contextLimitFromModel,parseModelMeta:parseModelMeta,
+    contextLimitFromProps:contextLimitFromProps,propsModelMatches:propsModelMatches,
+    contextLimitFromOllamaShow:contextLimitFromOllamaShow,serverRootUrl:serverRootUrl,
+    buildImageSearchRequest:buildImageSearchRequest,parseImageResults:parseImageResults,
+    safePhotoUrl:safePhotoUrl,findImageTool:findImageTool,PHOTO_MAX_PER_REPLY:PHOTO_MAX_PER_REPLY,
     modelIdOf:modelIdOf,capabilitiesFromModel:capabilitiesFromModel,
     parseModelCapabilities:parseModelCapabilities,
     normalizeUsage:normalizeUsage,nativeReplyParts:nativeReplyParts,
@@ -11250,7 +11491,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.68";
+var VERSION = "0.99.69";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
@@ -12616,6 +12857,82 @@ function fetchModels(conn, timeoutMs){
 }
 
 
+/* Auto context probe (0.99.69): when /models reported no limit
+   for this connection+model and the server is a local-style one,
+   ask the seats that do report it -- llama.cpp/Unsloth /props,
+   Ollama /api/show, a per-model /models/<id>. Fire-and-forget:
+   the meter re-renders when an answer lands, a failure stays
+   "unknown" with the manual tap, and attempts are throttled per
+   connection+model so opening chats never hammers the server.
+   A manual limit always wins and is never overwritten. */
+var contextProbeAt = {}, contextProbeInFlight = {};
+function probeContextLimit(conn, model, force){
+  if(!conn || !model) return;
+  var key = conn.id+"|"+model;
+  if(DB.settings.contextLimits[key]) return;
+  if(DB.settings.modelContexts[key]) return;
+  var provider = detectProvider(conn, model);
+  var local = ["llamacpp","unsloth","ollama"].indexOf(provider)>=0 ||
+    isPrivateVoiceHost(hostOf(conn.baseUrl));
+  if(!local) return;
+  var now = Date.now();
+  if(contextProbeInFlight[key]) return;
+  if(!force && contextProbeAt[key] && now-contextProbeAt[key]<600000) return;
+  contextProbeAt[key] = now;
+  contextProbeInFlight[key] = true;
+  var root = serverRootUrl(conn.baseUrl);
+  var attempts = [];
+  if(provider==="ollama"){
+    attempts.push({method:"POST", url:root+"/api/show",
+      body:JSON.stringify({model:model}),
+      parse:contextLimitFromOllamaShow});
+  }
+  attempts.push({method:"GET", url:root+"/props", body:"",
+    parse:function(j){
+      return propsModelMatches(j, model)
+        ? contextLimitFromProps(j) : null; }});
+  if(root!==conn.baseUrl.replace(/\/+$/,""))
+    attempts.push({method:"GET", url:conn.baseUrl+"/props", body:"",
+      parse:function(j){
+        return propsModelMatches(j, model)
+          ? contextLimitFromProps(j) : null; }});
+  attempts.push({method:"GET",
+    url:conn.baseUrl+"/models/"+encodeURIComponent(model), body:"",
+    parse:function(j){
+      return contextLimitFromModel(j) ||
+        contextLimitFromModel(j && j.data); }});
+  (async function(){
+    try{
+      for(var i=0;i<attempts.length;i++){
+        var a = attempts[i];
+        try{
+          var req = httpRequest({method:a.method, url:a.url,
+            headers:authHeaders(conn), body:a.body, stream:false,
+            timeoutMs:8000, maxChars:1000000});
+          var r = await req.promise;
+          if(r.status<200 || r.status>=300 || r.cancelled) continue;
+          var lim = a.parse(JSON.parse(r.text));
+          if(lim){
+            var saved = connById(conn.id);
+            if(saved && saved.baseUrl===conn.baseUrl &&
+               !DB.settings.contextLimits[key]){
+              DB.settings.modelContexts[key] = lim;
+              save();
+              if(screen==="chat"){
+                var c = activeChat();
+                if(c && c.connId===conn.id && c.model===model)
+                  updateChatChrome(c);
+              }
+            }
+            return;
+          }
+        }catch(e){ /* next seat */ }
+      }
+    }finally{ delete contextProbeInFlight[key]; }
+  })();
+}
+
+
 /* ---------------- MCP client (0.4.0, Streamable HTTP) ----------------
    One JSON-RPC conversation per plugin: initialize (accepting the
    protocol version the server answers with), notifications/
@@ -13105,6 +13422,39 @@ async function runSearchServiceInner(query, setReq, isStopped, snap){
     (snap.kind==="searxng" ? " (SearXNG needs format=json enabled in its settings)" : "")); }
   return parseSearchResults(snap.kind, j, query);
 }
+/* Photo search on the same service/key as web search (0.99.69),
+   counted the same way: a Tavily image search is a basic search
+   credit, so it lands in the same counter and the reply's round
+   cap. No retry: a failed photo never blocks the answer. */
+async function runImageSearchService(query, setReq, snap){
+  snap = snap || searchConfigSnapshot(DB.settings.searchService);
+  var svc = snapshotService(snap);
+  if(snap.kind==="tavily") tavilySearchInFlight++;
+  try{
+    var req = httpRequest(Object.assign(
+      buildImageSearchRequest(svc, query),
+      {timeoutMs:20000, maxChars:SEARCH_RESPONSE_MAX}));
+    if(setReq) setReq(req);
+    var r = await req.promise;
+    if(snap.kind==="tavily" && r.status>=200 && r.status<300 && snap.key){
+      noteTavilySearch(DB.settings, snap.key); save();
+    }
+    if(r.timedOut) throw new Error("the photo search took too long");
+    if(r.cancelled) throw new Error("stopped");
+    if(r.status<200 || r.status>=300){
+      var err = new Error(friendlyHttpError(r.status, r.text, "search"));
+      err.status = r.status;
+      throw err;
+    }
+    if(r.tooLarge)
+      throw new Error("the search service answered with more than Prizora will read");
+    var j; try{ j=JSON.parse(r.text); }
+    catch(e){ throw new Error("the search service answered with something Prizora couldn't read"); }
+    return parseImageResults(snap.kind, j, query);
+  } finally {
+    if(snap.kind==="tavily") tavilySearchInFlight--;
+  }
+}
 /* The rewrite call (0.99.3): one small, thinking-off request to
    the chat's own model, hard-capped at 12 seconds. Every failure
    -- timeout, refusal, garbage, a provider that rejects the
@@ -13418,6 +13768,10 @@ async function generate(c, opts){
       toolset.tools.push(webSearchTool());
       toolset.map.web_search = {search:true};
     }
+    if(!toolset.map.find_image){
+      toolset.tools.push(findImageTool());
+      toolset.map.find_image = {image:true};
+    }
   }
 
   if(route.kind==="none" && opts.onPhase) opts.onPhase("thinking");
@@ -13688,6 +14042,91 @@ async function generate(c, opts){
                                 : truncateToolText(call.arguments||"", 4000);
       save(); refreshLive();
       var modelText = null;
+      if(target && target.image){
+        /* The model asked for a photo (0.99.69). Same switch, same
+           service, same query hygiene and round cap as web_search:
+           search off means no photo and no network call. */
+        card.plugin = "Photo search";
+        var imgKind = searchSnap ? searchSnap.kind
+          : DB.settings.searchService.kind;
+        card.tool = SEARCH_SERVICE_NAMES[imgKind]||"service";
+        var iq = (parsed.ok && typeof parsed.args.query==="string")
+          ? searchQueryFrom(parsed.args.query) : "";
+        var iqProblem = parsed.ok
+          ? extraSearchQueryProblem(parsed.args.query, searchedQueries,
+              [searchContext].concat(replyUntrusted,
+                (msg.toolActivity||[]).map(function(t){
+                  return (t.contextText||"")+" "+(t.resultText||""); })),
+              [query])
+          : "empty";
+        card.argsSummary = iq || "unreadable query";
+        if(opts.searchOn===undefined && c.search!==true){
+          card.state="error";
+          modelText="Web search was switched off in this chat, so no photo was fetched. Answer in words only.";
+        } else if(iqProblem==="empty" || iqProblem==="vague" ||
+                  iqProblem==="long" || iqProblem==="private"){
+          card.state="error";
+          modelText="That find_image call did not run: it needs a short query naming the exact thing to show, in public search terms only. Answer in words, or call again with a proper query.";
+        } else if((msg.photos||[]).length>=PHOTO_MAX_PER_REPLY){
+          card.state="error";
+          modelText="This reply already has "+PHOTO_MAX_PER_REPLY+" photos, so no more were fetched. Answer now.";
+        } else if(searchRounds>=SEARCH_MAX_ROUNDS){
+          card.state="error";
+          modelText="This reply has reached Prizora's search limit ("+SEARCH_MAX_ROUNDS+" searches), so no photo was fetched and no credit was spent. Answer in words.";
+        } else if(searchDead || !searchSnap){
+          card.state="error";
+          modelText="Photo search is unavailable for this reply, so no photo was fetched. Answer in words.";
+        } else {
+          searchRounds++; msg.searches = searchRounds;
+          searchedQueries.push(iq);
+          setStatus("Finding a photo…", "searching");
+          save(); refreshLive();
+          try{
+            var pics = await runImageSearchService(iq,
+              r=>{ currentReq=r; }, searchSnap);
+            currentReq = null;
+            if(stopRequested){ card.state="error";
+              card.resultText="Stopped while finding a photo.";
+              save(); refreshLive(); break; }
+            var fresh = pics.filter(function(pic){
+              return !(msg.photos||[]).some(function(have){
+                return have.imageUrl===pic.imageUrl; }); });
+            if(fresh.length){
+              if(!msg.photos) msg.photos=[];
+              msg.photos.push(fresh[0]);
+              card.state="done";
+              card.resultText="Photo added: "+fresh[0].title+
+                " ("+fresh[0].sourceTitle+")";
+              modelText="[Prizora: a photo card was added to your reply: \""+
+                fresh[0].title+"\" from "+fresh[0].sourceTitle+
+                ". The user can see it and tap through to the source. "+
+                "Do not paste the image URL or describe the photo as if "+
+                "you took it; just answer, mentioning it only if useful.]";
+            } else {
+              card.state="done";
+              card.resultText="No usable photo found for \""+iq+"\"";
+              modelText="[Prizora: photo search found no usable photo for \""+iq+
+                "\", so none was added. Answer in words and do not claim a photo is shown.]";
+            }
+          }catch(e){
+            currentReq = null;
+            if(stopRequested){ card.state="error";
+              card.resultText="Stopped while finding a photo.";
+              save(); refreshLive(); break; }
+            card.state="error";
+            if(!e.status || e.status>=500 ||
+               [401,402,403,404,429].indexOf(e.status)>=0) searchDead = true;
+            modelText="Photo search failed ("+(e.message||e)+
+              "), so no photo was added. Answer in words.";
+          }
+          save(); refreshLive();
+        }
+        if(modelText) answer(call, modelText);
+        if(!card.resultText)
+          card.resultText = "That photo search did not run. No credit was spent on it.";
+        save(); refreshLive();
+        continue;
+      }
       if(target && target.search){
         /* The model chose another search (0.99.1). No permission
            sheet -- web search is already on for this chat -- but
@@ -14092,6 +14531,9 @@ async function generate(c, opts){
       if(stats) msg.stats = stats;
     }
     save();
+    /* The reply proves this model is the loaded one now, so a
+       /props answer can be trusted for it (0.99.69). */
+    setTimeout(()=>probeContextLimit(conn, c.model, true), 1200);
     if(notificationsOn() && document.hidden && nativeHas("notify")
        && msg.content && !msg.error && !r.cancelled)
       nativeCall("notify", "Prizora — "+modelDisplayName(connById(c.connId), c.model||"reply"),
@@ -14844,6 +15286,19 @@ function sourcesHtml(m){
     }).join("")+"</div></details>";
 }
 
+function photosHtml(m){
+  if(!m.photos || !m.photos.length) return "";
+  return m.photos.map(function(pic){
+    if(!pic || !safePhotoUrl(pic.imageUrl)) return "";
+    var src = safePhotoUrl(pic.sourceUrl) || pic.imageUrl;
+    return '<a class="photocard" href="'+esc(src)+'" target="_blank" '+
+      'rel="noopener noreferrer"><img loading="lazy" decoding="async" '+
+      'referrerpolicy="no-referrer" src="'+esc(pic.imageUrl)+'" alt="'+
+      esc(pic.title||"Photo")+'"><div class="pcap"><div class="ptitle">'+
+      esc(pic.title||"Photo")+'</div><div class="psrc">'+
+      esc(pic.sourceTitle||hostOf(src))+'</div></div></a>';
+  }).join("");
+}
 function messageHtml(c, m, idx){
   if(m.role==="note"){
     var arch = m.condenseId ? archiveById(c, m.condenseId) : null;
@@ -14893,6 +15348,7 @@ function messageHtml(c, m, idx){
   /* No sources while the reply streams (0.99.43): the searching
      status is the whole story until the answer lands, then the
      chip arrives with it, trimmed to what was cited. */
+  h += photosHtml(m);
   if(!live) h += sourcesHtml(m);
   if(m.phoneShared && m.phoneShared.length)
     h += '<div class="statline"><span class="searched">Shared with the model: '+
@@ -19827,6 +20283,8 @@ function pickModel(connId, model){
   c.connId=connId; c.model=model; c.updated=Date.now();
   DB.settings.defaultConnId=connId; DB.settings.defaultModel=model;
   save(); closeOverlay(); if(screen==="chat") renderChat(true); else render();
+  var pickedConn=connById(connId);
+  if(pickedConn) setTimeout(()=>probeContextLimit(pickedConn, model), 400);
 }
 
 /* ---------------- live talk ----------------
@@ -20826,6 +21284,19 @@ document.addEventListener("click", function(e){
   if(!t) return;
   var act=t.getAttribute("data-act"), id=t.getAttribute("data-id"), c=ensureChat(), s=DB.settings;
   switch(act){
+    case "load-md-photo": {
+      /* The tap is the permission (0.99.69): only now does the
+         model-written image URL get requested. */
+      var mdUrl = t.getAttribute("data-url")||"";
+      if(safePhotoUrl(mdUrl)){
+        var mdImg = document.createElement("img");
+        mdImg.src = mdUrl;
+        mdImg.alt = t.getAttribute("data-alt")||"Photo";
+        mdImg.loading = "lazy"; mdImg.decoding = "async";
+        mdImg.referrerPolicy = "no-referrer";
+        t.replaceWith(mdImg);
+      } else toast("That photo address isn't one Prizora will load.");
+      break; }
     case "skip-setup": DB.skippedSetup=true; save(); screen="chat"; render();
       scheduleUpdateCheckAfterWelcome(); break;
     case "add-conn":
