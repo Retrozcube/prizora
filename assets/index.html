@@ -1997,7 +1997,13 @@ function createSSEParser(){
     var usage = normalizeUsage(j);
     if(usage || j.timings) events.push({type:"usage", usage:usage, timings:j.timings||null});
     var tag = String(j.type||j.event||j.tool||j.name||"").toLowerCase();
-    if(!emitted && /tool|search|web|browse|source|citation/.test(tag)){
+    /* A search frame can ride beside a text delta (0.99.75):
+       gating on !emitted dropped its sources and image tokens
+       whenever the server bundled them, which made photos
+       depend on frame packing. Search-shaped fields always
+       emit; downstream dedupes sources and photos. */
+    if(/tool|search|web|browse|source|citation/.test(tag) ||
+       j.results || j.images || j.image_results || j.tool_result){
       events.push({type:"tool", urls:extractUrls(JSON.stringify(j)), raw:j});
     } else if(j.sources || j.citations){
       events.push({type:"tool", urls:extractUrls(JSON.stringify(j.sources||j.citations)), raw:j});
@@ -4913,8 +4919,15 @@ function parseImageResults(kind, json, query){
    photo-card shape find_image produces, resolve the placeholder
    to the card, and never show the raw placeholder. */
 function isImageUrl(url){
-  return /^https:\/\/[^\s"'<>]+\.(?:jpe?g|png|webp|gif|avif)(?:[?#][^\s"'<>]*)?$/i
-    .test(String(url||"").trim());
+  var u=String(url||"").trim();
+  if(/^https:\/\/[^\s"'<>]+\.(?:jpe?g|png|webp|gif|avif)(?:[/?#][^\s"'<>]*)?$/i.test(u))
+    return true;
+  /* Wiki image CDNs serve extensionless revision URLs, and
+     several image hosts put the format in the query. Those
+     shapes are images even with no suffix (0.99.75). */
+  return /^https:\/\/[^\s"'<>]*(?:nocookie\.net|wikimedia\.org|ytimg\.com|ggpht\.com)\/[^\s"'<>]+/i.test(u) ||
+    /^https:\/\/[^\s"'<>]+[?&](?:format|fm)=(?:jpe?g|png|webp|gif|avif)\b/i.test(u) ||
+    /^https:\/\/[^\s"'<>]+\/images?\/[^\s"'<>]+/i.test(u);
 }
 function extractProviderImages(raw, query){
   var out=[], seen=Object.create(null), budget=4000;
@@ -4935,12 +4948,24 @@ function extractProviderImages(raw, query){
   function walk(node, depth){
     if(!node || depth>8 || budget--<=0 || out.length>=6) return;
     if(typeof node==="string"){
-      /* Bare image URLs inside result text, and id=... url pairs
-         the server wrote for the model to cite back. */
-      var urls = node.match(/https:\/\/[^\s"'<>\\)\]]+/g) || [];
-      urls.forEach(function(u){
-        u = u.replace(/[.,;:]+$/,"");
-        if(isImageUrl(u)) add(u, "", u, "", "");
+      /* Tool results often arrive as a JSON string inside the
+         event (0.99.75): walk it like the object it is, or
+         every image inside is invisible. */
+      var trimmed=node.trim();
+      if((trimmed.charAt(0)==="{" || trimmed.charAt(0)==="[") &&
+         trimmed.length<200000){
+        try{ walk(JSON.parse(trimmed), depth+1); }catch(e){}
+      }
+      /* Bare image URLs in result text, with the token beside
+         its URL on one line kept as the citable id. */
+      node.split(/\n/).forEach(function(line){
+        var token=(line.match(/\[\[\s*(?:img|image):([A-Za-z0-9_-]{3,80})\s*\]\]/)||
+          line.match(/\b(?:image_id|img_id|imageId)\s*[:=]\s*"?([A-Za-z0-9_-]{3,80})"?/)||[])[1];
+        var urls = line.match(/https:\/\/[^\s"'<>\\)\]]+/g) || [];
+        urls.forEach(function(u){
+          u = u.replace(/[.,;:]+$/,"");
+          if(isImageUrl(u)) add(u, "", u, "", token||"");
+        });
       });
       return;
     }
@@ -4957,14 +4982,28 @@ function extractProviderImages(raw, query){
                    str(node.site) || str(node.domain);
     Object.keys(node).forEach(function(k){
       var v = node[k];
-      if(/^(images?|image_url|imageurl|thumbnail|thumbnail_src|thumbnail_url|img|img_src|og_image|og:image|preview|preview_url|photo|picture|media_url|content_url)$/i.test(k)){
-        if(typeof v==="string" && /^https:\/\//i.test(v))
-          add(v, title, page, srcTitle, id);
-        else if(v && typeof v==="object" && !Array.isArray(v)){
-          var u = str(v.url) || str(v.src) || str(v.href);
-          if(u) add(u, str(v.title)||str(v.description)||title,
-                    page, srcTitle, str(v.id)||id);
-        }
+      if(/^(images?|image_url|imageurl|image_urls|imageurls|thumbnail|thumbnail_src|thumbnail_url|thumbnailurl|thumb|img|img_src|og_image|og:image|preview|preview_url|photo|photos|picture|pictures|media|media_url|content_url|srcset|data_src|original|large|full|attachment|attachments)$/i.test(k)){
+        (Array.isArray(v)?v:[v]).forEach(function(item){
+          if(typeof item==="string" && /^https:\/\//i.test(item)){
+            if(/\s\d+w\b/.test(item)){ /* srcset: widest wins */
+              var best="", bestW=-1;
+              item.split(",").forEach(function(part){
+                var m=part.trim().match(/^(https:\/\/\S+)(?:\s+(\d+)w)?/);
+                if(m && (+(m[2]||0))>=bestW){ bestW=+(m[2]||0); best=m[1]; }
+              });
+              if(best) add(best, title, page, srcTitle, id);
+            } else add(item, title, page, srcTitle, id);
+          } else if(item && typeof item==="object"){
+            var u = str(item.url) || str(item.src) || str(item.href) ||
+                    str(item.image_url) || str(item.thumbnail_url) ||
+                    str(item.original) || str(item.large);
+            if(u && /^https:\/\//i.test(u))
+              add(u, str(item.title)||str(item.description)||
+                     str(item.caption)||str(item.alt)||title,
+                  str(item.source_url)||str(item.page_url)||page, srcTitle,
+                  str(item.id)||str(item.image_id)||str(item.img_id)||id);
+          }
+        });
       }
     });
     /* A result row whose own url IS the image, with an id the
@@ -5026,6 +5065,43 @@ function pictureQueryFrom(text){
     .replace(/\?+$/,"").trim();
   return q || searchQueryFrom(text);
 }
+
+/* The topic a photo must match (0.99.75). A follow-up like
+   "paste a photo in the chat rather than sending me links"
+   names no subject at all -- scoring candidates against those
+   words rejected every topical source, which is why photos
+   only worked when the ask itself named the thing. When the
+   ask carries no subject, take it from the reply's own promise
+   ("Here's a photo of the Assault Rifle from Halo: Reach"),
+   then the cited source titles, then the recent conversation. */
+function pictureTopicFrom(ask, reply, sources, prior){
+  var q = pictureQueryFrom(ask||"");
+  var core = photoTerms(q).core;
+  /* Meta words about the chat itself are not a subject. */
+  var meta = {paste:1,chat:1,rather:1,then:1,than:1,sending:1,
+              links:1,link:1,instead:1,thr:1,here:1,there:1,
+              include:1,included:1,directly:1,one:1,some:1,any:1};
+  core = core.filter(function(w){ return !meta[w]; });
+  if(core.length>=2) return core.join(" ");
+  var promise = String(reply||"").match(
+    /(?:photo|picture|image)s?\s+of\s+(?:the\s+|a\s+|an\s+)?([^\n.]{3,90})/i);
+  if(promise){
+    var pq = photoTerms(promise[1]).core
+      .filter(function(w){ return !meta[w]; });
+    if(pq.length) return pq.join(" ");
+  }
+  var fromSources = [];
+  (sources||[]).forEach(function(src){
+    var t = (src && typeof src==="object" && src.title) || "";
+    photoTerms(t).core.forEach(function(w){
+      if(!meta[w] && fromSources.indexOf(w)<0) fromSources.push(w); });
+  });
+  if(fromSources.length) return fromSources.slice(0,8).join(" ");
+  var priorCore = photoTerms(pictureQueryFrom(prior||"")).core
+    .filter(function(w){ return !meta[w]; });
+  if(priorCore.length) return priorCore.slice(0,8).join(" ");
+  return q;
+}
 /* Photo relevance (0.99.71): first-result-wins put a random
    YouTube thumbnail on a game-cover ask (phone screenshot,
    0.99.70 -- the Tavily fallback's first image, taken unchecked),
@@ -5038,7 +5114,9 @@ function pictureQueryFrom(text){
 var PHOTO_STOP = Object.create(null);
 ("the a an and or of to in on at for with what does do is are was "+
  "show see look looks like picture photo image images provide give "+
- "send find get me please can could would u you it its this that")
+ "send find get me please can could would u you it its this that "+
+ "paste chat rather then than sending links link instead here there from "+
+ "directly directly-include include included one some any")
  .split(" ").forEach(function(w){ PHOTO_STOP[w]=1; });
 var PHOTO_BONUS = Object.create(null);
 "cover art box poster screenshot wallpaper keyart artwork".split(" ")
@@ -5049,6 +5127,7 @@ function photoTerms(query){
     .split(/\s+/).filter(Boolean);
   var core=[], bonus=[];
   toks.forEach(function(w){
+    if(w.length>3 && /s$/.test(w) && !/ss$/.test(w)) w=w.slice(0,-1);
     if(PHOTO_STOP[w]) return;
     if(PHOTO_BONUS[w]){ if(bonus.indexOf(w)<0) bonus.push(w); }
     else if(core.indexOf(w)<0) core.push(w);
@@ -5061,7 +5140,8 @@ function photoHayTokens(text){
   try{ decoded=decodeURIComponent(decoded); }catch(e){}
   decoded.toLowerCase().normalize("NFKD")
     .replace(/[\u0300-\u036f]/g,"").replace(/[^\p{L}\p{N}]+/gu," ")
-    .split(/\s+/).forEach(function(w){ if(w) set[w]=1; });
+    .split(/\s+/).forEach(function(w){ if(!w) return; set[w]=1;
+      if(w.length>3 && /s$/.test(w) && !/ss$/.test(w)) set[w.slice(0,-1)]=1; });
   return set;
 }
 function photoRelevance(pic, query){
@@ -5076,7 +5156,7 @@ function photoRelevance(pic, query){
   var host=hostOf(pic.imageUrl);
   var junkHost=/(^|\.)ytimg\.com$/.test(host) ||
     host==="img.youtube.com" || host==="i.ytimg.com";
-  var junkWord=/\b(avatar|logo|icon|favicon|sprite|banner|profile|placeholder|watermark)\b/
+  var junkWord=/\b(avatar|logo|icon|favicon|sprite|banner|profile|placeholder|watermark|wordmark)\b/
     .test(Object.keys(hay).join(" "));
   var need=terms.core.length ? Math.max(1, Math.ceil(terms.core.length/2)) : 0;
   var relevant=hits>=need;
@@ -5084,10 +5164,17 @@ function photoRelevance(pic, query){
      title names the whole ask -- clearly matching, not nearby. */
   /* A preview image's caption is the PAGE's title, not the
      image's, so it cannot clear a junk host by naming the ask. */
-  if((junkHost || junkWord) && terms.core.length &&
+  /* A video page's own thumbnail is the subject when the page
+     title names the whole ask; a thumbnail borrowed by an
+     unrelated page is still junk. */
+  var ownVideoThumb = junkHost && pic.preview &&
+    titleHits>=terms.core.length && terms.core.length &&
+    /(^|\.)(youtube\.com|youtu\.be)$/.test(hostOf(pic.sourceUrl||""));
+  if((junkHost || junkWord) && terms.core.length && !ownVideoThumb &&
      (pic.preview || titleHits<terms.core.length)) relevant=false;
   if(junkWord && !terms.core.length) relevant=false;
-  return {score:hits*10+bonus*2+(junkHost||junkWord?-5:0),
+  return {score:hits*10+titleHits*3+bonus*2+
+            (pic.contentImage?2:0)+(junkHost||junkWord?-5:0),
           hits:hits, titleHits:titleHits, relevant:relevant};
 }
 function rankPhotos(photos, query){
@@ -5102,37 +5189,131 @@ function rankPhotos(photos, query){
    Pure parse: the caller fetches with caps and https/public
    guards; relative and protocol-relative URLs resolve against
    the page, secret parameters are stripped by safePhotoUrl. */
-function parsePreviewImage(html, pageUrl, pageTitle){
-  var text=String(html||"").slice(0,262144);
+function parsePreviewImages(html, pageUrl, pageTitle){
+  /* Preview candidates from a cited page (0.99.75): the social
+     preview tags first, then the page's own large content
+     images with their alt text. Wiki and store pages often
+     carry a generic site preview while the real subject image
+     sits in the article body; returning every candidate lets
+     relevance pick, instead of first-tag-wins. */
+  var text=String(html||"").slice(0,524288);
+  function attr(tag, name){
+    var m=tag.match(new RegExp("\\b"+name+"\\s*=\\s*[\"']([^\"']*)[\"']","i")) ||
+          tag.match(new RegExp("\\b"+name+"\\s*=\\s*([^\\s>]+)","i"));
+    return m ? m[1].replace(/&amp;/gi,"&").replace(/&quot;/gi,'"')
+      .replace(/&#0?39;|&apos;/gi,"'") : "";
+  }
   function metaContent(keys){
     var tags=text.match(/<meta\b[^>]*>/gi)||[];
     for(var i=0;i<tags.length;i++){
-      var tag=tags[i];
-      var key=(tag.match(/\b(?:property|name)\s*=\s*["']([^"']+)["']/i)||[])[1];
+      var key=attr(tags[i],"property")||attr(tags[i],"name")||
+              attr(tags[i],"itemprop");
       if(!key || keys.indexOf(key.toLowerCase())<0) continue;
-      var content=(tag.match(/\bcontent\s*=\s*["']([^"']*)["']/i)||[])[1];
-      if(content) return content.replace(/&amp;/gi,"&")
-        .replace(/&quot;/gi,'"').replace(/&#0?39;|&apos;/gi,"'");
+      var content=attr(tags[i],"content")||attr(tags[i],"value");
+      if(content) return content;
     }
     return "";
   }
-  var raw=metaContent(["og:image:secure_url","og:image",
-                       "twitter:image","twitter:image:src"]);
-  if(!raw) return null;
-  var resolved=raw.trim();
-  try{ resolved=new URL(resolved, pageUrl).href; }
-  catch(e){
-    if(/^\/\//.test(resolved)) resolved="https:"+resolved;
-    else if(/^\//.test(resolved))
-      resolved="https://"+hostOf(pageUrl)+resolved;
-  }
-  var img=safePhotoUrl(resolved);
-  if(!img) return null;
-  var title=cleanSourceText(
+  var pageName=cleanSourceText(
     metaContent(["og:title","twitter:title"])||pageTitle||hostOf(pageUrl),160);
-  var src=safePhotoUrl(pageUrl)||img;
-  return {imageUrl:img, title:title||hostOf(src)||"Photo",
-          sourceUrl:src, sourceTitle:hostOf(src), preview:true};
+  var src=safePhotoUrl(pageUrl);
+  var out=[], seen=Object.create(null);
+  function add(raw, title, kind){
+    if(!raw || out.length>=8) return;
+    var resolved=String(raw).trim();
+    try{ resolved=new URL(resolved, pageUrl).href; }
+    catch(e){
+      if(/^\/\//.test(resolved)) resolved="https:"+resolved;
+      else if(/^\//.test(resolved))
+        resolved="https://"+hostOf(pageUrl)+resolved;
+    }
+    var img=safePhotoUrl(resolved);
+    if(!img || seen[img]) return;
+    seen[img]=1;
+    out.push({imageUrl:img,
+      title:cleanSourceText(title||pageName||hostOf(src||img),160)||"Photo",
+      sourceUrl:src||img, sourceTitle:hostOf(src||img),
+      preview:kind==="preview", contentImage:kind==="content"});
+  }
+  add(metaContent(["og:image:secure_url","og:image:url","og:image",
+                   "twitter:image","twitter:image:src","image"]),
+      pageName, "preview");
+  (text.match(/<link\b[^>]*>/gi)||[]).forEach(function(tag){
+    if(/\brel\s*=\s*["'][^"']*image_src/i.test(tag))
+      add(attr(tag,"href"), pageName, "preview");
+  });
+  /* Large content images: declared size or a srcset width says
+     article art; tiny, tracking and chrome images are skipped
+     here, relevance and junk rules judge the rest. */
+  var imgs=text.match(/<img\b[^>]*>/gi)||[];
+  for(var i=0;i<imgs.length && out.length<8;i++){
+    var tag=imgs[i];
+    var w=parseInt(attr(tag,"width"),10)||0,
+        h=parseInt(attr(tag,"height"),10)||0;
+    if((w&&w<120)||(h&&h<80)) continue;
+    var alt=attr(tag,"alt")||attr(tag,"title")||attr(tag,"data-caption");
+    var raw=attr(tag,"data-src")||attr(tag,"data-original")||
+            attr(tag,"src");
+    var srcset=attr(tag,"srcset")||attr(tag,"data-srcset");
+    if(srcset){
+      var best="", bestW=-1;
+      srcset.split(",").forEach(function(part){
+        var m=part.trim().match(/^(\S+)(?:\s+(\d+)w)?/);
+        if(m && (+(m[2]||0))>=bestW){ bestW=+(m[2]||0); best=m[1]; }
+      });
+      if(best && bestW>=200) raw=best;
+      else if(best && !raw) raw=best;
+    }
+    if(!raw || /^data:/i.test(raw)) continue;
+    if(/\b(avatar|logo|icon|favicon|sprite|badge|emoji|tracking|pixel)\b/i
+         .test(alt+" "+raw)) continue;
+    add(raw, alt||pageName, "content");
+  }
+  return out;
+}
+function parsePreviewImage(html, pageUrl, pageTitle){
+  var pics=parsePreviewImages(html, pageUrl, pageTitle);
+  return pics.length ? pics[0] : null;
+}
+/* Wiki pages (0.99.75): fan wikis often answer a plain page
+   fetch with a bot wall, yet their own MediaWiki API serves
+   the page image openly. Derive the API call from a /wiki/
+   source URL; parse its pageimages answer. */
+function wikiApiImageUrl(pageUrl){
+  var u=safePhotoUrl(pageUrl);
+  if(!u) return "";
+  var m=u.match(/^https:\/\/([^\/]+)(\/[^?#]*)/i);
+  if(!m) return "";
+  var host=m[1].toLowerCase(), path=m[2]||"";
+  if(!/(^|\.)(fandom\.com|wikia\.com|wikipedia\.org|wikimedia\.org)$/.test(host) &&
+     !/(^|\.)wiki[^.]*\./.test(host) && !/wiki/.test(host)) return "";
+  var title="";
+  var wm=path.match(/\/wiki\/([^?#]+)/i) ||
+         path.match(/[?&]title=([^&#]+)/i);
+  if(wm){ try{ title=decodeURIComponent(wm[1]); }catch(e){ title=wm[1]; } }
+  if(!title) return "";
+  /* Language wikis live under a path prefix on some hosts. */
+  var prefix=path.slice(0, Math.max(0, path.toLowerCase().indexOf("/wiki/")));
+  return "https://"+host+prefix+"/api.php?action=query&format=json"+
+    "&prop=pageimages&piprop=original|thumbnail&pithumbsize=900"+
+    "&titles="+encodeURIComponent(title.replace(/_/g," "));
+}
+function parseWikiApiImage(json, pageUrl, pageTitle){
+  var pages=json && json.query && json.query.pages;
+  if(!pages || typeof pages!=="object") return null;
+  var keys=Object.keys(pages);
+  for(var i=0;i<keys.length;i++){
+    var pg=pages[keys[i]]||{};
+    var raw=(pg.original && pg.original.source) ||
+            (pg.thumbnail && pg.thumbnail.source) || "";
+    var img=safePhotoUrl(raw);
+    if(!img) continue;
+    var src=safePhotoUrl(pageUrl)||img;
+    return {imageUrl:img,
+      title:cleanSourceText(pg.title||pageTitle||hostOf(src),160)||"Photo",
+      sourceUrl:src, sourceTitle:hostOf(src), contentImage:true};
+  }
+  return null;
 }
 /* Result hygiene (0.99.2 audit): providers return the same page
    under http/https, www, trailing slashes and tracking parameters,
@@ -11608,7 +11789,7 @@ if(typeof module!=="undefined" && module.exports){
     contextLimitFromProps:contextLimitFromProps,propsModelMatches:propsModelMatches,
     contextLimitFromOllamaShow:contextLimitFromOllamaShow,serverRootUrl:serverRootUrl,
     buildImageSearchRequest:buildImageSearchRequest,parseImageResults:parseImageResults,
-    safePhotoUrl:safePhotoUrl,findImageTool:findImageTool,extractProviderImages:extractProviderImages,isImageUrl:isImageUrl,stripImagePlaceholders:stripImagePlaceholders,resolveImagePlaceholders:resolveImagePlaceholders,wantsPicture:wantsPicture,pictureQueryFrom:pictureQueryFrom,photoTerms:photoTerms,photoRelevance:photoRelevance,rankPhotos:rankPhotos,parsePreviewImage:parsePreviewImage,PHOTO_MAX_PER_REPLY:PHOTO_MAX_PER_REPLY,
+    safePhotoUrl:safePhotoUrl,findImageTool:findImageTool,extractProviderImages:extractProviderImages,isImageUrl:isImageUrl,stripImagePlaceholders:stripImagePlaceholders,resolveImagePlaceholders:resolveImagePlaceholders,wantsPicture:wantsPicture,pictureQueryFrom:pictureQueryFrom,photoTerms:photoTerms,photoRelevance:photoRelevance,rankPhotos:rankPhotos,parsePreviewImage:parsePreviewImage,parsePreviewImages:parsePreviewImages,pictureTopicFrom:pictureTopicFrom,wikiApiImageUrl:wikiApiImageUrl,parseWikiApiImage:parseWikiApiImage,PHOTO_MAX_PER_REPLY:PHOTO_MAX_PER_REPLY,
     modelIdOf:modelIdOf,capabilitiesFromModel:capabilitiesFromModel,
     parseModelCapabilities:parseModelCapabilities,
     normalizeUsage:normalizeUsage,nativeReplyParts:nativeReplyParts,
@@ -11800,7 +11981,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.74";
+var VERSION = "0.99.75";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
@@ -14855,7 +15036,10 @@ async function generate(c, opts){
        that provider search returned images for is shown even when
        the model forgot to cite one. */
     if(msg.content){
-      var askQuery = pictureQueryFrom((lastUser && lastUser.content) || query);
+      var askQuery = pictureTopicFrom((lastUser && lastUser.content) || query,
+        msg.content, msg.sources||[],
+        c.messages.filter(function(m){ return m!==msg && m!==lastUser; })
+          .slice(-4).map(function(m){ return m.content||""; }).join(" "));
       var resolvedImgs = resolveImagePlaceholders(msg.content, providerPhotos,
         wantsPicture(lastUser && lastUser.content) ? askQuery : "");
       if(resolvedImgs.hadPlaceholder) msg.content = resolvedImgs.text;
@@ -15244,51 +15428,94 @@ async function generate(c, opts){
         : "The server answered but sent no reply text. The model may still be loading — try again.";
     }
   }
-  /* Photo fallback (0.99.70, reworked 0.99.71): provider-side
-     search ran (or the model promised a picture) but no RELEVANT
-     image came back with it. Unsloth's default browsing hands
-     Prizora sources, not usable images -- with no Tavily key the
-     old fallback never ran and the photo simply never appeared
-     (phone report), and with a key its first result was taken
-     unchecked, wrong thumbnail and all. Order now: a relevant
-     cited page's own preview image (no key, no credit), then the
-     user's search service when one is configured, relevance-
-     ranked either way. Search off or no picture asked: nothing. */
+  /* Photo fallback (0.99.70, reworked 0.99.71/0.99.75):
+     provider-side search ran (or the model promised a picture)
+     but no RELEVANT image came back with it. Photos worked only
+     rarely on the no-key route: the relevance query was the
+     follow-up's own words ("paste a photo rather than links"
+     names no subject), only pages whose title already matched
+     were fetched, a bot wall or a generic preview tag ended
+     the hunt, and image tokens bundled beside a text delta
+     were dropped. Order now: topic from ask/reply/sources,
+     cited pages' preview AND content images (wiki API when a
+     fan wiki walls the page), then the user's search service
+     when configured. Search off or no picture asked: nothing. */
+  var photoAskText = (lastUser && lastUser.content) || "";
+  var photoPrior = c.messages.filter(function(m){
+      return m!==msg && m!==lastUser &&
+        (m.role==="user" || m.role==="assistant"); })
+    .slice(-4).map(function(m){ return m.content||""; }).join(" ");
+  var photoTopic = pictureTopicFrom(photoAskText, msg.content,
+                                   msg.sources||[], photoPrior);
   if(!r.cancelled && !stopRequested && r.status>=200 && r.status<300 &&
      !r.sseError && msg.content && !continuing && !opts.voice &&
      searchOn && route.kind!=="none" &&
      !(msg.photos && msg.photos.length) &&
-     !rankPhotos(providerPhotos,
-       pictureQueryFrom((lastUser && lastUser.content) || query)).length &&
-     (wantsPicture(lastUser && lastUser.content) ||
+     !rankPhotos(providerPhotos, photoTopic).length &&
+     (wantsPicture(photoAskText) ||
       resolveImagePlaceholders(msg.content, []).hadPlaceholder)){
-    var photoQuery = pictureQueryFrom((lastUser && lastUser.content) || query);
+    var photoQuery = photoTopic;
     if(photoQuery){
       setStatus("Finding a photo\u2026", "searching");
-      /* 1) Preview image of a cited page that names the ask. */
-      var pageCands = (msg.sources||[]).map(function(src){
+      /* Cited pages, best topical match first. A page the search
+         already chose for this ask is tried even when its title
+         shares no word with the topic (non-English category
+         pages, generic titles) -- relevance still judges the
+         image itself before anything shows. */
+      var pageCands = (msg.sources||[]).map(function(src, i){
           var u = safePhotoUrl(sourceUrl(src));
           var t = (src && typeof src==="object" && src.title) || "";
-          return u ? {url:u, title:t,
+          return u ? {url:u, title:t, i:i,
             hits:photoRelevance({imageUrl:u, title:t, sourceUrl:u,
               sourceTitle:hostOf(u)}, photoQuery).hits} : null;
-        }).filter(function(x){ return x && x.hits>0; })
-        .sort(function(a,b){ return b.hits-a.hits; }).slice(0,4);
+        }).filter(Boolean)
+        .sort(function(a,b){ return b.hits-a.hits || a.i-b.i; })
+        .slice(0,6);
       var previewPics = [];
       if(pageCands.length && !stopRequested){
+        var pageHeaders = {
+          "Accept":"text/html,application/xhtml+xml",
+          "Accept-Language":"en-US,en;q=0.8",
+          "User-Agent":"Mozilla/5.0 (Linux; Android 14) "+
+            "AppleWebKit/537.36 (KHTML, like Gecko) "+
+            "Chrome/124.0 Mobile Safari/537.36"};
         var fetched = await Promise.all(pageCands.map(async function(cand){
+          var pics=[];
           try{
             var req = httpRequest({method:"GET", url:cand.url,
-              headers:{"Accept":"text/html"}, stream:false,
-              timeoutMs:8000, maxChars:262144});
+              headers:pageHeaders, stream:false,
+              timeoutMs:12000, maxChars:1048576});
             currentReq = req;
             var pr = await req.promise;
-            if(pr.status<200 || pr.status>=300 || !pr.text) return null;
-            return parsePreviewImage(pr.text, cand.url, cand.title);
-          }catch(e){ return null; }
+            if(pr.status>=200 && pr.status<300 && pr.text)
+              pics = parsePreviewImages(pr.text, cand.url, cand.title);
+          }catch(e){}
+          /* Bot wall, no preview, or only junk: a wiki's own
+             API still serves its page image. */
+          if(!rankPhotos(pics, photoQuery).length){
+            var api = wikiApiImageUrl(cand.url);
+            if(api){
+              try{
+                var areq = httpRequest({method:"GET", url:api,
+                  headers:{"Accept":"application/json",
+                           "User-Agent":pageHeaders["User-Agent"]},
+                  stream:false, timeoutMs:10000, maxChars:262144});
+                currentReq = areq;
+                var ar = await areq.promise;
+                if(ar.status>=200 && ar.status<300 && ar.text){
+                  var wpic = parseWikiApiImage(
+                    JSON.parse(ar.text), cand.url, cand.title);
+                  if(wpic) pics.push(wpic);
+                }
+              }catch(e){}
+            }
+          }
+          return pics;
         }));
         currentReq = null;
-        previewPics = rankPhotos(fetched.filter(Boolean), photoQuery);
+        previewPics = rankPhotos(
+          fetched.reduce(function(a,b){ return a.concat(b); }, []),
+          photoQuery);
       }
       if(!stopRequested && previewPics.length){
         msg.photos = [previewPics[0]];
@@ -15301,8 +15528,8 @@ async function generate(c, opts){
       } else if(!stopRequested && !searchDead &&
                 searchRounds<SEARCH_MAX_ROUNDS &&
                 searchServiceConfigured(DB.settings.searchService)){
-        /* 2) The user's own search service, when configured --
-           an enhancement, never the only route to a photo. */
+        /* The user's own search service, when configured -- an
+           enhancement, never the only route to a photo. */
         var photoSnap = searchSnap ||
           searchConfigSnapshot(DB.settings.searchService);
         searchRounds++; msg.searches = searchRounds;
@@ -15328,6 +15555,10 @@ async function generate(c, opts){
               "), so no photo was added.");
         }
       }
+      if(!stopRequested && !(msg.photos && msg.photos.length) &&
+         !notes.some(function(n){ return /photo/i.test(n); }))
+        notes.push("Prizora couldn't fetch a photo for that, "+
+          "so the reply above has no picture card.");
       if(stopRequested) r.cancelled = true;
     }
   }

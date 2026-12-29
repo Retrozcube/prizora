@@ -1,5 +1,22 @@
 # Prizora changelog
 
+## 0.99.75 (versionCode 134)
+Photos on the no-key route, reliably. Phone report: photos
+worked only rarely -- a follow-up like "paste a photo in the
+chat rather than sending me links" names no subject, so
+relevance scored candidates against those words and rejected
+every topical source; only pages whose title already matched
+were fetched; a fan wiki's bot wall or generic site preview
+ended the hunt; and image tokens bundled beside a text delta
+were dropped. Now the topic comes from the ask, the reply's
+own promise, the cited titles, then the conversation; image
+capture handles JSON-string tool results, image arrays and
+extensionless wiki CDN URLs; cited pages give preview AND
+large content images, with a wiki's own API as the route past
+a bot wall; a topical video page's thumbnail counts, borrowed
+thumbnails and site wordmarks still do not. No photo found
+now says so instead of silently promising one. 3,632 checks.
+
 ## 0.99.74 (versionCode 133)
 No more lone pulsing bar. Phone report: some smooth-reveal
 replies were left with the blinking cursor under the finished

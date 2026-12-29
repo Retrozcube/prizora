@@ -1037,6 +1037,68 @@ ok(P.buildImageSearchRequest({kind:"searxng",url:"https://s.example/"},"x").url.
      null,"no preview image, no card");
 }
 
+/* 0.99.75: photos only rarely worked on the no-key route.
+   Phone screenshots: a follow-up naming no subject, wiki
+   sources, image tokens promised, no card. */
+{
+  eq(P.pictureTopicFrom(
+    "Can u paste a photo in thr chat rather then sending me links",
+    "Here's a photo of the Assault Rifle from Halo: Reach:",
+    [{title:"Categoria:Halo: Reach",
+      url:"https://pt.halo.wikia.com/wiki/Categoria:Halo:_Reach"}], ""),
+    "assault rifle halo reach",
+    "follow-up with no subject takes the topic from the reply promise");
+  ok(P.pictureTopicFrom("show me a photo",
+    "Here are some photos of the assault rifles and weapons from Halo: Reach:",
+    [{title:"Assault Rifle",url:"https://halo.fandom.com/wiki/Assault_Rifle"}], "")
+    .includes("halo"), "plural promise still names the topic");
+  const nested=P.extractProviderImages({type:"tool_result",
+    content:JSON.stringify({images:[{image_id:"abc12345",
+      image_url:"https://static.wikia.nocookie.net/halo/images/a/MA37.png/revision/latest?cb=1",
+      title:"MA37 Assault Rifle"}]})});
+  eq(nested.length,1,"image inside a JSON-string tool result captured");
+  eq(nested[0].id,"abc12345","nested image keeps its citable id");
+  const arr=P.extractProviderImages({results:[{title:"Assault Rifle",
+    url:"https://halo.fandom.com/wiki/Assault_Rifle",
+    images:[{id:"tok12345",
+      thumbnail_url:"https://static.wikia.nocookie.net/halo/images/b/MA37.jpg"}]}]});
+  eq(arr.length,1,"images array of objects captured");
+  ok(P.isImageUrl(
+    "https://static.wikia.nocookie.net/halo/images/a/MA37/revision/latest/scale-to-width-down/800"),
+    "extensionless wiki revision URL is an image");
+  const page=P.parsePreviewImages(
+    '<meta property="og:title" content="Assault Rifle">'+
+    '<meta property="og:image" content="https://static.wikia.nocookie.net/halo/images/wiki-wordmark.png">'+
+    '<img src="https://static.wikia.nocookie.net/halo/images/x/MA37_Assault_Rifle.png" alt="MA37 Assault Rifle" width="800">',
+    "https://halo.fandom.com/wiki/Assault_Rifle","Assault Rifle");
+  eq(page.length,2,"preview tag and content image both candidates");
+  eq(P.rankPhotos(page,"assault rifle halo reach")[0].title,
+     "MA37 Assault Rifle","content image beats the site wordmark");
+  ok(P.wikiApiImageUrl("https://pt.halo.wikia.com/wiki/Categoria:Halo:_Reach")
+     .includes("/api.php?"), "fan wiki source derives its API call");
+  eq(P.parseWikiApiImage({query:{pages:{"7":{title:"Assault Rifle",
+      original:{source:"https://static.wikia.nocookie.net/halo/images/MA37.png"}}}}},
+    "https://halo.fandom.com/wiki/Assault_Rifle","Assault Rifle").imageUrl,
+    "https://static.wikia.nocookie.net/halo/images/MA37.png",
+    "wiki API page image parsed");
+  /* Source shapes: news, store and video pages. */
+  const news=P.parsePreviewImages(
+    '<meta property="og:title" content="Blazers win at Detroit">'+
+    '<meta property="og:image" content="https://cdn.news.example/blazers-detroit.jpg">',
+    "https://news.example/blazers","Blazers");
+  eq(P.rankPhotos(news,"blazers detroit").length,1,"news preview relevant");
+  const store=P.parsePreviewImages(
+    '<img data-src="https://cdn.store.example/rtx-4070.jpg" alt="RTX 4070 graphics card" width="900">',
+    "https://store.example/rtx-4070","RTX 4070");
+  eq(P.rankPhotos(store,"rtx 4070").length,1,"store content image relevant");
+  const video=P.parsePreviewImages(
+    '<meta property="og:title" content="Halo Reach assault rifle gameplay">'+
+    '<meta property="og:image" content="https://i.ytimg.com/vi/abc/hq.jpg">',
+    "https://youtube.com/watch?v=abc","video");
+  eq(P.rankPhotos(video,"halo reach assault rifle").length,1,
+     "topical video page thumbnail counts as its photo");
+}
+
 ok(P.estimateTokens("hello world this is a test of tokens") > 5,"token heuristic alive");
 eq(P.chatTokens([{role:"note",content:"x".repeat(4000)}],""),0,"notes never sent or counted");
 
@@ -4884,6 +4946,100 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
        "junk provider image and junk preview: no wrong card");
     ok(!E.last().content.includes("[[img:"),
        "junk placeholder still stripped");
+    /* F: phone screenshot shape 1 (0.99.75). Follow-up naming
+       no subject, wiki sources, no key: the topic comes from
+       the reply promise and the wiki page's content image
+       becomes the card. */
+    const F=makeCtx(unslothSeed(true,""),req=>{
+      if(req.url.includes("/props"))
+        return {status:200,chunks:[JSON.stringify(
+          {default_generation_settings:{n_ctx:262144}})]};
+      if(req.url==="https://pt.halo.wikia.com/wiki/Categoria:Halo:_Reach")
+        return {status:200,chunks:[
+          '<meta property="og:title" content="Categoria:Halo: Reach">'+
+          '<meta property="og:image" content="https://static.wikia.nocookie.net/halo/images/wiki-wordmark.png">'+
+          '<img src="https://static.wikia.nocookie.net/halo/images/x/MA37_Assault_Rifle.png" alt="MA37 Assault Rifle" width="800">']};
+      if(req.url==="https://halo.fandom.com/wiki/Assault_Rifle")
+        return {status:403,chunks:["bot wall"]};
+      if(req.url.includes("halo.fandom.com/api.php"))
+        return {status:200,chunks:[JSON.stringify({query:{pages:{"7":{
+          title:"Assault Rifle",
+          original:{source:"https://static.wikia.nocookie.net/halo/images/MA37.png"}}}}})]};
+      return {status:200,chunks:[
+        "data: "+JSON.stringify({type:"tool_search",results:[
+          {title:"Categoria:Halo: Reach",
+           url:"https://pt.halo.wikia.com/wiki/Categoria:Halo:_Reach"},
+          {title:"Assault Rifle",
+           url:"https://halo.fandom.com/wiki/Assault_Rifle"}]})+"\n",
+        sse("Here's a photo of the Assault Rifle from Halo: Reach:"),
+        "data: [DONE]\n"]};
+    });
+    await F.send("Can u paste a photo in thr chat rather then sending me links");
+    await F.waitFor(()=>/photo of the Assault Rifle/.test(F.last().content||"") &&
+      !F.last().pending,"follow-up photo reply");
+    eq(F.last().photos && F.last().photos.length,1,
+       "follow-up ask still gets a photo card, no key");
+    ok(/MA37/.test(F.last().photos[0].imageUrl),
+       "the card is the assault rifle, not the site wordmark");
+    ok(F.app().includes("photocard"),"follow-up photo card renders");
+    /* G: bot-walled wiki page, API serves the image. */
+    const G=makeCtx(unslothSeed(true,""),req=>{
+      if(req.url.includes("/props"))
+        return {status:200,chunks:[JSON.stringify(
+          {default_generation_settings:{n_ctx:262144}})]};
+      if(req.url.includes("halo.fandom.com/api.php"))
+        return {status:200,chunks:[JSON.stringify({query:{pages:{"7":{
+          title:"Assault Rifle",
+          original:{source:"https://static.wikia.nocookie.net/halo/images/MA37.png"}}}}})]};
+      if(req.url.includes("halo.fandom.com"))
+        return {status:403,chunks:["bot wall"]};
+      return {status:200,chunks:[
+        "data: "+JSON.stringify({type:"tool_search",results:[
+          {title:"Assault Rifle",
+           url:"https://halo.fandom.com/wiki/Assault_Rifle"}]})+"\n",
+        sse("Here are some photos of the assault rifles and weapons from Halo: Reach:"),
+        "data: [DONE]\n"]};
+    });
+    await G.send("Can u show me a photo of the Halo Reach assault rifle");
+    await G.waitFor(()=>/some photos/.test(G.last().content||"") &&
+      !G.last().pending,"wiki api photo reply");
+    eq(G.last().photos && G.last().photos[0].imageUrl,
+       "https://static.wikia.nocookie.net/halo/images/MA37.png",
+       "bot-walled wiki still yields its page image via the API");
+    /* H: news, store and video source shapes, no key. */
+    for(const shape of [
+      {ask:"Can u show me a photo of the Blazers Detroit game",
+       title:"Blazers win at Detroit",url:"https://news.example/blazers",
+       html:'<meta property="og:title" content="Blazers win at Detroit">'+
+            '<meta property="og:image" content="https://cdn.news.example/blazers-detroit.jpg">',
+       img:"https://cdn.news.example/blazers-detroit.jpg",name:"news"},
+      {ask:"Can u show me a photo of the RTX 4070",
+       title:"RTX 4070",url:"https://store.example/rtx-4070",
+       html:'<img data-src="https://cdn.store.example/rtx-4070.jpg" alt="RTX 4070 graphics card" width="900">',
+       img:"https://cdn.store.example/rtx-4070.jpg",name:"store"},
+      {ask:"Can u show me a photo of the Halo Reach assault rifle",
+       title:"Halo Reach assault rifle gameplay",
+       url:"https://youtube.com/watch?v=abc",
+       html:'<meta property="og:title" content="Halo Reach assault rifle gameplay">'+
+            '<meta property="og:image" content="https://i.ytimg.com/vi/abc/hq.jpg">',
+       img:"https://i.ytimg.com/vi/abc/hq.jpg",name:"video"}]){
+      const H=makeCtx(unslothSeed(true,""),req=>{
+        if(req.url.includes("/props"))
+          return {status:200,chunks:[JSON.stringify(
+            {default_generation_settings:{n_ctx:131072}})]};
+        if(req.url===shape.url)
+          return {status:200,chunks:[shape.html]};
+        return {status:200,chunks:[
+          "data: "+JSON.stringify({type:"tool_search",results:[
+            {title:shape.title,url:shape.url}]})+"\n",
+          sse("Here is the photo:"),"data: [DONE]\n"]};
+      });
+      await H.send(shape.ask);
+      await H.waitFor(()=>/Here is the photo/.test(H.last().content||"") &&
+        !H.last().pending,shape.name+" photo reply");
+      eq(H.last().photos && H.last().photos[0].imageUrl,shape.img,
+         shape.name+" source shape renders its photo card, no key");
+    }
   }
 
   /* 0.99.3 driven: the reported follow-up. Raw words searched
@@ -5802,8 +5958,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="133"/.test(manifest) && /versionName="0\.99\.74"/.test(manifest),
-     "0.99.74, versionCode 133");
+  ok(/versionCode="134"/.test(manifest) && /versionName="0\.99\.75"/.test(manifest),
+     "0.99.75, versionCode 134");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
