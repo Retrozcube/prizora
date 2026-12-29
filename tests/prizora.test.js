@@ -987,6 +987,56 @@ ok(P.buildImageSearchRequest({kind:"searxng",url:"https://s.example/"},"x").url.
      "what jade empire cover","fallback query names the thing");
 }
 
+/* 0.99.71 photo relevance + source preview images. Phone
+   screenshot: the fallback's first Tavily image was an unrelated
+   video thumbnail, taken unchecked; with the key removed, no
+   photo at all, because Unsloth browsing gave sources only. */
+{
+  const junk={imageUrl:"https://i.ytimg.com/vi/abc123/hqdefault.jpg",
+    title:"Two smiling young women taking a selfie together",
+    sourceUrl:"https://i.ytimg.com/vi/abc123/hqdefault.jpg",
+    sourceTitle:"i.ytimg.com"};
+  const cover={imageUrl:"https://cdn.example.com/jade-empire-cover.jpg",
+    title:"Jade Empire cover art",
+    sourceUrl:"https://example.com/jade-empire",sourceTitle:"example.com"};
+  eq(P.rankPhotos([junk,cover],"what jade empire cover").length,1,
+     "unrelated video thumbnail rejected, cover kept");
+  eq(P.rankPhotos([junk,cover],"what jade empire cover")[0].imageUrl,
+     cover.imageUrl,"the relevant photo ranks first");
+  eq(P.rankPhotos([junk],"what jade empire cover").length,0,
+     "junk alone means no card, not a wrong card");
+  const cited=P.resolveImagePlaceholders("Here: [[img:abc12345]]",
+    [Object.assign({id:"abc12345"},junk)],"what jade empire cover");
+  eq(cited.photos.length,0,
+     "a cited placeholder pointing at junk is not shown");
+  ok(P.photoRelevance({imageUrl:"https://i.ytimg.com/vi/x/hq.jpg",
+      title:"Jade Empire cover trailer",sourceUrl:"https://youtube.com/watch",
+      sourceTitle:"youtube.com"},"jade empire cover").relevant,
+     "a thumbnail whose title names the whole ask may stay");
+  eq(P.rankPhotos([{imageUrl:"https://cdn.example.com/logo.png",
+      title:"Site logo",sourceUrl:"https://example.com/",
+      sourceTitle:"example.com"}],"jade empire cover").length,0,
+     "logo rejected");
+  const og=P.parsePreviewImage(
+    '<html><head><meta property="og:title" content="Jade Empire review">'+
+    '<meta content="https://cdn.example.com/jade-og.jpg" property="og:image">'+
+    "</head></html>","https://example.com/jade-empire-review","Review");
+  eq(og.imageUrl,"https://cdn.example.com/jade-og.jpg",
+     "og:image parsed in either attribute order");
+  eq(og.title,"Jade Empire review","preview caption from og:title");
+  eq(P.parsePreviewImage(
+    '<meta name="twitter:image" content="/img/cover.jpg">',
+    "https://example.com/games/jade","Jade Empire").imageUrl,
+    "https://example.com/img/cover.jpg",
+    "relative twitter:image resolves against the page");
+  eq(P.parsePreviewImage(
+    '<meta property="og:image" content="https://192.168.1.5/x.jpg">',
+    "https://example.com/jade","Jade Empire"),null,
+     "LAN preview image refused");
+  eq(P.parsePreviewImage("<html><head></head>","https://example.com/x","X"),
+     null,"no preview image, no card");
+}
+
 ok(P.estimateTokens("hello world this is a test of tokens") > 5,"token heuristic alive");
 eq(P.chatTokens([{role:"note",content:"x".repeat(4000)}],""),0,"notes never sent or counted");
 
@@ -4683,14 +4733,14 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
      results falls back to the user's search service, and with
      search off nothing is fetched and the token still vanishes. */
   {
-    const unslothSeed=(searchOn)=>seed({plugins:false,search:searchOn},{
+    const unslothSeed=(searchOn,tavilyKey)=>seed({plugins:false,search:searchOn},{
       connections:[{id:"c1",provider:"unsloth",name:"Ai server",
         baseUrl:"https://example.ts.net/v1",apiKey:"k",
         knownModels:["gemma-example"]}],
       settings:{thinking:"medium",defaultConnId:"c1",
         defaultModel:"gemma-example",updates:{autoCheck:false},
         searchService:{kind:"tavily",apiKey:"",url:"",
-          keys:{tavily:"tv-key",brave:"",serper:""}},
+          keys:{tavily:tavilyKey===undefined?"tv-key":tavilyKey,brave:"",serper:""}},
         searchOnByDefaultMigrated:true,
         searchOffByDefaultMigrated:true}});
     const ask="Can u provide me a picture of what jade empire cover looks like";
@@ -4731,7 +4781,9 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
     const B=makeCtx(unslothSeed(true),req=>{
       if(req.url.includes("api.tavily.com")){ tavilyB++;
         return {status:200,chunks:[JSON.stringify({results:[],
-          images:[{url:"https://cdn.example.com/fallback.jpg",
+          images:[{url:"https://i.ytimg.com/vi/abc123/hqdefault.jpg",
+                   description:"Two smiling young women taking a selfie"},
+                  {url:"https://cdn.example.com/fallback.jpg",
                    description:"Jade Empire cover art"}]})]}; }
       if(req.url.includes("/props"))
         return {status:200,chunks:[JSON.stringify(
@@ -4747,7 +4799,8 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
       !B.last().pending,"fallback photo reply");
     eq(tavilyB,1,"no provider image: one fallback photo search");
     eq(B.last().photos && B.last().photos[0].imageUrl,
-       "https://cdn.example.com/fallback.jpg","fallback photo card stored");
+       "https://cdn.example.com/fallback.jpg",
+       "fallback skips the junk thumbnail, stores the cover");
     ok(!B.last().content.includes("[[img:"),
        "unmatched placeholder stripped with fallback");
     eq(B.last().searches,1,"fallback counts against the search cap");
@@ -4769,6 +4822,65 @@ console.log("0.5.2 through the UI: sheets, denials, budgets, recovery, stop");
        "search off still strips the placeholder");
     ok(!C.last().photos || !C.last().photos.length,
        "search off adds no photo");
+    /* D: NO Tavily key, Unsloth browsing sources only -- the
+       cited page's preview image serves (phone report: removing
+       the key removed every photo). */
+    let tavilyD=0, pageD=0;
+    const D=makeCtx(unslothSeed(true,""),req=>{
+      if(req.url.includes("api.tavily.com")){ tavilyD++;
+        return {status:200,chunks:[JSON.stringify({results:[],images:[]})]}; }
+      if(req.url.includes("/props"))
+        return {status:200,chunks:[JSON.stringify(
+          {default_generation_settings:{n_ctx:131072}})]};
+      if(req.url==="https://example.com/jade-empire-review"){ pageD++;
+        return {status:200,chunks:[
+          '<html><head><meta property="og:title" content="Jade Empire review">'+
+          '<meta property="og:image" content="https://cdn.example.com/jade-og.jpg">'+
+          "</head><body>review</body></html>"]}; }
+      return {status:200,chunks:[
+        "data: "+JSON.stringify({type:"tool_search",results:[
+          {title:"Jade Empire review",
+           url:"https://example.com/jade-empire-review"}]})+"\n",
+        sse("Here is the cover:\n\n[[img:deadbeef99]]"),
+        "data: [DONE]\n"]};
+    });
+    await D.send(ask);
+    await D.waitFor(()=>/Here is the cover/.test(D.last().content||"") &&
+      !D.last().pending,"no-key preview photo reply");
+    eq(tavilyD,0,"no Tavily key: no Tavily call");
+    eq(pageD,1,"the cited page was asked for its preview image");
+    eq(D.last().photos && D.last().photos[0].imageUrl,
+       "https://cdn.example.com/jade-og.jpg",
+       "Unsloth browsing alone provides the photo, no key needed");
+    eq(D.last().photos[0].title,"Jade Empire review",
+       "preview caption from the page, not invented");
+    ok(!D.last().content.includes("[[img:"),
+       "no-key placeholder stripped");
+    /* E: no key, provider junk image only, cited page preview
+       also junk -> honest no card. */
+    const E=makeCtx(unslothSeed(true,""),req=>{
+      if(req.url.includes("/props"))
+        return {status:200,chunks:[JSON.stringify(
+          {default_generation_settings:{n_ctx:131072}})]};
+      if(req.url==="https://example.com/jade-empire-review")
+        return {status:200,chunks:[
+          '<meta property="og:title" content="Jade Empire review">'+
+          '<meta property="og:image" content="https://i.ytimg.com/vi/z/hq.jpg">']};
+      return {status:200,chunks:[
+        "data: "+JSON.stringify({type:"tool_search",results:[
+          {id:"abc12345",title:"Two smiling young women",
+           url:"https://example.com/jade-empire-review",
+           image_url:"https://i.ytimg.com/vi/abc123/hqdefault.jpg"}]})+"\n",
+        sse("Here is the cover:\n\n[[img:abc12345]]"),
+        "data: [DONE]\n"]};
+    });
+    await E.send(ask);
+    await E.waitFor(()=>/Here is the cover/.test(E.last().content||"") &&
+      !E.last().pending,"junk-only reply");
+    ok(!E.last().photos || !E.last().photos.length,
+       "junk provider image and junk preview: no wrong card");
+    ok(!E.last().content.includes("[[img:"),
+       "junk placeholder still stripped");
   }
 
   /* 0.99.3 driven: the reported follow-up. Raw words searched
@@ -5687,8 +5799,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="129"/.test(manifest) && /versionName="0\.99\.70"/.test(manifest),
-     "0.99.70, versionCode 129");
+  ok(/versionCode="130"/.test(manifest) && /versionName="0\.99\.71"/.test(manifest),
+     "0.99.71, versionCode 130");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");

@@ -1,5 +1,23 @@
 # Prizora changelog
 
+## 0.99.71 (versionCode 130)
+Relevant photos, with or without a search-service key. Phone
+report: the photo on the Unsloth route was coming from the
+Tavily fallback -- its first image taken unchecked, an
+unrelated video thumbnail on a game-cover ask -- and removing
+the Tavily key removed photos entirely, because Unsloth's
+default browsing hands Prizora sources, not usable images.
+Now every photo candidate is scored against the ask (title,
+caption, source and URL terms), video-thumbnail/avatar/logo
+junk is rejected unless its own title names the whole ask,
+captions come from image metadata instead of defaulting to
+the query, and no card beats a wrong card. When provider
+browsing returns no relevant image, a relevant cited page's
+own preview image (og:image / twitter:image, https public
+hosts only, capped fetch) serves with no key and no credit;
+the user's search service is an enhancement after that, not
+the only route. Search off still fetches nothing. 3,590 checks.
+
 ## 0.99.70 (versionCode 129)
 Photo cards on provider-side search. 0.99.69's find_image
 only existed on the user's-own-search-service route; on
