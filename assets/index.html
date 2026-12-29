@@ -101,7 +101,7 @@ header{flex:none;display:flex;align-items:center;gap:6px;padding:calc(8px + var(
    PROGRAMMATIC scrollTop jumps, so a rebuilt chat (which starts at
    the top) visibly flew down to the bottom on send/finish (a tester's
    phone, 0.2.4). Finger scrolling is naturally smooth without it. */
-main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
+main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;overflow-anchor:none}
 .pad{padding:20px calc(18px + var(--sar)) calc(28px + var(--sab)) calc(18px + var(--sal));max-width:760px;margin:0 auto;width:100%}
 h1{font-size:28px;line-height:1.15;margin:0 0 8px;letter-spacing:-.4px;overflow-wrap:break-word}
 h2{font-size:19px;margin:26px 0 10px;letter-spacing:-.2px}
@@ -8805,6 +8805,20 @@ function nextPinnedToBottom(pinned, distance){
   if(distance>120) return false;
   return !!pinned;
 }
+/* One tap on Latest must land at the TRUE bottom (0.99.79).
+   A single scrollTop=scrollHeight is not enough after the app
+   has been backgrounded: the WebView may have dropped layout,
+   lazy photos decode and code blocks re-measure, so the height
+   keeps growing after the jump and each extra tap only advanced
+   one more message. The jump therefore re-asserts the bottom
+   every frame until the height is stable at the bottom, with a
+   hard frame cap so it can never fight the reader. */
+function latestSettleStable(prevHeight, height, distance, stable){
+  return (height===prevHeight && distance<=2) ? (stable||0)+1 : 0;
+}
+function latestSettleDone(distance, stable, frames){
+  return (distance<=2 && stable>=3) || frames>=150;
+}
 
 /* ---- plugins & MCP tools (0.4.0) ------------------------------------
    Plugins are real MCP servers (the open Model Context Protocol),
@@ -11946,6 +11960,7 @@ if(typeof module!=="undefined" && module.exports){
     looksVisionCapable:looksVisionCapable,codeWrapHtml:codeWrapHtml,previewDocument:previewDocument,withPreviewHook:withPreviewHook,
     sourceUrl:sourceUrl,sourceLabel:sourceLabel,sourceDisplay:sourceDisplay,searchKey:searchKey,withGuessedScheme:withGuessedScheme,
     scrollDistanceFromBottom:scrollDistanceFromBottom,nextPinnedToBottom:nextPinnedToBottom,
+    latestSettleStable:latestSettleStable,latestSettleDone:latestSettleDone,
     CHAT_WINDOW:CHAT_WINDOW,chatWindowStart:chatWindowStart,listWindow:listWindow,LIST_PAGE:LIST_PAGE,LIST_PAGE_SMALL:LIST_PAGE_SMALL,
     chatWindowEarlier:chatWindowEarlier,createLruCache:createLruCache,
     streamPaintDelayMs:streamPaintDelayMs,streamSaveDelayMs:streamSaveDelayMs,
@@ -12102,7 +12117,7 @@ if(typeof window!=="undefined" && typeof document!=="undefined") (function(){
 /* Fallback only: the installed versionName from the package (native
    appVersion()) is the source of truth. Keep this in sync with the
    manifest for the desktop page, where there is no package to ask. */
-var VERSION = "0.99.78";
+var VERSION = "0.99.79";
 /* The shared scale. What a chat actually offers depends on its
    service/model (thinkingOptions, pure section): llama.cpp is
    Off/On, Gemini 3 adds Minimal, DeepSeek tops out at Max. */
@@ -13848,6 +13863,7 @@ var chatViewId = null;      /* chat whose DOM is currently on screen */
 var chatScrollById = {};    /* id -> {pinned, touching, anchor, top} */
 var chatWindowById = {};    /* id -> first rendered message index (batch 11) */
 var scrollCaptureTimer = null;
+var jumpSettle = null;      /* Latest jump re-asserting the bottom (0.99.79) */
 var L = null;               /* live call */
 var modelMgr = null;        /* manage-models screen state */
 var assistantForm = null;   /* assistant being created / edited */
@@ -16473,7 +16489,61 @@ function restoreChatAnchor(c, st){
 }
 function syncJumpButton(c){
   var b = el("jumpbottom"); if(!b || !c) return;
-  b.style.display = (el("msgs") && !scrollStateFor(c.id).pinned) ? "" : "none";
+  var sc = el("scroll");
+  /* Shown by real distance, not pin state alone: late layout can
+     grow the chat under a pinned reader, and then Latest is the
+     way back down. Hidden only when truly at the bottom. */
+  var writing = (stream && stream.chatId===c.id) ||
+                (revealTail && revealTail.chatId===c.id);
+  var away = sc
+    ? scrollDistanceFromBottom(sc.scrollHeight, sc.scrollTop, sc.clientHeight) > 72 &&
+      !(scrollStateFor(c.id).pinned && writing)
+    : !scrollStateFor(c.id).pinned;
+  b.style.display = (el("msgs") && away) ? "" : "none";
+}
+function cancelJumpSettle(){ jumpSettle = null; }
+function scheduleJumpSettle(c){
+  if(!c) return;
+  var token = {};
+  jumpSettle = {chatId:c.id, token:token, frames:0, stable:0, height:-1};
+  var step = function(){
+    var js = jumpSettle;
+    if(!js || js.token!==token) return;      /* superseded / cancelled */
+    var sc = el("scroll");
+    if(screen!=="chat" || chatViewId!==js.chatId || !sc ||
+       (typeof document!=="undefined" && document.hidden)){
+      jumpSettle = null; return;
+    }
+    var st = scrollStateFor(js.chatId);
+    if(st.touching){ jumpSettle = null; return; }  /* reader took over */
+    st.pinned = true;
+    sc.scrollTop = sc.scrollHeight;
+    var distance = scrollDistanceFromBottom(
+      sc.scrollHeight, sc.scrollTop, sc.clientHeight);
+    js.stable = latestSettleStable(js.height, sc.scrollHeight, distance, js.stable);
+    js.height = sc.scrollHeight;
+    js.frames++;
+    if(latestSettleDone(distance, js.stable, js.frames)){
+      jumpSettle = null; syncJumpButton(c); return;
+    }
+    if(typeof requestAnimationFrame==="function") requestAnimationFrame(step);
+    else setTimeout(step, 16);
+  };
+  if(typeof requestAnimationFrame==="function") requestAnimationFrame(step);
+  else setTimeout(step, 16);
+}
+/* Latest, one tap: while the AI is writing this lands on the
+   writing point and re-pins follow; once the reply is done it
+   lands at the absolute end of the chat. Either way the settle
+   loop keeps it there while layout catches up -- never one
+   message per tap. */
+function jumpToLatest(c){
+  if(!c) return;
+  var st = scrollStateFor(c.id);
+  st.pinned = true; st.touching = false;
+  scrollToBottom();
+  scheduleJumpSettle(c);
+  syncJumpButton(c);
 }
 function realChatDom(c){
   var msgs = el("msgs");
@@ -16721,15 +16791,16 @@ function renderChat(keepScroll){
   var sc = el("scroll"), st = scrollStateFor(c.id);
   sc.addEventListener("scroll", function(){
     if(chatViewId!==c.id) return;
-    st.pinned = nextPinnedToBottom(st.pinned,
-      scrollDistanceFromBottom(sc.scrollHeight, sc.scrollTop, sc.clientHeight));
+    st.pinned = (jumpSettle && jumpSettle.chatId===c.id) ? true
+      : nextPinnedToBottom(st.pinned,
+          scrollDistanceFromBottom(sc.scrollHeight, sc.scrollTop, sc.clientHeight));
     syncJumpButton(c);
     clearTimeout(scrollCaptureTimer);
     scrollCaptureTimer = setTimeout(captureChatScroll, 150);
   }, {passive:true});  /* never preventDefault: scroll need not wait for JS (batch 11) */
   /* A finger on the chat pauses stream-following at once, so a token
      can never yank the view out from under a scroll that just began. */
-  sc.addEventListener("touchstart", function(){ st.touching = true; }, {passive:true});
+  sc.addEventListener("touchstart", function(){ st.touching = true; cancelJumpSettle(); }, {passive:true});
   ["touchend","touchcancel"].forEach(function(t){
     sc.addEventListener(t, function(){
       st.touching = false;
@@ -16744,6 +16815,7 @@ function renderChat(keepScroll){
     if(!restoreChatAnchor(c, st)) sc.scrollTop = st.top||0;
   } else { st.pinned = true; sc.scrollTop = sc.scrollHeight; }
   syncJumpButton(c);
+  if(st.pinned) scheduleJumpSettle(c);   /* late layout cannot strand it */
   /* Back on the streaming chat: resume the smooth reveal tick
      chain, which stops while another chat is on screen. */
   if(stream && stream.chatId===c.id && smoothRevealOn())
@@ -22260,6 +22332,15 @@ document.addEventListener("visibilitychange", ()=>{
     if(!stream && !revealTail && screen==="chat" && el("live-msg"))
       renderChat(true);
     else refreshLive();   /* paints were skipped while hidden (batch 26) */
+    /* Back from another app (0.99.79): layout may have been
+       dropped while hidden, so a pinned reader is put back at
+       the true bottom in one go; a reader up in history keeps
+       their place and just gets an honest Latest button. */
+    var backChat = activeChat();
+    if(screen==="chat" && backChat && chatViewId===backChat.id){
+      if(scrollStateFor(backChat.id).pinned) jumpToLatest(backChat);
+      else syncJumpButton(backChat);
+    }
     if(secretStatus==="unavailable") initSecrets();
     mergePendingTavily(storageBackend, DB, save);
     syncAssistantChats();   /* chats the dialog had while we were away */
@@ -23432,7 +23513,7 @@ document.addEventListener("click", function(e){
     case "suggest": c.draft=t.getAttribute("data-text"); save(); renderChat(true);
       setTimeout(()=>{ var ta=el("composer"); if(ta){ ta.focus(); ta.setSelectionRange(ta.value.length,ta.value.length); } },40); break;
     case "jump-bottom":
-      scrollStateFor(c.id).pinned = true; scrollToBottom(); syncJumpButton(c); break;
+      jumpToLatest(c); break;
     case "show-earlier": {
       /* Widen the window a page at a time (batch 11); the anchor
          capture inside renderChat keeps the reader's place. */
@@ -23663,7 +23744,7 @@ if(window.visualViewport){
       (window.visualViewport.height*(window.visualViewport.scale||1))+"px";
     syncBannerOffset();
     var c=activeChat();
-    if(screen==="chat" && c && chatViewId===c.id && scrollStateFor(c.id).pinned) scrollToBottom(); };
+    if(screen==="chat" && c && chatViewId===c.id && scrollStateFor(c.id).pinned) jumpToLatest(c); };
   window.visualViewport.addEventListener("resize", fit); fit();
   /* Split-screen divider drags and fold/unfold (batch 11): some
      WebViews report those as a window resize only, and the inline

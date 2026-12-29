@@ -1,5 +1,20 @@
 # Prizora changelog
 
+## 0.99.79 (versionCode 138)
+Latest, one tap to the true bottom. Phone report: after
+switching to another app and back, tapping Latest stepped
+down the chat one message at a time. A single jump was not
+enough -- layout dropped while backgrounded, lazy photos and
+code blocks kept growing the height after the jump, so each
+tap only advanced a little. Latest now re-asserts the bottom
+every frame until the height is stable there (hard frame cap,
+the reader's touch cancels it), scroll anchoring no longer
+fights the jump, returning to the app puts a pinned reader
+back at the bottom, and the button shows by real distance
+and hides only at the bottom. While the AI is writing,
+Latest lands on the writing point and re-pins follow; once
+done, it goes straight to the end of the chat. 3,736 checks.
+
 ## 0.99.78 (versionCode 137)
 Preview at the bottom too. A long code generation ends far
 from the Preview tab at its top, so previewable code blocks

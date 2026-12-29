@@ -5958,8 +5958,8 @@ console.log("0.8.0 pure: assistant status, manifest, handoff");
      /ACTION_MANAGE_DEFAULT_APPS_SETTINGS/.test(main) &&
      /ACTION_VOICE_INPUT_SETTINGS/.test(main),
      "status from the role or the setting, and settings fallbacks in order");
-  ok(/versionCode="137"/.test(manifest) && /versionName="0\.99\.78"/.test(manifest),
-     "0.99.78, versionCode 137");
+  ok(/versionCode="138"/.test(manifest) && /versionName="0\.99\.79"/.test(manifest),
+     "0.99.79, versionCode 138");
   ok(/attachmentExecutor/.test(main) && /ArrayBlockingQueue/.test(main) &&
      /urisFrom\(intent\)/.test(main) && !/allowFile/.test(main),
      "shares and picker are content-only, extraction one bounded queue");
@@ -14674,6 +14674,139 @@ console.log("make apk (0.99.76)");
     ok(previewed78.length===2
        && previewed78[1].doc===previewed78[0].doc,
        "0.99.78 driven: top Preview still opens the same preview");
+  }
+
+  /* Latest, one tap to the true bottom (0.99.79): after
+     backgrounding, layout height kept growing after a single
+     scrollTop jump, so each tap advanced one more message.
+     The jump now re-asserts the bottom until height is stable. */
+  console.log("0.99.79 latest one tap");
+  {
+    eq(P.latestSettleStable(5000,5000,0,0),1,"0.99.79 stable frame counts");
+    eq(P.latestSettleStable(5000,6000,0,2),0,"0.99.79 growing height resets stability");
+    eq(P.latestSettleStable(5000,5000,400,2),0,"0.99.79 not at bottom resets stability");
+    eq(P.latestSettleDone(0,3,10),true,"0.99.79 done when stable at bottom");
+    eq(P.latestSettleDone(0,2,10),false,"0.99.79 not done before stable");
+    eq(P.latestSettleDone(900,0,150),true,"0.99.79 frame cap ends the settle");
+    ok(html.includes("overflow-anchor:none"),
+       "0.99.79 scroll anchoring cannot fight the jump");
+    ok(html.includes('case "jump-bottom":\n      jumpToLatest(c); break;'),
+       "0.99.79 Latest uses the settling jump");
+    ok(html.includes("cancelJumpSettle(); }, {passive:true});"),
+       "0.99.79 reader touch cancels the settle");
+
+    ["app","overlay","toast","updatebar","undobar"].forEach(id=>{
+      const e=new El("div"); e.id=id; registry.set(id,e); });
+    const msgs79=[];
+    for(let i=0;i<30;i++){
+      msgs79.push({role:"user",content:"question "+i});
+      msgs79.push({role:"assistant",model:"m-example",
+        content:"answer "+i+"\n\n```js\n"+("code line\n".repeat(20))+"```"});
+    }
+    const seed79={
+      connections:[{id:"c1",provider:"custom",name:"My server",
+        baseUrl:"https://example.ts.net/v1",apiKey:"k1",
+        knownModels:["m-example"]}],
+      chats:[{id:"chat1",title:"Long",connId:"c1",model:"m-example",
+        messages:msgs79,thinking:null,search:false,created:1,updated:2}],
+      memories:[],assistants:[],plugins:[],activeChatId:"chat1",
+      skippedSetup:true,
+      settings:{thinking:"medium",defaultConnId:"c1",
+        defaultModel:"m-example",searchOnByDefaultMigrated:true,
+        searchOffByDefaultMigrated:true,updates:{autoCheck:false}}};
+    const store79=new Map([["prizora.v1",JSON.stringify(seed79)]]);
+    let ctx79=null, release79=null;
+    const native79={
+      request(id,method,url){
+        if(/chat\/completions/.test(url)){
+          setTimeout(()=>{
+            ctx79.window.__prizoraEvent(id,"status",
+              b64(JSON.stringify({status:200,headers:{}})));
+            ctx79.window.__prizoraEvent(id,"data",
+              b64(sse("writing now ")));
+          },5);
+          release79=()=>{
+            ctx79.window.__prizoraEvent(id,"data",b64(sse("done.")));
+            ctx79.window.__prizoraEvent(id,"data",b64("data: [DONE]\n"));
+            ctx79.window.__prizoraEvent(id,"end",b64("")); };
+          return;
+        }
+        setTimeout(()=>{
+          ctx79.window.__prizoraEvent(id,"status",
+            b64(JSON.stringify({status:200,headers:{}})));
+          if(/\/props$/.test(url))
+            ctx79.window.__prizoraEvent(id,"data",b64(JSON.stringify(
+              {default_generation_settings:{n_ctx:131072},total_slots:1})));
+          ctx79.window.__prizoraEvent(id,"end",b64("")); },5);
+      },
+      cancel(){}, appVersion:()=>"0.99.79", copyText:()=>true,
+      hasPermission:()=>true, keepAwake:()=>{}, notify:()=>{},
+      setSecureWindow:()=>true
+    };
+    ctx79=vm.createContext({
+      console,setTimeout,clearTimeout,setInterval,clearInterval,
+      TextDecoder,TextEncoder,URL,crypto:globalThis.crypto,
+      atob:s=>Buffer.from(s,"base64").toString("binary"),
+      module:{exports:{}},document:documentStub,
+      localStorage:{getItem:k=>store79.has(k)?store79.get(k):null,
+        setItem:(k,v)=>store79.set(k,String(v)),
+        removeItem:k=>store79.delete(k)},
+      navigator:{},Image:class{},Blob:class{},
+      fetch:async()=>{ throw new Error("no fetch in tests"); },window:null
+    });
+    ctx79.window=ctx79; ctx79.window.PrizoraNative=native79;
+    ctx79.window.matchMedia=()=>({matches:false});
+    documentStub.hidden=false; registry.delete("live-msg");
+    vm.runInContext(script,ctx79,{filename:"index.html"});
+    await sleep(80);
+    let sc79=registry.get("scroll");
+    ok(!!sc79 && !!registry.get("jumpbottom"),
+       "0.99.79 driven long chat renders with Latest button");
+    /* Reader up in history; height keeps growing after the jump
+       (backgrounded layout catching up). ONE tap must still land
+       at the final bottom. */
+    sc79.scrollHeight=5000; sc79.clientHeight=600; sc79.scrollTop=0;
+    fire("scroll","scroll");
+    ok(registry.get("jumpbottom").style.display!=="none",
+       "0.99.79 driven Latest shows when reader is up in history");
+    click({"data-act":"jump-bottom"});
+    for(let i=0;i<6;i++){ await sleep(20); sc79.scrollHeight+=1000; }
+    await sleep(250);
+    ok(sc79.scrollTop>=sc79.scrollHeight-sc79.clientHeight,
+       "0.99.79 driven one tap reaches true bottom despite growing height ("+
+       sc79.scrollTop+"/"+sc79.scrollHeight+")");
+    eq(registry.get("jumpbottom").style.display,"none",
+       "0.99.79 driven Latest hides at the bottom");
+    /* Background and return while pinned, height grows while away:
+       back at the bottom with no taps at all. */
+    documentStub.hidden=true; visHandler();
+    sc79.scrollHeight+=3000;
+    documentStub.hidden=false; visHandler();
+    await sleep(250);
+    ok(sc79.scrollTop>=sc79.scrollHeight-sc79.clientHeight,
+       "0.99.79 driven return from background lands at bottom");
+    /* Streaming: scroll up mid-reply, Latest jumps to the writing
+       point and re-pins; finish lands whole at the bottom. */
+    const comp79=registry.get("composer");
+    comp79.value="one more"; fire("composer","input");
+    click({"data-act":"send"});
+    await sleep(120);
+    ok(!!release79,"0.99.79 driven reply is streaming");
+    sc79=registry.get("scroll");   /* send may have rebuilt the view */
+    sc79.scrollHeight=20000; sc79.clientHeight=600; sc79.scrollTop=0; fire("scroll","scroll");
+    ok(registry.get("jumpbottom").style.display!=="none",
+       "0.99.79 driven Latest shows while writing if reader scrolled up");
+    click({"data-act":"jump-bottom"});
+    await sleep(120);
+    ok(sc79.scrollTop>=sc79.scrollHeight-sc79.clientHeight,
+       "0.99.79 driven Latest jumps to the writing point");
+    release79();
+    await sleep(300);
+    sc79=registry.get("scroll");
+    ok(sc79.scrollTop>=sc79.scrollHeight-sc79.clientHeight-72,
+       "0.99.79 driven finished reply stays at the bottom");
+    eq(registry.get("jumpbottom").style.display,"none",
+       "0.99.79 driven Latest hidden once done at bottom");
   }
 clearInterval(watchdog);
 console.log(`\n${n} checks passed`);
